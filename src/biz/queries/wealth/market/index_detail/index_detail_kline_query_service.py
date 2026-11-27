@@ -28,7 +28,6 @@ from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailUniverseService,
 )
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader, IndexDailyLakeSourceError
-from src.foundation.clients.technical_indicator_stock_daily import dg_index_daily_origin
 from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
 from goldenshare_technical_indicators.contracts import CalculationResult
 from goldenshare_technical_indicators.sources.contracts import CalculationWithSource
@@ -57,7 +56,7 @@ _MA_FIELDS: tuple[tuple[str, int], ...] = (
 )
 SSE_DAILY_AUX_FIELDS = ("vol", "amount", "pre_close", "change_amount", "pct_chg")
 CalculateDailyFactors = Callable[[tuple[date, ...]], tuple[CalculationResult, int, tuple]]
-CalculateRecentDaily = Callable[[date, date, int], CalculationWithSource]
+CalculateRecentDaily = Callable[[date, int], CalculationWithSource]
 
 
 class IndexDetailKlineQueryService:
@@ -97,7 +96,7 @@ class IndexDetailKlineQueryService:
         self._universe_service.require_supported(ts_code)
         if calculate_recent is not None:
             return self._build_recent_daily_kline(
-                ts_code=ts_code, start_date=start_date, end_date=end_date, limit=limit,
+                ts_code=ts_code, end_date=end_date, limit=limit,
                 calculate=calculate_recent, check_active=check_active,
             )
         if calculate is not None:
@@ -190,12 +189,9 @@ class IndexDetailKlineQueryService:
         ), missing_count
 
     def _build_recent_daily_kline(
-        self, *, ts_code: str, start_date: date | None, end_date: date | None, limit: int,
+        self, *, ts_code: str, end_date: date | None, limit: int,
         calculate: CalculateRecentDaily, check_active: Callable[[], None],
     ) -> tuple[IndexDetailKlineResponseDto, int | None]:
-        lower = dg_index_daily_origin(ts_code)
-        if start_date is not None:
-            lower = max(lower, start_date)
         check_active()
         identity = require_index_kline_identity(self._daily_lake.index_identity(ts_code), ts_code=ts_code)
         check_active()
@@ -208,26 +204,18 @@ class IndexDetailKlineQueryService:
             query_end = context.trade_date
         else:
             query_end = end_date
-        page, next_end = None, None
-        if query_end < lower:
-            if context is None:
-                calendar = self._daily_lake.calendar_rows(start=query_end, end=query_end)
-        else:
-            calculated = calculate(query_end, lower, limit)
-            facts = calculated.source_facts
-            if context is None:
-                calendar = tuple((day.trade_date, day.is_open, day.pretrade_date) for day in facts.calendar_days)
-            if calculated.result is not None:
-                page = IndexDailyKlineService.prepare_local_result(ts_code, calculated)
-                next_end = facts.previous_target_date
+        calculated = calculate(query_end, limit)
+        facts = calculated.source_facts
+        page = IndexDailyKlineService.prepare_local_result(ts_code, calculated) if calculated.result is not None else None
         if context is None:
+            calendar = tuple((day.trade_date, day.is_open, day.pretrade_date) for day in facts.calendar_days)
             context = self._context_query.resolve_local_context(
                 self._daily_lake, market="CN_A", requested_trade_date=end_date, now=now, calendar_rows=calendar,
             )
         check_active()
         return IndexDailyKlineService.assemble(
-            context=context, identity=identity, page=page, start_date=start_date, limit=limit,
-            next_end=next_end, include_nine_turn=True,
+            context=context, identity=identity, page=page, start_date=None, limit=limit,
+            next_end=facts.previous_target_date, include_nine_turn=True,
         )
 
     def _build_calculated_daily_kline(

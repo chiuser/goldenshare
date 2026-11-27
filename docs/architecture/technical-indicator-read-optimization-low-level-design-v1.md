@@ -134,6 +134,8 @@ LIMIT ?
 
 ## 4. 阶段 2　本地指数日线
 
+下述 `calculate(end, start, limit)` 保留为 2026-11-23 交付记录。现行参数修正见[本地指数日线只传截止日和根数](#local-index-daily-end-and-count)。
+
 1. [run_index_daily_kline](../../src/app/dependencies/index_daily_technical_indicators.py#L29) 的 DG 分支提供 `calculate(end, start, limit)` 回调，让业务直接传标的和范围。保持 `dg_index_daily_origin()` 作为目标返回下界，包括科创 50 的起点规则。调用 `calculate_with_source`，指标清单增加现有 `price`，其余沿用 `SSE_DAILY_CALCULATIONS`。投影沿用 §3.2，成交量额从同次 `price` 输出恢复为接口单位。移除 DG 分支的 `collect_target_ohlc` 私有收集及 `load_dg_fields()` 二次行情读取。`apply_calculated_kline_factors()` 只接原指标，`price` 单独组装。
 2. [IndexDetailKlineQueryService._build_recent_daily_kline](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L236) 用算子库返回的实际日期组页和生成游标。首批截止来自 `asOfTradeDate`，续页截止来自前批 `nextEndDate`，`meta.endDate` 对应调用方的截止日。前端普通和调试入口继续使用原调用。`/page-init` 继续掌握整页的行情日期和更新状态，盘口、估值、换手率和成分涨跌统计仍按其日 K 日期查询。
 3. **现有历史完整性和页面上下文。** 指数的应有日线缺失仍报错。已有日历校验保留在指数读数流程，由读取结果决定有效校验的起点。对显式截止日，在已知行情和预热范围后用同一次有界日历读取核对已选行情并返回组装上下文所需字段。起点取本次预热和目标最早需校验日；历史不足时覆盖目标下界至请求截止日；已读到更早的实际续页日期时核对其与本批的衔接。供业务上下文使用的上一开市日可由首行的 `pretrade_date` 提供。对原有日期范围衔接误差使用现有 `scheduled_open_days()`，避免无依据推断缺口。将行序列与日历中相应开市日对比，在该次读数后一次完成。已达到 N 根时，从实际读取的最早校验日向后比对。目标不足 N 时，按目标下界检查应有目标，避免把漏行情当成合法短页。应有开市日却没有任何目标行情也走 `ID_QUERY_FAILED`。保留一次该校验读数，移除业务用日历先选整页的重复读取。
@@ -148,6 +150,23 @@ ORDER BY trade_date
 
 4. 业务调用 [resolve_local_context()](../../src/biz/queries/wealth/market/context/market_page_context_query.py#L224) 时传已取得的日历记录和当次 `now`。常规首屏与续页以给定日期组装 `pageContext`，本批状态仍能报告空页或部分指标缺失。历史日期查询早于源起点的空页只取上下文所需日期事实。直接请求省略截止日时，先用现有短窗口日历规则解析一次默认日期，后续以该日期作为读取上界。直接请求休市日，仍以该日生成 `meta.endDate`，使用上一开市日给出现有状态日期。持久化字段没有对应行情时沿用旧错误分类。正常页面调用不产生重新判断全页应更新到哪天的逻辑。
 5. 界面沿用现有参数和 DTO。[DG 读取器](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L641) 在返回选页结果之前校验日历，覆盖当期应有行情却全部读不到的情况。阶段验收核对周日直接请求时 `meta.endDate` 为周日，最近开市日行情齐备时返回 `READY`。历史漏行情、缺收盘价的错误处理沿用 [已有指数日线回归](../../tests/app/technical_indicators/test_index_daily_kline_integration.py)。
+
+<a id="local-index-daily-end-and-count"></a>
+
+### 4.1 本地指数日线只传截止日和根数（2026-11-27）
+
+管理员确认普通、调试和仓库外调用方均无本地指数日线 `startDate` 用途，删除该输入。范围限本地指数日线，沿现有 `majorIndices` 名单、行情来源、指标及返回根数上限。Prod、周月线、分钟线及共享算子请求合同沿现行行为。
+
+| 文件 | 实施与验收 |
+| --- | --- |
+| `src/biz/api/wealth/market/index_detail.py`、`index_detail_debug.py` | 共同使用 `query_kline_response()`。本地 `period=day` 或省略 `period` 时从允许的参数中移除 `startDate`，按已有规则返回 400 / `ID_REQUEST_INVALID`，在取行情前拒绝。普通与调试的 OpenAPI 参数说明标明本地日线禁用该参数；同一路径的周月线仍可用。 |
+| `src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py`、`src/app/dependencies/index_daily_technical_indicators.py` | 本地日线业务调用只传 `end`、`latest_rows`，`CalculationRequest.start` 为空。移除业务对历史起点的取值和空页提前判断，仍用算子返回的同批日历、行情和 `previous_target_date` 组装回包。`meta.startDate` 继续为 `null`，用 `meta.nextEndDate` 翻页。省略 `endDate` 的原默认日期规则照用。 |
+| `src/foundation/clients/local_lake/technical_indicator_price_source.py` | 读取器已有每只指数的起点。请求早于起点时跳过候选行情文件的查找，仍由同一请求返回空页所需日历。起点附近不足根数时据实返回，覆盖期内缺数据按原规则报错。 |
+| `tests/app/technical_indicators/test_index_daily_kline_integration.py` | 抓普通和调试请求实际进入算子库的时间参数，验证首批、续页与默认截止日期，`startDate` 有值或为空参数均拒绝。复核休市日、起点前空页、起点满页／短页停止、内部缺行情失败、九转和四轨。沿隔离 PostgreSQL 用例回归 Prod 及既有周月线合同。 |
+
+同一次成功日 K 继续只调用一次算子库并复用本批日历和行情。源数据只读，预算沿现行配置。取消沿现有请求退出清理，重试沿原截止日和根数重新请求。用现有隔离文件、数据库与定向用例验收，临时文件存于 `/private/tmp`，复测和最后核对仍使用相同请求范围。
+
+**实施与验收。** 本地 HTTP 和组装 51 项通过，共用日 K 入口的隔离 PostgreSQL 与周月线合同 9 项通过。本机隔离应用直读 DG 正式文件验证中证 A500 `000510.SH`。以 2026-11-20 为截止，普通路由返回 500 根，下一批截止为 2024-10-30。调试路由按该截止续页返回 23 根，最早一根为 2024-09-23，游标为空。两个算子请求均只有截止日和 500 根要求，`start` 为空。附带 `startDate` 的请求在算子执行前返回 400。这次正式文件核验限该股指两批日 K，应用隔离了鉴权及业务数据库会话。
 
 ## 5. 阶段 3　本地指数周线、月线
 

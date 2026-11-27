@@ -120,8 +120,12 @@ class LakeTechnicalIndicatorPriceSource:
     def _partition_paths(self, root, requirement, control):
         through = requirement.end.date() if requirement.period.endswith("m") else requirement.end
         dataset_id = requirement.target.dataset_id
-        start = dg_index_daily_origin(requirement.ts_code) if dataset_id == "index_daily" else None
-        if dataset_id in DG_RECENT_STOCK_MINUTE_DATASETS.values():
+        start = None
+        if dataset_id == "index_daily":
+            start = dg_index_daily_origin(requirement.ts_code)
+            if requirement.latest_rows is not None and through < start:
+                return ()
+        elif dataset_id in DG_RECENT_STOCK_MINUTE_DATASETS.values():
             start = STOCK_MINUTE_HISTORY_START
         return tuple(path for _, path in self._dated_partitions(root, requirement.target, through, control, start=start))
 

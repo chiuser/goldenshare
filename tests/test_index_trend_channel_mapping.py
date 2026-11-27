@@ -354,5 +354,5 @@ def test_local_daily_checks_nine_turn_before_resolving_later_context(monkeypatch
     with pytest.raises(IndexDetailQueryError, match="九转计数无效"):
         query.query_kline(
             None, ts_code="000001.SH", period="day", start_date=None, end_date=DAYS[-1], limit=2,
-            calculate_recent=lambda _end, _lower, _limit: calculated, check_active=lambda: None,
+            calculate_recent=lambda _end, _limit: calculated, check_active=lambda: None,
         )

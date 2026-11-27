@@ -251,7 +251,7 @@ interface IndexDetailPageInitResponseDto {
 |---|---|---:|---|
 | `tsCode` | string | 是 | 同 page-init |
 | `period` | `day` / `week` / `month` | 否 | 默认 `day`，周月线仅在 §4.3 所述能力就绪时开放。其它值拒绝。 |
-| `startDate` | ISO date | 否 | 不得晚于 endDate |
+| `startDate` | ISO date | 否 | 本地日线（含 debug 和省略 `period`）不支持此参数，传入返回 HTTP 400 / `ID_REQUEST_INVALID`。Prod 或周月线沿原规则，不得晚于 endDate。 |
 | `endDate` | ISO date | 否 | 首批传 `page-init.asOfTradeDate`。上证日线及周月线续页传上一成功页的 `meta.nextEndDate`。包含此日，省略时日线沿用行情上下文，周月线取该指数最近实际日行情日期。 |
 | `limit` | integer | 否 | 默认 300。日线范围 1–2,000，周月线范围 1–500。 |
 

@@ -39,6 +39,8 @@
 
 ### 3.2 指数日线
 
+**本地日线参数修正（2026-11-27）。** 管理员确认本地指数日线没有调用方使用 `startDate`，日线不提供指定起始日的查询。普通和调试日 K 只接受截止日与期望根数，传入 `startDate` 按现有未知参数规则报错。后端移除自动填入指数历史起点的逻辑，由 DG 读取器按既有指数起点、实际行情和预热规则决定读取范围及下一批日期。同一条 HTTP 路径也承载周月线，参数说明需标明适用周期。验收范围和文件见[LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-index-daily-end-and-count)。
+
 - **首次 `/page-init` 判断整个页面的行情更新情况。** 业务按交易日历确定应更新日期，从普通指数日线取到实际可用的行情，并把 `asOfTradeDate` 返回给前端。比如周五晚上应有周五行情而 DG 最新到周四，首屏就以周四为此次页面的实际截止日，更新状态仍由这一环节确定。 [指数初始化](../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L76)
 - **常规 `/kline` 首屏和续页省掉第二次查日历选页和重判整页最新状态。** 首屏根据 `asOfTradeDate`，续页根据上批 `nextEndDate`，直接取最近 N 根实际指数日 K。同次带回四价、量额、昨收及涨跌字段。依据实际行情决定下一批从哪天开始，`meta.endDate` 继续反映调用方请求的截止日。`/kline` 按本批真实结果报告空页或部分指标缺失，前端仍使用这些状态。 [前端首屏](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L99) · [前端续页](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L162) · [状态消费](../../wealth/src/features/index-detail/model/indexDetailState.ts#L39)
 - 现行 API 还允许直接传休市日或省略截止日。仓库里常规页面和调试页均明确传截止日。保留已有直接请求的日期与状态口径，所需日期由业务按对应请求解析。例如直接请求截至周日，回包 `meta.endDate` 仍是周日，周五开市且数据到齐时，期望和实际日期均为周五。保留现有 `pageContext` 与 `dataStatus` 字段。处理这些日期语义时，以所需日期为范围。 [休市日回归](../../tests/app/technical_indicators/test_index_daily_kline_integration.py#L138)

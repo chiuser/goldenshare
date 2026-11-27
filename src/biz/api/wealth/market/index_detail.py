@@ -144,7 +144,9 @@ def build_router(
         request: Request,
         ts_code: str | None = Query(default=None, alias="tsCode"),
         period: str | None = Query(default=None),
-        start_date: str | None = Query(default=None, alias="startDate"),
+        start_date: str | None = Query(
+            default=None, alias="startDate", description="仅适用于周线和月线。" if daily_lake is not None else None,
+        ),
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
@@ -171,9 +173,13 @@ async def query_kline_response(
 ):
     arrived_at = monotonic()
     try:
-        _validate_query_shape(request, allowed={"tsCode", "period", "startDate", "endDate", "limit"})
+        requested_period = "day" if period is None else period
+        allowed = {"tsCode", "period", "endDate", "limit"}
+        if daily_lake is None or requested_period != "day":
+            allowed.add("startDate")
+        _validate_query_shape(request, allowed=allowed)
         params = dict(
-            ts_code=_normalize_ts_code(ts_code), period="day" if period is None else period,
+            ts_code=_normalize_ts_code(ts_code), period=requested_period,
             start_date=_parse_date(start_date, field_name="startDate"),
             end_date=_parse_date(end_date, field_name="endDate"), limit=_parse_limit(limit),
         )

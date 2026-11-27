@@ -49,11 +49,11 @@ async def run_index_daily_kline(
             source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
         )
 
-        def calculate(start, end, *, latest_rows=None):
+        def calculate(end, *, latest_rows=None, start=None):
             calculation = CalculationRequest(
                 security_type="index", ts_code=ts_code, period="day", adjustment="none",
                 calculations=index_daily_calculations(ts_code, include_price_and_nine_turn=latest_rows is not None),
-                start=datetime.combine(start, time.min, timezone),
+                start=datetime.combine(start, time.min, timezone) if start is not None else None,
                 end=datetime.combine(end, time.min, timezone),
                 latest_rows=latest_rows,
             )
@@ -71,9 +71,9 @@ async def run_index_daily_kline(
         query = IndexDetailKlineQueryService(daily_lake=daily_lake)
         options = dict(params, check_active=control.check_active)
         if use_dg:
-            options["calculate_recent"] = lambda end, start, limit: calculate(start, end, latest_rows=limit)
+            options["calculate_recent"] = lambda end, limit: calculate(end, latest_rows=limit)
         else:
-            options["calculate"] = lambda dates: calculate(dates[0], dates[-1])
+            options["calculate"] = lambda dates: calculate(dates[-1], start=dates[0])
             options["source_origin"] = _PROD_SOURCE_ORIGIN
 
         def build(session):

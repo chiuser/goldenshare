@@ -157,17 +157,19 @@ def test_sse_kline_reuses_page_and_uses_previous_trading_day(dg_client, monkeypa
     assert calendars == [(MON, MON)]
     assert sorted(p.parent.name for p in price_paths) == [f"trade_date={day}" for day in (ORIGIN, THU, FRI, MON)]
     assert len(encoded) == len(calculated) == 1
+    assert (calculated[0].start, calculated[0].end.date(), calculated[0].latest_rows) == (None, MON, 1)
 
     response = client.get(PATH.replace("/kline", "/debug/kline"), params={**params, "endDate": body["meta"]["nextEndDate"]})
     assert response.status_code == 200, response.text
     assert [bar["tradeDate"] for bar in response.json()["bars"]] == [str(FRI)]
     assert response.json()["meta"]["nextEndDate"] == str(THU)
+    assert (calculated[1].start, calculated[1].end.date(), calculated[1].latest_rows) == (None, FRI, 1)
 
-    response = client.get(PATH.replace("/kline", "/debug/kline"), params={**params, "endDate": str(SUN), "startDate": str(FRI)})
+    response = client.get(PATH.replace("/kline", "/debug/kline"), params={**params, "endDate": str(SUN)})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["meta"]["endDate"] == str(SUN)
-    assert body["meta"]["nextEndDate"] is None
+    assert body["meta"]["nextEndDate"] == str(THU)
     assert body["dataStatus"]["status"] == "READY"
     assert body["dataStatus"]["expectedTradeDate"] == body["dataStatus"]["observedTradeDate"] == str(FRI)
     assert body["debugInfo"]["modules"][0]["expectedTradeDate"] == str(FRI)
@@ -175,7 +177,7 @@ def test_sse_kline_reuses_page_and_uses_previous_trading_day(dg_client, monkeypa
     assert not reads
 
 
-def test_sse_kline_origin_short_page_and_empty_page(dg_client):
+def test_sse_kline_origin_short_page_and_empty_page(dg_client, monkeypatch):
     client, _, reads, encoded, calculated = dg_client
     response = client.get(PATH, params={"tsCode": CODE, "endDate": str(FRI)})
     assert response.status_code == 200, response.text
@@ -191,6 +193,10 @@ def test_sse_kline_origin_short_page_and_empty_page(dg_client):
     assert body["bars"][0]["factors"]["macd"] == {"dif": 0, "dea": 0, "macd": 0}
     assert not reads
 
+    def unexpected_price_read(*args, **kwargs):
+        pytest.fail("requests before the source origin must not read candidate price files")
+
+    monkeypatch.setattr(LakePriceLocator, "_read_recent_daily_batch", unexpected_price_read)
     response = client.get(PATH, params={"tsCode": CODE, "endDate": str(BEFORE_ORIGIN)})
     assert response.status_code == 200, response.text
     body = response.json()
@@ -198,7 +204,8 @@ def test_sse_kline_origin_short_page_and_empty_page(dg_client):
     assert body["nineTurnMarkers"] == []
     assert body["meta"]["nextEndDate"] is None
     assert not reads
-    assert len(calculated) == 1
+    assert len(calculated) == 2
+    assert (calculated[1].start, calculated[1].end.date(), calculated[1].latest_rows) == (None, BEFORE_ORIGIN, 300)
     assert len(encoded) == 2
 
 
@@ -256,12 +263,16 @@ def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp
             ("debug/kline", "LocalIndexDetailDailyKlineDebugResponseDto"),
         ):
             path = f"/api/v1/wealth/market/index-detail/{endpoint}"
-            output = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+            operation = schema["paths"][path]["get"]
+            params = {item["name"]: item for item in operation["parameters"]}
+            output = operation["responses"]["200"]["content"]["application/json"]["schema"]
             if lake is None:
+                assert "description" not in params["startDate"]
                 assert local_model not in str(output)
                 for reference in output["anyOf"]:
                     assert "nineTurnMarkers" not in schema["components"]["schemas"][reference["$ref"].split("/")[-1]]["properties"]
             else:
+                assert params["startDate"]["description"] == "仅适用于周线和月线。"
                 assert {"$ref": f"#/components/schemas/{local_model}"} in output["anyOf"]
                 assert "nineTurnMarkers" in schema["components"]["schemas"][local_model]["required"]
 
@@ -285,8 +296,9 @@ def test_sse_kline_rejects_missing_bar_or_close(dg_client, tmp_path, missing_fil
 
 def test_empty_read_on_an_open_day_within_coverage_is_a_query_error(dg_client):
     client, partitions, reads, encoded, _ = dg_client
-    partitions[MON].unlink()
-    response = client.get(PATH, params={"tsCode": CODE, "startDate": str(MON), "endDate": str(MON)})
+    for day in (ORIGIN, THU, FRI, MON):
+        partitions[day].unlink()
+    response = client.get(PATH, params={"tsCode": CODE, "endDate": str(MON)})
     assert response.status_code == 500
     assert response.json()["code"] == "ID_QUERY_FAILED"
     assert not reads and not encoded
@@ -299,7 +311,7 @@ def test_default_end_date_keeps_the_previous_open_date_before_the_switch(dg_clie
             return cls(2000, 1, 10, 19, tzinfo=tz)
 
     monkeypatch.setattr(index_detail_kline_query_service, "datetime", FixedDateTime)
-    client, _, reads, _, _ = dg_client
+    client, _, reads, _, calculated = dg_client
     response = client.get(PATH, params={"tsCode": CODE, "limit": 1})
     assert response.status_code == 200, response.text
     body = response.json()
@@ -307,6 +319,7 @@ def test_default_end_date_keeps_the_previous_open_date_before_the_switch(dg_clie
     assert body["meta"]["endDate"] == body["bars"][0]["tradeDate"] == str(FRI)
     assert body["meta"]["nextEndDate"] == str(THU)
     assert not reads
+    assert (calculated[0].start, calculated[0].end.date(), calculated[0].latest_rows) == (None, FRI, 1)
 
 
 def test_missing_amount_keeps_the_bar_and_marks_its_page_partial(dg_client, tmp_path):
@@ -358,7 +371,7 @@ def test_a500_kline_paginates_and_stops_at_its_verified_origin(dg_client, tmp_pa
     assert empty.json()["bars"] == []
     assert empty.json()["debugInfo"]["exceptions"][0]["message"] == "指数日线无可用数据"
     assert not reads
-    assert len(calculated) == 2
+    assert len(calculated) == 3
     assert len(encoded) == 3
 
 
@@ -388,7 +401,7 @@ def test_star50_kline_starts_after_the_close_only_index_base(dg_client, tmp_path
     response = client.get(PATH, params={"tsCode": STAR50, "endDate": str(STAR50_BASE), "limit": 1})
     assert response.status_code == 200, response.text
     assert response.json()["bars"] == []
-    assert len(calculated) == 1
+    assert len(calculated) == 2
 
 
 @pytest.mark.parametrize("path", [PATH, PATH.replace("/kline", "/debug/kline")])
@@ -405,6 +418,21 @@ def test_local_daily_limit_rejects_501_before_reading(dg_client, monkeypatch, pa
     assert response.status_code == 400, response.text
     assert response.json()["code"] == "ID_REQUEST_INVALID"
     assert not (reads or encoded or calculated)
+
+
+@pytest.mark.parametrize("path", [PATH, PATH.replace("/kline", "/debug/kline")])
+@pytest.mark.parametrize("extra", [{"startDate": str(FRI)}, {"startDate": "", "period": "day"}])
+def test_local_index_daily_rejects_start_date_before_reading(dg_client, monkeypatch, path, extra):
+    client, _, _, _, _ = dg_client
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("an unsupported parameter must be rejected before reading index identity")
+
+    monkeypatch.setattr(IndexDailyLakeReader, "index_identity", unexpected_read)
+    response = client.get(path, params={"tsCode": CODE, "endDate": str(MON), **extra})
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "ID_REQUEST_INVALID"
+    assert "不支持的查询参数：startDate" in response.json()["message"]
 
 
 def test_sse_normal_and_debug_keep_the_same_daily_rails_dates_and_nine_turn(dg_client):

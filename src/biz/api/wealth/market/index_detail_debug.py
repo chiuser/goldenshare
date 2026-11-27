@@ -52,7 +52,10 @@ def build_router(*, daily_lake=None, run_sse_kline=None, run_period_kline=None, 
                         if daily_lake is not None else IndexDetailSseDailyKlineDebugResponseDto | IndexDetailKlineDebugResponseDto),
     )
     async def kline(request: Request, ts_code: str | None = Query(None, alias="tsCode"),
-                    period: str | None = Query(None), start_date: str | None = Query(None, alias="startDate"),
+                    period: str | None = Query(None),
+                    start_date: str | None = Query(
+                        None, alias="startDate", description="仅适用于周线和月线。" if daily_lake is not None else None,
+                    ),
                     end_date: str | None = Query(None, alias="endDate"), limit: str | None = Query(None),
                     _user=Depends(require_quote_access), session: Session = Depends(get_db_session)):
         def project(*facts):
