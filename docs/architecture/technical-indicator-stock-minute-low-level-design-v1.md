@@ -71,20 +71,12 @@ Foundation 负责路径、读取、复权、合成和有限预热。App 装配�
 
 ## 3. 算子请求与配置
 
-`TechnicalIndicatorService` 增加与指数分钟入口同形的受控方法。请求仍用 `CalculationRequest`。
-
-```python
-def calculate_stock_minutes_recent(
-    self, request: CalculationRequest, *, output_limit: int
-) -> CalculationWithSource:
-    """接收本地股票分钟指令，返回计算与本次读取事实。"""
-    ...
-```
+App 调用现有 `TechnicalIndicatorService.calculate_with_source(request)`。请求使用 `CalculationRequest`，`latest_rows` 表示本次要返回的根数。算子内部按普通分页上限 500 根校验，并返回计算结果和同批行情信息。 [读取优化 LLD §14](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)
 
 调用形状为 `security_type="stock"`、`period="30m"`、`adjustment="qfq"`、带上海时区的 `start/end`、`latest_rows`、`calculations`。`start` 只约束目标行，预热可以读到它之前。根数按实际业务 K 线计算。探测行只用于 `has_more`，可与预热行复用。
 
 - 在 `configuration/datasets.py` 声明 DG 股票分钟目标与 Silver 原价路径、基础频率的对应关系，沿用指数分钟的专用配置方式。既有股票分钟位置和 Prod 配置保留原含义。首个隔离版本只启用 DG 30 分钟的 `qfq`，通过验收再为其余基础周期启用。阶段 3 才接入本地页面。新目标的 Prod 对应位置为空。
-- 在 `request_parser.py` 复用参数和算子依赖展开，增加与 `index_minute_output_limit` 对应的股票分支。只允许已启用的 DG 股票分钟、前复权、有 `latest_rows` 的指令。输出上限由可信 App 传入。常规入口仍受原 500 根上限，其他数据和周期沿用原解析路径。源层用 `ReadRequirement` 接收目标、频率、时间、预热和根数。
+- 在 `request_parser.py` 的本地分钟分支中，仅允许已启用的 DG 股票分钟、前复权及带 `latest_rows` 的请求。该分支使用自身的 500 根上限，其他周期沿用各自配置。源层用 `ReadRequirement` 接收目标、频率、时间、预热和根数。
 - 在 `calculation/indicators/nine_turn.py` 的 `additional_sources` 分阶段加 `stock + 30m/60m/90m/120m + qfq`，复用比较前 4 根、内部计数到 13 和现有 16 根预热。MACD／KDJ 使用既有按参数求有限预热的规则。用 `combine_history_and_fields` 合并所需字段和最大预热长度。
 - 复用 `WEALTH_LOCAL_LAKE_MINUTE_API_ENABLED`（Settings 默认 false，dev/local 本机 Web 配置启用）和 `GOLDENSHARE_LAKE_ROOT`（Settings 默认空，实际指向正式 DG）。股票路由、`pageInit.capabilities` 和算子路径使用同一套配置。切换时用股票分钟源已启用的事实替换 `resolve_stock_nine_turn_minute_capability` 的 Gold 文件目录依赖。配置在 Web 启动时装配，测试 local 开／关及 Prod 路由。已有执行预算见第 7 节。
 
@@ -223,7 +215,7 @@ class StockMinuteChartResponseDto(StockMinutesResponseDto):
 
 - 用 `resolve_stock_minute_query_window()`。显式 `endDate` 含当天，省略时用北京时间今天作为查询上界，`expectedEndDate` 保留原显式值。请求起日只限制交付和游标，预热可越过。现有 HTTP 允许最多三个日历年份，省略 `startDate` 时交付下界仍为截止年往前两年的 1 月 1 日。算子预热可按需读其前的行情。单独调用九转沿用同样的目标年份合同。
 - 复用股票现有 v1 游标验证和编码，保持 bars、indicators、nine-turn 各自的字段及校验。用游标的上海交易日和完整时间构造边界，再减 1 微秒传给算子的包含式上界。按目标窗口完成时间比对，保留截止日前同一天较早的窗口。实际最早一根 K 线生成下页游标。探测到的记录若落在目标下界之前，`hasMore=false`。
-- HTTP 默认 500 根，范围 1–10,000。超过契约年份跨度、无效游标或参数沿用各入口的参数错误。按实际最终 JSON 的 UTF-8 字节给回包计量。整图回包和独立指标都沿用 5,000,000 字节门禁。合并回包的大小包括指标和九转，超过时返回 `400 SM_REQUEST_INVALID`，不截短也不自动拆单。独立九转保留现有错误和输出限制。
+- HTTP 默认 500 根，范围 1–500。行情和指标超限返回 `422 validation_error`，独立九转超限返回 `400 NT_REQUEST_INVALID`。超过契约年份跨度、无效游标或参数沿用各入口的参数错误。按实际最终 JSON 的 UTF-8 字节给回包计量。整图回包和独立指标都沿用 5,000,000 字节门禁。合并回包的大小包括指标和九转，超过时返回 `400 SM_REQUEST_INVALID`，不截短也不自动拆单。独立九转保留现有错误和输出限制。
 - 行情和 MACD／KDJ 的空、延迟、就绪状态沿用 `StockMinuteQueryService._to_status()`，按 `expectedEndDate` 与实际首尾时间判断。没有交易行的合法空结果与缺因子、源列错误、查询失败分开。沿用各现有入口的 `SM_SOURCE_CONTRACT_INVALID`、`SM_QUERY_FAILED`、`NT_SOURCE_CONTRACT_INVALID`、`NT_QUERY_FAILED` 分类与 HTTP 状态。独立九转接口保留现有股票身份校验和错误处理。整图请求按已确认的整批处理方式，MACD、KDJ 或九转计算失败均由页面展示分钟错误态。
 - `debug=1` 按实际来源列出 Silver 股票分钟和股票复权因子，并沿用已公开的扫描文件数、耗时和期望日字段。普通响应不把复权基准交给页面判断或用于拒绝续页。
 
@@ -256,7 +248,7 @@ class StockMinuteChartResponseDto(StockMinutesResponseDto):
 
 标准足量请求每批一条行情 SQL，另有最新基准定位和一次按日期的批量因子读取。因子检查只使用本次已经读取的数据。缺少行情的股票、盘中截止和续页可能增读分区。记录实际行情 SQL 数、读取的行情和因子文件数、独立基础行数、预热和目标根数、结果体积与峰值内存。仅把已选的窗口基础行和随后交付的标准窗口留在请求内。清理时释放 Arrow、临时表和 DuckDB，再归还执行槽。
 
-复用 `src/foundation/config/settings.py` 的既有 `TECHNICAL_INDICATOR_*` Settings。仓库默认单请求 DuckDB 128 MiB、请求预算 256 MiB、输入上限 1,500,000 根、文件上限 10,000、批大小 8,192 根、并发执行 2 个，实际值以运行装配为准。文件预算累计计入行情文件和因子文件。目标上限由第 3 节的分钟专用入口传入。验收对长窗口、稀疏标的和大回包先有界测量，超预算沿用现行请求失败处理。不得因尚未达到验收目标扩大配置。
+复用 `src/foundation/config/settings.py` 的既有 `TECHNICAL_INDICATOR_*` Settings。仓库默认单请求 DuckDB 128 MiB、请求预算 256 MiB、输入上限 1,500,000 根、文件上限 10,000、批大小 8,192 根、并发执行 2 个，实际值以运行装配为准。文件预算累计计入行情文件和因子文件。普通分钟目标行上限按第 3 节由算子入口校验。验收对长窗口、稀疏标的和大回包先有界测量，超预算沿用现行请求失败处理。不得因尚未达到验收目标扩大配置。
 
 失败或客户端取消时沿用内核取消与资源归还。验收在真实只读窗口测试取消，记录从发出取消到资源释放的时间，再用同参数重试，复核原窗口和响应时间。重试至多重做本次的读价、因子定位和预热，累计验收成本按对照请求、取消请求及完整重试分别计量。正式核验只读所列标的和窗口，不执行全集比对。 [执行配置](../../src/foundation/config/settings.py#L75) · [有限预热](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/history.py#L5) · [共享执行与取消](../../src/app/runtime/technical_indicators/execution.py#L38)
 
@@ -327,7 +319,7 @@ class StockMinuteChartResponseDto(StockMinutesResponseDto):
 | 验收项 | 结果 |
 | --- | --- |
 | 七档 HTTP 与算子输出 | 贵州茅台 600519.SH，截止 2026-11-17。七档默认请求均返回 500 根，K 线与指标时间逐根相同。1／5／15 分钟九转为 null。30／60／90／120 分钟标记均在本批 K 线上，序号 1–9。独立指标和九转 30 分钟各用 20 根与合并回包对照。三个路由均报告 Silver 不复权分钟行情和股票复权因子。 |
-| 游标、上限与鉴权 | 原 bars v1 游标从 90 分钟 15:00 续到同日 14:00。90／120 分钟各 500 根首批与续页无重复，120 分钟首批覆盖 2025 至 2026 年。指定单日、limit=10,000 的 120 分钟请求返回实际 2 根。单个股票的 1 分钟请求触及实际 5,000,000 字节门禁，得到 HTTP 400 和 SM_REQUEST_INVALID。实际鉴权拒绝未登录请求。分别以 local 关闭和 Prod 配置核对三个路由均未挂载。 |
+| 游标、上限与鉴权 | 原 bars v1 游标从 90 分钟 15:00 续到同日 14:00。90／120 分钟各 500 根首批与续页无重复，120 分钟首批覆盖 2025 至 2026 年。在当时的参数上限下，指定单日、limit=10,000 的 120 分钟请求返回实际 2 根。单个股票的 1 分钟请求触及实际 5,000,000 字节门禁，得到 HTTP 400 和 SM_REQUEST_INVALID。实际鉴权拒绝未登录请求。分别以 local 关闭和 Prod 配置核对三个路由均未挂载。 |
 | 浏览器与取消 | 30／1／90／120 分钟均在 Chrome 渲染。切换每个周期只请求一次 /minutes。截止日为页面日期，limit=500。九转开关无额外请求。发出 120 分钟请求后切到 1 分钟，浏览器取消旧请求，随后重试 120 分钟成功。服务器在收到取消后约 1.85 毫秒释放算子资源，验收结束执行池占用为 0。临时 SQLite 环境的自选分组请求返回 500，分钟接口均正常，前端无未捕获异常。 |
 | 回归 | 后端 129 项、Wealth 59 项通过，TypeScript 检查和构建通过。独立核对空态、缺因子、游标所属路由、实际回包字节和配置开关。 |
 | DG 成品消费者 | 三个股票详情分钟入口已退出前复权成品读取。交易助手仍读取 DG 1 分钟前复权行情。DG 的股票分钟前复权 MACD／KDJ 和九转生成仍使用其前复权行情，相关检查仍按现行定义读取。代码引用审计未发现其它股票详情或 QTF 分钟成品读取调用。 |

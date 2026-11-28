@@ -1,8 +1,9 @@
 # 指数详情本地分钟 API / DTO 合同 v1
 
-> 2026-11-04：§8为已实施的本地r4分钟识别配套摘要，完整字段以[顶底识别LLD](index-detail-top-bottom-recognition-low-level-design-v1.md)为准，完成证据见其§20.7—20.8、§21.14.14及§22.16.6。§1—7的七频和10000行情上限不适用于识别。
+> 2026-11-04：§8为已实施的本地r4分钟识别配套摘要，完整字段以[顶底识别LLD](index-detail-top-bottom-recognition-low-level-design-v1.md)为准，完成证据见其§20.7—20.8、§21.14.14及§22.16.6。识别接口的历史读数按 §8 的合同处理。
 
 > 版本：`1.3.0`
+> 2026-11-28，三条本地普通分钟接口每页默认 500 根，接受 1–500。见[读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)。
 > 本地分钟行情回包增加九转，独立九转查询同期改用算子库。见[九转 LLD §11.3](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-lld)。历史 Gold 切换证据保留在 §6。
 > 命名空间：`/api/v1/wealth/market/index-detail/*`
 
@@ -35,7 +36,7 @@ GET /api/v1/wealth/market/index-detail/minute-nine-turn
 | `freq` | integer | 是 | 只允许 `1/5/15/30/60/90/120` |
 | `startDate` | `YYYY-MM-DD` | 否 | 不得晚于 `endDate` |
 | `endDate` | `YYYY-MM-DD` | 否 | 页面默认传当前日线观测日 `asOfTradeDate`，包含当天。省略时由算子库读取最新可用行情 |
-| `limit` | integer | 否 | 默认 500，范围 `1..10000` |
+| `limit` | integer | 否 | 默认 500，范围 `1..500` |
 | `cursor` | string | 否 | v1 URL-safe base64；绑定 dataset/code/freq/start/end/before time |
 
 未知参数、重复参数、非法日期、非法 limit、cursor 解析失败或与当前请求错配均返回 HTTP 400。行情和指标用 `ID_REQUEST_INVALID`，独立九转用 `NT_REQUEST_INVALID`。独立九转只接受 5／15／30／60／90／120 分钟，额外接受原 `debug`。三条接口沿用 5 MB 响应上限，调用方收到响应过大错误后可降低 limit 并使用对应的 cursor。
@@ -171,7 +172,7 @@ MA／BOLL 预热不足时返回 null。MA、BOLL、MACD 和 KDJ 均由算子库�
 
 ## 6. M5-B 正式验收与切换边界
 
-本节记录上一版 Gold 上线验收。当前接口计算及验收以 LLD §29.4 为准。
+本节记录上一版 Gold 上线验收。当前分页合同及验收见[读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)。
 
 1. Dagster Definitions 已能发现七频率 14 个 Gold 资产及 70 个 blocking checks：技术指标 42 个、状态 28 个。该项已经完成，不再与物理数据就绪状态绑定。
 2. Web Reader 与 Orchestrator 的冻结合同必须由静态门禁逐项比较七频率、23 个技术指标列名与类型、`params_key` 和 `indicator_version`；测试只能读取 Orchestrator 源文件，不得让生产 Web 运行时 import Dagster 项目。
@@ -180,10 +181,10 @@ MA／BOLL 预热不足时返回 null。MA、BOLL、MACD 和 KDJ 均由算子库�
 
 ```bash
 uv run python -m src.scripts.audit_index_minute_gold --runs 10
-uv run python -m src.scripts.audit_index_minute_gold --runs 10 --full-alignment --include-max
+uv run python -m src.scripts.audit_index_minute_gold --runs 10 --full-alignment
 ```
 
-第一条执行七频率最新共同分区的合同、唯一键、Gold bars/Gold indicators 时间键对齐和默认 500 根性能矩阵；第二条是历史全量验收入口，不属于 P10 日常切换门禁。最大响应门禁必须同时验证：代表性 `limit=10000` 请求若超过 5MB，应正确返回 `ID_REQUEST_INVALID`；固定安全窗口 `limit=5000` 必须在 5MB 内正常返回，并验证 `hasMore/nextCursor`、下一页时间顺序和 5s 硬门禁。两条命令都固定只读正式 `/Volumes/datasource/data_lake`，不接收旧 Lake、staging 或自定义根目录。
+第一条执行七频率最新共同分区的合同、唯一键、Gold bars/Gold indicators 时间键对齐和默认 500 根性能矩阵；第二条是历史全量验收入口，不属于 P10 日常切换门禁。原上线涉及的 10,000／5,000 根样本见 §6.2。现改由三个正式 HTTP 路由验收 500 根和续页，以及 501 根在读取前拒绝。两条命令都固定只读正式 `/Volumes/datasource/data_lake`，不接收旧 Lake、staging 或自定义根目录。
 
 5. 正式 Gold 根或任一频率尚无文件时，工具必须输出 `status=SOURCE_NOT_READY`、`code=IM_SOURCE_NOT_READY`，不得把缺失报告为通过，也不得触发 materialize、backfill、sensor、runless event 或任何 Lake 写入。
 6. 正式 Gold 物理覆盖、全量时间键对齐、默认性能、10000/5MB 拒绝语义和 5000 根分页门禁通过后，前端已一次性切换真实 provider 并删除 Mock；本节数据门禁与前端门禁均已闭环。
@@ -236,7 +237,7 @@ r4.1 的同根 DIF 取消与新钝化、事件顺序、显示标志及版本身�
 | tsCode | 必填。trim+upper 后接受[指数扩展方案](../../../../docs/product/wealth-top-bottom-recognition-index-expansion-plan-v1.md)的九个指数。非法格式返回 400，其他合法标的返回 404 |
 | freq | 必填文本 30/60/90/120，对应 m30/m60/m90/m120。不接受 period 代替或其他分钟周期 |
 | startDate/endDate | 可选非空YYYY-MM-DD且开始≤结束；仅响应窗口，不截断算法历史 |
-| limit | 缺省500，1..2000，无cursor；不得套用行情10000上限 |
+| limit | 缺省500，1..2000，无cursor |
 | debug | 缺省或文本0普通，文本1辅助；非法空/值、未知/重复参数400 |
 
 服务端最终Settings必须显式dev/local且原分钟capability可用才装配，reader使用同一Settings；生产/缺配置/未知环境无路由、无源读取或计算，debug不得绕过。日线不依赖分钟能力，普通分钟行情/九转边界不变。

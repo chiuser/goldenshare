@@ -1,6 +1,7 @@
 # 股票详情分钟线与分钟技术指标 API 标杆需求 v1
 
 > 阶段：已实现；2026-08-12 已完成共享图表迁移与统一缩放对账，API 合同保持不变。
+> 现行接口每页默认 500 根，接受 1–500。下方记载原 Gold 接入需求，现行数据源和合同见[分钟 API LLD](stock-detail-minutes-api-low-level-design-v1.md)。
 > 关联方案：[技术实施方案](./stock-detail-minutes-api-implementation-design-v1.md)
 > 关联 LLD：[低级设计](./stock-detail-minutes-api-low-level-design-v1.md)
 > 关联门禁：[M2 编码前门禁](./stock-detail-minutes-api-m2-coding-gate-v1.md)
@@ -103,7 +104,7 @@ gold/indicator/stk_mins_qfq_macd_kdj/freq={freq}/ts_code={ts_code}/year={year}/p
 | `tsCode` | 必填、规范化大写、严格代码格式 |
 | `freq` | 必填；`1/5/15/30/60/90/120`，不设置默认频率 |
 | `startDate/endDate` | 可选，`Asia/Shanghai`，区间不能反向 |
-| `limit` | 默认 500 根，最大 10000 |
+| `limit` | 原 Gold 合同默认 500 根，最大 10,000。现行最大 500 |
 | `cursor` | 基于 `(tradeDate, tradeTime)` 的不透明游标 |
 | `debug` | 默认关闭，仅本地排障 |
 

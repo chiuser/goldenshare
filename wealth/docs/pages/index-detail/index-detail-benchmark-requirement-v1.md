@@ -285,14 +285,14 @@ GET /api/v1/wealth/market/index-detail/minute-indicators
 | trend-channel | 热缓存 100ms；冷计算 500ms | 最近 300 根 |
 | local minutes/indicators | 1.5s | 默认 500 根 |
 
-当前 P10 运行合同以 Gold canonical bars 和 Gold technical 为唯一业务输入。以下 M5-A/M5-B 的 Silver/Gold 数量与性能只记录 2026-08-12～13 的阶段验收过程，不再代表当前 Reader 数据源；当前 Gold-to-Gold 合同与切换验收见分钟 API 合同和 canonical bars LLD。
+以下 M5-A/M5-B 的 Silver/Gold 数量、原参数上限和性能记录对应 2026-08-12～13 的上线验收。现行详情分钟来源见[分钟 API 合同](index-detail-minutes-api-contract-v1.md)，每页 500 根，验收见[读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)。
 
 M5-A 的 1.5s 目标只验收真实 Silver bars；M5-B 使用相同目标验收真实 Gold indicators。`limit=10000` 是参数上限，响应仍必须优先满足 5MB 门禁；最大响应验收同时覆盖 10000 根正确拒绝语义和固定 5000 根正常分页。
 
 M5-B 正式 Gold 验收使用同一 1.5s P95 目标、5s 硬门禁，并固定分成两层：
 
 1. `--runs 10`：七频率最新共同分区做 schema、唯一键、Silver/Gold 时间键对齐，并对页面可用指数执行 500 根 Query Service + DTO 序列化性能矩阵。
-2. `--full-alignment --include-max`：逐个共同分区执行全量时间键对齐；代表性的 1 分钟 `limit=10000` 若超过 5MB，必须正确返回 `ID_REQUEST_INVALID`，再以固定 `limit=5000` 验证响应大小、`hasMore/nextCursor`、下一页时间顺序和 5s 硬门禁；其余频率继续受 5000 分区扫描上界保护。
+2. `--full-alignment`：逐个共同分区执行全量时间键对齐，仍受各频率的 5,000 分区扫描上界保护。旧版 10,000 根响应和 5,000 根分页结果记录在下方。
 3. 正式 Gold 根或任一频率无文件时必须报告 `SOURCE_NOT_READY / IM_SOURCE_NOT_READY`，不得产生性能通过结论。
 4. 验收工具固定只读 `/Volumes/datasource/data_lake`，不执行 Dagster，不读取旧 Lake/staging，不写文件或运行状态。
 

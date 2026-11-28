@@ -116,7 +116,9 @@ def test_registered_locations_are_not_enabled_and_do_not_fall_back():
     with pytest.raises(SourceUnsupportedError, match="not registered"):
         CalculationRequestParser(replace(pg, market_datasets={}), registry).parse(stock())
     dg = config("dg", locations)
-    assert CalculationRequestParser(dg, registry).parse(index("90m")).target.backend == "dg"
+    parser = CalculationRequestParser(dg, registry)
+    assert parser.parse(index("90m")).target.backend == "dg"
+    assert parser.parse(index("90m"), include_source_facts=True).target.dataset_id == "index_mins_90m"
     with pytest.raises(SourceUnsupportedError):
         CalculationRequestParser(dg, registry).parse(stock(adjustment="qfq"))
     assert all(not config_obj.enabled_adjustments(dataset_id)

@@ -63,13 +63,16 @@ def _write_factor(root, day, factor):
     }), path)
 
 
-def _service(root, *, backend="dg", enabled=True, batch_rows=8192):
+def _service(root, *, backend="dg", enabled=True, batch_rows=8192, max_output_rows=500):
     locations = deepcopy(DATASET_LOCATIONS)
     if enabled and backend == "dg":
         for dataset in DG_RECENT_STOCK_MINUTE_DATASETS.values():
             locations[dataset]["dg"]["enabled_adjustments"] = ("qfq",)
     config = technical_indicator_config_from_settings(
-        Settings(_env_file=None, GOLDENSHARE_LAKE_ROOT=str(root), TECHNICAL_INDICATOR_BATCH_ROWS=batch_rows),
+        Settings(
+            _env_file=None, GOLDENSHARE_LAKE_ROOT=str(root), TECHNICAL_INDICATOR_BATCH_ROWS=batch_rows,
+            TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS=max_output_rows,
+        ),
         data_location=backend, dataset_locations=locations,
     )
     return TechnicalIndicatorService(
@@ -115,7 +118,7 @@ def test_stock_30m_shares_one_adjustment_across_price_and_all_indicators(tmp_pat
     monkeypatch.setattr(LakePriceLocator, "_read_rows", track_reads)
     monkeypatch.setattr(_LakePriceStream, "_open_file", fail_reopen)
     end = minute(17, 10, 15)
-    page = _service(tmp_path).calculate_stock_minutes_recent(_request(end), output_limit=500)
+    page = _service(tmp_path).calculate_with_source(_request(end))
     assert page.result.times == (minute(16, 15, 0), minute(17, 10, 0))
     assert reads == [[str(previous), str(current)]]
     assert page.selection.preceding_rows == 1
@@ -154,21 +157,21 @@ def test_stock_30m_bounds_targets_only_and_ignores_factor_for_probe(tmp_path):
     end = minute(17, 10, 15)
 
     # An older quote proves there is another page. PRICE has zero warmup.
-    page = service.calculate_stock_minutes_recent(_request(end, count=1, calculations=(PRICE,)), output_limit=500)
+    page = service.calculate_with_source(_request(end, count=1, calculations=(PRICE,)))
     assert page.result.times == (minute(17, 10, 0),)
     assert page.source_facts.has_more
 
-    page = service.calculate_stock_minutes_recent(
-        _request(end, start=minute(17, 0, 0), count=500, calculations=(PRICE,)), output_limit=500,
+    page = service.calculate_with_source(
+        _request(end, start=minute(17, 0, 0), count=500, calculations=(PRICE,)),
     )
     assert page.result.times == (minute(17, 10, 0),)
     assert not page.source_facts.has_more
 
     with pytest.raises(SourceContractError, match="2026-11-16"):
-        service.calculate_stock_minutes_recent(_request(end), output_limit=500)
+        service.calculate_with_source(_request(end))
 
-    empty = service.calculate_stock_minutes_recent(
-        _request(minute(17, 9, 45), start=minute(17, 0, 0)), output_limit=500,
+    empty = service.calculate_with_source(
+        _request(minute(17, 9, 45), start=minute(17, 0, 0)),
     )
     assert empty.result is None and not empty.source_facts.has_more
 
@@ -185,8 +188,8 @@ def test_stock_30m_nine_turn_continues_from_warmup_and_caps_at_thirteen(tmp_path
             bars.append((stamp, close, close + 1, close - 1, close, 2, 20))
         _write_minutes(tmp_path, 30, day, bars)
         _write_factor(tmp_path, day, 4)
-    page = _service(tmp_path, batch_rows=4).calculate_stock_minutes_recent(
-        _request(timeline[-1], count=8, calculations=(NINE,)), output_limit=500,
+    page = _service(tmp_path, batch_rows=4).calculate_with_source(
+        _request(timeline[-1], count=8, calculations=(NINE,)),
     )
     assert page.result.times == tuple(timeline[11:])
     assert _results(page)["nineturn"]["up_count"] == (8, 9, 10, 11, 12, 13, 13, 13)
@@ -196,19 +199,21 @@ def test_stock_30m_nine_turn_continues_from_warmup_and_caps_at_thirteen(tmp_path
 
 def test_stock_recent_minute_limit_and_enablement_remain_scoped(tmp_path):
     (tmp_path / "silver/quote/stk_mins/freq=30").mkdir(parents=True)
-    request = _request(minute(17, 15, 0), count=501, calculations=(PRICE,))
-    service = _service(tmp_path)
-    assert service.calculate_stock_minutes_recent(request, output_limit=1000).result is None
+    request = _request(minute(17, 15, 0), count=500, calculations=(PRICE,))
+    service = _service(tmp_path, max_output_rows=100)
+    assert service.calculate_with_source(request).result is None
     with pytest.raises(ResourceLimitError):
-        service.calculate_stock_minutes_recent(request, output_limit=500)
+        service.calculate_with_source(replace(request, latest_rows=501))
     for backend, enabled in (("dg", False), ("prod_pg", True)):
         with pytest.raises(SourceUnsupportedError):
-            _service(tmp_path, backend=backend, enabled=enabled).calculate_stock_minutes_recent(request, output_limit=1000)
+            _service(tmp_path, backend=backend, enabled=enabled).calculate_with_source(request)
     with pytest.raises(SourceUnsupportedError):
-        service.calculate_stock_minutes_recent(replace(request, adjustment="none"), output_limit=1000)
+        service.calculate_with_source(replace(request, adjustment="none"))
+    with pytest.raises(SourceUnsupportedError):
+        service.calculate_with_source(replace(request, start=request.end, latest_rows=None))
     for period in ("30m", "90m", "120m"):
         with pytest.raises(SourceUnsupportedError):
-            service.calculate_with_source(replace(request, period=period, latest_rows=500))
+            service.calculate(replace(request, period=period, latest_rows=100))
 
 
 @pytest.mark.parametrize(("freq", "first_regular", "open_", "high", "low", "volume", "amount"), (
@@ -227,7 +232,7 @@ def test_stock_base_frequencies_keep_their_own_auction_and_nine_turn_rules(
     service = _service(tmp_path)
     indicators = (PRICE, MACD, KDJ, NINE) if freq == 60 else (PRICE, MACD, KDJ)
     request = _request(minute(17, 15, 0), freq=freq, calculations=indicators)
-    result = service.calculate_stock_minutes_recent(request, output_limit=500)
+    result = service.calculate_with_source(request)
     assert result.result.times == (minute(17, *first_regular),)
     assert _results(result)["price"] == {
         "open": (open_,), "high": (high,), "low": (low,),
@@ -238,7 +243,7 @@ def test_stock_base_frequencies_keep_their_own_auction_and_nine_turn_rules(
         assert _results(result)["nineturn"]["up_count"] == (0,)
     else:
         with pytest.raises(CalculationUnsupportedError):
-            service.calculate_stock_minutes_recent(replace(request, calculations=(NINE,)), output_limit=500)
+            service.calculate_with_source(replace(request, calculations=(NINE,)))
 
 
 @pytest.mark.parametrize(("target", "base", "slots", "ends", "highs", "volumes"), (
@@ -261,7 +266,7 @@ def test_stock_derived_minutes_use_dg_windows_and_share_adjusted_prices(
     _write_factor(tmp_path, 17, 4)
     service = _service(tmp_path)
     request = _request(minute(17, 15, 0), freq=target, count=len(ends))
-    page = service.calculate_stock_minutes_recent(request, output_limit=500)
+    page = service.calculate_with_source(request)
     assert page.result.times == tuple(minute(17, *clock) for clock in ends)
     assert page.selection.preceding_rows == 1
     assert page.source_facts.has_more
@@ -285,9 +290,8 @@ def test_stock_derived_minutes_use_dg_windows_and_share_adjusted_prices(
     assert results["kdj"]["j"][0] == pytest.approx(3 * expected_k - 2 * expected_d)
     assert results["nineturn"] == dict.fromkeys(("up_count", "down_count"), (0,) * len(ends))
 
-    continuation = service.calculate_stock_minutes_recent(
+    continuation = service.calculate_with_source(
         replace(request, end=minute(17, 10, 59) if target == 90 else minute(17, 11, 29)),
-        output_limit=500,
     )
     assert continuation.result.times == (minute(16, 15, 0),)
     assert _results(continuation)["price"] == {
@@ -313,11 +317,31 @@ def test_stock_minute_large_limit_uses_target_date_range_before_reading_prices(t
         return original(locator, sql, bindings, **kwargs)
 
     monkeypatch.setattr(LakePriceLocator, "_read_rows", read)
-    page = _service(tmp_path).calculate_stock_minutes_recent(
-        _request(minute(17, 15, 0), freq=90, start=minute(17, 0, 0), count=10_000, calculations=(PRICE,)),
-        output_limit=10_000,
+    page = _service(tmp_path).calculate_with_source(
+        _request(minute(17, 15, 0), freq=90, start=minute(17, 0, 0), count=500, calculations=(PRICE,)),
     )
     assert page.result.times == (minute(17, 11, 0), minute(17, 14, 0), minute(17, 15, 0))
     assert not page.source_facts.has_more
     assert len(opened) <= 2
     assert all("trade_date=2026-11-16" in path or "trade_date=2026-11-17" in path for path in opened)
+
+
+def test_recent_stock_minutes_return_all_500_targets_with_a_smaller_general_budget(tmp_path):
+    from datetime import timedelta
+
+    timeline = [
+        minute(day, hour, minute_of_hour) + timedelta(minutes=offset)
+        for day in (16, 17, 18)
+        for hour, minute_of_hour in ((9, 31), (13, 1))
+        for offset in range(120)
+    ]
+    for day in (16, 17, 18):
+        _write_minutes(tmp_path, 1, day, [
+            (stamp, 10, 11, 9, 10, 5, 50) for stamp in timeline if stamp.day == day
+        ])
+        _write_factor(tmp_path, day, 2)
+    result = _service(tmp_path, max_output_rows=100).calculate_with_source(
+        _request(timeline[-1], freq=1, count=500, calculations=(PRICE,)),
+    )
+    assert result.result.times == tuple(timeline[-500:])
+    assert result.source_facts.has_more

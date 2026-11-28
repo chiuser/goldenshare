@@ -7,6 +7,7 @@ from datetime import date
 from time import monotonic
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from goldenshare_technical_indicators.contracts import MAX_MINUTE_PAGE_ROWS
 from goldenshare_technical_indicators.errors import SourceContractError, SourceReadError, TechnicalIndicatorError
 
 from src.app.auth.dependencies import require_quote_access
@@ -17,7 +18,7 @@ from src.biz.schemas.wealth.market.stock_detail_minutes import (
     StockMinuteIndicatorsResponseDto,
 )
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import NineTurnContractError
-from src.foundation.clients.local_lake.stock_mins_reader import MAX_MINUTE_LIMIT, MinuteReadRequest, MinuteRequestError
+from src.foundation.clients.local_lake.stock_mins_reader import MinuteReadRequest, MinuteRequestError
 
 
 def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
@@ -30,7 +31,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         freq: int = Query(),
         start_date: date | None = Query(default=None, alias="startDate"),
         end_date: date | None = Query(default=None, alias="endDate"),
-        limit: int = Query(default=500, ge=1, le=MAX_MINUTE_LIMIT),
+        limit: int = Query(default=MAX_MINUTE_PAGE_ROWS, ge=1, le=MAX_MINUTE_PAGE_ROWS),
         cursor: str | None = Query(default=None),
         debug: int = Query(default=0, ge=0, le=1),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
@@ -50,7 +51,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         freq: int = Query(),
         start_date: date | None = Query(default=None, alias="startDate"),
         end_date: date | None = Query(default=None, alias="endDate"),
-        limit: int = Query(default=500, ge=1, le=MAX_MINUTE_LIMIT),
+        limit: int = Query(default=MAX_MINUTE_PAGE_ROWS, ge=1, le=MAX_MINUTE_PAGE_ROWS),
         cursor: str | None = Query(default=None),
         debug: int = Query(default=0, ge=0, le=1),
         _user: AuthenticatedUser | None = Depends(require_quote_access),

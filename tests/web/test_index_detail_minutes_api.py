@@ -160,14 +160,14 @@ def test_index_minute_indicators_failure_preserves_independent_bars(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_bars(tmp_path, 5)
-    calculate = TechnicalIndicatorService.calculate_index_minutes_recent
+    calculate = TechnicalIndicatorService.calculate_with_source
 
     def fail_indicators(service, request, **kwargs):
         if request.calculations[0]["calculation_id"] != "price":
             raise SourceContractError("indicator source failed")
         return calculate(service, request, **kwargs)
 
-    monkeypatch.setattr(TechnicalIndicatorService, "calculate_index_minutes_recent", fail_indicators)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", fail_indicators)
     with _client(tmp_path) as client:
         params = {"tsCode": "000001.SH", "freq": 5, "endDate": "2026-11-09"}
         indicators = client.get(f"{_PREFIX}/minute-indicators", params=params)
@@ -220,7 +220,7 @@ def test_index_minute_api_enforces_universe_and_bse_empty(
     "query",
     [
         "tsCode=000001.SH&freq=7",
-        "tsCode=000001.SH&freq=5&limit=10001",
+        "tsCode=000001.SH&freq=5&limit=501",
         "tsCode=000001.SH&freq=5&unknown=1",
         "tsCode=000001.SH&freq=5&freq=15",
         "tsCode=000001.SH&freq=5&startDate=2026-08-12&endDate=2026-08-11",
@@ -316,3 +316,43 @@ def test_index_minute_response_size_guard_rejects_payload_above_5mb() -> None:
 
     with pytest.raises(IndexMinuteRequestError, match="5MB"):
         enforce_index_minute_response_size(response)
+
+
+@pytest.mark.parametrize("route", ("minutes", "minute-indicators", "minute-nine-turn"))
+@pytest.mark.parametrize("limit", (None, "1", "300", "500", "501", "0", "1.5", "²"))
+def test_index_minute_page_request_size(tmp_path, monkeypatch, route, limit):
+    from src.app.dependencies import index_minute_technical_indicators as dependency
+
+    _write_bars(tmp_path, 5)
+    submitted, calculated = [], []
+    original_execute = dependency._execute
+    original_calculate = TechnicalIndicatorService.calculate_with_source
+
+    async def execute(*args, **kwargs):
+        submitted.append(True)
+        return await original_execute(*args, **kwargs)
+
+    def calculate(service, request, **kwargs):
+        calculated.append(request.latest_rows)
+        return original_calculate(service, request, **kwargs)
+
+    monkeypatch.setattr(dependency, "_execute", execute)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", calculate)
+    params = {"tsCode": "000001.SH", "freq": 5, "endDate": "2026-11-09"}
+    if limit is not None:
+        params["limit"] = limit
+    with _client(tmp_path) as client:
+        path = f"{_PREFIX}/{route}"
+        if limit is None:
+            spec = client.get("/openapi.json").json()["paths"][path]["get"]
+            parameter = next(param for param in spec["parameters"] if param["name"] == "limit")
+            assert "默认 500，范围 1–500" in parameter["description"]
+        response = client.get(path, params=params)
+    if limit in {"501", "0", "1.5", "²"}:
+        assert response.status_code == 400
+        assert response.json()["code"] == ("NT_REQUEST_INVALID" if route == "minute-nine-turn" else "ID_REQUEST_INVALID")
+        assert submitted == calculated == []
+    else:
+        assert response.status_code == 200, response.text
+        assert submitted == [True]
+        assert calculated == [int(limit) if limit is not None else 500]

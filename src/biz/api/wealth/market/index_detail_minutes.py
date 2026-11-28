@@ -8,6 +8,7 @@ import re
 from time import monotonic
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from goldenshare_technical_indicators.contracts import MAX_MINUTE_PAGE_ROWS
 
 from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
@@ -44,7 +45,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         freq: str | None = Query(default=None),
         start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
-        limit: str | None = Query(default=None),
+        limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
     ) -> Response:
@@ -73,7 +74,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         freq: str | None = Query(default=None),
         start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
-        limit: str | None = Query(default=None),
+        limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
     ) -> Response:
@@ -136,12 +137,15 @@ def _parse_date(raw_value: str | None, *, field_name: str) -> date | None:
 
 
 def _parse_limit(raw_value: str | None) -> int:
-    value = "500" if raw_value is None else raw_value
+    value = str(MAX_MINUTE_PAGE_ROWS) if raw_value is None else raw_value
     if not value.isdigit():
         raise IndexDetailRequestError("limit 必须是整数")
-    normalized = int(value)
-    if not 1 <= normalized <= 10_000:
-        raise IndexDetailRequestError("limit 必须在 1 到 10000 之间")
+    try:
+        normalized = int(value)
+    except ValueError as exc:
+        raise IndexDetailRequestError("limit 必须是整数") from exc
+    if not 1 <= normalized <= MAX_MINUTE_PAGE_ROWS:
+        raise IndexDetailRequestError(f"limit 必须在 1 到 {MAX_MINUTE_PAGE_ROWS} 之间")
     return normalized
 
 

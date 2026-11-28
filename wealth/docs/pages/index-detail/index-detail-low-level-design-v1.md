@@ -1265,7 +1265,7 @@ local router 提供：
 1. `GET /index-detail/minutes`
 2. `GET /index-detail/minute-indicators`
 
-请求字段与股票分钟相似但 DTO 独立：`tsCode/freq/startDate/endDate/limit/cursor`。默认 limit 500，语法上限 10000；响应体 5MB 是更高优先级硬门禁，合法 limit 仍可能因 DTO 体积被 `ID_REQUEST_INVALID` 拒绝。
+请求字段与股票分钟相似但 DTO 独立：`tsCode/freq/startDate/endDate/limit/cursor`。本节历史设计的 limit 默认 500、上限 10,000。现行 HTTP 页上限为 500，另按实际回包字节执行 5 MB 门禁。
 
 Bars 与 indicators 用相同 endDate/limit 窗口。前端不能用 `Promise.all` 让 indicators 缺失清空 bars；bars READY + indicators ERROR 应显示分钟 K 线并让技术图层 PARTIAL。
 
@@ -1273,7 +1273,7 @@ M5-B 前端同时发起同窗口 bars 与 indicators 请求，但使用 `Promise
 
 M5-B 已删除 M5-A 的 `indexMinuteMockIndicatorProvider.ts`、`indicatorVersion=0`、`模拟指标` 标识和专属测试；当前禁止恢复开关、兼容分支或真实接口失败后的 Mock fallback。请求仍只在 Vite dev、page-init 宣布分钟能力且后端 local router 已挂载时发生；prod/staging 行为不变。
 
-最大响应验收不得把 10000 根超过 5MB 的正确拒绝判成失败。固定算法是：先请求 10000 根；若成功，则必须小于等于 5MB且 cursor 正确；若返回响应体过大 `ID_REQUEST_INVALID`，该拒绝语义通过。随后固定请求 5000 根，必须 READY、低于 5MB、`hasMore/nextCursor` 合法、下一页时间严格早于本页首根且总耗时不超过 5s。
+原上线验收要求如下（现行验收见[读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)）。最大响应验收不得把 10000 根超过 5MB 的正确拒绝判成失败。固定算法是：先请求 10000 根；若成功，则必须小于等于 5MB且 cursor 正确；若返回响应体过大 `ID_REQUEST_INVALID`，该拒绝语义通过。随后固定请求 5000 根，必须 READY、低于 5MB、`hasMore/nextCursor` 合法、下一页时间严格早于本页首根且总耗时不超过 5s。
 
 ### 16.5 已知数据范围
 
@@ -2192,7 +2192,7 @@ LIMIT ?
 
 #### 29.2.2 阶段 1 开发落点与开工核验（历史）
 
-1. **请求。** 本地指数分钟按根数入口 `TechnicalIndicatorService.calculate_index_minutes_recent(request, output_limit=...)` 接收带时区的截止时间和 `latest_rows`。在 `CalculationRequestParser` 中按 DG、指数、不复权、按根数及已启用周期解析 `major_index_mins_{period}`。使用此前约定的本地分钟请求上限，写入 `_PreparedCalculation.max_output_rows`，由 `_build_read_requirement` 原样向下传递。内部接线沿用现有 `MAX_INDEX_MINUTE_LIMIT`，无需新增 HTTP 参数或全局配置，也无需依赖 Web 模块。阶段 1 验证本地分钟按根数的 501 根请求有效，其他通用入口和既有 5 分钟区间继续执行原各自上限与来源。 [请求解析与读取指令](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L30) · [既有分钟上限](../../../../src/foundation/clients/local_lake/major_index_mins_contract.py#L33)
+1. **请求。** 本地指数分钟使用 `TechnicalIndicatorService.calculate_with_source(request)`，接收带时区的截止时间和 `latest_rows`。解析器按 DG、指数、不复权和已启用周期解析 `major_index_mins_{period}`，按现行普通分钟上限 500 根构造读取指令。5 分钟区间及其他通用请求沿各自运行配置。 [读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)
 2. **读取和交付。** 在 `LakePriceLocator.describe()` 的分钟分支按数据集区分新旧读取。新路径在请求现有 DuckDB 连接上批量读文件，按指标所需字段投影，分钟输入至少交付 `trade_date`、`trade_time` 两个时间字段。所选目标和预热按时间升序保存在 `SourceReadContext.retained_price_batches`，由 `_LakePriceStream` 直接消费。成交量已在该 SQL 投影过，交给算子后沿用标准单位。无目标行情时按现有带来源结果的空结果合同交付。 [分钟数据定位](../../../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L945) · [已读批次交付](../../../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L435) · [分钟输入字段](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/session.py#L40)
 3. **预算和验收。** 沿用 `batch_rows`、输入行数、文件数、内存和取消预算。60 分钟每个完整交易日 4 根，只取 500 根行情并探测下一根时，首批估算为 `ceil(501 / 4) = 126` 个日期分区。计算指标时将预热计入待取根数。验证预热留在算子内部、指标结果与目标时间对齐、无重复读取。只读失败时按原参数重试，验收记录首轮和重试的文件数、读取 SQL 次数、目标／预热根数及耗时。 [现有读数和内存预算](../../../../src/foundation/config/settings.py#L88)
 
@@ -2259,7 +2259,7 @@ LIMIT ?
 ### 29.4 第三阶段　接口接入与验收
 
 - **接口组装。** `IndexDetailMinutesQueryService` 沿用现有游标解码和请求绑定，传实际时间边界给算子。用本页第一根的时间生成下一页游标，探测行只用于判断是否有下一页。由实际返回的首尾时间和数量组装 `meta`、`dataStatus`；沿用北证 50 空态、名单校验、延迟、错误码和响应体积检查。指标失败时行情接口仍独立可用。 [当前分页读取](../../../../src/foundation/clients/local_lake/major_index_mins_reader.py#L265) · [异常与体积门禁](index-detail-minutes-api-contract-v1.md#4-异常)
-- **根数预算。** HTTP 将校验过的根数交给 §29.2.2 的本地分钟入口，一次请求发起一次算子计算。HTTP 默认 500 根，允许到 10,000 根，5 MB 门禁优先。正式验收要求固定窗口 5,000 根能正常续页。若实测与现行合同冲突，先记录数据、瓶颈和调整选项，再确认 API 变更。 [原分钟分页门禁](index-detail-minutes-api-contract-v1.md#6-m5-b-正式验收与切换边界)
+- **根数预算。** HTTP 将校验过的 `limit` 交给算子请求的 `latest_rows`，默认及最大均为 500。一次请求发起一次算子计算。5 MB 门禁按现有回包计算。正式验收见[读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)。
 - **指标回包。** 从本地 `/minute-indicators` 每条记录删除 `observationCount`。同步更新 `IndexMinuteIndicatorDto`、响应组装、分钟 API 合同、前端同名类型和相关夹具。用算子返回的 `tradeTime` 和现有指标字段组装回包，沿用 `paramsKey`、`indicatorVersion`。接口验收断言 JSON 和 OpenAPI 均无该字段。请求只使用算子输出，无需为编号读取历史或读取 DG 指数分钟技术指标成品。该成品的 `observation_count` 供 DG 检查，XXM 继续从该成品读指标。 [现有 DTO](../../../../src/biz/schemas/wealth/market/index_detail_minutes.py#L76) · [响应组装](../../../../src/biz/queries/wealth/market/index_detail_minutes/index_detail_minutes_query_service.py#L173) · [前端类型](../../../src/features/index-detail/api/indexDetailApiTypes.ts#L204) · [成品检查](../../../../lake_console/orchestrator/src/orchestrator/defs/io/major_index_mins_technical_writer.py#L735) · [XXM 分钟读取](../../../../src/biz/queries/wealth/market/index_detail_xxm/source.py#L252)
 - **行情量额。** `/minutes` 的 `vol`、`amount` 分别为股和元。页面在适配处把股数换算为手，成交额仍用元。阶段 3 接入时的临时换算验收保留在 §29.2.1。 [页面展示验收](../../../../docs/datasets/index-minute-volume-normalization-low-level-design-v1.md#index-minute-volume-stage-three-result)
 - **分阶段验收记录。** 第一阶段核对五个直读周期的真实 DG 数据，第二阶段对照合成、跨日窗口及每批一次 SQL，第三阶段覆盖七频首屏、续页、历史到头、北证 50 空态、指标失败时行情独立可用、默认 500 根、5,000 根续页和 5 MB 门禁。原验收按 1.5 秒 P95 目标和 5 秒硬门禁记录查询、文件、行数、内存、体积和响应时间，并覆盖取消释放本次 DuckDB 资源和同参重试。独立区间读取后续已清退，现行七频继续由接口测试覆盖。 [七频接口测试](../../../../tests/web/test_index_detail_minutes_api.py) · [清退回归](../../../../tests/foundation/technical_indicators/test_index_minutes_recent.py)

@@ -13,7 +13,6 @@ from goldenshare_technical_indicators.calculation.indicators import create_built
 from goldenshare_technical_indicators.errors import ResourceLimitError, SourceUnsupportedError
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.app.runtime.technical_indicators.composition import build_runtime_config
-from src.foundation.clients.local_lake.major_index_mins_contract import MAX_INDEX_MINUTE_LIMIT
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.clients.local_lake.technical_indicator_price_source import (
     LakeTechnicalIndicatorPriceSource, _LakePriceStream,
@@ -27,9 +26,10 @@ MA2 = {"calculation_id": "ma", "parameters": {"period": 2}}
 NINE_TURN = {"calculation_id": "nineturn", "parameters": {}}
 
 
-def _service(root, environment="local", *, enable_index_minute_nine_turn=False):
+def _service(root, environment="local", *, enable_index_minute_nine_turn=False, max_output_rows=500):
     config = build_runtime_config(Settings(
         _env_file=None, APP_ENV=environment, GOLDENSHARE_LAKE_ROOT=str(root),
+        TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS=max_output_rows,
     ))
     return TechnicalIndicatorService(
         config=config, source=LakeTechnicalIndicatorPriceSource(config),
@@ -79,7 +79,7 @@ def test_recent_minute_warmup_keeps_stored_shares_across_dates(tmp_path, freq, h
     _write_minutes(tmp_path, freq, day, [(code, end, 110, 15) for code in codes])
     service = _service(tmp_path)
     for code, exchange in ((codes[0], "XSHG"), (codes[1], "XSHE")):
-        page = service.calculate_index_minutes_recent(_request(freq, end, code=code), output_limit=MAX_INDEX_MINUTE_LIMIT)
+        page = service.calculate_with_source(_request(freq, end, code=code))
         assert page.result.times == (previous, end)
         assert dict(page.result.calculations[0].fields)["volume"] == (1200, 15)
         assert dict(page.result.calculations[0].fields)["amount"] == (9000, 9000)
@@ -113,14 +113,14 @@ def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_start_for_targe
     monkeypatch.setattr(_LakePriceStream, "_open_file", fail_reopen)
     service = _service(tmp_path)
     end = _minute(10, 15, 0)
-    page = service.calculate_index_minutes_recent(_request(60, end, count=5), output_limit=MAX_INDEX_MINUTE_LIMIT)
+    page = service.calculate_with_source(_request(60, end, count=5))
     assert reads == [[str(previous), str(current)]]
     assert page.result.times == (_minute(9, 15, 0), *(_minute(10, h, m) for h, m in session_times))
     assert page.result.statistics.locator_rows == 6
     assert page.source_facts.has_more
 
-    page = service.calculate_index_minutes_recent(
-        _request(60, end, count=5, start=_minute(10, 0, 0)), output_limit=MAX_INDEX_MINUTE_LIMIT,
+    page = service.calculate_with_source(
+        _request(60, end, count=5, start=_minute(10, 0, 0)),
     )
     assert len(page.result.times) == 4 and page.selection.read_start == _minute(9, 15, 0)
     assert dict(page.result.calculations[1].fields)["value"][0] == 103.5
@@ -130,23 +130,21 @@ def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_start_for_targe
 def test_recent_minute_limit_and_dataset_are_scoped_to_dg(tmp_path):
     end = _minute(10, 9, 35)
     _write_minutes(tmp_path, 5, 10, [("000001.SH", end, 110, 15)])
-    service = _service(tmp_path)
-    request = _request(5, end, count=501)
-    page = service.calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+    service = _service(tmp_path, max_output_rows=100)
+    request = _request(5, end, count=500)
+    page = service.calculate_with_source(request)
     assert page.result.times == (end,)
     assert not page.source_facts.has_more
-    empty = service.calculate_index_minutes_recent(
-        replace(request, end=_minute(9, 15, 0)), output_limit=MAX_INDEX_MINUTE_LIMIT,
-    )
+    empty = service.calculate_with_source(replace(request, end=_minute(9, 15, 0)))
     assert empty.result is None and not empty.source_facts.has_more
-    with pytest.raises(SourceUnsupportedError):
-        service.calculate_with_source(request)
     with pytest.raises(ResourceLimitError):
-        service.calculate_index_minutes_recent(
-            replace(request, latest_rows=MAX_INDEX_MINUTE_LIMIT + 1), output_limit=MAX_INDEX_MINUTE_LIMIT,
-        )
+        service.calculate_with_source(replace(request, latest_rows=501))
     with pytest.raises(SourceUnsupportedError):
-        _service(tmp_path, "prod").calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+        _service(tmp_path, "prod").calculate_with_source(request)
+    with pytest.raises(SourceUnsupportedError):
+        service.calculate_with_source(replace(request, start=end, latest_rows=None))
+    with pytest.raises(SourceUnsupportedError):
+        service.calculate(replace(request, latest_rows=100))
 
 
 @pytest.mark.parametrize("environment", ("local", "prod"))
@@ -178,8 +176,8 @@ def test_recent_minute_nine_turn_uses_prewarm_and_shares_the_chart_read(tmp_path
     request = _request(5, times[-1], count=5, start=times[-5])
     for calculations in ((NINE_TURN,), (*request.calculations, NINE_TURN)):
         reads.clear()
-        page = service.calculate_index_minutes_recent(
-            replace(request, calculations=calculations), output_limit=MAX_INDEX_MINUTE_LIMIT,
+        page = service.calculate_with_source(
+            replace(request, calculations=calculations),
         )
         assert reads == [[str(price_file)]]
         assert page.selection.preceding_rows == 16
@@ -232,7 +230,7 @@ def test_derived_minutes_reuse_selection_and_sum_stored_shares(
 
     monkeypatch.setattr(LakePriceLocator, "_read_rows", record)
     request = _request(freq, _minute(day, 15, 0), count=len(current_slots) + 1)
-    result = _service(tmp_path).calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+    result = _service(tmp_path).calculate_with_source(request)
     assert reads == [[str(previous), str(current)]]
     assert result.result.times == (_minute(day - 1, 15, 0), *(_minute(day, h, m) for h, m in current_slots))
     assert result.selection.preceding_rows == 1 and result.source_facts.has_more
@@ -253,18 +251,18 @@ def test_derived_minutes_use_available_rows_of_completed_windows(tmp_path, freq,
     _write_silver_minutes(tmp_path, base, 10, ((10, 30, 25), (14, 0, 55)))
     service = _service(tmp_path)
     request = _request(freq, _minute(10, 13, 40))
-    page = service.calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+    page = service.calculate_with_source(request)
     assert page.result.times == (_minute(10, *morning),)
     assert dict(page.result.calculations[0].fields) == {
         "open": (25,), "high": (28,), "low": (23,), "close": (26,), "volume": (10,), "amount": (100,),
     }
     assert page.selection.preceding_rows == 0 and not page.source_facts.has_more
-    empty = service.calculate_index_minutes_recent(
-        replace(request, end=_minute(10, 10, 45)), output_limit=MAX_INDEX_MINUTE_LIMIT,
+    empty = service.calculate_with_source(
+        replace(request, end=_minute(10, 10, 45)),
     )
     assert empty.result is None
     with pytest.raises(SourceUnsupportedError):
-        _service(tmp_path, "prod").calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+        _service(tmp_path, "prod").calculate_with_source(request)
 
 
 @pytest.mark.parametrize(("freq", "base", "target_times", "closes", "up", "down"), (
@@ -282,7 +280,25 @@ def test_index_minute_nine_turn_compares_derived_window_closes(tmp_path, freq, b
 
     service = _service(tmp_path, enable_index_minute_nine_turn=True)
     request = replace(_request(freq, _minute(10, 15, 0), count=len(target_times)), calculations=(PRICE, NINE_TURN))
-    page = service.calculate_index_minutes_recent(request, output_limit=MAX_INDEX_MINUTE_LIMIT)
+    page = service.calculate_with_source(request)
     assert page.result.times == tuple(_minute(10, h, m) for h, m in target_times)
     assert dict(page.result.calculations[0].fields)["close"] == closes
     assert dict(page.result.calculations[1].fields) == {"up_count": up, "down_count": down}
+
+
+def test_recent_index_minutes_return_all_500_targets_with_a_smaller_general_budget(tmp_path):
+    timeline = [
+        _minute(day, hour, minute) + timedelta(minutes=offset)
+        for day in (9, 10, 11)
+        for hour, minute in ((9, 31), (13, 1))
+        for offset in range(120)
+    ]
+    for day in (9, 10, 11):
+        _write_minutes(tmp_path, 1, day, [
+            ("000001.SH", stamp, 20, 100) for stamp in timeline if stamp.day == day
+        ])
+    result = _service(tmp_path, max_output_rows=100).calculate_with_source(
+        _request(1, timeline[-1], count=500),
+    )
+    assert result.result.times == tuple(timeline[-500:])
+    assert result.source_facts.has_more

@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 SUPPORTED_MINUTE_FREQS = (1, 5, 15, 30, 60, 90, 120)
-MAX_MINUTE_LIMIT = 10_000
 MAX_YEAR_FILE_COUNT = 3
 TS_CODE_PATTERN = re.compile(r"^[0-9]{6}\.(?:SZ|SH|BJ)$")
 CURSOR_VERSION = 1

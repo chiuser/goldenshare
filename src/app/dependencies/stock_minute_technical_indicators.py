@@ -16,7 +16,7 @@ from src.biz.queries.wealth.market.stock_detail_minutes.stock_minute_calculation
 from src.biz.queries.wealth.market.stock_minute_nine_turn.stock_minute_nine_turn_query_service import (
     StockMinuteNineTurnQueryService,
 )
-from src.foundation.clients.local_lake.stock_mins_reader import MAX_MINUTE_LIMIT, MinuteReadRequest, MinuteRequestError
+from src.foundation.clients.local_lake.stock_mins_reader import MinuteReadRequest, MinuteRequestError
 
 
 MAX_RESPONSE_BYTES = 5_000_000
@@ -37,10 +37,7 @@ async def run_stock_minute_page(
             source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
         )
 
-        def calculate(calculation):
-            return service.calculate_stock_minutes_recent(calculation, output_limit=MAX_MINUTE_LIMIT)
-
-        reader = StockMinuteCalculationReader(calculate)
+        reader = StockMinuteCalculationReader(service.calculate_with_source)
         if output == "nine_turn":
             result = StockMinuteNineTurnQueryService(reader).read(session, options, debug=debug)
         else:

@@ -16,6 +16,8 @@ from pathlib import Path
 from threading import Timer
 from typing import Any
 
+from goldenshare_technical_indicators.contracts import MAX_MINUTE_PAGE_ROWS
+
 from src.foundation.clients.local_lake.major_index_mins_contract import (
     EXPECTED_BARS_PER_SESSION,
     GOLD_BAR_COLUMN_SPECS,
@@ -24,7 +26,6 @@ from src.foundation.clients.local_lake.major_index_mins_contract import (
     GOLD_PARAMS_KEY,
     INDEX_MINUTE_CURSOR_VERSION,
     INDEX_TS_CODE_PATTERN,
-    MAX_INDEX_MINUTE_LIMIT,
     MAX_INDEX_MINUTE_PARTITION_FILES,
     SUPPORTED_INDEX_MINUTE_FREQS,
     TRADE_DATE_PARTITION_PATTERN,
@@ -226,6 +227,8 @@ class MajorIndexMinsLakeReader:
         dataset: IndexMinuteDataset,
     ) -> IndexMinuteReadPage:
         started = time.perf_counter()
+        if type(request.limit) is not int or not 1 <= request.limit <= MAX_MINUTE_PAGE_ROWS:
+            raise IndexMinuteRequestError(f"limit 必须在 1 到 {MAX_MINUTE_PAGE_ROWS} 之间。")
         normalized, decoded_cursor = normalize_index_minute_read_request(request, dataset=dataset)
         partitions = _enumerate_partitions(
             self._lake_root,
@@ -321,8 +324,6 @@ def normalize_index_minute_read_request(
         and request.start_date > request.end_date
     ):
         raise IndexMinuteRequestError("startDate 不能晚于 endDate。")
-    if not 1 <= request.limit <= MAX_INDEX_MINUTE_LIMIT:
-        raise IndexMinuteRequestError("limit 必须在 1 到 10000 之间。")
 
     decoded_cursor = _decode_cursor(request.cursor) if request.cursor else None
     if decoded_cursor is not None:

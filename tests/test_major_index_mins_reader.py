@@ -456,15 +456,25 @@ def test_reader_rejects_invalid_schema_and_request(tmp_path: Path) -> None:
         )
 
 
-def test_reader_rejects_queries_that_require_more_than_5000_partitions(
-    tmp_path: Path,
-) -> None:
+def test_reader_rejects_queries_that_exceed_partition_budget(tmp_path, monkeypatch):
     _write_gold_bars(tmp_path, freq=120)
-
-    with pytest.raises(IndexMinuteRequestError, match="5000"):
+    monkeypatch.setattr(
+        "src.foundation.clients.local_lake.major_index_mins_reader.MAX_INDEX_MINUTE_PARTITION_FILES", 1,
+    )
+    with pytest.raises(IndexMinuteRequestError, match="分区"):
         MajorIndexMinsLakeReader(tmp_path).read_bars(
-            IndexMinuteReadRequest("000001.SH", 120, None, None, 10_000, None)
+            IndexMinuteReadRequest("000001.SH", 120, None, None, 2, None)
         )
+
+
+@pytest.mark.parametrize("limit", (501, 0, True))
+def test_direct_minute_paging_rejects_invalid_limits(tmp_path, limit):
+    with pytest.raises(IndexMinuteRequestError, match="1 到 500"):
+        MajorIndexMinsLakeReader(tmp_path).read_bars(
+            IndexMinuteReadRequest("000001.SH", 5, None, None, limit, None)
+        )
+
+
 def test_complete_history_preserves_paging_and_rejects_clipping(tmp_path: Path, monkeypatch) -> None:
     from src.foundation.clients.local_lake.major_index_mins_reader import IndexMinuteHistoryBudgetError
 
@@ -1203,3 +1213,53 @@ def test_p4_batch2_identity_query_types_rejected(tmp_path,field,dtype):
     expression='1' if field=='ts_code' else field
     _batch2_rewrite(path,f'SELECT * REPLACE (CAST({expression} AS {dtype}) AS {field}) FROM read_parquet(?,hive_partitioning=false)')
     with pytest.raises(IndexMinuteSourceContractError): _batch2_read(tmp_path)
+
+
+def test_quant_structure_history_can_read_1500_bars_with_its_own_budget(tmp_path):
+    from datetime import datetime, time, timedelta
+
+    from src.foundation.clients.local_lake.major_index_mins_reader import IndexMinuteHistoryBudgetError
+
+    days = [date(2026, 8, n) for n in (11, 12, 13, 14, 17, 18, 19)]
+    sample = _write_gold(tmp_path, freq=1)
+    template = sample.rename(tmp_path / "indicator-template.parquet")
+    history = []
+    for i, day in enumerate(days):
+        times = [
+            datetime.combine(day, opening) + timedelta(minutes=offset)
+            for opening in (time(9, 31), time(13, 1))
+            for offset in range(120)
+        ][:60 if i == len(days) - 1 else 240]
+        history.extend(times)
+        _write_gold_bars(tmp_path, trade_date=day, freq=1, rows=[
+            ("000001.SH", "1min", timestamp, 10., 11., 12., 9., 1., 1., "SSE", 10.)
+            for timestamp in times
+        ])
+        indicator = sample.parent.parent / f"trade_date={day}" / sample.name
+        indicator.parent.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect(":memory:") as connection:
+            connection.execute("""
+                COPY (
+                    SELECT indicators.* REPLACE (CAST($day AS DATE) AS trade_date, times.trade_time AS trade_time)
+                    FROM read_parquet($template, hive_partitioning=false) AS indicators
+                    CROSS JOIN unnest(CAST($times AS TIMESTAMP[])) AS times(trade_time)
+                ) TO $target (FORMAT PARQUET)
+            """, {"day": day, "times": times, "template": str(template), "target": str(indicator)})
+    reader = MajorIndexMinsLakeReader(tmp_path)
+    request = IndexMinuteReadRequest("000001.SH", 1, days[0], days[-1], 1_500, None)
+    for dataset in ("bars", "indicators"):
+        signature = reader.history_source_signature(request, dataset=dataset)
+        assert [item[0] for item in signature] == [day.isoformat() for day in reversed(days)]
+    bounds = (history[0], history[-1])
+    bars, indicators = reader.read_complete_history_pair(
+        request, timeout_seconds=5, max_rows=1_500, time_window=bounds,
+        bar_value_columns=("close",), indicator_value_columns=("macd_dif", "macd_dea", "macd"),
+    )
+    assert bars.count == indicators.count == len(history) == 1_500
+    assert [row["trade_time"] for row in bars.rows] == history
+    assert [row["trade_time"] for row in indicators.rows] == history
+    with pytest.raises(IndexMinuteHistoryBudgetError):
+        reader.read_complete_history(
+            request, dataset="bars", timeout_seconds=5, max_rows=1_499, time_window=bounds,
+            value_columns=("close",),
+        )

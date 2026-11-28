@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from .calculation.dependencies import CalculationPlan
 from .calculation.history import HistoryRequirement, INITIALIZATION_ERROR_BUDGET
 from .calculation.registry import CalculationRegistry
-from .configuration.settings import KernelConfig
-from .contracts import CalculationRequest, normalize_request_and_validate_all_instances
 from .configuration.datasets import DG_RECENT_INDEX_MINUTE_DATASETS, DG_RECENT_STOCK_MINUTE_DATASETS
+from .configuration.settings import KernelConfig
+from .contracts import MAX_MINUTE_PAGE_ROWS, CalculationRequest, normalize_request_and_validate_all_instances
 from .errors import ResourceLimitError, SourceUnsupportedError
 from .sources.contracts import DatasetReadTarget, ReadRequirement
 
@@ -29,34 +29,31 @@ class CalculationRequestParser:
         self._registry = registry
 
     def parse(
-        self, request: CalculationRequest, *, index_minute_output_limit: int | None = None,
-        stock_minute_output_limit: int | None = None,
+        self, request: CalculationRequest, *, include_source_facts: bool = False,
     ) -> _PreparedCalculation:
         normalized = normalize_request_and_validate_all_instances(request, self._config)
         plan = self._registry.expand_dependencies(normalized)
-        if index_minute_output_limit is not None:
-            dataset_id = DG_RECENT_INDEX_MINUTE_DATASETS.get(normalized.period)
-            if (self._config.data_location != "dg" or normalized.security_type != "index"
-                    or dataset_id is None or normalized.adjustment != "none" or normalized.latest_rows is None
-                    or normalized.adjustment not in self._config.enabled_adjustments(dataset_id)):
-                raise SourceUnsupportedError("This request is not enabled for DG index minutes by row count")
-            if normalized.latest_rows > index_minute_output_limit:
+        if include_source_facts and normalized.latest_rows is not None and normalized.period.endswith("m"):
+            if normalized.security_type == "index":
+                dataset_id = DG_RECENT_INDEX_MINUTE_DATASETS.get(normalized.period)
+                adjustment = "none"
+            else:
+                dataset_id = DG_RECENT_STOCK_MINUTE_DATASETS.get(normalized.period)
+                adjustment = "qfq"
+            if (
+                self._config.data_location != "dg"
+                or dataset_id is None
+                or normalized.adjustment != adjustment
+                or adjustment not in self._config.enabled_adjustments(dataset_id)
+            ):
+                raise SourceUnsupportedError(
+                    f"This request is not enabled for DG {normalized.security_type} minutes by row count"
+                )
+            if normalized.latest_rows > MAX_MINUTE_PAGE_ROWS:
                 raise ResourceLimitError("Target positions exceed max_output_rows")
             return _PreparedCalculation(
                 normalized, plan, self._config.resolve_dataset_location(dataset_id),
-                max_output_rows=index_minute_output_limit,
-            )
-        if stock_minute_output_limit is not None:
-            dataset_id = DG_RECENT_STOCK_MINUTE_DATASETS.get(normalized.period)
-            if (self._config.data_location != "dg" or normalized.security_type != "stock"
-                    or dataset_id is None or normalized.adjustment != "qfq" or normalized.latest_rows is None
-                    or normalized.adjustment not in self._config.enabled_adjustments(dataset_id)):
-                raise SourceUnsupportedError("This request is not enabled for DG stock minutes by row count")
-            if normalized.latest_rows > stock_minute_output_limit:
-                raise ResourceLimitError("Target positions exceed max_output_rows")
-            return _PreparedCalculation(
-                normalized, plan, self._config.resolve_dataset_location(dataset_id),
-                max_output_rows=stock_minute_output_limit,
+                max_output_rows=MAX_MINUTE_PAGE_ROWS,
             )
         dataset_id = self._config.market_dataset_id(normalized.security_type, normalized.period)
         if normalized.adjustment not in self._config.enabled_adjustments(dataset_id):

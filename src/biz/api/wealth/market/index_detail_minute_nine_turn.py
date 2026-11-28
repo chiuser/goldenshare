@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from time import monotonic
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from goldenshare_technical_indicators.contracts import MAX_MINUTE_PAGE_ROWS
 
 from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
@@ -51,7 +52,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         freq: str | None = Query(default=None),
         start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
-        limit: str | None = Query(default=None),
+        limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
         debug: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
@@ -65,7 +66,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
                 freq=parse_index_nine_turn_freq(freq),
                 start_date=parse_date(start_date, field_name="startDate"),
                 end_date=parse_date(end_date, field_name="endDate"),
-                limit=parse_limit(limit, default=500, maximum=10_000),
+                limit=parse_limit(limit, default=MAX_MINUTE_PAGE_ROWS, maximum=MAX_MINUTE_PAGE_ROWS),
                 cursor=parse_cursor(cursor),
                 debug=parse_debug(debug),
             )

@@ -121,10 +121,10 @@ def test_stock_minutes_read_a_legacy_cursor_and_preserve_earlier_same_day_bars(m
 def test_stock_minutes_short_period_has_no_nine_turn_and_large_limit_returns_actual_count(minute_client, tmp_path):
     _write_minutes(tmp_path, 1, 17, [(minute(17, 9, 30), 8, 9, 7, 8, 2, 16)])
     _write_factor(tmp_path, 17, 2)
-    response = _get(minute_client, "minutes", freq=1, limit=10_000)
+    response = _get(minute_client, "minutes", freq=1, limit=500)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["meta"]["limit"] == 10_000
+    assert body["meta"]["limit"] == 500
     assert body["meta"]["count"] == 1
     assert len(body["indicators"]) == 1
     assert body["nineTurn"] is None
@@ -205,3 +205,43 @@ def test_stock_minutes_use_existing_auth_and_reject_oversized_final_body(minute_
     response = _get(minute_client, "minutes")
     assert response.status_code == 400
     assert response.json()["code"] == "SM_REQUEST_INVALID"
+
+
+@pytest.mark.parametrize("route", ("minutes", "minute-indicators", "minute-nine-turn"))
+@pytest.mark.parametrize("limit", (None, "1", "300", "500", "501", "0", "1.5"))
+def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, route, limit):
+    from goldenshare_technical_indicators.service import TechnicalIndicatorService
+    from src.app.dependencies import stock_minute_technical_indicators as dependency
+
+    _sample(tmp_path)
+    submitted, calculated = [], []
+    original_execute = dependency._execute
+    original_calculate = TechnicalIndicatorService.calculate_with_source
+
+    async def execute(*args, **kwargs):
+        submitted.append(True)
+        return await original_execute(*args, **kwargs)
+
+    def calculate(service, request, **kwargs):
+        calculated.append(request.latest_rows)
+        return original_calculate(service, request, **kwargs)
+
+    monkeypatch.setattr(dependency, "_execute", execute)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", calculate)
+    if limit is None:
+        spec = minute_client.get("/openapi.json").json()["paths"][f"{PREFIX}/{route}"]["get"]
+        parameter = next(param for param in spec["parameters"] if param["name"] == "limit")
+        if route == "minute-nine-turn":
+            assert "默认 500，范围 1–500" in parameter["description"]
+        else:
+            schema = parameter["schema"]
+            assert (schema["minimum"], schema["maximum"], schema["default"]) == (1, 500, 500)
+    response = _get(minute_client, route, **({"limit": limit} if limit is not None else {}))
+    if limit in {"501", "0", "1.5"}:
+        expected = (400, "NT_REQUEST_INVALID") if route == "minute-nine-turn" else (422, "validation_error")
+        assert (response.status_code, response.json()["code"]) == expected
+        assert submitted == calculated == []
+    else:
+        assert response.status_code == 200, response.text
+        assert submitted == [True]
+        assert calculated == [int(limit) if limit is not None else 500]

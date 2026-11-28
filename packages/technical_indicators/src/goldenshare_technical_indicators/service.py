@@ -17,7 +17,6 @@ from .sources.contracts import CalculationWithSource
 
 if TYPE_CHECKING:
     from .calculation.registry import CalculationRegistry
-    from .contracts import CalculationRequest
     from .sources.contracts import PriceSource
 
 
@@ -92,39 +91,15 @@ class TechnicalIndicatorService:
             include_source_facts=True, require_current_period_end_date=require_current_period_end_date,
         )
 
-    def calculate_index_minutes_recent(self, request, *, output_limit: int) -> CalculationWithSource:
-        """Use the local index-minute limit supplied by the trusted application caller."""
-        if type(output_limit) is not int or output_limit <= 0:
-            raise RequestInvalidError("The index-minute output limit must be a positive integer")
-        return self._calculate_request(
-            request, include_source_facts=True, index_minute_output_limit=output_limit,
-        )
-
-    def calculate_stock_minutes_recent(
-        self, request: CalculationRequest, *, output_limit: int,
-    ) -> CalculationWithSource:
-        """Calculate DG stock minutes with the trusted application's output limit."""
-        if type(output_limit) is not int or output_limit <= 0:
-            raise RequestInvalidError("The stock-minute output limit must be a positive integer")
-        return self._calculate_request(
-            request, include_source_facts=True, stock_minute_output_limit=output_limit,
-        )
-
     def _calculate_request(
         self, request, *, output_rows=None, warmup_error_budget=None, include_source_facts=False,
-        require_current_period_end_date=False, index_minute_output_limit=None, stock_minute_output_limit=None,
+        require_current_period_end_date=False,
     ):
         control = self.control or ExecutionControl(arrived_at=monotonic(), config=self.config)
         prepared = None
         try:
             control.check_active()
-            if index_minute_output_limit is None and stock_minute_output_limit is None:
-                prepared = self._prepare_calculation(request)
-            else:
-                prepared = self.parser.parse(
-                    request, index_minute_output_limit=index_minute_output_limit,
-                    stock_minute_output_limit=stock_minute_output_limit,
-                )
+            prepared = self._prepare_calculation(request, include_source_facts=include_source_facts)
             if output_rows is not None:
                 if type(output_rows) is not int or output_rows not in (100, 500):
                     raise RequestInvalidError("output_rows must select 100 or 500")
@@ -142,9 +117,9 @@ class TechnicalIndicatorService:
         finally:
             prepared = None
 
-    def _prepare_calculation(self, request):
+    def _prepare_calculation(self, request, *, include_source_facts=False):
         """Prepare parameters and resolve the dataset without opening resources."""
-        return self.parser.parse(request)
+        return self.parser.parse(request, include_source_facts=include_source_facts)
 
     def _build_input_session(self, prepared, engine, executor, read_context, *, collect_target_ohlc=False):
         from .sources.session import PriceInputSession

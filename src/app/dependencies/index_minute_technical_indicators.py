@@ -17,7 +17,6 @@ from src.biz.queries.wealth.market.index_detail_minutes.index_minute_calculation
 from src.biz.queries.wealth.market.index_minute_nine_turn.index_minute_nine_turn_query_service import (
     IndexMinuteNineTurnQueryService,
 )
-from src.foundation.clients.local_lake.major_index_mins_contract import MAX_INDEX_MINUTE_LIMIT
 from src.foundation.clients.local_lake.major_index_mins_reader import IndexMinuteSourceContractError
 from src.foundation.config.local_minute_capability import LocalMinuteCapabilityError
 
@@ -36,10 +35,7 @@ async def run_index_minute_page(
             source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
         )
 
-        def calculate(calculation):
-            return service.calculate_index_minutes_recent(calculation, output_limit=MAX_INDEX_MINUTE_LIMIT)
-
-        reader = IndexMinuteCalculationReader(calculate)
+        reader = IndexMinuteCalculationReader(service.calculate_with_source)
         try:
             if dataset == "nine_turn":
                 response = IndexMinuteNineTurnQueryService(reader).read(**options)
