@@ -72,21 +72,19 @@ def build_calculation_request(source: StockDailyKlineInput) -> CalculationReques
     """Use actual returned dates; the kernel determines its own preceding history."""
     if not source.bars:
         return None
-    return _calculation_request(source, source.bars[0].trade_date, source.bars[-1].trade_date)
+    start = datetime.combine(source.bars[0].trade_date, time.min, ZoneInfo("Asia/Shanghai"))
+    return _calculation_request(source, source.bars[-1].trade_date, start=start)
 
 
-def build_recent_calculation_request(
-    source: StockDailyKlineInput, start: date | None,
-) -> CalculationRequest:
-    return _calculation_request(source, start, source.query_end_date, latest_rows=source.request.limit)
+def build_recent_calculation_request(source: StockDailyKlineInput) -> CalculationRequest:
+    return _calculation_request(source, source.query_end_date, latest_rows=source.request.limit)
 
 
-def _calculation_request(source, start, end, *, latest_rows=None):
+def _calculation_request(source: StockDailyKlineInput, end: date, **bounds):
     timezone = ZoneInfo("Asia/Shanghai")
     return CalculationRequest(
         security_type="stock", ts_code=source.ts_code, period="day", adjustment="qfq",
         calculations=stock_daily_calculations(),
-        start=datetime.combine(start, time.min, timezone) if start is not None else None,
         end=datetime.combine(end, time.min, timezone),
-        latest_rows=latest_rows,
+        **bounds,
     )

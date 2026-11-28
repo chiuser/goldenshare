@@ -1,15 +1,13 @@
 import { wealthFetch } from "../../../shared/api/wealthApiClient";
-import type { NineTurnPeriod, NineTurnSeriesDto } from "./nineTurnApiTypes";
+import type { NineTurnRequestPeriod, NineTurnSeriesDto } from "./nineTurnApiTypes";
 
-export interface IndexNineTurnFetchParams {
+export type IndexNineTurnFetchParams = NineTurnRequestPeriod & {
   cursor?: string;
   debug?: 0 | 1;
   endDate?: string;
   limit?: number;
-  period: NineTurnPeriod;
-  startDate?: string;
   tsCode: string;
-}
+};
 
 export interface NineTurnFetchOptions {
   signal?: AbortSignal;
@@ -35,7 +33,7 @@ export async function fetchIndexNineTurnSeries(
   const url = new URL(`/api/v1/wealth/market/index-detail/${path}`, window.location.origin);
   url.searchParams.set("tsCode", params.tsCode);
   if (params.period !== "day") url.searchParams.set("freq", params.period);
-  if (params.startDate) url.searchParams.set("startDate", params.startDate);
+  if (params.period === "day" && params.startDate) url.searchParams.set("startDate", params.startDate);
   if (params.endDate) url.searchParams.set("endDate", params.endDate);
   if (typeof params.limit === "number") url.searchParams.set("limit", String(params.limit));
   if (params.cursor) url.searchParams.set("cursor", params.cursor);

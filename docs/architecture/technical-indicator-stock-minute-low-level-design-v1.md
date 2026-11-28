@@ -198,7 +198,7 @@ def stock_minute_calculations(freq: int, output: StockMinuteOutput) -> tuple[dic
 
 | 路由 | 请求与算子调用 | 回包 |
 | --- | --- | --- |
-| `GET /minutes` | 沿用 `tsCode, freq, startDate, endDate, limit, cursor, debug`。调用一次 `chart`。页面传 `pageContext.tradeDate`，默认请求 500 根。 | 在现有行情字段上增加 `indicators` 和 `nineTurn`，返回 `StockMinuteChartResponseDto`。 |
+| `GET /minutes` | 沿用 `tsCode, freq, endDate, limit, cursor, debug`。调用一次 `chart`。页面传 `pageContext.tradeDate`，默认请求 500 根。 | 在现有行情字段上增加 `indicators` 和 `nineTurn`，返回 `StockMinuteChartResponseDto`。 |
 | `GET /minute-indicators` | 现有请求参数，调用 `indicators`。 | 现有 `StockMinuteIndicatorsResponseDto`。 |
 | `GET /minute-nine-turn` | 保留当前支持频率、证券校验及请求，调用 `nine_turn`。 | 复用 `NineTurnSeriesDto`。 |
 
@@ -213,9 +213,9 @@ class StockMinuteChartResponseDto(StockMinutesResponseDto):
 
 ### 6.2 日期、分页和错误
 
-- 用 `resolve_stock_minute_query_window()`。显式 `endDate` 含当天，省略时用北京时间今天作为查询上界，`expectedEndDate` 保留原显式值。请求起日只限制交付和游标，预热可越过。现有 HTTP 允许最多三个日历年份，省略 `startDate` 时交付下界仍为截止年往前两年的 1 月 1 日。算子预热可按需读其前的行情。单独调用九转沿用同样的目标年份合同。
-- 复用股票现有 v1 游标验证和编码，保持 bars、indicators、nine-turn 各自的字段及校验。用游标的上海交易日和完整时间构造边界，再减 1 微秒传给算子的包含式上界。按目标窗口完成时间比对，保留截止日前同一天较早的窗口。实际最早一根 K 线生成下页游标。探测到的记录若落在目标下界之前，`hasMore=false`。
-- HTTP 默认 500 根，范围 1–500。行情和指标超限返回 `422 validation_error`，独立九转超限返回 `400 NT_REQUEST_INVALID`。超过契约年份跨度、无效游标或参数沿用各入口的参数错误。按实际最终 JSON 的 UTF-8 字节给回包计量。整图回包和独立指标都沿用 5,000,000 字节门禁。合并回包的大小包括指标和九转，超过时返回 `400 SM_REQUEST_INVALID`，不截短也不自动拆单。独立九转保留现有错误和输出限制。
+- 显式 `endDate` 含当天，省略时用北京时间今天作为查询上界，`expectedEndDate` 保留原显式值。三个路由都按截止时间和根数读取实际可用的 DG 股票 Silver 分钟行情，算子自行决定预热。收到 `startDate` 时，行情和指标返回 `400 SM_REQUEST_INVALID`，独立九转返回 `400 NT_REQUEST_INVALID`。 [现行日期合同](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)
+- 复用股票现有 v1 游标验证和编码，保持 bars、indicators、nine-turn 各自的字段及校验。用游标的上海交易日和完整时间构造边界，再减 1 微秒传给算子的包含式上界。按目标窗口完成时间比对，保留截止日前同一天较早的窗口。实际最早一根 K 线生成下页游标。v1 游标的 `startDate` 恒为 `null`。只在确有更早可用行情时返回游标。
+- HTTP 默认 500 根，范围 1–500。行情和指标超限返回 `422 validation_error`，独立九转超限返回 `400 NT_REQUEST_INVALID`。无效游标或参数沿用各入口的参数错误。按实际最终 JSON 的 UTF-8 字节给回包计量。整图回包和独立指标都沿用 5,000,000 字节门禁。合并回包的大小包括指标和九转，超过时返回 `400 SM_REQUEST_INVALID`，不截短也不自动拆单。独立九转保留现有错误和输出限制。
 - 行情和 MACD／KDJ 的空、延迟、就绪状态沿用 `StockMinuteQueryService._to_status()`，按 `expectedEndDate` 与实际首尾时间判断。没有交易行的合法空结果与缺因子、源列错误、查询失败分开。沿用各现有入口的 `SM_SOURCE_CONTRACT_INVALID`、`SM_QUERY_FAILED`、`NT_SOURCE_CONTRACT_INVALID`、`NT_QUERY_FAILED` 分类与 HTTP 状态。独立九转接口保留现有股票身份校验和错误处理。整图请求按已确认的整批处理方式，MACD、KDJ 或九转计算失败均由页面展示分钟错误态。
 - `debug=1` 按实际来源列出 Silver 股票分钟和股票复权因子，并沿用已公开的扫描文件数、耗时和期望日字段。普通响应不把复权基准交给页面判断或用于拒绝续页。
 

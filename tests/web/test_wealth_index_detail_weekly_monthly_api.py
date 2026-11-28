@@ -18,6 +18,7 @@ from src.app.dependencies.db import get_db_session
 from src.app.exceptions import install_exception_handlers
 from src.app.runtime.technical_indicators.composition import create_runtime
 from src.biz.api.wealth.market import index_detail, index_detail_debug
+from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.config.settings import Settings, get_settings
 from src.foundation.models.core.index_basic import IndexBasic
@@ -102,6 +103,14 @@ def period_client(request, tmp_path, monkeypatch):
         if dg:
             write_table(tmp_path / "silver/index_basic/full/part-000.parquet", pa.Table.from_pylist(identities))
             write_table(tmp_path / "silver/calendar/trade_calendar/full/part-000.parquet", pa.Table.from_pylist(calendars))
+            # The page-init probe is before the first published daily bar in this fixture.
+            write_table(
+                tmp_path / "silver/index_daily/trade_date=2026-10-09/part-000.parquet",
+                pa.Table.from_pylist([dict(
+                    ts_code=CODE, trade_date=day("10-09"), open=107.0, high=110.0, low=106.0, close=108.0,
+                    pre_close=100.0, change_amount=8.0, pct_chg=8.0, vol=12.25, amount=36.125,
+                )]),
+            )
             price_schema = pa.schema([
                 ("ts_code", pa.string()), ("period_start_date", pa.date32()), ("trade_date", pa.date32()),
                 *((name, pa.decimal128(18, 4)) for name in ("open", "high", "low", "close", "pre_close", "change_amount")),
@@ -115,6 +124,8 @@ def period_client(request, tmp_path, monkeypatch):
         original = getattr(execution.TechnicalIndicatorService, method)
 
         def calculate(self, request):
+            if dg:
+                assert request.start is None
             result = original(self, request)
             calls.append(request)
             return result
@@ -151,7 +162,8 @@ def period_client(request, tmp_path, monkeypatch):
         app = FastAPI(lifespan=lifespan)
         app.dependency_overrides[get_db_session] = session
         install_exception_handlers(app)
-        options = dict(run_period_kline=execution.run_index_period_kline, period_enabled=execution.supports_index_period_kline)
+        options = dict(daily_lake=IndexDailyLakeReader(tmp_path) if dg else None,
+                       run_period_kline=execution.run_index_period_kline, period_enabled=execution.supports_index_period_kline)
         app.include_router(index_detail.build_router(**options), prefix="/api/v1")
         app.include_router(index_detail_debug.build_router(**options), prefix="/api/v1")
         with TestClient(app) as client:
@@ -202,10 +214,15 @@ def test_weekly_pages_and_monthly_use_actual_dates_and_daily_units(period_client
     assert month["period"] == "month" and month["meta"]["limit"] == 300
     assert [bar["tradeDate"] for bar in month["bars"]] == ["2026-09-30", "2026-10-09"]
     assert month["meta"]["nextEndDate"] is None
-    bounded = kline(client, startDate="2026-09-30").json()
-    assert [bar["tradeDate"] for bar in bounded["bars"]] == ["2026-09-30", "2026-10-09"]
-    assert bounded["meta"]["nextEndDate"] is None
-    assert len(period_client.calls) == 4
+    bounded = kline(client, startDate="2026-09-30")
+    if period_client.dg:
+        assert (bounded.status_code, bounded.json()["code"]) == (400, "ID_REQUEST_INVALID")
+        assert len(period_client.calls) == 3
+    else:
+        assert bounded.status_code == 200, bounded.text
+        assert [bar["tradeDate"] for bar in bounded.json()["bars"]] == ["2026-09-30", "2026-10-09"]
+        assert bounded.json()["meta"]["nextEndDate"] is None
+        assert len(period_client.calls) == 4
 
 
 def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
@@ -228,7 +245,7 @@ def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
         assert body["meta"]["nextEndDate"] == "2026-09-30"
         assert body["debugInfo"]["exceptions"][0]["code"] == "ID_SOURCE_DELAYED"
         assert ("周线" if period == "week" else "月线") in body["debugInfo"]["exceptions"][0]["message"]
-    missing_version = kline(client, period="week", end="10-08", startDate="2026-10-08")
+    missing_version = kline(client, period="week", end="10-08")
     assert missing_version.status_code == 500 and missing_version.json()["code"] == "ID_QUERY_FAILED"
     missing_bar = kline(client, tsCode=GAP)
     assert missing_bar.status_code == 500 and missing_bar.json()["code"] == "ID_QUERY_FAILED"
@@ -314,3 +331,25 @@ def test_route_capability_validation_and_existing_auth(period_client, monkeypatc
     disabled = client.get(PATH + "/page-init", params={"tsCode": CODE, "tradeDate": "2026-09-18"}).json()
     assert disabled["capabilities"]["supportsWeeklyMonthly"] is False
     assert "week" not in disabled["chartDefaults"]["availablePeriods"]
+
+
+@pytest.mark.parametrize("period", ("week", "month"))
+@pytest.mark.parametrize("debug", (False, True))
+def test_index_period_start_date_contract_is_scoped_to_local(period_client, period, debug):
+    client = period_client.client
+    path = PATH + ("/debug/kline" if debug else "/kline")
+    parameters = client.get("/openapi.json").json()["paths"][path]["get"]["parameters"]
+    assert any(item["name"] == "startDate" for item in parameters) is not period_client.dg
+    normal = [("tsCode", CODE), ("period", period), ("endDate", "2026-10-09"), ("limit", "1")]
+
+    if period_client.dg:
+        for values in (("2026-09-30",), ("",), ("bad",), ("2026-09-30", "2026-09-30")):
+            response = client.get(path, params=[*normal, *(("startDate", value) for value in values)])
+            assert (response.status_code, response.json()["code"]) == (400, "ID_REQUEST_INVALID")
+        assert period_client.calls == []
+    else:
+        response = client.get(path, params=[*normal, ("startDate", "2026-09-30")])
+        assert response.status_code == 200, response.text
+        assert response.json()["meta"]["startDate"] == "2026-09-30"
+        invalid = client.get(path, params=[*normal, ("startDate", "")])
+        assert (invalid.status_code, invalid.json()["code"]) == (400, "ID_REQUEST_INVALID")

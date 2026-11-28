@@ -32,7 +32,7 @@ from src.foundation.config.local_minute_capability import LocalMinuteCapabilityE
 
 
 _ISO_DATE_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-_ALLOWED_QUERY_PARAMS = {"tsCode", "freq", "startDate", "endDate", "limit", "cursor"}
+_ALLOWED_QUERY_PARAMS = {"tsCode", "freq", "endDate", "limit", "cursor"}
 
 
 def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
@@ -43,7 +43,6 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         request: Request,
         ts_code: str | None = Query(default=None, alias="tsCode"),
         freq: str | None = Query(default=None),
-        start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
@@ -58,7 +57,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
                 arrived_at=arrived_at,
                 ts_code=_normalize_supported_code(ts_code),
                 freq=_parse_freq(freq),
-                start_date=_parse_date(start_date, field_name="startDate"),
+                start_date=None,
                 end_date=_parse_date(end_date, field_name="endDate"),
                 limit=_parse_limit(limit),
                 cursor=_parse_cursor(cursor),
@@ -72,7 +71,6 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         request: Request,
         ts_code: str | None = Query(default=None, alias="tsCode"),
         freq: str | None = Query(default=None),
-        start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
@@ -87,7 +85,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
                 arrived_at=arrived_at,
                 ts_code=_normalize_supported_code(ts_code),
                 freq=_parse_freq(freq),
-                start_date=_parse_date(start_date, field_name="startDate"),
+                start_date=None,
                 end_date=_parse_date(end_date, field_name="endDate"),
                 limit=_parse_limit(limit),
                 cursor=_parse_cursor(cursor),

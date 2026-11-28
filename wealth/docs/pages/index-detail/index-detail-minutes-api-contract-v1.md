@@ -34,12 +34,11 @@ GET /api/v1/wealth/market/index-detail/minute-nine-turn
 |---|---|---:|---|
 | `tsCode` | string | 是 | trim + upper；必须属于 `majorIndices/CN_A` 十指数名单 |
 | `freq` | integer | 是 | 只允许 `1/5/15/30/60/90/120` |
-| `startDate` | `YYYY-MM-DD` | 否 | 不得晚于 `endDate` |
 | `endDate` | `YYYY-MM-DD` | 否 | 页面默认传当前日线观测日 `asOfTradeDate`，包含当天。省略时由算子库读取最新可用行情 |
 | `limit` | integer | 否 | 默认 500，范围 `1..500` |
-| `cursor` | string | 否 | v1 URL-safe base64；绑定 dataset/code/freq/start/end/before time |
+| `cursor` | string | 否 | v1 URL-safe base64；绑定 dataset/code/freq/end/before time，v1 的起日槽固定为 null |
 
-未知参数、重复参数、非法日期、非法 limit、cursor 解析失败或与当前请求错配均返回 HTTP 400。行情和指标用 `ID_REQUEST_INVALID`，独立九转用 `NT_REQUEST_INVALID`。独立九转只接受 5／15／30／60／90／120 分钟，额外接受原 `debug`。三条接口沿用 5 MB 响应上限，调用方收到响应过大错误后可降低 limit 并使用对应的 cursor。
+未知参数（含 `startDate`）、重复参数、非法日期、非法 limit、cursor 解析失败或与当前请求错配均返回 HTTP 400。行情和指标用 `ID_REQUEST_INVALID`，独立九转用 `NT_REQUEST_INVALID`。独立九转只接受 5／15／30／60／90／120 分钟，额外接受原 `debug`。三条接口沿用 5 MB 响应上限，调用方收到响应过大错误后可降低 limit 并使用对应的 cursor。
 
 ## 3. 响应 DTO
 
@@ -166,7 +165,7 @@ MA／BOLL 预热不足时返回 null。MA、BOLL、MACD 和 KDJ 均由算子库�
 
 1. M5-A 曾由 Vite 开发态 Mock 输入真实 bars，生成 `indicatorVersion=0` 的可见模拟指标；该实现只作为 Gold 落地前的阶段性开发能力。
 2. M5-B 只调用本合同 `/minute-indicators`，以 `tradeTime` 与同窗口 bars 一一对齐。阶段 3 切换后，前端继续按同一合同消费 `paramsKey` 和 `indicatorVersion`。
-3. bars 与 indicators 使用相同 `tsCode/freq/startDate/endDate/limit`，但请求生命周期相互隔离：bars 失败时分钟图表 ERROR；bars READY 且 indicators 失败、为空、身份错配或时间键不完整时，保留 K 线并将技术图层标为 PARTIAL。
+3. bars 与 indicators 使用相同 `tsCode/freq/endDate/limit`，但请求生命周期相互隔离：bars 失败时分钟图表 ERROR；bars READY 且 indicators 失败、为空、身份错配或时间键不完整时，保留 K 线并将技术图层标为 PARTIAL。
 4. indicators 失败不得清空 bars，不得回退 Mock，也不得用旧频率、旧指数或缓存中的其他指标补齐。
 5. M5-B 已删除 Mock provider、`模拟指标` 标识及其专属测试；内部 ViewModel 只允许 `indicatorSource="gold"|"unavailable"`。
 

@@ -42,7 +42,7 @@ class StockMinuteQueryService:
             bars=[self._to_bar(row) for row in page.rows],
             indicators=[self._to_indicator(row) for row in page.rows],
             nineTurn=nine_turn,
-            meta=self._to_meta(page, start_date=window.start_date, end_date=window.query_end_date, limit=request.limit),
+            meta=self._to_meta(page, end_date=window.query_end_date, limit=request.limit),
             dataStatus=self._to_status(page, expected_end_date=window.expected_end_date),
             debugInfo=self._debug_info(page, debug=debug, dataset="bars", expected_end_date=window.expected_end_date),
         )
@@ -53,7 +53,7 @@ class StockMinuteQueryService:
             tsCode=request.ts_code.strip().upper(),
             freq=request.freq,
             items=[self._to_indicator(row) for row in page.rows],
-            meta=self._to_meta(page, start_date=window.start_date, end_date=window.query_end_date, limit=request.limit),
+            meta=self._to_meta(page, end_date=window.query_end_date, limit=request.limit),
             dataStatus=self._to_status(page, expected_end_date=window.expected_end_date),
             debugInfo=self._debug_info(page, debug=debug, dataset="indicators", expected_end_date=window.expected_end_date),
         )
@@ -62,7 +62,6 @@ class StockMinuteQueryService:
     def _to_meta(
         page: MinuteReadPage,
         *,
-        start_date: date | None,
         end_date: date,
         limit: int,
     ) -> MinutePageMeta:
@@ -71,7 +70,7 @@ class StockMinuteQueryService:
             limit=limit,
             hasMore=page.has_more,
             nextCursor=page.next_cursor,
-            startDate=start_date,
+            startDate=None,
             endDate=end_date,
             observedStartDate=page.observed_start_date,
             observedEndDate=page.observed_end_date,

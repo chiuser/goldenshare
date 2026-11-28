@@ -143,18 +143,15 @@ class StockDetailQueryService:
         self, session: Session | None, request: StockDailyKlineRequest,
         *, load_rows: Callable[[str, date, date | None, int], StockDailyKlinePage],
         remaining_seconds: Callable[[], float] | None = None,
-        paginated: bool = False,
     ) -> StockDailyKlineInput:
-        source, start = self.resolve_kline_input(
-            session, request, remaining_seconds=remaining_seconds, paginated=paginated,
-        )
-        page = load_rows(request.ts_code, source.query_end_date, start, request.limit)
+        source = self.resolve_kline_input(session, request, remaining_seconds=remaining_seconds)
+        page = load_rows(request.ts_code, source.query_end_date, request.start_date, request.limit)
         return self.with_kline_page(source, page)
 
     def resolve_kline_input(
         self, session: Session | None, request: StockDailyKlineRequest, *,
-        remaining_seconds: Callable[[], float] | None = None, paginated: bool = False,
-    ) -> tuple[StockDailyKlineInput, date | None]:
+        remaining_seconds: Callable[[], float] | None = None,
+    ) -> StockDailyKlineInput:
         context = self._context_query.resolve_context(
             session, market="CN_A", requested_trade_date=request.end_date or request.trade_date,
             timeout_seconds=remaining_seconds() if remaining_seconds is not None else None,
@@ -165,8 +162,7 @@ class StockDetailQueryService:
             timeout_seconds=remaining_seconds() if remaining_seconds is not None else None,
         )
         query_end_date = request.end_date or context.trade_date
-        start = security.list_date if paginated else request.start_date
-        return StockDailyKlineInput(request, context, security.ts_code, security.name, query_end_date, ()), start
+        return StockDailyKlineInput(request, context, security.ts_code, security.name, query_end_date, ())
 
     @staticmethod
     def with_kline_page(source: StockDailyKlineInput, page: StockDailyKlinePage) -> StockDailyKlineInput:

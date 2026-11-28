@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { NineTurnApiError } from "../api/nineTurnApiClient";
 import type {
   NineTurnPeriod,
+  NineTurnRequestPeriod,
   NineTurnSeriesDto,
   NineTurnSubjectType,
 } from "../api/nineTurnApiTypes";
@@ -13,14 +14,12 @@ import {
 } from "../model/nineTurnAdapter";
 import type { NineTurnLayerViewModel } from "../model/nineTurnTypes";
 
-export interface NineTurnSeriesLoadRequest {
+export type NineTurnSeriesLoadRequest = NineTurnRequestPeriod & {
   endDate: string;
   limit: number;
-  period: NineTurnPeriod;
-  startDate?: string;
   subjectType: NineTurnSubjectType;
   tsCode: string;
-}
+};
 
 export type NineTurnSeriesLoader = (
   request: NineTurnSeriesLoadRequest,

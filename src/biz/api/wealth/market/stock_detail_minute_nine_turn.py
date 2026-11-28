@@ -25,7 +25,7 @@ from src.biz.schemas.wealth.market.nine_turn import NineTurnSeriesDto
 from src.foundation.clients.local_lake.stock_mins_reader import MinuteReadRequest, MinuteRequestError
 
 
-_ALLOWED_QUERY_PARAMS = {"tsCode", "freq", "startDate", "endDate", "limit", "cursor", "debug"}
+_ALLOWED_QUERY_PARAMS = {"tsCode", "freq", "endDate", "limit", "cursor", "debug"}
 
 
 def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
@@ -36,7 +36,6 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
         request: Request,
         ts_code: str | None = Query(default=None, alias="tsCode"),
         freq: str | None = Query(default=None),
-        start_date: str | None = Query(default=None, alias="startDate"),
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None, description=f"默认 {MAX_MINUTE_PAGE_ROWS}，范围 1–{MAX_MINUTE_PAGE_ROWS}。"),
         cursor: str | None = Query(default=None),
@@ -51,7 +50,7 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
                 request, output="nine_turn", arrived_at=arrived_at, session=session, debug=parse_debug(debug),
                 query=MinuteReadRequest(
                     ts_code=parse_nine_turn_ts_code(ts_code), freq=parse_stock_nine_turn_freq(freq),
-                    start_date=parse_date(start_date, field_name="startDate"),
+                    start_date=None,
                     end_date=parse_date(end_date, field_name="endDate"),
                     limit=parse_limit(limit, default=MAX_MINUTE_PAGE_ROWS, maximum=MAX_MINUTE_PAGE_ROWS), cursor=parse_cursor(cursor),
                 ),

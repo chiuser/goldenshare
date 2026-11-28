@@ -272,7 +272,7 @@ def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp
                 for reference in output["anyOf"]:
                     assert "nineTurnMarkers" not in schema["components"]["schemas"][reference["$ref"].split("/")[-1]]["properties"]
             else:
-                assert params["startDate"]["description"] == "仅适用于周线和月线。"
+                assert "startDate" not in params
                 assert {"$ref": f"#/components/schemas/{local_model}"} in output["anyOf"]
                 assert "nineTurnMarkers" in schema["components"]["schemas"][local_model]["required"]
 

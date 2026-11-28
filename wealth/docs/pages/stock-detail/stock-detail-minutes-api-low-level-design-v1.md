@@ -20,7 +20,7 @@
 - `GET /minutes` 保留原 `tsCode`、`freq`、`bars`、`meta`、`dataStatus`、`debugInfo`，增加 `indicators` 和 `nineTurn`。`indicators` 为原独立指标回包中 `items` 的同型数组，与 `bars` 按 `tradeTime` 一一对应。`nineTurn` 为原 `NineTurnSeriesDto`，仅 30／60／90／120 分钟返回，1／5／15 分钟为 `null`。
 - `GET /minute-indicators` 和 `GET /minute-nine-turn` 保留独立回包。三条路由均计算 DG Silver 不复权分钟行情与股票复权因子的结果。前端分钟周期只请求 `/minutes`，以页面日期为截止日，请求 500 根。九转开关使用该回包中的标记。
 - 现行三条路由每页默认 500 根，接受 1–500。行情和指标超限返回 `422 validation_error`，独立九转返回 `400 NT_REQUEST_INVALID`。 [读取优化 LLD §14](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld)
-- 日期仍最多横跨三个自然年。游标继续绑定标的、周期、原请求日期和所属接口。下页严格早于上一批最早一根，保留同日更早的行情。算子可为指标预热读取更早的行情，预热行只在算子内部使用。
+- 普通分钟请求只使用截止日和根数。带 `startDate` 的请求在读取前按现有参数错误拒绝。游标继续绑定标的、周期、截止日和所属接口，v1 的起日槽固定为 `null`。 [读取优化 LLD §15](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)下页严格早于上一批最早一根，保留同日更早的行情。算子可为指标预热读取更早的行情，预热行只在算子内部使用。
 - `/minutes` 的 5,000,000 字节门禁覆盖整个合并回包。服务端用同一份 UTF-8 JSON 字节判断大小并发送。参数错误、源合同错误、查询错误使用各入口现有 HTTP 状态和错误码。Prod 的路由范围沿用现行配置。
 
 

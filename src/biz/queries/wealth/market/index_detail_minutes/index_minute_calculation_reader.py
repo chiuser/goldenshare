@@ -81,7 +81,6 @@ class IndexMinuteCalculationReader:
                     calculations = (*calculations, *_NINE_TURN_CALCULATION)
             else:
                 calculations = _INDICATOR_CALCULATIONS
-        start = datetime.combine(request.start_date, time.min, SHANGHAI) if request.start_date else None
         # Without an HTTP endDate, let the source find the latest available partition.
         end = datetime.combine(request.end_date or date.max, time.max, SHANGHAI)
         if cursor is not None:
@@ -90,7 +89,7 @@ class IndexMinuteCalculationReader:
                 time.fromisoformat(cursor["beforeTradeTime"]),
                 SHANGHAI,
             )
-            if before <= (start or datetime.min.replace(tzinfo=SHANGHAI)):
+            if before == datetime.min.replace(tzinfo=SHANGHAI):
                 return empty_index_minute_page()
             # The v1 cursor excludes its boundary; the calculation end includes it.
             end = min(end, before - timedelta(microseconds=1))
@@ -100,7 +99,6 @@ class IndexMinuteCalculationReader:
             ts_code=request.ts_code,
             period=f"{request.freq}m",
             adjustment="none",
-            start=start,
             end=end,
             latest_rows=request.limit,
             calculations=calculations,

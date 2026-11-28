@@ -51,10 +51,9 @@ class StockDailyKlineService:
         self, session: Session | None, request: StockDailyKlineRequest, *,
         load_rows: Callable[[str, date, date | None, int], StockDailyKlinePage],
         remaining_seconds: Callable[[], float] | None = None,
-        paginated: bool = False,
     ) -> StockDailyKlineInput:
         return self._query.prepare_kline_input(
-            session, request, load_rows=load_rows, remaining_seconds=remaining_seconds, paginated=paginated,
+            session, request, load_rows=load_rows, remaining_seconds=remaining_seconds,
         )
 
     def prepare_recent(
@@ -63,12 +62,8 @@ class StockDailyKlineService:
         load_basics: Callable[[str, tuple[date, ...]], Mapping[date, Mapping]],
         remaining_seconds: Callable[[], float], paginated: bool,
     ) -> tuple[StockDailyKlineInput, CalculationResult | None]:
-        source, start = self._query.resolve_kline_input(
-            None, request, remaining_seconds=remaining_seconds, paginated=paginated,
-        )
-        if start is not None and start > source.query_end_date:
-            return source, None
-        calculated = calculate(build_recent_calculation_request(source, start))
+        source = self._query.resolve_kline_input(None, request, remaining_seconds=remaining_seconds)
+        calculated = calculate(build_recent_calculation_request(source))
         result, facts = calculated.result, calculated.source_facts
         if result is None:
             return source, None

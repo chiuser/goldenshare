@@ -37,23 +37,27 @@ async def run_index_period_kline(request, *, arrived_at, ts_code, period, start_
     params = dict(ts_code=ts_code, period=period, start_date=start_date, end_date=end_date, limit=limit)
 
     def work(options, control):
-        def calculate(start, end, latest_rows=None):
-            zone = ZoneInfo("Asia/Shanghai")
-            service = TechnicalIndicatorService(
-                source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
-            )
-            calculation = CalculationRequest(
+        zone = ZoneInfo("Asia/Shanghai")
+        service = TechnicalIndicatorService(
+            source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
+        )
+
+        def calculation_request(end, **bounds):
+            return CalculationRequest(
                 security_type="index", ts_code=ts_code, period=period, adjustment="none",
-                start=datetime.combine(start, time.min, zone) if start is not None else None,
-                end=datetime.combine(end, time.min, zone), latest_rows=latest_rows,
-                calculations=index_period_calculations(),
+                end=datetime.combine(end, time.min, zone), calculations=index_period_calculations(),
+                **bounds,
             )
-            return (service.calculate_with_source(calculation) if latest_rows is not None
-                    else service.calculate(calculation))
+
+        def calculate_recent(end, latest_rows):
+            return service.calculate_with_source(calculation_request(end, latest_rows=latest_rows))
+
+        def calculate_range(start, end):
+            return service.calculate(calculation_request(end, start=datetime.combine(start, time.min, zone)))
 
         try:
             read_options = dict(options, source=runtime.source, control=control,
-                                calculate_recent=calculate if use_dg else None)
+                                calculate_recent=calculate_recent if use_dg else None)
             if use_dg and end_date is not None:
                 page = query.read_page(None, **read_options)
             else:
@@ -62,7 +66,7 @@ async def run_index_period_kline(request, *, arrived_at, ts_code, period, start_
             control.check_active()
             response, missing = query.query_period_kline(
                 page, ts_code=ts_code, period=period, start_date=start_date, limit=limit,
-                calculate=None if use_dg else calculate,
+                calculate=None if use_dg else calculate_range,
             )
             if project is not None:
                 response = project(response, missing)

@@ -97,7 +97,7 @@ def test_request_and_fixed_calculations():
         datetime(2026, 1, 6, tzinfo=ZoneInfo("Asia/Shanghai")),
     )
     assert calculation.calculations == STOCK_DAILY_CALCULATIONS
-    recent = build_recent_calculation_request(source, None)
+    recent = build_recent_calculation_request(source)
     assert recent.calculations == calculation.calculations
     assert recent.start is None and recent.latest_rows == 300
     assert source.request.limit == 300 and source.query_end_date == date(2026, 1, 9)

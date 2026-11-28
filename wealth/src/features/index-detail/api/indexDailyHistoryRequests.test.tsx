@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useIndexDetailController } from "../controller/useIndexDetailController";
 import { makeKline, makeOrdinaryKline, makePageInit } from "../testing/indexDetailTestFixtures";
-import { fetchIndexDetailKline } from "./indexDetailApiClient";
+import { fetchStockMinuteChart } from "../../stock-detail/api/stockMinuteApiClient";
+import {
+  fetchIndexDetailKline, fetchIndexDetailMinuteIndicators, fetchIndexDetailMinutes,
+} from "./indexDetailApiClient";
+import { loadIndexNineTurnSeries } from "./indexNineTurnLoader";
 import { buildIndexDetailViewModel, toCandlePoint } from "./indexDetailViewModelAdapter";
 
 // Inputs follow the current Kline/PageInit DTO through the existing fixture
@@ -12,6 +16,32 @@ import { buildIndexDetailViewModel, toCandlePoint } from "./indexDetailViewModel
 afterEach(() => vi.unstubAllGlobals());
 
 describe("index daily history requests", () => {
+  it("sends only the supported minute query parameters and keeps dates for the daily nine-turn lookup", async () => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json({})));
+    vi.stubGlobal("fetch", fetch);
+    const minute = {
+      tsCode: "000001.SH", freq: 30 as const, startDate: "2026-07-30",
+      endDate: "2026-07-31", limit: 300, cursor: "next-page",
+    };
+    await fetchIndexDetailMinutes(minute);
+    await fetchIndexDetailMinuteIndicators(minute);
+    await fetchStockMinuteChart({ ...minute, tsCode: "600000.SH" });
+    await loadIndexNineTurnSeries({
+      subjectType: "index", tsCode: minute.tsCode, period: "day",
+      startDate: minute.startDate, endDate: minute.endDate, limit: 300,
+    }, {});
+
+    const urls = fetch.mock.calls.map(([input]) => new URL(String(input)));
+    for (const url of urls.slice(0, 3)) {
+      expect(url.searchParams.has("startDate")).toBe(false);
+      expect(url.searchParams.get("endDate")).toBe("2026-07-31");
+      expect(url.searchParams.get("limit")).toBe("300");
+      expect(url.searchParams.get("cursor")).toBe("next-page");
+    }
+    expect(urls[3]!.pathname).toBe("/api/v1/wealth/market/index-detail/nine-turn");
+    expect(urls[3]!.searchParams.get("startDate")).toBe("2026-07-30");
+  });
+
   it("passes the research start/end, 1000 limit and cancellation signal unchanged", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json(makeKline()));
     vi.stubGlobal("fetch", fetch);

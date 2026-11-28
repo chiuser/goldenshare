@@ -2144,7 +2144,7 @@ Prod 新接口续页读取当页500根耗时0.113秒。查询更早的500根预�
 2. **量额。** 算子库输出股、元。五个直读周期使用 DG 已存股数，90／120 分钟使用基础行情的股数合计。历史兼容见 §29.2.1。
 3. **指标。** 参数沿用 MA(5/10/20/30/60/90/250)、BOLL(20,2)、MACD(12,26,9)、KDJ(9,3,3)。同一指标请求的所有算子共用这次取到的行情，由现有预热规则确定所需历史。用有界样本对照历史起点的空值和首屏、续页的数值，重点对照 MACD／KDJ 初始化。保留现有 `paramsKey` 对应的参数组合，只有核对算法口径一致后才沿用 `indicatorVersion`。发现图上可见差异时记录样本、差值及原因，验收前确认处理方式。累计根数字段见 §29.4。 [现有指标字段](../../../../src/foundation/clients/local_lake/major_index_mins_contract.py#L51) · [成品指标计算](../../../../lake_console/orchestrator/src/orchestrator/defs/io/major_index_mins_technical_writer.py#L399)
 
-**七频使用同一种取数请求。** 业务传 `ts_code`、`period`、`adjustment=none`、带上海时区的截止时间、`latest_rows` 和指标清单。首屏用 `endDate` 当天最后一微秒作为含边界的截止。续页用游标时间减一微秒，等价于现行微秒精度下严格早于上一批首根。省略 `endDate` 时，由本地指数分钟按根数入口在列出候选分区时用最新可用分区日期补齐截止，复用同一份分区列表。显式 `startDate` 的当日零点是本页目标下界，预热可读取更早行情。Parquet 的 `trade_time` 比较使用上海本地时间，回包恢复 `+08:00`。 [现有请求解析](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L36)
+**七频使用同一种取数请求。** 业务传 `ts_code`、`period`、`adjustment=none`、带上海时区的截止时间、`latest_rows` 和指标清单。首屏用 `endDate` 当天最后一微秒作为含边界的截止。续页用游标时间减一微秒，等价于现行微秒精度下严格早于上一批首根。省略 `endDate` 时，由本地指数分钟按根数入口在列出候选分区时用最新可用分区日期补齐截止，复用同一份分区列表。普通分钟请求只按截止时间和根数取数，预热由算子决定。 [现行日期合同](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)。Parquet 的 `trade_time` 比较使用上海本地时间，回包恢复 `+08:00`。 [现有请求解析](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L36)
 
 **一次执行覆盖整批文件。** 从截止日向前枚举该周期已有的日期分区。按还需要的目标、预热和探测根数，参考现有完整日根数估计首批文件数。估算式为待取根数除以每个完整交易日的目标根数，再向上取整。直接周期的完整日根数为 241、48、16、8、4，分别对应 1、5、15、30、60 分钟。合成周期按每天 3 根和 2 根估算。这些数字只用于分批，遇到不足按实读结果继续查更早文件。每批一次绑定文件列表、指数代码、截止时间和本批最多需要的根数。直接周期的取数 SQL 如下。 [根数依据](../../../../src/foundation/clients/local_lake/major_index_mins_contract.py#L11)
 
@@ -2160,7 +2160,7 @@ LIMIT ?
 ```
 
 - `LIMIT` 作用于过滤后的行情记录。它限制查询交付给读取模块的行数，DuckDB 仍按查询计划访问这批 Parquet 文件。业务层提交一次计算请求，读取模块每批执行一次 SQL，批内共同排序。无需逐日跑 SQL、先查日历确定有哪些行情日期，或另发一条行情查询来数根数。
-- 从倒序结果取所需的目标根数，额外一根满足 `startDate` 才说明有下一页。较早的行同时可供预热。一个批次应读至尚缺的目标根数加上预热与分页探测两者所需根数的较大值，读过的目标、预热和探测行均在本次请求内复用。只有仍缺目标或可用历史时才取下一批未读文件。跨过目标下界后只为已有目标补所需预热。复用现有 `preceding_limit` 的预热与源起点判断及 `SourceReadContext` 的输入根数和文件预算。源历史不足时返回实际取得的目标，并按现有指标规则输出空值或初始化结果。最后按时间升序交给算子和业务层。 [预热预算](../../../../src/foundation/clients/technical_indicator_index_period.py#L64) · [读取预算](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/read_context.py#L61)
+- 从倒序结果取所需的目标根数，找到更早的一根有效行情才说明有下一页。较早的行同时可供预热。一个批次应读至尚缺的目标根数加上预热与分页探测两者所需根数的较大值，读过的目标、预热和探测行均在本次请求内复用。只有仍缺目标或可用历史时才取下一批未读文件。复用现有 `preceding_limit` 的预热与源起点判断及 `SourceReadContext` 的输入根数和文件预算。源历史不足时返回实际取得的目标，并按现有指标规则输出空值或初始化结果。最后按时间升序交给算子和业务层。 [预热预算](../../../../src/foundation/clients/technical_indicator_index_period.py#L64) · [读取预算](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/read_context.py#L61)
 - 读取结果沿用 `PriceReadSelection` 和 `CalculationWithSource`，分钟请求在 `SourceReadFacts` 交付 `has_more` 及行情 DTO 所需的 `exchange`。查询行情使用现有 `price` 算子交付四价、成交量和成交额。指标请求使用同样的行情时间，复用通用计算和输出模块。 [读取与结果对象](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/contracts.py#L67) · [行情算子](../../../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/price.py#L13)
 
 <a id="index-minute-kernel-volume"></a>

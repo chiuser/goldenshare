@@ -83,13 +83,13 @@ def _client(lake_root: Path) -> TestClient:
     return TestClient(app)
 
 
-def _v1_cursor(dataset: str, freq: int, clock: str) -> str:
+def _v1_cursor(dataset: str, freq: int, clock: str, *, start=None) -> str:
     # Old v1 wire format. Construct this independently of the current encoder.
     payload = {
         "v": 1, "dataset": dataset,
         **({"subjectType": "index"} if dataset == "index_minute_nine_turn" else {}),
         "tsCode": "000001.SH", "freq": freq,
-        "startDate": "2026-11-09", "endDate": "2026-11-09",
+        "startDate": start, "endDate": "2026-11-09",
         "beforeTradeDate": "2026-11-09", "beforeTradeTime": f"{clock}:00.000000",
     }
     return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
@@ -99,7 +99,7 @@ def _v1_cursor(dataset: str, freq: int, clock: str) -> str:
 def test_index_minute_apis_calculate_seven_frequencies_and_accept_v1_cursors(tmp_path: Path, freq: int) -> None:
     _write_bars(tmp_path, freq)
     oldest, newest = _SESSION_SAMPLES[freq]
-    params = {"tsCode": "000001.SH", "freq": freq, "startDate": "2026-11-09", "endDate": "2026-11-09", "limit": 1}
+    params = {"tsCode": "000001.SH", "freq": freq, "endDate": "2026-11-09", "limit": 1}
 
     with _client(tmp_path) as client:
         for endpoint, field in (("minutes", "bars"), ("minute-indicators", "items")):
@@ -333,6 +333,7 @@ def test_index_minute_page_request_size(tmp_path, monkeypatch, route, limit):
         return await original_execute(*args, **kwargs)
 
     def calculate(service, request, **kwargs):
+        assert request.start is None
         calculated.append(request.latest_rows)
         return original_calculate(service, request, **kwargs)
 
@@ -347,6 +348,7 @@ def test_index_minute_page_request_size(tmp_path, monkeypatch, route, limit):
             spec = client.get("/openapi.json").json()["paths"][path]["get"]
             parameter = next(param for param in spec["parameters"] if param["name"] == "limit")
             assert "默认 500，范围 1–500" in parameter["description"]
+            assert all(item["name"] != "startDate" for item in spec["parameters"])
         response = client.get(path, params=params)
     if limit in {"501", "0", "1.5", "²"}:
         assert response.status_code == 400
@@ -356,3 +358,47 @@ def test_index_minute_page_request_size(tmp_path, monkeypatch, route, limit):
         assert response.status_code == 200, response.text
         assert submitted == [True]
         assert calculated == [int(limit) if limit is not None else 500]
+
+
+@pytest.mark.parametrize("route,error", (
+    ("minutes", "ID_REQUEST_INVALID"), ("minute-indicators", "ID_REQUEST_INVALID"),
+    ("minute-nine-turn", "NT_REQUEST_INVALID"),
+))
+def test_index_minute_retired_start_date_and_v1_cursor(tmp_path, monkeypatch, route, error):
+    from src.app.dependencies import index_minute_technical_indicators as dependency
+
+    _write_bars(tmp_path, 5)
+    submitted, calculated = [], []
+    execute = dependency._execute
+    calculate = TechnicalIndicatorService.calculate_with_source
+
+    async def observe_execute(*args, **kwargs):
+        submitted.append(True)
+        return await execute(*args, **kwargs)
+
+    def observe_calculate(service, request, **kwargs):
+        calculated.append((request.start, request.latest_rows))
+        return calculate(service, request, **kwargs)
+
+    monkeypatch.setattr(dependency, "_execute", observe_execute)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", observe_calculate)
+    dataset = {"minutes": "bars", "minute-indicators": "indicators", "minute-nine-turn": "index_minute_nine_turn"}[route]
+    params = [("tsCode", "000001.SH"), ("freq", "5"), ("endDate", "2026-11-09"), ("limit", "1")]
+    path = f"{_PREFIX}/{route}"
+    with _client(tmp_path) as client:
+        for values in (("2026-11-09",), ("",), ("bad",), ("2026-11-09", "2026-11-09")):
+            response = client.get(path, params=[*params, *(("startDate", value) for value in values)])
+            assert (response.status_code, response.json()["code"]) == (400, error)
+        assert submitted == calculated == []
+        legacy = _v1_cursor(dataset, 5, "09:40", start="2026-11-09")
+        response = client.get(path, params=[*params, ("cursor", legacy)])
+        assert (response.status_code, response.json()["code"]) == (400, error)
+        assert calculated == []
+        response = client.get(path, params=params)
+        assert response.status_code == 200
+        meta = response.json()["meta"]
+        assert meta["startDate"] is None and meta["nextCursor"] == _v1_cursor(dataset, 5, "09:40")
+        continued = client.get(path, params=[*params, ("cursor", meta["nextCursor"])])
+        assert continued.status_code == 200
+        assert continued.json()["meta"]["nextCursor"] is None
+        assert calculated == [(None, 1), (None, 1)]

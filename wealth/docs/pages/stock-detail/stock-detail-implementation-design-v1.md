@@ -157,7 +157,7 @@ wealth/src/
 | `tsCode` | 是 | string | 股票代码。 |
 | `period` | 否 | string | 日线使用 `day`，省略时默认 `day`。 |
 | `adjustment` | 否 | string | 首期只允许 `forward`。 |
-| `startDate` | 否 | date | 起始日期。 |
+| `startDate` | 否 | date | Prod 股票日线的起始日期。本地股票日线按截止日、根数和实际 DG 行情边界读取。 [本地合同](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) |
 | `endDate` | 否 | date | 截止日期。 |
 | `limit` | 否 | int | 默认 500，合法范围 1～500。 |
 | `debug` | 否 | boolean | 返回调试信息。 |

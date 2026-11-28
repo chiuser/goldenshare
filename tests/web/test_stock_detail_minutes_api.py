@@ -139,7 +139,7 @@ def test_stock_minutes_empty_delayed_and_source_contract_failure(minute_client, 
         (minute(17, h, m), 8, 8, 8, 8, 2, 16) for h, m in ((14, 30), (15, 0))
     ])
     _write_factor(tmp_path, 18, 2)
-    empty = _get(minute_client, "minutes", tsCode="000001.SZ", startDate=DAY, debug=1).json()
+    empty = _get(minute_client, "minutes", tsCode="000001.SZ", debug=1).json()
     assert empty["dataStatus"]["status"] == "DELAYED"
     assert empty["debugInfo"]["scannedFileCount"] == 1
     assert empty["debugInfo"]["elapsedMs"] > 0
@@ -223,6 +223,7 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
         return await original_execute(*args, **kwargs)
 
     def calculate(service, request, **kwargs):
+        assert request.start is None
         calculated.append(request.latest_rows)
         return original_calculate(service, request, **kwargs)
 
@@ -230,6 +231,7 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
     monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", calculate)
     if limit is None:
         spec = minute_client.get("/openapi.json").json()["paths"][f"{PREFIX}/{route}"]["get"]
+        assert all(item["name"] != "startDate" for item in spec["parameters"])
         parameter = next(param for param in spec["parameters"] if param["name"] == "limit")
         if route == "minute-nine-turn":
             assert "默认 500，范围 1–500" in parameter["description"]
@@ -245,3 +247,89 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
         assert response.status_code == 200, response.text
         assert submitted == [True]
         assert calculated == [int(limit) if limit is not None else 500]
+
+
+@pytest.mark.parametrize("route,dataset,error", (
+    ("minutes", "bars", "SM_REQUEST_INVALID"),
+    ("minute-indicators", "indicators", "SM_REQUEST_INVALID"),
+    ("minute-nine-turn", "stock_minute_nine_turn", "NT_REQUEST_INVALID"),
+))
+def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, monkeypatch, route, dataset, error):
+    from goldenshare_technical_indicators.service import TechnicalIndicatorService
+    from src.app.dependencies import stock_minute_technical_indicators as dependency
+
+    _sample(tmp_path)
+    submitted, calculated = [], []
+    execute = dependency._execute
+    calculate = TechnicalIndicatorService.calculate_with_source
+
+    async def observe_execute(*args, **kwargs):
+        submitted.append(True)
+        return await execute(*args, **kwargs)
+
+    def observe_calculate(service, request, **kwargs):
+        calculated.append((request.start, request.latest_rows))
+        return calculate(service, request, **kwargs)
+
+    monkeypatch.setattr(dependency, "_execute", observe_execute)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", observe_calculate)
+    params = [("tsCode", CODE), ("freq", "90"), ("endDate", DAY), ("limit", "2")]
+    path = f"{PREFIX}/{route}"
+    for values in ((DAY,), ("",), ("bad",), (DAY, DAY)):
+        response = minute_client.get(path, params=[*params, *(("startDate", value) for value in values)])
+        assert (response.status_code, response.json()["code"]) == (400, error)
+    assert submitted == calculated == []
+
+    def cursor(start):
+        payload = {"v": 1, "dataset": dataset, "tsCode": CODE, "freq": 90, "startDate": start, "endDate": DAY,
+                   "beforeTradeDate": DAY, "beforeTradeTime": "14:00:00.000000"}
+        if route == "minute-nine-turn":
+            payload["subjectType"] = "stock"
+        return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+
+    rejected = _get(minute_client, route, limit=2, cursor=cursor(DAY))
+    assert (rejected.status_code, rejected.json()["code"]) == (400, error)
+    assert calculated == []
+    first = _get(minute_client, route, limit=2)
+    assert first.status_code == 200
+    meta = first.json()["meta"]
+    assert meta["startDate"] is None
+    encoded = meta["nextCursor"]
+    assert json.loads(base64.urlsafe_b64decode(encoded+"="*(-len(encoded)%4))) == json.loads(
+        base64.urlsafe_b64decode(cursor(None)+"="*(-len(cursor(None))%4))
+    )
+    continued = _get(minute_client, route, limit=2, cursor=cursor(None))
+    assert continued.status_code == 200, continued.text
+    assert continued.json()["meta"]["nextCursor"] is None
+    if route != "minute-nine-turn":
+        field = "bars" if route == "minutes" else "items"
+        assert continued.json()[field][-1]["tradeTime"] < first.json()[field][0]["tradeTime"]
+    assert calculated == [(None, 2), (None, 2)]
+
+
+def test_stock_minute_page_can_fill_from_before_the_former_three_year_boundary(minute_client, tmp_path):
+    from datetime import date, timedelta
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    for day, count in ((16, 240), (17, 240), (18, 19)):
+        timestamps = [minute(day, h, m) + timedelta(minutes=offset)
+                      for h, m in ((9, 31), (13, 1)) for offset in range(120)][:count]
+        _write_minutes(tmp_path, 1, day, [(stamp, 10, 10, 10, 10, 2, 20) for stamp in timestamps])
+        _write_factor(tmp_path, day, 2)
+    old_stamp = minute(29, 15, 0).replace(year=2023, month=12)
+    old = tmp_path / "silver/quote/stk_mins/freq=1/trade_date=2023-12-29/part-000.parquet"
+    old.parent.mkdir()
+    _write_minutes(tmp_path, 1, 29, [(old_stamp, 20, 20, 20, 20, 3, 60)]).rename(old)
+    factor = tmp_path / "silver/quote/adj_factor/trade_date=2023-12-29/part-000.parquet"
+    factor.parent.mkdir()
+    pq.write_table(pa.table({"ts_code": [CODE], "trade_date": [date(2023, 12, 29)], "adj_factor": [1.0]}), factor)
+
+    response = _get(minute_client, "minutes", freq=1, endDate="2026-11-18", limit=500)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert len(payload["bars"]) == len(payload["indicators"]) == 500
+    assert payload["bars"][0]["tradeTime"] == old_stamp.isoformat()
+    assert payload["bars"][0]["close"] == 10
+    assert payload["meta"]["nextCursor"] is None

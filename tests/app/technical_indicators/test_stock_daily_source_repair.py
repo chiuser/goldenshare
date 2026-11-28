@@ -92,6 +92,8 @@ def source_client(tmp_path, monkeypatch):
     calculations = []
 
     def calculate(service, request, **kwargs):
+        if request.period == "day":
+            assert request.start is None
         calculated = original_calculate(service, request, **kwargs)
         if calculated.result is not None:
             calculations.append(calculated.result)
@@ -243,8 +245,7 @@ def test_local_first_screen_shares_dg_result_and_never_opens_business_pg(source_
     assert len(source_client.calculations) == 1
 
 
-@pytest.mark.parametrize("params", [{}, {"tradeDate": "2026-01-30"},
-                                     {"tradeDate": "2026-02-02", "startDate": "2026-02-02"}])
+@pytest.mark.parametrize("params", [{}, {"tradeDate": "2026-01-30"}])
 def test_local_ordinary_daily_requests_include_nine_turn_without_pagination(source_client, params):
     with source_client.client_for() as client:
         response = request(client, **params)
@@ -254,7 +255,7 @@ def test_local_ordinary_daily_requests_include_nine_turn_without_pagination(sour
     assert payload["nineTurnMarkers"] == []
     assert len(source_client.calculations) == 1
     assert [item.calculation_id for item in source_client.calculations[0].calculations].count("nineturn") == 1
-    check_values(payload, DAYS[-1:] if "startDate" in params else DAYS)
+    check_values(payload, DAYS)
 
 
 @pytest.mark.parametrize("limit", [7, 10])
@@ -336,7 +337,7 @@ def test_stock_daily_cursor_crosses_days_without_stock_data(source_client):
 
 def test_stock_uses_latest_basis_even_on_an_older_page(source_client):
     with source_client.client_for() as client:
-        response = request(client, limit=2, startDate="2026-01-30")
+        response = request(client, limit=2)
         assert response.status_code == 200, response.text
         older = request(client, limit=1, endDate="2026-01-29")
         assert older.status_code == 200, older.text
@@ -410,11 +411,6 @@ def test_empty_and_missing_source(source_client):
         assert response.json()["dataStatus"]["status"] == "EMPTY"
         assert "quote" in response.json() and response.json()["quote"] is None
         assert response.json()["meta"]["nextEndDate"] is None
-        assert response.json()["nineTurnMarkers"] == []
-        response = request(client, startDate=OTHER_DAY.isoformat(), endDate=OTHER_DAY.isoformat())
-        assert response.status_code == 200, response.text
-        assert response.json()["dataStatus"]["status"] == "EMPTY"
-        assert response.json()["bars"] == []
         assert response.json()["nineTurnMarkers"] == []
         for path in (INIT_PATH, PATH):
             assert client.get(path, params={"tsCode": "T00018.SH"}).json()["code"] == "404001"
@@ -496,3 +492,117 @@ def test_daily_contract_failure_releases_request_and_retries(source_client, monk
         check_values(success.json(), DAYS[-2:])
         assert success.json()["nineTurnMarkers"] == []
         assert not client.app.state.technical_indicator_runtime.admission.active_leases
+
+
+@pytest.mark.parametrize("debug", (0, 1))
+def test_local_stock_daily_rejects_retired_start_date_before_calculation(source_client, monkeypatch, debug):
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("A retired date reached the stock daily backend")
+
+    monkeypatch.setattr(wiring.StockDailyKlineAppBackend, "response", unexpected_work)
+    with source_client.client_for() as client:
+        for value, status, code in (("2026-01-05", 400, "400001"), ("", 422, "validation_error"),
+                                    ("invalid", 422, "validation_error")):
+            response = request(client, startDate=value, debug=debug)
+            assert (response.status_code, response.json()["code"]) == (status, code)
+
+
+@pytest.mark.parametrize("size", (0, 3))
+def test_stock_daily_stops_at_available_dg_rows(source_client, monkeypatch, size):
+    # The base fixture's stock identity starts in 1999. Retain only the last
+    # three actual rows, or publish a different stock in every valid partition.
+    keep = DAYS[-size:] if size else ()
+    for day in DAYS:
+        if day in keep:
+            continue
+        file = source_client.root / f"silver/quote/stock_daily/trade_date={day}/part-000.parquet"
+        rows = pq.ParquetFile(file).read()
+        index = rows.schema.get_field_index("ts_code")
+        pq.write_table(rows.set_column(index, "ts_code", pa.array(["601398.SH"])), file)
+
+    requests, reads = [], []
+    calculate = TechnicalIndicatorService.calculate_with_source
+    read_batch = LakePriceLocator._read_recent_daily_batch
+    facts = LakeTechnicalIndicatorPriceSource._fact_rows
+
+    def observe_calculation(service, instruction, **kwargs):
+        requests.append((instruction.start, instruction.latest_rows))
+        return calculate(service, instruction, **kwargs)
+
+    def observe_read(locator, paths, columns):
+        reads.extend(paths)
+        return read_batch(locator, paths, columns)
+
+    def observe_facts(source, root, dataset, *args, **kwargs):
+        assert dataset == "stock_daily_basic"
+        return facts(source, root, dataset, *args, **kwargs)
+
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", observe_calculation)
+    monkeypatch.setattr(LakePriceLocator, "_read_recent_daily_batch", observe_read)
+    monkeypatch.setattr(LakeTechnicalIndicatorPriceSource, "_fact_rows", observe_facts)
+    with source_client.client_for() as client:
+        response = request(client, tradeDate=DAYS[-1].isoformat(), endDate=DAYS[-1].isoformat(), limit=500)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert requests == [(None, 500)]
+    assert len(reads) == len(set(reads)) == len(DAYS)
+    assert [bar["tradeDate"] for bar in payload["bars"]] == [day.isoformat() for day in keep]
+    assert payload["meta"]["nextEndDate"] is None
+    assert payload["nineTurnMarkers"] == []
+    assert payload["dataStatus"]["status"] == ("READY" if size else "EMPTY")
+
+
+@pytest.mark.parametrize("one_more", (False, True))
+def test_full_stock_daily_page_only_has_cursor_when_an_older_bar_exists(source_client, one_more):
+    wanted = 500 + int(one_more)
+    older_days = []
+    before = START
+    while len(older_days) < wanted - len(DAYS):
+        before -= timedelta(days=1)
+        if before.weekday() < 5:
+            older_days.append(before)
+    sample = pq.ParquetFile(source_client.root / f"silver/quote/stock_daily/trade_date={START}/part-000.parquet")
+    price = sample.read().to_pylist()[0]
+    for day in older_days:
+        write_table(source_client.root, f"silver/quote/stock_daily/trade_date={day}/part-000.parquet",
+                    [{**price, "trade_date": day}], sample.schema_arrow)
+        write_table(source_client.root, f"silver/quote/adj_factor/trade_date={day}/part-000.parquet",
+                    [{"ts_code": CODE, "trade_date": day, "adj_factor": 1.0}])
+    with source_client.client_for() as client:
+        response = request(client, tradeDate=DAYS[-1].isoformat(), endDate=DAYS[-1].isoformat(), limit=500)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        expected = (*reversed(older_days), *DAYS)
+        assert [bar["tradeDate"] for bar in page["bars"]] == [day.isoformat() for day in expected[-500:]]
+        cursor = page["meta"]["nextEndDate"]
+        assert cursor == (expected[0].isoformat() if one_more else None)
+        if cursor:
+            older = request(client, tradeDate=DAYS[-1].isoformat(), endDate=cursor, limit=500)
+            assert older.status_code == 200, older.text
+            assert [bar["tradeDate"] for bar in older.json()["bars"]] == [cursor]
+            assert older.json()["meta"]["nextEndDate"] is None
+
+
+def test_prod_stock_daily_preserves_start_date_at_the_shared_route():
+    from fastapi.responses import JSONResponse
+    from src.biz.api.wealth.market.stock_detail_dependencies import get_stock_daily_kline_backend
+
+    requests = []
+
+    def respond(instruction, *, arrived_at):
+        requests.append(instruction)
+        return JSONResponse({"startDate": instruction.start_date.isoformat()})
+
+    app = FastAPI()
+    app.include_router(build_router(local=False), prefix="/api/v1")
+    app.add_middleware(AccessLogMiddleware)
+    install_exception_handlers(app)
+    app.dependency_overrides[require_quote_access] = lambda: None
+    app.dependency_overrides[get_stock_daily_kline_backend] = lambda: SimpleNamespace(response=respond)
+    with TestClient(app) as client:
+        for debug in (0, 1):
+            response = request(client, startDate="2026-01-29", debug=debug)
+            assert response.status_code == 200, response.text
+            assert response.json()["startDate"] == "2026-01-29"
+    assert [item.start_date for item in requests] == [date(2026, 1, 29)] * 2
+    assert [item.debug for item in requests] == [False, True]

@@ -53,10 +53,9 @@ export function fetchIndexDetailKline(
 }
 
 export function fetchIndexDetailMinutes(
-  params: {
+  { tsCode, freq, endDate, limit, cursor }: {
     tsCode: string;
     freq: IndexDetailMinuteFrequency;
-    startDate?: string;
     endDate?: string;
     limit?: number;
     cursor?: string;
@@ -64,14 +63,15 @@ export function fetchIndexDetailMinutes(
   options: FetchOptions = {},
   requests: IndexDetailRequestScheduler = indexDetailRequests,
 ): Promise<IndexMinutesResponseDto> {
-  return requests.run("chart", () => fetchIndexDetail<IndexMinutesResponseDto>("minutes", params, options), options.signal);
+  return requests.run("chart", () => fetchIndexDetail<IndexMinutesResponseDto>(
+    "minutes", { tsCode, freq, endDate, limit, cursor }, options,
+  ), options.signal);
 }
 
 export function fetchIndexDetailMinuteIndicators(
-  params: {
+  { tsCode, freq, endDate, limit, cursor }: {
     tsCode: string;
     freq: IndexDetailMinuteFrequency;
-    startDate?: string;
     endDate?: string;
     limit?: number;
     cursor?: string;
@@ -79,7 +79,9 @@ export function fetchIndexDetailMinuteIndicators(
   options: FetchOptions = {},
   requests: IndexDetailRequestScheduler = indexDetailRequests,
 ): Promise<IndexMinuteIndicatorsResponseDto> {
-  return requests.run("chart", () => fetchIndexDetail<IndexMinuteIndicatorsResponseDto>("minute-indicators", params, options), options.signal);
+  return requests.run("chart", () => fetchIndexDetail<IndexMinuteIndicatorsResponseDto>(
+    "minute-indicators", { tsCode, freq, endDate, limit, cursor }, options,
+  ), options.signal);
 }
 
 export function fetchIndexDetailWeights(

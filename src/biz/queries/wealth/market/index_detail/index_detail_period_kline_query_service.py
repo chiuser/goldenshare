@@ -78,7 +78,7 @@ class IndexDetailPeriodKlineQueryService:
             labels = tuple(check_period_key((row["period_start_date"], row["trade_date"]), period) for row in ordered)
             cutoffs = tuple(row["trade_date"] for row in ordered)
         else:
-            calculation = calculate_recent(start_date, end, limit)
+            calculation = calculate_recent(end, limit)
             result, facts = calculation.result, calculation.source_facts
             labels = tuple(bar.position for bar in facts.target_bars)
             cutoffs = tuple(bar.trade_date for bar in facts.target_bars)

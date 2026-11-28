@@ -12,11 +12,9 @@ from goldenshare_technical_indicators.sources.contracts import CalculationWithSo
 
 from src.biz.queries.wealth.market.stock_detail_minutes.stock_detail_minutes_query import (
     StockMinuteQueryWindow,
-    resolve_stock_minute_query_window,
 )
 from src.foundation.clients.local_lake.nine_turn_minute_contract import decode_nine_turn_minute_cursor
 from src.foundation.clients.local_lake.stock_mins_reader import (
-    MAX_YEAR_FILE_COUNT,
     MinuteReadPage,
     MinuteReadRequest,
     MinuteRequestError,
@@ -58,30 +56,22 @@ class StockMinuteCalculationReader:
     def read(
         self, request: MinuteReadRequest, *, output: StockMinuteOutput,
     ) -> tuple[MinuteReadPage, StockMinuteQueryWindow]:
-        try:
-            window = resolve_stock_minute_query_window(
-                start_date=request.start_date, end_date=request.end_date, today=datetime.now(SHANGHAI).date(),
-            )
-        except ValueError as exc:
-            raise MinuteRequestError(str(exc)) from exc
+        window = StockMinuteQueryWindow(
+            query_end_date=request.end_date or datetime.now(SHANGHAI).date(),
+            expected_end_date=request.end_date,
+        )
 
         request = replace(
             request, ts_code=normalize_stock_minute_code(request.ts_code),
             freq=validate_stock_minute_frequency(request.freq),
         )
-        first_day = window.start_date or date(window.query_end_date.year - MAX_YEAR_FILE_COUNT + 1, 1, 1)
-        if first_day > window.query_end_date or window.query_end_date.year - first_day.year >= MAX_YEAR_FILE_COUNT:
-            raise MinuteRequestError("分钟查询最多允许涉及 3 个自然年，且起日不能晚于截止日。")
-        if output != "nine_turn" and (first_day.year < 2000 or window.query_end_date.year > 2100):
-            raise MinuteRequestError("分钟查询年份不合法。")
-        start = datetime.combine(first_day, time.min, SHANGHAI)
         end = datetime.combine(window.query_end_date, time.max, SHANGHAI)
         dataset = "bars" if output == "chart" else "indicators"
-        cursor_request = replace(request, end_date=window.query_end_date)
+        cursor_request = replace(request, start_date=None, end_date=window.query_end_date)
         if output == "nine_turn":
             cursor = decode_nine_turn_minute_cursor(
                 request.cursor, dataset=NINE_TURN_DATASET, subject_type="stock",
-                ts_code=request.ts_code, freq=request.freq, start_date=request.start_date, end_date=request.end_date,
+                ts_code=request.ts_code, freq=request.freq, start_date=None, end_date=request.end_date,
             )
         else:
             cursor = _read_bars_cursor(cursor_request, dataset)
@@ -89,7 +79,7 @@ class StockMinuteCalculationReader:
             before = datetime.combine(
                 date.fromisoformat(cursor["beforeTradeDate"]), time.fromisoformat(cursor["beforeTradeTime"]), SHANGHAI,
             )
-            if before <= start:
+            if before == datetime.min.replace(tzinfo=SHANGHAI):
                 return _empty_page(), window
             # The existing cursor is exclusive. The calculation end is inclusive.
             end = min(end, before - timedelta(microseconds=1))
@@ -97,7 +87,7 @@ class StockMinuteCalculationReader:
         started = perf_counter()
         calculated = self._calculate(CalculationRequest(
             security_type="stock", ts_code=request.ts_code, period=f"{request.freq}m", adjustment="qfq",
-            start=start, end=end, latest_rows=request.limit, calculations=stock_minute_calculations(request.freq, output),
+            end=end, latest_rows=request.limit, calculations=stock_minute_calculations(request.freq, output),
         ))
         result = calculated.result
         if result is None:
@@ -155,7 +145,7 @@ def _read_bars_cursor(request: MinuteReadRequest, dataset: str) -> dict | None:
     cursor = decode_stock_minute_cursor(request.cursor)
     expected = {
         "dataset": dataset, "tsCode": request.ts_code, "freq": request.freq,
-        "startDate": request.start_date.isoformat() if request.start_date else None,
+        "startDate": None,
         "endDate": request.end_date.isoformat(),
     }
     for key, value in expected.items():

@@ -8,16 +8,15 @@ import type {
 export interface StockMinuteFetchParams {
   tsCode: string;
   freq: StockMinuteFrequency;
-  startDate?: string;
   endDate?: string;
   limit?: number;
   cursor?: string;
   debug?: 0 | 1;
 }
 
-function buildMinuteUrl(params: StockMinuteFetchParams): string {
+function buildMinuteUrl({ tsCode, freq, endDate, limit, cursor, debug }: StockMinuteFetchParams): string {
   const url = new URL(`/api/v1/wealth/market/stock-detail/minutes`, window.location.origin);
-  Object.entries(params).forEach(([key, value]) => {
+  Object.entries({ tsCode, freq, endDate, limit, cursor, debug }).forEach(([key, value]) => {
     if (typeof value !== "undefined") url.searchParams.set(key, String(value));
   });
   return url.toString();

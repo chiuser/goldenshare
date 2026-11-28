@@ -34,9 +34,7 @@ from src.foundation.config.settings import get_settings
 from goldenshare_technical_indicators.errors import (
     CalculationDeadlineError, CalculationUnsupportedError, SourceReadError,
 )
-from goldenshare_technical_indicators.service import (
-    TechnicalIndicatorService, raise_primary_or_cleanup_error_if_any,
-)
+from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from goldenshare_technical_indicators.sources.read_context import SourceReadContext
 
 
@@ -79,7 +77,7 @@ class StockDailyKlineAppBackend:
     def work(self, request, control):
         control.check_active()
         paginated = (
-            self._use_dg and request.start_date is None and request.trade_date is not None
+            self._use_dg and request.trade_date is not None
             and request.end_date is not None and request.end_date <= request.trade_date
         )
 
