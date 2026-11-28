@@ -2,6 +2,8 @@
 
 2026-11-25，七个股票分钟周期已接入本地接口和页面，功能通过隔离 HTTP 与浏览器验收，本机 Wealth 开发入口已切换并通过验收。依据[总审计表的股票分钟规划](technical-indicator-local-backend-source-audit-v1.html#migration-roadmap)和[现行股票分钟 API](../../wealth/docs/pages/stock-detail/stock-detail-minutes-api-low-level-design-v1.md)。实现、SQL 和验收见 [LLD](technical-indicator-stock-minute-low-level-design-v1.md)。
 
+**2026-11-28｜后续修正待实施。** 本地分钟行情、指标和九转先统一每批最多 500 根，业务仅用 `latest_rows` 交付期望根数，删除 `output_limit` 和 10,000 根特殊上限。再移除 `startDate` 和三个自然年限制，按截止日、期望根数及实际可用行情读取。原验收保留当时范围。 [读取优化方案 §7](technical-indicator-read-optimization-plan-v1.md#local-minute-end-and-count) · [普通分页 LLD](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld) · [日期边界 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)
+
 ## 1. 目标
 
 本地 Wealth 股票详情用算子库生成分钟前复权 K 线、MACD、KDJ 和分钟九转。一张分钟图的一批数据只读一次原价，按各交易日的复权因子做一次价格转换。K 线和指标使用同一批前复权行情、同一组时间键，页面只负责显示。每次请求由算子库决定应补读多少预热行情。

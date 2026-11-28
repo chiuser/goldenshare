@@ -1,6 +1,8 @@
 # 技术指标算子库读取优化方案 v1
 
-**2026-11-23｜本轮已完成。** 阶段 1 至 4 已在 `dev-interface` 提交并通过复核，阶段 5 已完成 Prod 只读评估。现有 Prod 路径继续使用。若后续确认要改 Prod，建议优先做上证综指日线和股票日线。 [本地交付记录](technical-indicator-read-optimization-low-level-design-v1.md#local-read-optimization-closeout) · [Prod 评估结果](technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation)
+**2026-11-23｜原轮交付完成。** 阶段 1 至 4 已在 `dev-interface` 提交并通过复核，阶段 5 已完成 Prod 只读评估。评估结论和验收只代表当时范围。 [本地交付记录](technical-indicator-read-optimization-low-level-design-v1.md#local-read-optimization-closeout) · [Prod 评估结果](technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation)
+
+**2026-11-28｜后续调整已明确，实施与验收待执行。** 先收口本地普通分钟分页的根数合同，再清理本地起始日输入和补传逻辑，最后迁移 Prod 并删除公共 `CalculationRequest.start`。指数日线九转按专项的顺序退出旧支路。每步保留现有页面的行情、指标、图层、数据来源和可达历史，已批准退出的旧参数或请求方式按各节收口。量化结构及顶底识别保持现行行为。 [实施 LLD](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld) · [本地分钟 §7](#local-minute-end-and-count) · [本地股票日线 §8](#local-stock-daily-dg-history-boundary) · [公共请求迁移 §9](#remove-calculation-request-start) · [指数日线九转方案](technical-indicator-nine-turn-plan-v1.md#index-daily-nine-turn-retirement)
 
 本专项减少已接算子库链路的重复读取。本地股票日线、指数日线和指数周月线按截止日和根数取数。本次也曾优化独立指数 5 分钟区间读取，该入口于 2026-11-27 清退。现行指数分钟详情按截止时间和根数读取。原基线见[股票首屏验收](../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md)、[指数日线验收](../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)和[上一次股票日线读取修复](technical-indicator-stock-period-low-level-design-v1.md#stock-daily-read-repair)。
 
@@ -18,12 +20,12 @@
 
 复查平安银行 `000001.SZ` 截至 2026-11-23 的数据。DG 通过算子游标连续翻了七页，前六页各 100 根，最后一页 62 根，最早一根为 2014-01-03。Prod 只读核对同一业务范围为 662 根，起点一致。月线 DG 一次返回 155 根，Prod 样本有 201 根，两端按各自成品覆盖范围交付，最新月均已覆盖 2026-11-23。
 
-**2026-11-27｜衔接事项已核对。** 本地股票分钟线、指数七频分钟行情和指标、指数日线与分钟九转均已接入并按各自范围验收。趋势通道已在独立专项验收收尾。ETF 和 Prod 扩围按独立需求决定，本读取优化专项已无待开发阶段。 [股票分钟验收](technical-indicator-stock-minute-low-level-design-v1.md#stock-minute-phase-three-acceptance) · [指数分钟验收](../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#index-minute-kernel-stage-3-acceptance) · [指数日线九转验收](technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-two-audit) · [指数分钟九转验收](technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-three-audit) · [趋势通道专项](technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout)
+**2026-11-27｜衔接事项已核对。** 本地股票分钟线、指数七频分钟行情和指标、指数日线与分钟九转均已接入并按各自范围验收。股票和上证的趋势通道已在独立专项验收收尾。原读取优化阶段均已结束，后续请求调整见 §7–9。已确认的 `majorIndices` 日线趋势通道扩展见原架构改进方案 §5。 [股票分钟验收](technical-indicator-stock-minute-low-level-design-v1.md#stock-minute-phase-three-acceptance) · [指数分钟验收](../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#index-minute-kernel-stage-3-acceptance) · [指数日线九转验收](technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-two-audit) · [指数分钟九转验收](technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-three-audit) · [主要指数日线趋势通道方案](technical-indicator-kline-composition-refactor-plan-v1.md)
 
 ## 2. 通用取数方式
 
-1. **业务传截止日和根数。** 算子库增加「截至某个日期或时间，取最近 N 根」的内部调用方式。调用方传标的、周期、复权口径、指标、包含该时刻的截止点和返回根数。上游明确给出起始日期时，用它限制可返回的目标行情。已有明确起止范围的计算调用继续用原合同。当前 `output_rows` 是上限，只改上限无法替代本次取数能力。 [计算请求](../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L48) · [现有根数上限](../../packages/technical_indicators/src/goldenshare_technical_indicators/service.py#L78)
-2. **从实际行情选中目标记录。** 从截止点往前按时间排序，匹配该标的的记录才计一根。达到目标根数就确定本页。到数据历史起点时，返回实际可用根数。已有的业务历史下限仍约束返回范围。算子库按原有指标预热规则读取目标之前的记录，预热行情只用于计算。500 根是现有日 K 页的返回上限，部署给出较低上限时按现行限制执行。请求超限按对应接口的既有规则处理。 [前端日 K 页大小](../../wealth/src/shared/charts/dailyChartRequestLimits.ts) · [股票日 K 请求校验](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L42)
+1. **业务传截止日和根数。** 分页计算的调用方传标的、周期、复权口径、指标、包含该时刻的截止点和期望返回的根数。算子库决定读取范围及所需预热。旧代码仍有调用者给出的 `start`，按 §9 迁移后从公共请求删除。股票月线一次交付可用历史的现有行为另按其合同执行。 [计算请求](../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L48) · [股票周月线请求](../../src/biz/services/wealth/market/stock_detail/stock_period_kline_service.py#L75)
+2. **从截止点向前选目标记录。** 只计入当前标的符合该行情源合同的 K 线。达到目标根数就确定本页。到数据历史起点时，返回实际可用根数。每个行情源内部继续按其已确认的历史边界及缺数规则处理。本地股票日线采用 §8 的 DG 实际行情边界。预热行情只用于计算。期望根数和接口上限各有用途，分钟上限见 §7.3。 [前端日 K 页大小](../../wealth/src/shared/charts/dailyChartRequestLimits.ts) · [股票日 K 请求校验](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L50)
 3. **DG 按批查实际文件。** 按截止点和候选分区的目录日期形成一批路径，交给 DuckDB 批量读取所需字段。按标的和日期或时间过滤，倒序取所需记录。日线批量读取直接使用 DG 已发布的数据，按现有字段读取，省掉读取前逐文件检查表头和查找证券。候选范围内根数不足时，向更早的分区补读，复用已取得的记录。对单个周线或月线成品文件，用标的和周期范围读取所需数据。`LIMIT` 约束查询返回行数，候选文件范围、实际打开次数和内存开销分别验收。现有股票复权因子读取已经使用多文件查询，见 [DG 读取器](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L383)。
 4. **同一批数据交给算子与组装层。** 记录按时间升序交付。计算结果提供每根的实际时间、现有行情和指标结果，读取层同时交付同源展示字段。本页最早记录之前如有更早一根，其实际时间供业务生成 `nextEndDate`。预热已经读到那一根时直接复用。没有更早可返回的行情时，业务返回空游标。算子库提供行情日期，业务负责首屏、续页和 HTTP 字段。
 5. **沿用现有计算和错误口径。** 一次请求中的算子共用同一批标准行情。股票日线不复权行情与股票复权因子仍是前复权计算输入，复权基准与价格计算规则沿用现有实现。既有的单位、预热精度、指标公式、九转显示、日期时区、数据源归属、输出上限、取消和错误分类均按对应合同验收。业务正常空页与数据读取故障分别处理。一次调用的行情、预热和交接数据随请求释放，失败或取消后相同参数重新执行。
@@ -35,7 +37,7 @@
 - `/kline` 把截止日和根数交给算子库。DG 股票不复权日线同次读出计算用价，以及昨收、涨跌额、涨跌幅。业务使用返回的实际日期从 DG 股票每日指标补换手率、量比。两项每日指标由业务组装。
 - **缺口由 DG 检查。** DG 的 Silver 股票日线覆盖检查按上市退市状态和全日停牌，核对当日应有的股票是否齐备。算子库按实际日 K 计数，取消本地股票日线请求中的逐日停牌查询及用交易日历、上市退市区间重建应有日期的历史缺口检查。字段、价格和复权因子错误仍按现有合同报告。页面确定日期所需的交易日历另有业务用途。 [DG 股票日线覆盖检查](../../lake_console/orchestrator/src/orchestrator/defs/checks/stock_daily_checks.py#L1135) · [当前内核检查](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L338)
 - **股票首屏的行情状态由 `/kline` 生成。** `/page-init` 确定页面日期和股票身份。首屏 `/kline` 用请求的截止日与末根实际日 K 日期生成行情状态，盘口也从同一根行情组装。比如请求截至周五、末根为周四，页面日期仍为周五，盘口日期为周四。这项比较直接用已有日期，无需再查交易日历。日 K 首屏和续页沿用现有 `tradeDate`、`endDate` 和 `nextEndDate`，续页更新本批 K 线和指标。九转随本批日 K 返回，前端仍只显示 1–9。 [股票初始化](../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L60) · [日 K 状态与盘口](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L150)
-- 当前两个接口都读取股票身份和市场日期上下文。`/kline` 用这些信息校验标的、限定上市起点和组装现有 `pageContext`。LLD 要将这些业务所需信息与行情选页、历史缺口检查的读取分开核算。 [日 K 请求准备](../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L156)
+- 当前两个接口都读取股票身份和市场日期上下文。`/kline` 用这些信息校验标的和组装 `pageContext`，现行分页还会补传上市日作为下限。按 §8 的最新决定，首批和续页取消补传，以 DG 实际可用行情为历史边界。 [日 K 请求准备](../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L156) · [本地股票日线方案 §8](#local-stock-daily-dg-history-boundary)
 
 ### 3.2 指数日线
 
@@ -51,7 +53,7 @@
 
 ### 4.1 指数周线、月线
 
-运行时继续读取 DG 正式指数周线和月线成品。请求按标的、周期和日期范围取得目标及预热记录，复用成品字段完成行情与指标组装。自然周期起始日用于排序和对齐，实际行情截止日用于回包显示和更新状态。遇到空页、节假日短周、当周或当月尚未更新时，沿用已有的预期日期、历史分页和状态规则。若有业务需要用到最早或最新成品的日期，由读数结果提供或按需核对，避免再扫一遍同一批价格。 [原指数周月线方案](technical-indicator-index-period-plan-v1.md) · [当前周月线回包](../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L95)
+运行时继续读取 DG 正式指数周线和月线成品。页面首批和续页已经按截止日和根数取数，HTTP 仍接受显式 `startDate`，这个旧分支按 §9 清理。算子复用成品字段完成行情、预热与指标组装。自然周期起始日用于排序和对齐，实际行情截止日用于回包显示和更新状态。遇到空页、节假日短周、当周或当月尚未更新时，沿用已有的预期日期、历史分页和状态规则。若有业务需要用到最早或最新成品的日期，由读数结果提供或按需核对，避免再扫一遍同一批价格。 [原指数周月线方案](technical-indicator-index-period-plan-v1.md) · [当前周月线回包](../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L71)
 
 ### 4.2 独立指数 5 分钟区间读取（历史）
 
@@ -74,3 +76,63 @@
 - 新增回归集中在实际使用的路径。涉及页面的阶段验收首屏、向左翻页和历史到头，对照同一批 K 线的日期、价格、量额、指标值及空值位置和回包状态。复用股票与指数既有路由和分钟、周月算子测试，按阶段用有界正式样本核对。
 - 对可能跨批读取的请求，记录取消前已读取的范围和条数、释放资源的时间、用相同参数重试的总开销。正常执行、取消清理和重试都沿用当前资源配置。
 - 各阶段开工前在专项 LLD 明确具体方法、查询边界、结果字段、调用方和基线。验收完成后将相应结果回写既有设计和 本地后端技术指标来源审计表，便于核对实际运行状态。
+
+<a id="local-minute-end-and-count"></a>
+
+## 7. 本地指数和股票分钟线只按截止日和根数取行情
+
+### 7.1 已确认的行为
+
+本地指数详情和股票详情各自的 `/minutes`、`/minute-indicators`、`/minute-nine-turn` 去掉 HTTP 查询参数 `startDate` 及其 OpenAPI 声明。请求带该参数时使用各入口现有的参数错误响应。业务后端交给算子库的时间参数只有截止时间，另传期望根数、标的、周期和现有指标清单。现有 `cursor` 继续用于续取更早的一批，由后端换算为下一次计算的截止时间。六个入口的输出上限见 §7.3，公共请求字段的最终清理见 §9。
+
+| 对象 | 当前代码证据 | 方案 |
+| --- | --- | --- |
+| 指数分钟 | 指数分钟图与指标请求只传截止日和根数，技术面的独立分钟九转也按此请求。接口接受显式起始日期，只有调用方传入后，`IndexMinuteCalculationReader` 才把它传给算子库。 | 清理三个入口的参数、分钟请求组装和前端分钟请求类型。共享九转客户端按周期区分合同，日线补查按[九转专项退场顺序](technical-indicator-nine-turn-plan-v1.md#index-daily-nine-turn-retirement)退出。 [页面调用](../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.ts#L69) · [技术面九转](../../wealth/src/features/nine-turn/controller/useNineTurnSeriesRegistry.ts#L103) · [读取装配](../../src/biz/queries/wealth/market/index_detail_minutes/index_minute_calculation_reader.py#L65) |
+| 股票分钟 | 页面只传截止日和根数。`StockMinuteCalculationReader` 在没有起始日时仍会补截止年往前两年的 1 月 1 日，并阻止返回更早行情。 | 清理三个入口的 `startDate` 和与三年限制有关的日期计算、校验、游标提前截断。相同标的、周期和截止时间下，读取器从近到远取实际有效分钟 K 线，有 500 根时返回 500 根。预热由算子库按当批指标决定，90／120 分钟以合成后的根数计。 [页面调用](../../wealth/src/pages/stock-detail/StockDetailPage.tsx#L196) · [自动补日期及游标](../../src/biz/queries/wealth/market/stock_detail_minutes/stock_minute_calculation_reader.py#L61) · [按根数读取](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L794) |
+
+现有回包的实际第一根时间继续由 `observedStartDate` 及行情时间表达。为当前按截止日和根数的调用保留 v1 游标合同，游标内部原有 `startDate` 槽位取固定的 `null`，有起始日期的旧游标按参数不匹配处理。回包如有 `meta.startDate`，仍是空值。保留现行时区、周期、合成、复权和指标计算。同一计算复用已选行情，翻页严格早于上一批第一根，且只在确有更早可返回行情时给下一页游标。
+
+### 7.2 实施前核对与验收
+
+1. 先在 LLD 列明六个入口、两类分钟读取装配、共用游标和前端各消费者的具体改动及测试。确认股票分钟读取器中另有 `2014-01-01` 的分区起点是否确为已核实的有效源覆盖边界。真实覆盖更早且本次取数需要时，要按实际有效行情处理，不能沿用一个日期把结果提前截短。 [分区选择](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L120) · [读取器日期常量](../../src/foundation/clients/technical_indicator_stock_minutes.py#L6)
+2. 用真实路由测试覆盖六个入口。普通请求和游标续页抓算子入参，确认 `start` 为空；显式 `startDate` 和带起始日的旧游标走现有参数错误。现有无起始日游标的下一批与上一批逐根核对时间，验证无重叠、到头停止和合法空页。
+3. 股票分钟用同一截止日构造当三年内只有 499 根、此前还有一根有效行情的隔离样本，断言返回最近 500 根，最早一根位于原界线之前。另验确实不足 500 根时返回实际根数，覆盖 90／120 分钟合成、复权、指标及九转的同批对齐。正式 DG 只读验收用有界样本核对实际覆盖和返回根数。
+4. 按 §7.3 的返回上限和现行的文件、内存、时限预算运行。记录正常读取、历史较短和跨旧日期限制时的实际读文件数、查询数、目标和预热根数。取消时沿现有流程释放资源，同参重试重新执行当批请求。资源超限或行情合同错误使用现有错误响应。LLD 须把正常请求、取消、重试和最后验收的开销分别列清。
+
+<a id="minute-page-limit-plan"></a>
+
+### 7.3 分钟每批最多 500 根，删除 10,000 根特殊上限
+
+1. **已确认的接口目标。** 本地股票、指数各三个分钟入口默认请求最近 500 根，接受 `1–500` 根。请求 501 根及以上在读行情前按对应入口的现有参数错误规则拒绝，更多历史通过续页取得。业务只用 `latest_rows` 传实际期望根数，例如 `limit=300` 对应 `latest_rows=300`。页大小和预热仍各有职责，算子自行计算预热。指标、合成周期、复权和现有回包大小限制各按其合同执行。 [股票页面请求](../../wealth/src/pages/stock-detail/StockDetailPage.tsx#L196) · [指数页面请求](../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.ts#L69)
+2. **方案落点。** 删除业务传给 `calculate_index_minutes_recent()` 和 `calculate_stock_minutes_recent()` 的 `output_limit`，以及算子解析中的两条特殊上限分支。分钟来源按现有本地启用配置、标的类型、分钟周期和复权口径选择，复用 `calculate_with_source()` 返回行情位置和翻页所需信息。LLD 核定原入口调用方清零后删掉两层包装。同步修改六个 HTTP 入口、专用常量、参数说明、错误文案与回归。旧指数分钟审计脚本退出 5,000／10,000 根回包验收，数据完整性检查按原职责保留。改由实际 HTTP 路由验证每批 500 根正常续页、501 根在读行情前拒绝。历史已执行记录按当时合同保留。 [算子入口及上限](../../packages/technical_indicators/src/goldenshare_technical_indicators/service.py#L86) · [分钟特殊解析](../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L31) · [旧验收脚本](../../src/scripts/audit_index_minute_gold.py#L455)
+3. **已确认保留量化结构和顶底识别。** 指数图的「量化结构(12,26,9)」与代码和原产品文档称的「顶底识别」是同一套 XXM 功能在本仓库的两个名称。本轮保留其页面、识别算法、预测、调试和 DG 生产。DG 日更和历史补录使用同一识别算法，把钝化、结构形成和消失事件写入「主要指数量化结构」数据集 `gold_major_index_quantitative_structure`，普通信号接口读取这份成品。2026-11-28 只读抽查 11 月 27 日分区，文件记录成功及 31 条事件。该抽查只核实分区内容，未查询 sensor 运行状态。 [页面名称与提示](../../wealth/src/features/index-detail/xxm/XxmLayerUi.tsx#L7) · [DG 计算和结果字段](../../lake_console/orchestrator/src/orchestrator/defs/io/major_index_quantitative_structure.py#L179) · [普通信号读取](../../src/biz/queries/wealth/market/index_detail_xxm/gold_query.py#L103)
+4. **删共用的 10,000 根校验。** 量化结构的普通页面读取 DG 已生成事件；预测和调试会加载识别状态，默认展示 500 根时，历史输入最多 1,500 根。两者通过基础层共用参数检查，历史读取实际另按时间窗口、`max_rows`、分区和时限执行。删除共用的根数校验后，普通分钟的 500 根上限由普通分页入口及算子合同负责，量化结构仍用自身原有边界。验收覆盖普通分页的 500／501 和量化结构历史签名、实际读取的 1,500 根。 [识别取数计划](../../src/biz/queries/wealth/market/index_detail_xxm/source.py#L102) · [历史读取实际限制](../../src/foundation/clients/local_lake/major_index_mins_reader.py#L165) · [旧上限检查](../../src/foundation/clients/local_lake/major_index_mins_reader.py#L324)
+5. **按两步落地本地修改。** 先实施本节，仅调整页大小、调用方式及旧上限。再执行 §7.1–7.2 的分钟起始日、三年限制和 §8 的股票日线修正，连同 §9 的本地指数周月线 `startDate` 整理。两步分别做对照验收，以便直接判断分页变化来自根数还是历史边界。 [分钟根数实施 LLD](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld) · [本地起始日实施 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)
+
+<a id="local-stock-daily-dg-history-boundary"></a>
+
+## 8. 本地股票日线以 DG 实际可用行情为历史边界
+
+**2026-11-27 已确认。** 本地股票日线首批和续页以通过 DG 完整性审计的已发布行情为依据。业务后端把截止日和期望根数交给算子库，移除从股票身份补传 `list_date` 的逻辑。读取器按股票代码从截止日往前找实际有效日 K，有足够行情时取满请求根数。正常读到 DG 可用历史尽头仍不足时，返回实际根数并结束翻页。最早一根 DG 行情就是此功能使用的历史边界，无需比较是否等于证券上市日，也无需单独读取上市日、退市日、停牌或重建应有行情日历。当前本地日线页面仍通过算子返回的实际日期组装 `nextEndDate`。 [现行业务传参](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L60) · [按根数向前读取](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L951)
+
+旧的按起止日期计算分支源于算子库最初的缺口检查设计。它用交易日历、股票存续和全日停牌推导一个日期区间内哪些日子本应有行情，再检查缺数。现行本地股票日线均走按根数路径，读取器直接采用已取得的实际行情日期。本阶段删除首批和续页的上市日注入和关联的提前返回，同时清理本地股票日 K 显式接受 `startDate` 后转成算子 `start` 的路径。旧区间分支在 §9 的消费者迁移完成后清理。 [原缺口检查设计](technical-indicator-operator-library-low-level-design-v1.md#L462) · [股票日 K 请求入口](../../src/biz/api/wealth/market/stock_detail.py#L86) · [现行读取分支](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L334)
+
+验收直接检查首批、续页的算子参数及数据读取。既要验证 DG 有足够历史时返回请求根数，也要覆盖 DG 只有三根时返回三根并结束、首条 DG 行情晚于上市日时按 DG 到头、无可用行情时正常空页。恰好满页时，是否给出下一页游标取决于还有没有更早的实际行情。确认读取器无需为判断历史边界单独查生命周期或停牌数据，既有文件读取和复权错误继续按原规则报告。开工前 LLD 应列明现有数据读取、历史不足时的文件耗时、取消与同参重试，以及有界样本的最后验收。
+
+<a id="remove-calculation-request-start"></a>
+
+## 9. 公共 `CalculationRequest.start` 退场与实施顺序
+
+**已确认的目标。** 业务查询一批 K 线时只交给算子库截止时间和期望返回根数。先迁移仍使用 `start` 的调用方，再删除公共请求字段和只服务旧区间计算的代码。内部仍根据已选行情取得首根日期、预热起点和必要的查询边界。算子回包保留现有 `requested.start` 字段，新的计算结果固定为 `null`，实际首根使用 `range.actual_start`。股票月线原有的整段可用历史回包保持现有行为。
+
+| 阶段 | 方案和通过标准 |
+| --- | --- |
+| 1. 普通分钟分页 | 六个入口统一每批最多 500 根，只用 `latest_rows` 传期望根数。验收 500 根续页、501 根在读行情前拒绝、量化结构 1,500 根历史读取及预算仍有效。 [LLD §14](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld) |
+| 2. 本地起始日清理 | 阶段 1 通过后，清理 §7 的分钟起始日和股票三年限制、§8 的本地股票日线起始日及补传上市日，以及本地指数周月线的起始日。用已交付的本地指数日线作为回归基线，验证首批、续页、短页、空页和未完成周期。 [LLD §15](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) |
+| 3. Prod 选页迁移 | 阶段 2 通过后，核对现有显式 `startDate` 的使用和退场批准。迁移覆盖的接口切换后明确拒绝该参数。Prod 指数成品日 K 原有 `startDate` 和 2,000 根合同继续有效。股票日线、上证算子日线和指数周月线从 PostgreSQL 同批读数用于选页、计算和组装，保留原缺数和翻页行为。 [LLD §16](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld) |
+| 4. 删除公共 `start` | 阶段 2、3 完成后先证明所有调用方清零，再删除 `CalculationRequest.start` 和旧区间分支。删字段后的候选重新验收算法、预热、日期、分页和序列化合同。 [LLD §17](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld) |
+| 5. 指数日 K 带九转 | 阶段 4 通过后，以已验收的 Prod 上证按根数选页作为基线。普通、调试、首批及现有续页提供九转，继续提供旧独立路由供在用页面调用。 [九转 LLD 阶段 5](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
+| 6. 指数页面切换 | 阶段 5 回包对照通过后切换日线图和技术面，验证翻页、状态和重试，确认在用前端和调用方已切换。 [九转 LLD 阶段 6](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
+| 7. 独立日线九转退场 | 阶段 6 验收通过且受支持调用方无旧请求后，删除独立日线九转路由、专用查询和剩余引用。验收旧路由 404 及 OpenAPI 清零。 [九转 LLD 阶段 7](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
+
+实施依赖和退场条件见 [本地起始日 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)、[Prod 选页迁移 LLD](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)和[公共请求退场 LLD](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)。依次按实际回包、错误及翻页语义、读取和取消重试预算、有界真实验收判断能否清理。Prod 指数普通成品日 K 的既有请求合同独立于公共算子请求，继续按九转专项做对照。Prod 评估记录和既有验收作为基线。
