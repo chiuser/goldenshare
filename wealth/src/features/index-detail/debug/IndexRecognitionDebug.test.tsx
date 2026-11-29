@@ -42,11 +42,11 @@ function Harness({ withHistory = false }: { withHistory?: boolean }) {
   const history = withHistory ? {
     ...controller.history, active: true, visible: {
       candles: [...dailyWaveEndedKlineFixture().bars.map(toCandlePoint), ...controller.viewModel.chart.candles],
-      nineTurnMarkers: [], trendPoints: [], failedLayers: [],
+      nineTurnMarkers: [], trendPoints: [], nineTurnIssue: undefined,
     },
   } : { ...controller.history, active: true };
   return <IndexChartWorkspace recognitionEnabled={false} MainChartAddon={IndexRecognitionDebug}
-    indicatorControls={indicatorControls} nineTurnControl={nineTurnControl} nineTurnLayer={debugNineTurnLayer} onNineTurnRetry={() => {}}
+    indicatorControls={indicatorControls} nineTurnControl={nineTurnControl} nineTurnLayer={debugNineTurnLayer}
     initialTrendPoints={controller.dailyTrendPoints} viewModel={controller.viewModel} history={history} />;
 }
 

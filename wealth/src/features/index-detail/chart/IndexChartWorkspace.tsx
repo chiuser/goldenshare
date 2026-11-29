@@ -1,3 +1,4 @@
+import { buildIndexDailyNineTurnLayer } from "../model/indexTechnicalNineTurnSummary";
 import { formatIndexVolumeLots } from "../model/formatIndexVolumeLots";
 import { toDetailChartPoint } from "./indexChartPointAdapter";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
@@ -55,7 +56,6 @@ interface IndexChartWorkspaceProps {
   indicatorControls: DetailChartIndicatorControls;
   nineTurnControl: NineTurnDisplayControl;
   nineTurnLayer: NineTurnLayerViewModel;
-  onNineTurnRetry: () => void;
   onOpenPriceTarget?: (trigger: HTMLButtonElement) => void;
   initialTrendPoints: readonly TrendChannelPoint[];
   viewModel: IndexDetailViewModel;
@@ -70,7 +70,6 @@ export function IndexChartWorkspace({
   indicatorControls,
   nineTurnControl,
   nineTurnLayer: ordinaryNineTurn,
-  onNineTurnRetry: ordinaryNineTurnRetry,
   onOpenPriceTarget,
   initialTrendPoints,
   viewModel,
@@ -89,11 +88,14 @@ export function IndexChartWorkspace({
     if (!firstDate || !lastDate) return ordinaryNineTurn;
     const initial = ordinaryNineTurn.markers.filter(marker => firstDate <= marker.tradeDate && marker.tradeDate <= lastDate);
     const markers = [...(historical?.nineTurnMarkers ?? []), ...initial];
+    if (historical?.nineTurnIssue && (ordinaryNineTurn.phase === "READY" || ordinaryNineTurn.phase === "EMPTY")) {
+      return { ...buildIndexDailyNineTurnLayer(historical.nineTurnIssue), markers };
+    }
     if (ordinaryNineTurn.phase === "EMPTY" && ordinaryNineTurn.data === null && markers.length) {
       return { ...ordinaryNineTurn, markers, phase: "READY" as const, message: null };
     }
     return { ...ordinaryNineTurn, markers };
-  }, [firstDate, lastDate, historical?.nineTurnMarkers, ordinaryNineTurn]);
+  }, [firstDate, lastDate, historical, ordinaryNineTurn]);
   const trendPoints = useMemo(() => {
     const initial = !firstDate || !lastDate ? initialTrendPoints
       : initialTrendPoints.filter(point => firstDate <= point.time && point.time <= lastDate);
@@ -143,21 +145,11 @@ export function IndexChartWorkspace({
       historyPhase={activeHistory?.phase}
       onHistoryViewport={activeHistory?.onViewport}
       mainLayerAccessory={(
-        <><NineTurnLayerStatus
+        <NineTurnLayerStatus
           showAlignmentDiagnostics={showAlignmentDiagnostics}
           droppedMarkerCount={nineTurnChartLayer.droppedMarkerCount}
           layer={nineTurnLayer}
-          onRetry={ordinaryNineTurnRetry}
-        />{historical?.failedLayers.length ? (
-          <div className="index-history-layer-errors">
-            {historical.failedLayers.map(({ page, layer }) => (
-              <div className="index-history-layer-error" role="status" key={`${page.endDate}|${layer}`}>
-                <span>九转历史数据加载失败</span>
-                <button type="button" onClick={() => activeHistory?.retryLayer(page, layer)}>重试</button>
-              </div>
-            ))}
-          </div>
-        ) : null}</>
+        />
       )}
       mainLines={mainLines}
       mainPrimitives={addon.primitives ? [...mainPrimitives, ...addon.primitives] : mainPrimitives}

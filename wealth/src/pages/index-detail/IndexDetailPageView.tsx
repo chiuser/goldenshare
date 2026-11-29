@@ -20,7 +20,7 @@ import { getIndexShellIdentity, getIndexShellPeriods, normalizeIndexTsCode } fro
 import type { IndexInfoTab, IndexPeriodKey } from "../../features/index-detail/model/indexDetailTypes";
 import {
   INDEX_TECHNICAL_NINE_TURN_PERIODS,
-  type IndexTechnicalNineTurnLayer,
+  buildIndexDailyNineTurnLayer,
   type IndexTechnicalNineTurnSummary,
 } from "../../features/index-detail/model/indexTechnicalNineTurnSummary";
 import { IndexInfoRail } from "../../features/index-detail/sidebar/IndexInfoRail";
@@ -36,7 +36,6 @@ import type { NineTurnPeriod } from "../../features/nine-turn/api/nineTurnApiTyp
 import { useNineTurnDisplayControl } from "../../features/nine-turn/controller/useNineTurnDisplayControl";
 import { useNineTurnSeriesRegistry } from "../../features/nine-turn/controller/useNineTurnSeriesRegistry";
 import { resolveIndexRecognitionAvailability } from "../../features/index-detail/model/indexRecognitionAvailability";
-import { DAILY_CHART_PAGE_SIZE } from "../../shared/charts/dailyChartRequestLimits";
 import { useDetailChartIndicatorControls } from "../../shared/charts/detail-workspace/useDetailChartIndicatorControls";
 import { isXxmPeriod } from "../../features/index-detail/xxm/types";
 import { idleNineTurnLayer, unsupportedNineTurnLayer } from "../../features/nine-turn/model/nineTurnAdapter";
@@ -73,13 +72,12 @@ interface IndexDetailPageViewProps {
   showAlignmentDiagnostics?: boolean;
 }
 
-const EMPTY_NINE_TURN_PERIODS: NineTurnPeriod[] = [];
 export function IndexDetailPageView({
   tradeDate, tsCode, onRecentDay, loadPageInit, loadDailyKline, loadWeights, weightsEndpoint,
   loadNineTurn, requests, SignalLayer, MainChartAddon, Forecast, showAlignmentDiagnostics,
 }: IndexDetailPageViewProps) {
   const [activePeriod, setActivePeriod] = useState<IndexPeriodKey>("day");
-  const controller = useIndexDetailController(tsCode, tradeDate, activePeriod === "day", loadPageInit, loadDailyKline, loadNineTurn);
+  const controller = useIndexDetailController(tsCode, tradeDate, activePeriod === "day", loadPageInit, loadDailyKline);
   const [activeTab, setActiveTab] = useState<IndexInfoTab>("basic");
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
@@ -104,11 +102,10 @@ export function IndexDetailPageView({
   const longPeriod = chartPeriod === "week" || chartPeriod === "month" ? chartPeriod : null;
   const periodSeries = useIndexPeriodSeries(normalizedTsCode, longPeriod, viewModel?.asOfTradeDate ?? null, loadDailyKline);
   const nineTurnRegistry = useNineTurnSeriesRegistry({
-    dailyLimit: DAILY_CHART_PAGE_SIZE,
     endDate: viewModel?.asOfTradeDate ?? null,
     load: loadNineTurn,
     subjectType: "index",
-    supportedPeriods: viewModel?.capabilities.nineTurnPeriods ?? EMPTY_NINE_TURN_PERIODS,
+    supportedPeriods: viewModel?.capabilities.nineTurnPeriods.filter(period => period !== "day") ?? [],
     supportsNineTurn: viewModel?.capabilities.supportsNineTurn ?? false,
     tsCode: normalizedTsCode,
   });
@@ -117,22 +114,10 @@ export function IndexDetailPageView({
     validatedTsCode: hasData && viewModel?.identity.tsCode === normalizedTsCode ? normalizedTsCode : null,
   });
   const activeNineTurnPeriod = nineTurnPeriodFromIndexPeriod(chartPeriod);
-  const dailyNineTurnMarkers = controller.dailyNineTurnMarkers;
   const firstPageLastDate = viewModel?.chart.candles.at(-1)?.time;
-  const localDailyNineTurn = useMemo<IndexTechnicalNineTurnLayer | null>(() => {
-    if (dailyNineTurnMarkers === null) return null;
-    const lastMarker = dailyNineTurnMarkers.at(-1);
-    return {
-      canRetry: false,
-      data: null,
-      errorCode: null,
-      latestMarker: lastMarker?.tradeDate === firstPageLastDate ? lastMarker ?? null : null,
-      markers: dailyNineTurnMarkers,
-      message: dailyNineTurnMarkers.length ? null : "当前窗口暂无九转标记。",
-      period: "day",
-      phase: dailyNineTurnMarkers.length ? "READY" : "EMPTY",
-    };
-  }, [dailyNineTurnMarkers, firstPageLastDate]);
+  const dailyNineTurn = useMemo(() => controller.dailyNineTurn
+    ? buildIndexDailyNineTurnLayer(controller.dailyNineTurn, firstPageLastDate)
+    : idleNineTurnLayer("day"), [controller.dailyNineTurn, firstPageLastDate]);
   const nineTurnCapabilities = viewModel?.capabilities;
   const nineTurnControl = useNineTurnDisplayControl(normalizedTsCode,
     activeNineTurnPeriod !== null && nineTurnCapabilities?.supportsNineTurn === true
@@ -148,7 +133,7 @@ export function IndexDetailPageView({
   const nineTurnLayer = activeNineTurnPeriod === null
     ? unsupportedNineTurnLayer("1")
     : activeNineTurnPeriod === "day"
-      ? localDailyNineTurn ?? nineTurnRegistry.stateFor("day")
+      ? dailyNineTurn
       : nineTurnCapabilities?.nineTurnPeriods.includes(activeNineTurnPeriod)
         ? minuteNineTurnFor(activeNineTurnPeriod) ?? {
             ...idleNineTurnLayer(activeNineTurnPeriod),
@@ -173,19 +158,14 @@ export function IndexDetailPageView({
   }, [activePeriod, viewModel]);
 
   useEffect(() => {
-    if (!hasData || activeNineTurnPeriod !== "day" || localDailyNineTurn) return;
-    void nineTurnRegistry.ensure("day");
-  }, [activeNineTurnPeriod, hasData, localDailyNineTurn, nineTurnRegistry.ensure]);
-
-  useEffect(() => {
     if (!hasData || activeTab !== "technical") return;
     INDEX_TECHNICAL_NINE_TURN_PERIODS.forEach(({ period }) => {
-      if (period === "day" ? localDailyNineTurn : period === activeNineTurnPeriod || minuteNineTurnFor(period)) return;
+      if (period === "day" || period === activeNineTurnPeriod || minuteNineTurnFor(period)) return;
       if (viewModel?.capabilities.nineTurnPeriods.includes(period)) {
         void nineTurnRegistry.ensure(period);
       }
     });
-  }, [activeTab, activeNineTurnPeriod, hasData, localDailyNineTurn, minuteNineTurnFor, nineTurnRegistry.ensure, viewModel]);
+  }, [activeTab, activeNineTurnPeriod, hasData, minuteNineTurnFor, nineTurnRegistry.ensure, viewModel]);
 
   const historyError = controller.history?.error;
   useEffect(() => {
@@ -221,7 +201,7 @@ export function IndexDetailPageView({
 
   function showRecentTradeDay() {
     onRecentDay();
-    if (tradeDate === undefined) controller.retry();
+    if (tradeDate === undefined) controller.refresh();
   }
 
   const pageShell = <>
@@ -301,9 +281,6 @@ export function IndexDetailPageView({
               indicatorControls={indicatorControls}
               nineTurnControl={nineTurnControl}
               nineTurnLayer={nineTurnLayer}
-              onNineTurnRetry={() => {
-                if (!localDailyNineTurn && activeNineTurnPeriod !== null) void nineTurnRegistry.retry(activeNineTurnPeriod);
-              }}
               onOpenPriceTarget={priceTargetOwner ? (trigger) => setPriceTarget({ owner: priceTargetOwner, trigger }) : undefined}
               history={controller.history}
               initialTrendPoints={controller.dailyTrendPoints}
@@ -346,7 +323,8 @@ export function IndexDetailPageView({
           onAction={showToast}
           onTabChange={setActiveTab}
           onNineTurnRetry={(period) => {
-            if (period !== "day" && period === activeNineTurnPeriod) {
+            if (period === "day") return;
+            if (period === activeNineTurnPeriod) {
               minute.retry();
               return;
             }
@@ -359,7 +337,7 @@ export function IndexDetailPageView({
           weights={displayedWeights}
           nineTurnSummary={Object.fromEntries(
             INDEX_TECHNICAL_NINE_TURN_PERIODS.map(({ period }) => [
-              period, (period === "day" ? localDailyNineTurn : minuteNineTurnFor(period))
+              period, period === "day" ? dailyNineTurn : minuteNineTurnFor(period)
                 ?? (period === activeNineTurnPeriod ? nineTurnLayer : nineTurnRegistry.stateFor(period)),
             ]),
           ) as IndexTechnicalNineTurnSummary}

@@ -18,7 +18,7 @@ import { buildIndexDetailViewModel, toCandlePoint } from "./indexDetailViewModel
 afterEach(() => vi.unstubAllGlobals());
 
 describe("index daily history requests", () => {
-  it("sends only the supported minute query parameters and keeps dates for the daily nine-turn lookup", async () => {
+  it("sends only the supported minute query parameters including the minute nine-turn lookup", async () => {
     const fetch = vi.fn().mockImplementation(() => Promise.resolve(Response.json({})));
     vi.stubGlobal("fetch", fetch);
     const minute = {
@@ -29,8 +29,8 @@ describe("index daily history requests", () => {
     await fetchIndexDetailMinuteIndicators(minute);
     await fetchStockMinuteChart({ ...minute, tsCode: "600000.SH" });
     await loadIndexNineTurnSeries({
-      subjectType: "index", tsCode: minute.tsCode, period: "day",
-      startDate: minute.startDate, endDate: minute.endDate, limit: 300,
+      subjectType: "index", tsCode: minute.tsCode, period: "30",
+      endDate: minute.endDate, limit: 500,
     }, {});
 
     const urls = fetch.mock.calls.map(([input]) => new URL(String(input)));
@@ -40,16 +40,17 @@ describe("index daily history requests", () => {
       expect(url.searchParams.get("limit")).toBe("300");
       expect(url.searchParams.get("cursor")).toBe("next-page");
     }
-    expect(urls[3]!.pathname).toBe("/api/v1/wealth/market/index-detail/nine-turn");
-    expect(urls[3]!.searchParams.get("startDate")).toBe("2026-07-30");
+    expect(urls[3]!.pathname).toBe("/api/v1/wealth/market/index-detail/minute-nine-turn");
+    expect(Object.fromEntries(urls[3]!.searchParams)).toEqual({ tsCode: "000001.SH", freq: "30",
+      endDate: "2026-07-31", limit: "500" });
   });
 
-  it("sends only the supported K-line inputs and keeps the large Prod limit and abort signal", async () => {
+  it("sends only the supported K-line inputs and keeps the 500-bar limit and abort signal", async () => {
     const fetch = vi.fn().mockImplementation(async () => Response.json(makeKline()));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
     const params = { tsCode: "000001.SH", period: "day" as const,
-      startDate: "2023-10-24", endDate: "2026-10-21", limit: 1000 };
+      startDate: "2023-10-24", endDate: "2026-10-21", limit: 500 };
 
     await fetchIndexDetailKline(params, { signal: controller.signal });
     await fetchDebugKline(params, { signal: controller.signal });
@@ -62,29 +63,33 @@ describe("index daily history requests", () => {
     for (const [index, [input, options]] of fetch.mock.calls.entries()) {
       const url = new URL(String(input));
       expect(Object.fromEntries(url.searchParams)).toEqual({ tsCode: index === 2 ? "600519.SH" : "000001.SH",
-        period: "day", endDate: "2026-10-21", limit: index === 2 ? "500" : "1000" });
+        period: "day", endDate: "2026-10-21", limit: "500" });
       expect(options.signal).toBe(controller.signal);
     }
   });
 
-  it("gets four rails from the same 500 Klines on initial load and whole-page retry", async () => {
+  it("gets four rails from the same 500 Klines on a same-parameter retry", async () => {
+    let klineCalls = 0;
     const fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/page-init")) return Response.json(makePageInit());
-      if (path.endsWith("/kline")) return Response.json(makeOrdinaryKline());
+      if (path.endsWith("/kline")) return ++klineCalls === 1
+        ? Response.json({ code: "ID_QUERY_FAILED", message: "日 K 暂时不可用" }, { status: 500 })
+        : Response.json(makeOrdinaryKline());
       throw new Error(`Unexpected request: ${path}`);
     });
     vi.stubGlobal("fetch", fetch);
     const { result } = renderHook(() => useIndexDetailController("000001.SH", undefined));
-    await waitFor(() => expect(result.current.phase).toBe("ready"));
-    expect(result.current.dailyTrendPoints).toHaveLength(2);
+    await waitFor(() => expect(result.current.phase).toBe("error"));
     act(() => result.current.retry());
     await waitFor(() => expect(requests("/kline")).toHaveLength(2));
     await waitFor(() => expect(result.current.phase).toBe("ready"));
 
     expect(requests("/kline").map(url => [url.searchParams.get("limit"), url.searchParams.get("endDate")]))
       .toEqual([["500", "2026-07-31"], ["500", "2026-07-31"]]);
+    expect(requests("/page-init")).toHaveLength(1);
     expect(requests("/trend-channel")).toHaveLength(0);
+    expect(result.current.dailyTrendPoints).toHaveLength(2);
     expect(result.current.viewModel?.chart.candles).toHaveLength(2);
 
     function requests(suffix: string) {
@@ -95,20 +100,24 @@ describe("index daily history requests", () => {
   it("keeps all returned bars and maps the original MACD values without rounding or reseeding", () => {
     const kline = makeKline();
     const base = kline.bars[0]!;
-    const bars = Array.from({ length: 1000 }, (_, offset) => ({
+    const bars = Array.from({ length: 500 }, (_, offset) => ({
       ...base,
       tradeDate: new Date(Date.UTC(2023, 0, 1 + offset)).toISOString().slice(0, 10),
       close: 100 + offset,
       factors: { ...base.factors, macd: { dif: -0.873123, dea: -1.110111, macd: 0.473976 } },
     }));
-    const full = buildIndexDetailViewModel(makePageInit(), { ...kline, bars,
-      meta: { ...kline.meta, count: 1000, limit: 1000 } });
-    const previous = buildIndexDetailViewModel(makePageInit(), { ...kline, bars: bars.slice(-300),
-      meta: { ...kline.meta, count: 300, limit: 300 } });
+    const lastDate = bars.at(-1)!.tradeDate;
+    const page = { ...kline, bars,
+      meta: { ...kline.meta, count: 500, limit: 500, endDate: lastDate },
+      dataStatus: { ...kline.dataStatus, expectedTradeDate: lastDate, observedTradeDate: lastDate },
+      nineTurnDataStatus: { ...kline.nineTurnDataStatus, expectedEndDate: lastDate, observedEndDate: lastDate } };
+    const full = buildIndexDetailViewModel(makePageInit(), page);
+    const previous = buildIndexDetailViewModel(makePageInit(), { ...page, bars: bars.slice(-300),
+      meta: { ...page.meta, count: 300, limit: 300 } });
 
-    expect(full.chart.candles).toHaveLength(1000);
+    expect(full.chart.candles).toHaveLength(500);
     expect(full.chart.candles[0]?.close).toBe(100);
-    expect(full.chart.candles.at(-1)?.close).toBe(1099);
+    expect(full.chart.candles.at(-1)?.close).toBe(599);
     expect(full.chart.candles.slice(-300)).toEqual(previous.chart.candles);
     expect(toCandlePoint(bars[0]!)).toMatchObject({ close: 100, dif: -0.873123,
       dea: -1.110111, macd: 0.473976 });

@@ -1,5 +1,5 @@
 import type { MarketDirection } from "../../../shared/model/market";
-import type { NineTurnMarkerDto, NineTurnSeriesDto } from "../../nine-turn/api/nineTurnApiTypes";
+import type { NineTurnDataStatusDto, NineTurnMarkerDto, NineTurnSeriesDto } from "../../nine-turn/api/nineTurnApiTypes";
 
 export type IndexDetailDataStatusValue = "READY" | "DELAYED" | "PARTIAL" | "EMPTY";
 export type IndexLongPeriod = "week" | "month";
@@ -148,7 +148,7 @@ export interface IndexSseDailyKlineBarDto extends IndexKlineBarDto {
   factors: IndexKlineBarDto["factors"] & { trendChannel: IndexTrendChannelFactorsDto };
 }
 
-export type IndexDetailSseDailyKlineResponseDto = Omit<IndexDetailKlineResponseDto, "period" | "bars" | "indexRef"> & {
+export type IndexDetailSseDailyKlineResponseDto = Omit<IndexDetailDailyKlineResponseDto, "bars" | "indexRef"> & {
   indexRef: { tsCode: "000001.SH"; name: string | null };
   period: "day";
   bars: IndexSseDailyKlineBarDto[];
@@ -171,10 +171,22 @@ interface IndexDetailKlineData {
 
 type IndexPagedKlineMeta = IndexDailyKlineMeta & { nextEndDate: string | null };
 
-export type IndexDetailKlineResponseDto = IndexDetailKlineData & (
-  | { period: "day"; meta: IndexDailyKlineMeta | IndexPagedKlineMeta; nineTurnMarkers?: NineTurnMarkerDto[] }
-  | { period: IndexLongPeriod; meta: IndexPagedKlineMeta }
-);
+export type IndexDailyNineTurnDataStatusDto = Omit<NineTurnDataStatusDto, "expectedEndDate" | "status"> & {
+  expectedEndDate: string;
+  status: NineTurnDataStatusDto["status"] | "ERROR";
+};
+
+export interface IndexDetailDailyKlineResponseDto extends IndexDetailKlineData {
+  period: "day";
+  meta: IndexPagedKlineMeta;
+  nineTurnMarkers: NineTurnMarkerDto[];
+  nineTurnDataStatus: IndexDailyNineTurnDataStatusDto;
+}
+
+export type IndexDailyNineTurn = Pick<IndexDetailDailyKlineResponseDto, "nineTurnMarkers" | "nineTurnDataStatus">;
+
+export type IndexDetailKlineResponseDto = IndexDetailDailyKlineResponseDto
+  | (IndexDetailKlineData & { period: IndexLongPeriod; meta: IndexPagedKlineMeta });
 
 export interface IndexMinuteDataStatusDto {
   status: "READY" | "DELAYED" | "EMPTY";

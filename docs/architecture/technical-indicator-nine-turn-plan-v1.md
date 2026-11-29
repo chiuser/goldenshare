@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜阶段 5 补充通过正式只读验收，阶段 6 具备开发条件。** 候选后端 `796f03c95` 通过 32 次 Prod 只读对照及独立复核。阶段 6 先开发和隔离验收，再按单独批准的维护窗口和读取预算同批发布。阶段 7 单独删除指数日线独立九转接口。 [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit) · [阶段 6 开工复核](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-readiness)
+**2026-11-29｜阶段 6 前端开发和隔离验收通过。** 普通页和调试页均从日 K 回包获取同批九转，隔离浏览器核对了首批、续页、摘要和同参重试，旧独立日线接口零调用。前后端同批部署和正式验收待另行授权，阶段 7 单独删除旧后端路由。 [阶段 6 独立审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit) · [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
@@ -103,7 +103,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 
 ## 7. 指数日 K 随页返回九转及独立接口退场
 
-**管理员已确认的顺序。** 阶段 5 先独立完成后端验收。阶段 6 的页面能读取本批九转状态并完成同页重试后，与阶段 5 后端同批发布。随后确认在用页面和受支持客户端已切换，再由阶段 7 单独删除 `GET /api/v1/wealth/market/index-detail/nine-turn` 及专用后端查询。现有页面收到标记数组就会跳过旧查询，并把空数组显示为暂无标记。前后端同批发布可让正常无标记、缺数和失败保持可辨。 [页面首批识别](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [页面状态处理](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L119)
+**管理员已确认的顺序。** 阶段 5 先独立完成后端验收。阶段 6 的页面能读取本批九转状态并完成同页重试后，与阶段 5 后端同批发布。随后确认在用页面和受支持客户端已切换，再由阶段 7 单独删除 `GET /api/v1/wealth/market/index-detail/nine-turn` 及专用后端查询。阶段 6 候选页面已移除日线独立查询，从日 K 读取九转标记和状态。前后端同批发布可让正常无标记、缺数和失败保持可辨。 [页面首批识别](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [页面状态处理](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L119)
 
 **阶段 5 原验收范围。** 当时本地指数日线与 Prod 上证 1–500 根同批计算并返回九转，支持游标续页。其余 Prod 指数及上证 501–2,000 根从指数日线技术因子表选本页，再按本页交易日查九转结果表。当前补充版的普通和调试日 K 已统一见 §7.1，独立日线九转接口继续挂载至阶段 7。 [原后端设计和验收记录](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5)
 

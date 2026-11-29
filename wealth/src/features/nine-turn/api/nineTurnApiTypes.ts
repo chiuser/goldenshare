@@ -1,8 +1,6 @@
 export type NineTurnSubjectType = "stock" | "index";
 export type NineTurnPeriod = "day" | "5" | "15" | "30" | "60" | "90" | "120";
-export type NineTurnRequestPeriod =
-  | { period: "day"; startDate?: string }
-  | { period: Exclude<NineTurnPeriod, "day">; startDate?: never };
+export type NineTurnMinutePeriod = Exclude<NineTurnPeriod, "day">;
 export type NineTurnDirection = "UP" | "DOWN";
 export type NineTurnSequenceNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 

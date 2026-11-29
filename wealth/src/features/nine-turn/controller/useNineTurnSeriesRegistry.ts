@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 
 import { NineTurnApiError } from "../api/nineTurnApiClient";
 import type {
-  NineTurnPeriod,
-  NineTurnRequestPeriod,
+  NineTurnMinutePeriod,
   NineTurnSeriesDto,
   NineTurnSubjectType,
 } from "../api/nineTurnApiTypes";
@@ -14,7 +13,8 @@ import {
 } from "../model/nineTurnAdapter";
 import type { NineTurnLayerViewModel } from "../model/nineTurnTypes";
 
-export type NineTurnSeriesLoadRequest = NineTurnRequestPeriod & {
+export type NineTurnSeriesLoadRequest = {
+  period: NineTurnMinutePeriod;
   endDate: string;
   limit: number;
   subjectType: NineTurnSubjectType;
@@ -33,17 +33,15 @@ interface RegistryEntry {
 }
 
 interface UseNineTurnSeriesRegistryOptions {
-  dailyLimit?: number;
   endDate: string | null;
   load: NineTurnSeriesLoader;
   subjectType: NineTurnSubjectType;
-  supportedPeriods: readonly NineTurnPeriod[];
+  supportedPeriods: readonly NineTurnMinutePeriod[];
   supportsNineTurn: boolean;
   tsCode: string;
 }
 
 export function useNineTurnSeriesRegistry({
-  dailyLimit = 300,
   endDate,
   load,
   subjectType,
@@ -56,12 +54,11 @@ export function useNineTurnSeriesRegistry({
   const [, refresh] = useReducer((value: number) => value + 1, 0);
   const supportedKey = supportedPeriods.join(",");
   const supportedSet = useMemo(() => new Set(supportedPeriods), [supportedKey]);
-  const scopeKey = `${subjectType}|${tsCode}|${endDate ?? ""}|${supportedKey}|${supportsNineTurn}|${dailyLimit}`;
+  const scopeKey = `${subjectType}|${tsCode}|${endDate ?? ""}|${supportedKey}|${supportsNineTurn}`;
 
-  const keyFor = useCallback((period: NineTurnPeriod) => {
-    const limit = period === "day" ? dailyLimit : 500;
-    return `${subjectType}|${tsCode}|${period}||${endDate ?? ""}|${limit}|`;
-  }, [dailyLimit, endDate, subjectType, tsCode]);
+  const keyFor = useCallback((period: NineTurnMinutePeriod) => {
+    return `${subjectType}|${tsCode}|${period}|${endDate ?? ""}`;
+  }, [endDate, subjectType, tsCode]);
 
   const clear = useCallback(() => {
     entriesRef.current.forEach((entry) => entry.controller?.abort());
@@ -76,12 +73,12 @@ export function useNineTurnSeriesRegistry({
     };
   }, [clear, scopeKey]);
 
-  const stateFor = useCallback((period: NineTurnPeriod): NineTurnLayerViewModel => {
+  const stateFor = useCallback((period: NineTurnMinutePeriod): NineTurnLayerViewModel => {
     if (!supportsNineTurn || !supportedSet.has(period)) return unsupportedNineTurnLayer(period);
     return entriesRef.current.get(keyFor(period))?.view ?? idleNineTurnLayer(period);
   }, [keyFor, supportedSet, supportsNineTurn]);
 
-  const ensure = useCallback(async (period: NineTurnPeriod): Promise<void> => {
+  const ensure = useCallback(async (period: NineTurnMinutePeriod): Promise<void> => {
     if (!supportsNineTurn || !supportedSet.has(period) || endDate === null) return;
     const key = keyFor(period);
     const existing = entriesRef.current.get(key);
@@ -102,7 +99,7 @@ export function useNineTurnSeriesRegistry({
       const response: NineTurnSeriesDto = await load(
         {
           endDate,
-          limit: period === "day" ? dailyLimit : 500,
+          limit: 500,
           period,
           subjectType,
           tsCode,
@@ -134,9 +131,9 @@ export function useNineTurnSeriesRegistry({
       });
       refresh();
     }
-  }, [dailyLimit, endDate, keyFor, load, subjectType, supportedSet, supportsNineTurn, tsCode]);
+  }, [endDate, keyFor, load, subjectType, supportedSet, supportsNineTurn, tsCode]);
 
-  const retry = useCallback(async (period: NineTurnPeriod): Promise<void> => {
+  const retry = useCallback(async (period: NineTurnMinutePeriod): Promise<void> => {
     const key = keyFor(period);
     entriesRef.current.get(key)?.controller?.abort();
     entriesRef.current.delete(key);

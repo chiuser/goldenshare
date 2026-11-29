@@ -1,7 +1,8 @@
 import { wealthFetch } from "../../../shared/api/wealthApiClient";
-import type { NineTurnRequestPeriod, NineTurnSeriesDto } from "./nineTurnApiTypes";
+import type { NineTurnMinutePeriod, NineTurnSeriesDto } from "./nineTurnApiTypes";
 
-export type IndexNineTurnFetchParams = NineTurnRequestPeriod & {
+export type IndexNineTurnFetchParams = {
+  period: NineTurnMinutePeriod;
   cursor?: string;
   debug?: 0 | 1;
   endDate?: string;
@@ -29,11 +30,9 @@ export async function fetchIndexNineTurnSeries(
   params: IndexNineTurnFetchParams,
   options: NineTurnFetchOptions = {},
 ): Promise<NineTurnSeriesDto> {
-  const path = params.period === "day" ? "nine-turn" : "minute-nine-turn";
-  const url = new URL(`/api/v1/wealth/market/index-detail/${path}`, window.location.origin);
+  const url = new URL("/api/v1/wealth/market/index-detail/minute-nine-turn", window.location.origin);
   url.searchParams.set("tsCode", params.tsCode);
-  if (params.period !== "day") url.searchParams.set("freq", params.period);
-  if (params.period === "day" && params.startDate) url.searchParams.set("startDate", params.startDate);
+  url.searchParams.set("freq", params.period);
   if (params.endDate) url.searchParams.set("endDate", params.endDate);
   if (typeof params.limit === "number") url.searchParams.set("limit", String(params.limit));
   if (params.cursor) url.searchParams.set("cursor", params.cursor);

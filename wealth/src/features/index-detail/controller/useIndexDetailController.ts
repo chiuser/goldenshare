@@ -1,19 +1,18 @@
 import type { IndexKlineLoader } from "../api/indexDetailApiClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { NineTurnMarkerDto } from "../../nine-turn/api/nineTurnApiTypes";
+import type { IndexDailyNineTurn, IndexDetailPageInitResponseDto } from "../api/indexDetailApiTypes";
 import {
   fetchIndexDetailKline,
   fetchIndexDetailPageInit,
   IndexDetailApiError,
 } from "../api/indexDetailApiClient";
-import { loadIndexNineTurnSeries } from "../api/indexNineTurnLoader";
 import {
   buildEmptyIndexDetailViewModel,
   buildIndexDetailViewModel, buildIndexDailyTrendChannelPoints,
 } from "../api/indexDetailViewModelAdapter";
 import { DAILY_CHART_PAGE_SIZE } from "../../../shared/charts/dailyChartRequestLimits";
-import { readIndexDailyCursor, useIndexDailyHistory, type IndexDailyHistory, type IndexDailyHistorySeed } from "./useIndexDailyHistory";
+import { readIndexDailyPage, useIndexDailyHistory, type IndexDailyHistory, type IndexDailyHistorySeed } from "./useIndexDailyHistory";
 import {
   collectIndexPartialReasons,
   normalizeIndexTsCode,
@@ -28,7 +27,7 @@ import type {
 
 interface IndexDetailControllerSnapshot {
   basePhase: IndexDataPagePhase;
-  dailyNineTurnMarkers: NineTurnMarkerDto[] | null;
+  dailyNineTurn: IndexDailyNineTurn | null;
   errorCode: string;
   errorMessage: string;
   pagePartialReasons: string[];
@@ -43,24 +42,31 @@ interface IndexDetailControllerSnapshot {
 export interface IndexDetailControllerState extends IndexDetailControllerSnapshot {
   history: IndexDailyHistory;
   retry: () => void;
+  refresh: () => void;
 }
 
 export function useIndexDetailController(tsCode: string, tradeDate: string | undefined, dailyActive = true,
-    loadPageInit = fetchIndexDetailPageInit, loadDailyKline: IndexKlineLoader = fetchIndexDetailKline, loadNineTurn = loadIndexNineTurnSeries): IndexDetailControllerState {
+    loadPageInit = fetchIndexDetailPageInit, loadDailyKline: IndexKlineLoader = fetchIndexDetailKline): IndexDetailControllerState {
   const normalizedTsCode = normalizeIndexTsCode(tsCode);
   const [retryToken, setRetryToken] = useState(0);
-  const requestKey = `${normalizedTsCode}|${tradeDate ?? ""}|${retryToken}`;
+  const scope = `${normalizedTsCode}|${tradeDate ?? ""}`;
+  const requestKey = `${scope}|${retryToken}`;
   const [state, setState] = useState<IndexDetailControllerSnapshot>(() => createInitialState(requestKey));
   const requestIdRef = useRef(0);
+  const failedDaily = useRef<{ scope: string; pageInit: IndexDetailPageInitResponseDto } | null>(null);
+  const retryFor = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     const requestId = ++requestIdRef.current;
+    const resume = failedDaily.current?.scope === scope ? failedDaily.current.pageInit : null;
+    failedDaily.current = null;
     setState(createInitialState(requestKey));
 
     async function load() {
+      let loadedPageInit: IndexDetailPageInitResponseDto | null = null;
       try {
-        const pageInit = await loadPageInit(
+        const pageInit = resume ?? await loadPageInit(
           { tsCode: normalizedTsCode, tradeDate },
           { signal: controller.signal },
         );
@@ -76,20 +82,13 @@ export function useIndexDetailController(tsCode: string, tradeDate: string | und
           return;
         }
 
+        loadedPageInit = pageInit;
         const kline = await loadDailyKline(
           { tsCode: normalizedTsCode, period: "day", endDate: pageInit.asOfTradeDate, limit: DAILY_CHART_PAGE_SIZE },
           { signal: controller.signal },
         );
         if (!isCurrent(requestIdRef, requestId, controller.signal)) return;
-        if (kline.indexRef.tsCode !== normalizedTsCode) throw new Error("指数K线返回的代码与请求不一致");
-        const markers = kline.period === "day" ? kline.nineTurnMarkers : undefined;
-        if ("nineTurnMarkers" in kline && !Array.isArray(markers)) {
-          throw new Error("指数日线回包缺少有效的九转标记");
-        }
-        const supportsDailyHistory = normalizedTsCode === "000001.SH" || "nextEndDate" in kline.meta;
-        const nextEndDate = supportsDailyHistory
-          ? readIndexDailyCursor(kline, normalizedTsCode, pageInit.asOfTradeDate)
-          : null;
+        const { nextEndDate, nineTurn } = readIndexDailyPage(kline, normalizedTsCode, pageInit.asOfTradeDate);
         if (kline.dataStatus.status === "EMPTY" || kline.bars.length === 0) {
           setState({
             ...createInitialState(requestKey),
@@ -107,19 +106,20 @@ export function useIndexDetailController(tsCode: string, tradeDate: string | und
           return {
             ...current,
             basePhase,
-            dailyNineTurnMarkers: markers ?? null, dailyTrendPoints,
+            dailyNineTurn: nineTurn, dailyTrendPoints,
             errorCode: "",
             errorMessage: "",
             pagePartialReasons,
             partialReasons: pagePartialReasons,
             phase: basePhase,
-            historySeed: supportsDailyHistory ? { viewModel, nextEndDate, embeddedNineTurn: markers !== undefined, dailyTrendPoints } : null,
+            historySeed: { viewModel, nextEndDate },
             viewModel,
           };
         });
       } catch (error) {
         if (!isCurrent(requestIdRef, requestId, controller.signal)) return;
         const failure = resolvePageFailure(error);
+        if (loadedPageInit && failure.phase === "error") failedDaily.current = { scope, pageInit: loadedPageInit };
         setState({
           ...createInitialState(requestKey),
           ...failure,
@@ -131,18 +131,23 @@ export function useIndexDetailController(tsCode: string, tradeDate: string | und
     return () => {
       controller.abort();
     };
-  }, [normalizedTsCode, requestKey, tradeDate, loadPageInit, loadDailyKline]);
+  }, [normalizedTsCode, scope, requestKey, tradeDate, loadPageInit, loadDailyKline]);
 
-  const retry = useCallback(() => setRetryToken((value) => value + 1), []);
   const visibleState = state.requestKey === requestKey ? state : createInitialState(requestKey);
-  const history = useIndexDailyHistory(visibleState.historySeed, dailyActive, loadDailyKline, loadNineTurn);
-  return { ...visibleState, history, retry };
+  const reload = useCallback((refresh: boolean) => {
+    if (visibleState.phase === "loading" || retryFor.current === requestKey) return;
+    retryFor.current = requestKey;
+    if (refresh) failedDaily.current = null;
+    setRetryToken((value) => value + 1);
+  }, [requestKey, visibleState.phase]);
+  const history = useIndexDailyHistory(visibleState.historySeed, dailyActive, loadDailyKline);
+  return { ...visibleState, history, retry: () => reload(false), refresh: () => reload(true) };
 }
 
 function createInitialState(requestKey: string): IndexDetailControllerSnapshot {
   return {
     basePhase: "ready",
-    dailyNineTurnMarkers: null,
+    dailyNineTurn: null,
     errorCode: "",
     errorMessage: "",
     historySeed: null,

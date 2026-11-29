@@ -4,8 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchIndexDetailKline, fetchIndexDetailPageInit, IndexDetailApiError } from "../api/indexDetailApiClient";
 import type { IndexDetailKlineResponseDto, IndexDetailPageInitResponseDto } from "../api/indexDetailApiTypes";
 import { makeKline, makeOrdinaryKline, makePageInit } from "../testing/indexDetailTestFixtures";
-import { loadIndexNineTurnSeries } from "../api/indexNineTurnLoader";
-import type { NineTurnSeriesDto } from "../../nine-turn/api/nineTurnApiTypes";
 import { useIndexDetailController } from "./useIndexDetailController";
 
 vi.mock("../api/indexDetailApiClient", async (importOriginal) => ({
@@ -13,7 +11,6 @@ vi.mock("../api/indexDetailApiClient", async (importOriginal) => ({
   fetchIndexDetailPageInit: vi.fn(),
   fetchIndexDetailKline: vi.fn(),
 }));
-vi.mock("../api/indexNineTurnLoader", () => ({ loadIndexNineTurnSeries: vi.fn() }));
 
 const requestedCode = "399001.SZ";
 beforeEach(() => vi.resetAllMocks());
@@ -38,7 +35,10 @@ function dailyKline(tsCode: string, empty: boolean): IndexDetailKlineResponseDto
   return {
     ...response,
     bars: empty ? [] : response.bars,
-    meta: { count: empty ? 0 : 2, limit: 500, startDate: null, endDate: "2026-07-31" },
+    meta: { ...response.meta, count: empty ? 0 : 2, limit: 500 },
+    nineTurnDataStatus: empty
+      ? { ...response.nineTurnDataStatus, status: "EMPTY", observedEndDate: null }
+      : response.nineTurnDataStatus,
     dataStatus: empty
       ? { status: "EMPTY", expectedTradeDate: "2026-07-31", observedTradeDate: null }
       : response.dataStatus,
@@ -119,6 +119,8 @@ describe("ordinary index daily history", () => {
     }
     return {
       ...initial, bars: rows.reverse(),
+      nineTurnDataStatus: { ...initial.nineTurnDataStatus, status: count ? "READY" : "EMPTY",
+        expectedEndDate: endDate, observedEndDate: count ? endDate : null },
       meta: { count, limit: 500, startDate: null, endDate, nextEndDate },
       dataStatus: count === 0
         ? { status: "EMPTY", expectedTradeDate: endDate, observedTradeDate: null }
@@ -126,7 +128,7 @@ describe("ordinary index daily history", () => {
     };
   }
 
-  function mountFirstPage(tsCode = code, embeddedNineTurn = false) {
+  function mountFirstPage(tsCode = code) {
     const sample = page(firstEnd, 500, null);
     const firstDate = sample.bars[0]!.tradeDate;
     const friday = new Date(firstDate);
@@ -135,7 +137,7 @@ describe("ordinary index daily history", () => {
     const olderEnd = friday.toISOString().slice(0, 10);
     const initial = page(firstEnd, 500, olderEnd, tsCode);
     vi.mocked(fetchIndexDetailPageInit).mockResolvedValue(makePageInit(tsCode));
-    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(embeddedNineTurn ? { ...initial, nineTurnMarkers: [] } : initial);
+    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(initial);
     const hook = renderHook(({ tsCode }) => useIndexDetailController(tsCode, undefined), { initialProps: { tsCode } });
     const move = (remaining: number, direction: "history" | "recent", gesture = Symbol(), beyondLeft = false) =>
       act(() => hook.result.current.history.onViewport({
@@ -147,47 +149,36 @@ describe("ordinary index daily history", () => {
 
   it("retains the local cursor after an incomplete response and uses the retried page's own markers", async () => {
     const tsCode = "399001.SZ";
-    const { result, move, olderEnd } = mountFirstPage(tsCode, true);
+    const { result, move, olderEnd } = mountFirstPage(tsCode);
     const older = page(olderEnd, 2, null, tsCode);
     const marker = { tradeDate: olderEnd, tradeTime: null, sequenceNumber: 7, direction: "UP", completed: false } as const;
-    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(older)
+    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce({ ...older, nineTurnDataStatus: { ...older.nineTurnDataStatus, status: "ERROR" } } as unknown as IndexDetailKlineResponseDto)
       .mockResolvedValueOnce({ ...older, nineTurnMarkers: [marker] });
     await waitFor(() => expect(result.current.history.active).toBe(true));
-    expect(result.current.dailyNineTurnMarkers).toEqual([]);
+    expect(result.current.dailyNineTurn?.nineTurnMarkers).toEqual([]);
     move(100, "history");
     await waitFor(() => expect(result.current.history.phase).toBe("error"));
     expect(result.current.history.visible).toBeNull();
     move(100, "history", Symbol(), true);
     await waitFor(() => expect(result.current.history.visible?.nineTurnMarkers).toEqual([marker]));
     expect(result.current.history.visible?.candles).toHaveLength(502);
-    expect(result.current.dailyNineTurnMarkers).toEqual([]);
+    expect(result.current.dailyNineTurn?.nineTurnMarkers).toEqual([]);
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(3);
     expect(fetchIndexDetailKline).toHaveBeenLastCalledWith(
       { tsCode, period: "day", limit: 500, endDate: olderEnd }, { signal: expect.any(AbortSignal) },
     );
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
   });
 
   it.each([
     "000001.SH", "399001.SZ", "399006.SZ", "000688.SH", "000300.SH",
     "000905.SH", "000852.SH", "899050.BJ", "000510.SH", "000016.SH",
-  ])("%s caches a short page, retains its layers and retries only the failed range", async (tsCode) => {
+  ])("%s caches a short page with its own markers and stops paging", async (tsCode) => {
     const { result, move, olderEnd } = mountFirstPage(tsCode);
     const older = page(olderEnd, 2, null, tsCode);
     const startDate = older.bars[0]!.tradeDate;
     let complete!: (value: IndexDetailKlineResponseDto) => void;
     vi.mocked(fetchIndexDetailKline).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
-    vi.mocked(loadIndexNineTurnSeries).mockRejectedValueOnce(new Error("九转读取失败"));
     const marker = { tradeDate: olderEnd, tradeTime: null, sequenceNumber: 7, direction: "UP", completed: false } as const;
-    const nineTurn: NineTurnSeriesDto = {
-      tsCode, subjectType: "index", period: "day", debugInfo: null,
-      dataStatus: { status: "READY", code: null, message: null, expectedEndDate: olderEnd, observedEndDate: olderEnd },
-      latestMarker: marker, markers: [marker],
-      meta: { startDate, endDate: olderEnd, comparisonLag: 4, formulaVersion: 1, signalThreshold: 9,
-        markerCount: 1, sourceRowCount: 2, matchedRowCount: 2, missingRowCount: 0, observedStartDate: startDate,
-        observedEndDate: olderEnd, limit: 500, hasMore: false, nextCursor: null },
-    };
-    vi.mocked(loadIndexNineTurnSeries).mockResolvedValueOnce(nineTurn);
     await waitFor(() => expect(result.current.history.active).toBe(true));
     move(101, "history");
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(1);
@@ -198,29 +189,15 @@ describe("ordinary index daily history", () => {
       { tsCode, period: "day", limit: 500, endDate: olderEnd }, { signal: expect.any(AbortSignal) },
     );
     move(140, "recent");
-    await act(async () => complete(older));
+    await act(async () => complete({ ...older, nineTurnMarkers: [marker] }));
     expect(result.current.history.visible).toBeNull();
-    expect(loadIndexNineTurnSeries).toHaveBeenCalledTimes(1);
-    expect(loadIndexNineTurnSeries).toHaveBeenLastCalledWith(
-      { tsCode, subjectType: "index", period: "day", startDate, endDate: olderEnd, limit: 500 },
-      { signal: expect.any(AbortSignal) },
-    );
     move(100, "history");
     const visible = result.current.history.visible;
     expect(visible?.candles).toHaveLength(502);
     expect(visible?.candles.slice(0, 2).map(bar => bar.time)).toEqual([startDate, olderEnd]);
     expect(visible?.trendPoints.map(point => point.time)).toEqual(tsCode === code ? [startDate, olderEnd] : []);
-    const failure = visible?.failedLayers[0]!;
-    expect(failure.layer).toBe("nineTurn");
-    await act(async () => result.current.history.retryLayer(failure.page, failure.layer));
-    expect(loadIndexNineTurnSeries).toHaveBeenCalledTimes(2);
-    expect(loadIndexNineTurnSeries).toHaveBeenLastCalledWith(
-      { tsCode, subjectType: "index", period: "day", startDate, endDate: olderEnd, limit: 500 },
-      { signal: expect.any(AbortSignal) },
-    );
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(2);
     expect(result.current.history.visible?.nineTurnMarkers).toEqual([marker]);
-    expect(result.current.history.visible?.failedLayers).toEqual([]);
     act(() => result.current.history.onViewport({
       firstDate: startDate, leftDate: startDate, remaining: 1, direction: "history", beyondLeft: true, gesture: Symbol(),
     }));
@@ -228,7 +205,7 @@ describe("ordinary index daily history", () => {
   });
 
   it.each(["missing", "nan", "date"])("keeps the old cursor and summary after a %s four-rail history page", async (fault) => {
-    const { result, move, olderEnd } = mountFirstPage(code, true);
+    const { result, move, olderEnd } = mountFirstPage(code);
     const older = { ...page(olderEnd, 2, null), nineTurnMarkers: [] };
     const invalid = structuredClone(older);
     if (fault === "date") invalid.bars[0]!.tradeDate = "invalid";
@@ -248,25 +225,50 @@ describe("ordinary index daily history", () => {
     expect(fetchIndexDetailKline).toHaveBeenLastCalledWith(
       { tsCode: code, period: "day", limit: 500, endDate: olderEnd }, { signal: expect.any(AbortSignal) },
     );
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
   });
 
-  it("renders an old Prod response without history and stops immediately on a local first-page short response", async () => {
+  it("rejects a legacy response without a cursor and stops on a valid short page", async () => {
     vi.mocked(fetchIndexDetailPageInit).mockResolvedValue(makePageInit("000510.SH"));
-    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(dailyKline("000510.SH", false))
+    const legacy = dailyKline("000510.SH", false);
+    Reflect.deleteProperty(legacy.meta, "nextEndDate");
+    vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(legacy)
       .mockResolvedValueOnce(page(firstEnd, 2, null, "000510.SH"));
     const { result } = renderHook(() => useIndexDetailController("000510.SH", undefined));
-    await waitFor(() => expect(result.current.viewModel?.chart.candles).toHaveLength(2));
+    await waitFor(() => expect(result.current.phase).toBe("error"));
     expect(result.current.history.active).toBe(false);
-    act(() => result.current.retry());
+    act(() => { result.current.retry(); result.current.retry(); });
     await waitFor(() => expect(result.current.history.active).toBe(true));
     const firstDate = result.current.viewModel!.chart.candles[0]!.time;
     act(() => result.current.history.onViewport({
       firstDate, leftDate: firstDate, remaining: 1, direction: "history", beyondLeft: true, gesture: Symbol(),
     }));
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(2);
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
   });
+
+  it.each(["missing markers", "missing status", "duplicate", "outside page", "wrong end"])(
+    "rejects a daily page with %s and retries the exact request",
+    async fault => {
+      const valid = page(firstEnd, 2, null);
+      const marker = { tradeDate: firstEnd, tradeTime: null, sequenceNumber: 2, direction: "UP", completed: false } as const;
+      const invalid = structuredClone(valid);
+      if (fault === "missing markers") Reflect.deleteProperty(invalid, "nineTurnMarkers");
+      if (fault === "missing status") Reflect.deleteProperty(invalid, "nineTurnDataStatus");
+      if (fault === "duplicate") invalid.nineTurnMarkers = [marker, marker];
+      if (fault === "outside page") invalid.nineTurnMarkers = [{ ...marker, tradeDate: "2026-07-28" }];
+      if (fault === "wrong end") invalid.meta.endDate = "2026-07-30";
+      vi.mocked(fetchIndexDetailPageInit).mockResolvedValue(makePageInit(code));
+      vi.mocked(fetchIndexDetailKline).mockResolvedValueOnce(invalid).mockResolvedValueOnce(valid);
+
+      const { result } = renderHook(() => useIndexDetailController(code, undefined));
+      await waitFor(() => expect(result.current.phase).toBe("error"));
+      expect(result.current.viewModel).toBeNull();
+      act(() => result.current.retry());
+      await waitFor(() => expect(result.current.phase).toBe("ready"));
+      expect(fetchIndexDetailPageInit).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(fetchIndexDetailKline).mock.calls.map(([params]) => params))
+        .toEqual(Array(2).fill({ tsCode: code, period: "day", endDate: firstEnd, limit: 500 }));
+    },
+  );
 
   it("rejects a continuation returned for a different index", async () => {
     const { result, move, olderEnd } = mountFirstPage("899050.BJ");
@@ -277,7 +279,6 @@ describe("ordinary index daily history", () => {
     expect(result.current.history.visible).toBeNull();
     expect(result.current.viewModel?.identity.tsCode).toBe("899050.BJ");
     expect(result.current.viewModel?.chart.candles).toHaveLength(500);
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
   });
 
   it("retries the same date only on a new left-edge gesture and stops on a successful empty page", async () => {
@@ -298,7 +299,6 @@ describe("ordinary index daily history", () => {
     expect(vi.mocked(fetchIndexDetailKline).mock.calls.slice(1).map(([request]) => request.endDate)).toEqual([olderEnd, olderEnd]);
     expect(result.current.history.visible).toBeNull();
     expect(result.current.viewModel?.chart.candles).toHaveLength(500);
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
     move(1, "history", Symbol(), true);
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(3);
   });
@@ -317,6 +317,5 @@ describe("ordinary index daily history", () => {
     expect(signal?.aborted).toBe(true);
     await act(async () => complete(page(olderEnd, 2, null, "899050.BJ")));
     expect(result.current.history.visible).toBeNull();
-    expect(loadIndexNineTurnSeries).not.toHaveBeenCalled();
   });
 });

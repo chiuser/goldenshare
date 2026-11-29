@@ -39,11 +39,11 @@ describe("IndexChartWorkspace adapter", () => {
 
   it("toggles MA lines and header values together without a selector", () => {
     const viewModel = buildIndexDetailViewModel(makePageInit(), makeKline());
-    const history = { active: true, visible: null, phase: "idle" as const, error: undefined, onViewport: vi.fn(), retryLayer: vi.fn() };
+    const history = { active: true, visible: null, phase: "idle" as const, error: undefined, onViewport: vi.fn() };
     const onOpenPriceTarget = vi.fn();
     const props = {
       indicatorControls: defaultIndicatorControls, nineTurnControl, nineTurnLayer: idleNineTurnLayer("day"),
-      onNineTurnRetry: vi.fn(), recognitionEnabled: false, viewModel, history, onOpenPriceTarget,
+      recognitionEnabled: false, viewModel, history, onOpenPriceTarget,
     };
     const view = render(<IndexChartWorkspace {...props} initialTrendPoints={[]} />);
     const first = latestProps();
@@ -70,7 +70,7 @@ describe("IndexChartWorkspace adapter", () => {
     })) };
     const olderCandle = { ...viewModel.chart.candles[0]!, time: "2026-07-29", fullDate: "2026-07-29" };
     view.rerender(<IndexChartWorkspace {...props} initialTrendPoints={trend.points} history={{ ...history,
-      visible: { candles: [olderCandle, ...viewModel.chart.candles], failedLayers: [], nineTurnMarkers: [], trendPoints: [] },
+      visible: { candles: [olderCandle, ...viewModel.chart.candles], nineTurnIssue: undefined, nineTurnMarkers: [], trendPoints: [] },
     }} />);
     expect(latestProps().points).toHaveLength(3);
     expect(latestProps().mainLines).toEqual([]);
@@ -97,7 +97,7 @@ describe("IndexChartWorkspace adapter", () => {
 
   it("updates same-page trend content without replacing chart primitives or changing the selected overlay", () => {
     const viewModel = buildIndexDetailViewModel(makePageInit(), makeKline());
-    const props = { indicatorControls: defaultIndicatorControls, nineTurnControl, nineTurnLayer: idleNineTurnLayer("day"), onNineTurnRetry: vi.fn(), viewModel };
+    const props = { indicatorControls: defaultIndicatorControls, nineTurnControl, nineTurnLayer: idleNineTurnLayer("day"), viewModel };
     const { rerender } = render(<IndexChartWorkspace recognitionEnabled {...props} initialTrendPoints={[]} />);
     const first = latestProps();
     fireEvent.click(screen.getByRole("button", { name: "BOLL" }));
@@ -117,7 +117,7 @@ describe("IndexChartWorkspace adapter", () => {
   it("uses the index daily dataKey and keeps it stable across MA/BOLL switches", () => {
     const viewModel = buildIndexDetailViewModel(makePageInit("399001.SZ"), makeKline("399001.SZ"));
     const onToggleIndicatorPanel = vi.fn();
-    render(<IndexChartWorkspace recognitionEnabled indicatorControls={{ ...defaultIndicatorControls, hiddenIndicatorPanels: new Set(["volume"]), onToggleIndicatorPanel }} nineTurnControl={nineTurnControl} nineTurnLayer={idleNineTurnLayer("day")} onNineTurnRetry={vi.fn()} initialTrendPoints={[]} viewModel={viewModel} />);
+    render(<IndexChartWorkspace recognitionEnabled indicatorControls={{ ...defaultIndicatorControls, hiddenIndicatorPanels: new Set(["volume"]), onToggleIndicatorPanel }} nineTurnControl={nineTurnControl} nineTurnLayer={idleNineTurnLayer("day")} initialTrendPoints={[]} viewModel={viewModel} />);
 
     expect(latestProps().dataKey).toBe("index:399001.SZ:day");
     expect(latestProps().hiddenIndicatorPanels).toEqual(new Set(["volume"]));
@@ -143,7 +143,6 @@ describe("IndexChartWorkspace adapter", () => {
         indicatorControls={defaultIndicatorControls}
         nineTurnControl={nineTurnControl}
         nineTurnLayer={idleNineTurnLayer("day")}
-        onNineTurnRetry={vi.fn()}
         initialTrendPoints={viewModel.chart.candles.map((point) => ({
             time: point.time,
             close: point.close ?? 0,
@@ -175,13 +174,13 @@ describe("IndexChartWorkspace adapter", () => {
     const allCandles = buildIndexDetailViewModel(makePageInit(), { ...kline, bars: [previous, seed] }).chart.candles;
     const controls = { ...defaultIndicatorControls, quantitativeStructureAvailable: true };
     const base = {
-      nineTurnControl, nineTurnLayer: idleNineTurnLayer("day"), onNineTurnRetry: vi.fn(), viewModel,
+      nineTurnControl, nineTurnLayer: idleNineTurnLayer("day"), viewModel,
       initialTrendPoints: [],
       recognitionEnabled: true,
     };
     const history = {
       active: true, visible: null, phase: "idle" as const, error: undefined,
-      onViewport: vi.fn(), retryLayer: vi.fn(),
+      onViewport: vi.fn(),
     };
     const hidden = new Set<DetailChartIndicatorPanelKey>(["quantitativeStructure", "kdj"]);
     const rendered = render(<IndexChartWorkspace {...base} history={history} indicatorControls={{ ...controls, hiddenIndicatorPanels: hidden }} />);
@@ -202,7 +201,7 @@ describe("IndexChartWorkspace adapter", () => {
     expect(header.getByText("MACD:2.00")).toBeInTheDocument();
 
     rendered.rerender(<IndexChartWorkspace {...base} indicatorControls={{ ...controls, hiddenIndicatorPanels: new Set(["kdj"]) }}
-      history={{ ...history, visible: { candles: allCandles, failedLayers: [], nineTurnMarkers: [], trendPoints: [] } }} />);
+      history={{ ...history, visible: { candles: allCandles, nineTurnIssue: undefined, nineTurnMarkers: [], trendPoints: [] } }} />);
     expect(latestProps().points).toHaveLength(2);
     expect(latestProps().quantitativeStructure?.valuesAt).toBe(valuesAt);
     expect(valuesAt?.(previousDate)).toBeNull();
@@ -222,12 +221,12 @@ describe("IndexChartWorkspace adapter", () => {
     const viewModel = buildIndexDetailViewModel(makePageInit(), { ...kline, bars: [firstBar] });
     const candles = buildIndexDetailViewModel(makePageInit(), { ...kline, bars: [olderBar, firstBar] }).chart.candles;
     const history = {
-      active: true, phase: "idle" as const, error: undefined, onViewport: vi.fn(), retryLayer: vi.fn(),
-      visible: { candles, failedLayers: [], trendPoints: [], nineTurnMarkers: [marker("2023-01-11", 2)] },
+      active: true, phase: "idle" as const, error: undefined, onViewport: vi.fn(),
+      visible: { candles, nineTurnIssue: undefined, trendPoints: [], nineTurnMarkers: [marker("2023-01-11", 2)] },
     };
     const props = {
       viewModel, history, indicatorControls: defaultIndicatorControls, recognitionEnabled: false,
-      initialTrendPoints: [], onNineTurnRetry: vi.fn(),
+      initialTrendPoints: [],
       nineTurnLayer: { ...idleNineTurnLayer("day"), phase: "READY" as const, markers: [marker("2023-01-12", 3)] },
     };
     const setMarkers = vi.spyOn(NineTurnMarkerPrimitive.prototype, "setMarkers");

@@ -79,7 +79,7 @@ export function dailyWaveEmptyFixture(): DailyWaveEmptyResponse {
   return { schemaVersion: 1, tsCode: "000001.SH", period: "day", status: "empty", ruleId: "xxm-daily-wave-review-v0.1",
     calculationId: "literal-empty", calculatedAt: "2026-10-26T16:00:00+08:00", requestedStart: "2023-10-24", requestedEnd: "2026-10-21" };
 }
-export function dailyWaveKlineFixture(): IndexDetailKlineResponseDto {
+export function dailyWaveKlineFixture(): Extract<IndexDetailKlineResponseDto, { period: "day" }> {
   return {
     pageContext: { tradeDate: "2023-10-26", prevTradeDate: "2023-10-25", isTradingDay: true, sessionStatus: "CLOSED", market: "CN_A", timezone: "Asia/Shanghai", generatedAt: "2023-10-26T15:00:00+08:00", source: "explicit" },
     indexRef: { tsCode: "000001.SH", name: "上证指数" }, period: "day",
@@ -91,7 +91,9 @@ export function dailyWaveKlineFixture(): IndexDetailKlineResponseDto {
       close: point.close, preClose: point.close - 1, change: 1, changePct: 1, amplitude: 4, vol: 100, volDisplay: "100手", amount: 1000,
       factors: { ma: { ma5: null, ma10: null, ma20: null, ma30: null, ma60: null, ma90: null, ma250: null },
         boll: { upper: null, middle: null, lower: null }, macd: { dif: point.dif, dea: point.dea, macd: point.macd }, kdj: { k: null, d: null, j: null } } })),
-    meta: { count: 3, limit: 1000, startDate: "2023-10-24", endDate: "2023-10-26" },
+    meta: { count: 3, limit: 500, startDate: null, endDate: "2023-10-26", nextEndDate: null },
+    nineTurnMarkers: [], nineTurnDataStatus: { status: "READY", code: null, message: null,
+      expectedEndDate: "2023-10-26", observedEndDate: "2023-10-26" },
     dataStatus: { status: "READY", expectedTradeDate: "2023-10-26", observedTradeDate: "2023-10-26" }, debugInfo: null,
   };
 }
@@ -106,6 +108,7 @@ export function dailyWaveEndedKlineFixture(): IndexDetailKlineResponseDto {
   response.meta.count = 4; response.meta.endDate = "2023-10-27";
   Object.assign(response.pageContext, { tradeDate: "2023-10-27", prevTradeDate: "2023-10-26", generatedAt: "2023-10-27T15:00:00+08:00" });
   Object.assign(response.dataStatus, { expectedTradeDate: "2023-10-27", observedTradeDate: "2023-10-27" });
+  Object.assign(response.nineTurnDataStatus, { expectedEndDate: "2023-10-27", observedEndDate: "2023-10-27" });
   return response;
 }
 

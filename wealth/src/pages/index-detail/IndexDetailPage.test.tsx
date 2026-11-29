@@ -417,7 +417,6 @@ describe("IndexDetailPage", () => {
       if (url.pathname.endsWith("/major-indices")) return response(makeMajorIndices(tsCode, pageInit));
       if (url.pathname.endsWith("/page-init")) return response(pageInit);
       if (url.pathname.endsWith("/kline")) return response(makeOrdinaryKline(tsCode));
-      if (url.pathname.endsWith("/nine-turn")) return response(makeIndexNineTurnResponse(tsCode, "day"));
       return response({}, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -474,55 +473,9 @@ describe("IndexDetailPage", () => {
       .map(([input]) => new URL(String(input)).searchParams.get("freq"));
     expect(requestedSummaryFrequencies.sort()).toEqual(["120", "15", "30", "60", "90"]);
     const dailyNineTurn = fetchMock.mock.calls.filter(([input]) => String(input).includes("/index-detail/nine-turn"));
-    expect(dailyNineTurn).toHaveLength(1);
-    expect(new URL(String(dailyNineTurn[0]?.[0])).searchParams.get("limit")).toBe("500");
+    expect(dailyNineTurn).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "日K" }));
     expect(screen.getByRole("button", { name: "九转序列", pressed: false })).toBeEnabled();
-  });
-
-  it("keeps a pending nine-turn result and restores it without a new request", async () => {
-    let resolveNineTurn!: (value: Response) => void;
-    const pending = new Promise<Response>(resolve => { resolveNineTurn = resolve; });
-    const fetchMock = mockFetch("000001.SH", { nineTurn: () => pending });
-    render(<IndexDetailPage search="" tsCode="000001.SH" />);
-    const chart = await screen.findByLabelText("指数日线图表区");
-    await waitFor(() => expect(chart).toHaveAttribute("data-nine-turn-phase", "LOADING"));
-    const nineTurn = within(chart).getByRole("button", { name: "九转序列", pressed: true });
-    fireEvent.click(nineTurn);
-    resolveNineTurn(response(makeIndexNineTurnResponse("000001.SH", "day")));
-    await waitFor(() => expect(chart).toHaveAttribute("data-nine-turn-phase", "READY"));
-    expect(nineTurn).toHaveAttribute("aria-pressed", "false");
-    const count = fetchMock.mock.calls.length;
-    fireEvent.click(nineTurn);
-    expect(nineTurn).toHaveAttribute("aria-pressed", "true");
-    expect(fetchMock).toHaveBeenCalledTimes(count);
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/index-detail/nine-turn"))).toHaveLength(1);
-  });
-
-  it("keeps the index chart when nine-turn fails and retries only the failed layer", async () => {
-    let nineTurnCalls = 0;
-    const fetchMock = mockFetch("000001.SH", {
-      nineTurn: () => ++nineTurnCalls === 1
-        ? response({ code: "NT_QUERY_FAILED", message: "九转服务失败" }, 500)
-        : response(makeIndexNineTurnResponse("000001.SH", "day")),
-    });
-    render(<IndexDetailPage search="" tsCode="000001.SH" />);
-
-    const chart = await screen.findByLabelText("指数日线图表区");
-    await waitFor(() => expect(chart).toHaveAttribute("data-nine-turn-phase", "ERROR"));
-    const count = fetchMock.mock.calls.length;
-    fireEvent.click(within(chart).getByRole("button", { name: "九转序列", pressed: true }));
-    expect(chart).toHaveAttribute("data-nine-turn-phase", "ERROR");
-    expect(fetchMock).toHaveBeenCalledTimes(count);
-    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/index-detail/kline"))).toHaveLength(1);
-    fireEvent.click(screen.getByRole("tab", { name: "技术面" }));
-    fireEvent.click(await screen.findByRole("button", { name: "重试日线九转" }));
-    await waitFor(() => expect(screen.getByLabelText("九转序列摘要")).toHaveTextContent("上序 3"));
-    expect(screen.getByLabelText("九转序列摘要").querySelectorAll(".index-nine-turn-summary-row")).toHaveLength(6);
-    expect(screen.getByLabelText("指数日线图表区")).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/minute-nine-turn"))).toHaveLength(0);
-    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/index-detail/nine-turn"))).toHaveLength(2);
-    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/index-detail/kline"))).toHaveLength(1);
   });
 
   it("keeps North Exchange 50 minute data and nine-turn as local source-empty states", async () => {
@@ -714,7 +667,10 @@ describe("IndexDetailPage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "技术面" }));
     expect(screen.getByText("短期上轨")).toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/trend-channel"))).toHaveLength(0);
-    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/index-detail/kline"))).toHaveLength(2);
+    const klineRequests = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.includes("/index-detail/kline"));
+    expect(klineRequests).toHaveLength(2);
+    expect(klineRequests[1]).toBe(klineRequests[0]);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/page-init"))).toHaveLength(1);
   });
 
   it("keeps the missing index pre-close warning and retries only the weights module", async () => {
@@ -780,7 +736,6 @@ describe("IndexDetailPage", () => {
 
 interface MockFetchOptions {
   minuteNineTurn?: (url: URL) => Response | Promise<Response>;
-  nineTurn?: (url: URL) => Response | Promise<Response>;
   kline?: (url: URL) => Response | Promise<Response>;
   minuteIndicators?: (url: URL) => Response | Promise<Response>;
   minutes?: (url: URL) => Response | Promise<Response>;
@@ -804,7 +759,6 @@ function mockFetch(tsCode: string, options: MockFetchOptions = {}) {
       const parsed = new URL(url);
       return options.minuteNineTurn?.(parsed) ?? response(makeIndexNineTurnResponse(tsCode, parsed.searchParams.get("freq") as "5" | "15" | "30" | "60" | "90" | "120"));
     }
-    if (url.includes("/index-detail/nine-turn")) return options.nineTurn?.(new URL(url)) ?? response(makeIndexNineTurnResponse(tsCode, "day"));
     if (url.includes("/index-detail/weights") || url.includes("/index-detail/debug/weights")) return options.weights?.() ?? response(weights);
     return new Response("{}", { status: 404 });
   });
@@ -916,6 +870,8 @@ describe("ordinary and debug entry points", () => {
     const kline = makeOrdinaryKline("000510.SH");
     kline.bars = [{ ...kline.bars[0]!, tradeDate: "2026-07-29" }];
     kline.meta = { ...kline.meta, count: 1, endDate: "2026-07-29" };
+    kline.dataStatus = { status: "READY", expectedTradeDate: "2026-07-29", observedTradeDate: "2026-07-29" };
+    kline.nineTurnDataStatus = { ...kline.nineTurnDataStatus, expectedEndDate: "2026-07-29", observedEndDate: "2026-07-29" };
     const fetcher = mockFetch("000510.SH", { pageInit: () => response(page), kline: () => response(kline) });
     const { rerender } = render(<IndexDetailPage tsCode="000510.SH" search="" />);
     await screen.findByLabelText("指数日线图表区");

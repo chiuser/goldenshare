@@ -52,7 +52,7 @@ function NineTurnSummaryCard({
             <div className="index-nine-turn-summary-row" data-phase={layer.phase} key={period}>
               <span>{label}</span>
               <b className={latest?.direction === "UP" ? "up" : latest?.direction === "DOWN" ? "down" : "secondary"}>{value}</b>
-              <small>{nineTurnStatusText(layer, latest !== null)}</small>
+              <small title={layer.statusText ? layer.message ?? undefined : undefined}>{layer.statusText ?? nineTurnStatusText(layer, latest !== null)}</small>
               {layer.canRetry ? <button aria-label={`重试${label}九转`} onClick={() => onRetry(period)} type="button">重试</button> : null}
             </div>
           );

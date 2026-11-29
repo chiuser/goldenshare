@@ -1,6 +1,6 @@
 # 指数详情页正式 API / DTO 合同 v1
 
-> 2026-11-29｜合同 `1.8.0`，阶段 5 补充候选。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。候选后端与阶段 6 页面同批发布，独立日线九转继续按 §5.8 提供。 [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+> 2026-11-29｜合同 `1.8.0`，阶段 5 补充候选。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。阶段 6 候选普通页和调试页已通过隔离验收，待与候选后端同批发布。独立日线九转继续按 §5.8 提供。 [阶段 6 验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
 
 > 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
 
@@ -399,7 +399,7 @@ interface IndexDailyNineTurnFields {
 - 标记按交易日升序，每日最多一枚。预热日期不返回。零计数及超过 9 的计数仍计入覆盖。普通地址返回 `debugInfo: null`，核验地址返回原诊断对象，两端九转字段相同。
 - 九转期望日期取日 K 的 `dataStatus.expectedTradeDate`，观测日期取本页最后一个有合法九转结果的交易日。无行情或全未匹配为 `EMPTY / NT_SOURCE_NOT_READY`。部分日期未匹配为 `PARTIAL / NT_ALIGNMENT_PARTIAL`。全覆盖但观测日期早于期望日期为 `DELAYED / NT_SOURCE_NOT_READY`。全覆盖且达到期望日期为 `READY`，没有 1–9 标记时返回 `[]`。
 - 行情读取、计算或日期字段验证失败沿用日 K 整页错误。统一算子路径的成功回包只填写按本页计算得出的九转状态。
-- 现有本地页面首屏及续页读取同批标记。阶段 6 的页面接入与状态、同页重试要求见[九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)。指数周月线沿用 §5.6。
+- 阶段 6 候选普通页及调试页的首批和续页都读取同一份日 K 回包里的标记、状态和游标。盘口成功后，首批日 K 失败只以原参数重发日 K，续页失败保留已显示行情及原游标。图表和技术面日线摘要不再请求 §5.8，技术面分钟周期仍按原分钟合同补取。指数周月线沿用 §5.6。 [页面验收与重试](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit)
 
 <a id="local-index-daily-nine-turn-api"></a>
 ### 5.8 指数日线九转独立查询
