@@ -19,7 +19,7 @@ CodeGraph 审计范围：
 
 1. `gold_market_breadth_daily`：确认 gold derived asset、path、schema、catalog、checks、job 的现有模式。
 2. `batch_silver_stk_mins_lake_readiness`：确认股票分钟线 silver readiness helper 的位置、签名和正式消费者。
-3. `STOCK_MINS_SILVER_RUN_START`：确认当前 silver 日更时间为 `time(19, 15)`；财富成交额 sensor 自身独立使用 `GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 50)`。
+3. `STOCK_MINS_SILVER_RUN_START`：确认当前 silver 日更时间为 `time(19, 15)`。财富市场成交额 sensor 自身独立使用 `GOLD_WEALTH_MARKET_TURNOVER_RUN_START`，现行时间见 §8.1。
 4. `lake_console/orchestrator/src/orchestrator/defs` 文件树：确认新增落点在现有 `assets/checks/jobs/sensors/asset_guards/bootstrap/run_contracts/catalog` 结构内。
 5. `gold_wealth_market_turnover` / `gold_wealth_market_turnover_update_job` / `gold_wealth_market_turnover_update_job_sensor`：确认当前 job 只选择 gold asset 和一个 check，sensor 当前只围绕 gold readiness 触发。
 6. `ProdPostgresResource`：确认当前 prod Postgres resource 的 `connect()` 固定 `readonly=True` 和 `autocommit=True`，不能用于 WMT-6 写 prod serving。
@@ -720,10 +720,20 @@ gold_wealth_market_turnover_update_job = dg.define_asset_job(
 
 ```python
 GOLD_WEALTH_MARKET_TURNOVER_SENSOR_JOB_NAME = "gold_wealth_market_turnover_update_job"
-GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 50)
+GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 30)
 ```
 
-该窗口独立固定为 `19:50`，不随股票分钟线 Silver sensor 的窗口调整而联动。
+该窗口独立从北京时间 `19:30` 开始。
+
+<a id="turnover-window-1930"></a>
+
+#### 2026-11-29 将检查提前至 19:30
+
+本步只调整 `gold_wealth_market_turnover_sensor.py` 的窗口常量和展示文本，保留同一 Job、同一运行键和实际依赖检查。11 月 24 日真实五频 Silver 在 19:27:19 成功，当日已有 19:38:49 的 sensor tick。提前窗口可利用该类评估时点，减少接近 20:00 才提交的情况。
+
+19:29:59 轻量跳过，19:30:00 进入原有路径。五频 Silver 或选中日期的股票日线 Silver 未就绪时仍跳过，已有任务和失败状态按当前条件处理。继续最多检查最近 10 个交易日，600 秒最短评估间隔，每 tick 最多提交一个原 Job。`[19:30, 19:50)` 新增窗口 20 分钟，每个交易日此区间最多增加两次评估。每次复用原批量检查与缓存，窗口调整不产生 Tushare 请求。重启或重试按原分区、运行状态、运行键和发布凭证处理。
+
+隔离回归检查 19:29:59 不读日期或就绪状态、19:30 已就绪只提交一笔且缺五频仍跳过，另核对选中日的股票日线与发布失败行为。正式验证读取已加载的 sensor 描述和一场开市日自然运行，核对实际提交、Gold 检查、Prod 发布和 20:00 截止状态。正式代码位置加载作为单独操作。
 
 ### 8.2 Sensor definition
 
@@ -738,7 +748,10 @@ GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 50)
         target_layer=SensorTargetLayer.GOLD,
         role=SensorRole.ASSET_UPDATE,
     ),
-    description="股票分钟线 silver 五频度 ready 后，触发财富市场成交额 gold 快照。",
+    description=(
+        f"上海时间 {GOLD_WEALTH_MARKET_TURNOVER_RUN_START:%H:%M} 起检查，"
+        "股票分钟线五频 Silver 就绪后触发财富市场成交额 Gold 快照。"
+    ),
 )
 def gold_wealth_market_turnover_update_job_sensor(
     context: dg.SensorEvaluationContext,
@@ -1929,7 +1942,7 @@ def silver_stock_daily_ready_for_trade_date(
 `gold_wealth_market_turnover_sensor.py` 的顺序固定为：
 
 ```text
-19:50 time gate
+19:30 time gate
   -> minute partition registration and five-freq batch readiness
   -> gold batch readiness and first-not-ready selection
   -> selected date exists in cn_a_stock_trade_days

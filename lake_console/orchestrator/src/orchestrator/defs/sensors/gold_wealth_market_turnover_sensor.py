@@ -64,7 +64,7 @@ PROD_CORE_WEALTH_MARKET_TURNOVER_ASSET_KEY = dg.AssetKey(
     "prod_core_wealth_market_turnover"
 )
 DAGSTER_RUN_KEY_TAG = "dagster/run_key"
-GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 50)
+GOLD_WEALTH_MARKET_TURNOVER_RUN_START = time(19, 30)
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,10 @@ def build_gold_wealth_market_turnover_update_decision(
             target_trade_date=target_trade_date,
             run_window_started=False,
             selected_trade_date=None,
-            reason="财富成交额 gold 日常更新窗口尚未到 19:50，暂不触发。",
+            reason=(
+                "财富成交额 gold 日常更新窗口尚未到 "
+                f"{GOLD_WEALTH_MARKET_TURNOVER_RUN_START:%H:%M}，暂不触发。"
+            ),
             reason_code="run_window_not_started",
             blocked_component=blocked_component,
         )
@@ -546,7 +549,10 @@ def _prod_core_status_for_trade_date(
         role=SensorRole.ASSET_UPDATE,
     ),
     required_resource_keys={"lake_root", "duckdb"},
-    description="股票分钟线 silver 五频度 ready 后，触发财富市场成交额 gold 快照。",
+    description=(
+        f"上海时间 {GOLD_WEALTH_MARKET_TURNOVER_RUN_START:%H:%M} 起检查，"
+        "股票分钟线五频 Silver 就绪后触发财富市场成交额 Gold 快照。"
+    ),
 )
 def gold_wealth_market_turnover_update_job_sensor(
     context: dg.SensorEvaluationContext,

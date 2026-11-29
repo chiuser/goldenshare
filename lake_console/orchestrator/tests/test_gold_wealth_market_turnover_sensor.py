@@ -33,8 +33,8 @@ from orchestrator.defs.sensors.readiness import AssetReadinessStatus
 
 PARTITION_KEY = "2026-06-22"
 NEXT_PARTITION_KEY = "2026-06-23"
-AFTER_WINDOW = datetime(2026, 6, 23, 20, 5, tzinfo=ZoneInfo("Asia/Shanghai"))
-BEFORE_WINDOW = datetime(2026, 6, 23, 19, 45, tzinfo=ZoneInfo("Asia/Shanghai"))
+WINDOW_START = datetime(2026, 6, 23, 19, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+BEFORE_WINDOW = datetime(2026, 6, 23, 19, 29, 59, tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
 def _datetime_with_now(value: datetime):
@@ -289,7 +289,8 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
             gold_wealth_market_turnover_update_job_sensor.default_status,
             dg.DefaultSensorStatus.STOPPED,
         )
-        self.assertEqual(GOLD_WEALTH_MARKET_TURNOVER_RUN_START.isoformat(), "19:50:00")
+        self.assertEqual(GOLD_WEALTH_MARKET_TURNOVER_RUN_START.isoformat(), "19:30:00")
+        self.assertIn("19:30", gold_wealth_market_turnover_update_job_sensor.description)
 
     def test_decision_contracts(self) -> None:
         before_window = build_gold_wealth_market_turnover_update_decision(
@@ -361,7 +362,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         cursor = json.loads(
             _cursor_payload(
                 decision=decision,
-                evaluated_at=AFTER_WINDOW,
+                evaluated_at=WINDOW_START,
                 registered_trade_day_count=2,
                 silver_status=_silver_status(PARTITION_KEY, ready=True),
                 gold_status=_gold_status(PARTITION_KEY, ready=True),
@@ -388,7 +389,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
             )
 
         self.assertEqual(result.run_requests, [])
-        self.assertIn("19:50", result.skip_reason.skip_message)
+        self.assertIn("19:30", result.skip_reason.skip_message)
         load_trade_dates.assert_not_called()
         cursor = json.loads(result.cursor)
         self.assertIn("日更窗口还没到", cursor["details"]["summary"])
@@ -399,7 +400,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -432,7 +433,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -482,7 +483,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -526,7 +527,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -573,7 +574,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -626,7 +627,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
@@ -677,7 +678,7 @@ class GoldWealthMarketTurnoverSensorTests(unittest.TestCase):
         with (
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor.datetime",
-                _datetime_with_now(AFTER_WINDOW),
+                _datetime_with_now(WINDOW_START),
             ),
             patch(
                 "orchestrator.defs.sensors.gold_wealth_market_turnover_sensor."
