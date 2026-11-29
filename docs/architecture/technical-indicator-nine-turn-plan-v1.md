@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜阶段 6 前端开发和隔离验收通过。** 普通页和调试页均从日 K 回包获取同批九转，隔离浏览器核对了首批、续页、摘要和同参重试，旧独立日线接口零调用。前后端同批部署和正式验收待另行授权，阶段 7 单独删除旧后端路由。 [阶段 6 独立审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit) · [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit)
+**2026-11-29｜阶段 6 前后端同批发布，正式只读验收通过。** 线上版本 `dcb79bad0` 的上证综指和深证成指普通页，以及深证成指调试 API，通过首批、续页、九转摘要和回包对照。正式业务请求 11 次，旧日线九转独立接口调用 0 次。阶段 7 尚未开始。 [正式发布验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 6 隔离审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
