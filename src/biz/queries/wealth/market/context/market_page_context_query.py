@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, literal, select, true
+from sqlalchemy import and_, case, func, literal, select
 from sqlalchemy.orm import Session, aliased
 
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
@@ -66,43 +66,6 @@ class MarketPageContextQuery:
             )
         row = session.execute(self._context_statement(requested_trade_date, local_now)).one()
         return self._context_from_row(row, market, requested_trade_date, local_now)
-
-    def resolve_sse_kline_context(
-        self, session: Session, *, requested_trade_date: date | None, start: date, limit: int,
-    ) -> tuple[MarketPageContext, tuple[CalendarRow, ...]]:
-        local_now = _now_cn()
-        reference = local_reference_data(session)
-        if reference is not None:
-            calendar = reference.calendar.context_rows(
-                exchange="SSE", end=requested_trade_date or local_now.date(), recent_open_days=limit + 2,
-            )
-            rows = tuple((row.trade_date, row.is_open, row.pretrade_date) for row in calendar)
-            context = self.resolve_local_context(
-                None, market="CN_A", requested_trade_date=requested_trade_date, now=local_now,
-                calendar_rows=rows,
-            )
-            end = context.trade_date if context.is_trading_day else context.prev_trade_date
-            window = tuple(row for row in rows if end is not None and start <= row[0] <= end and row[1])
-            return context, window[-limit:] if limit else ()
-        anchor = self._context_statement(requested_trade_date, local_now).cte("sse_kline_context")
-        expected_end = case(
-            (anchor.c.calendar_is_open.is_(True), anchor.c.resolved_trade_date),
-            (anchor.c.calendar_trade_date.is_not(None), anchor.c.calendar_pretrade_date),
-            else_=anchor.c.previous_open_fallback,
-        )
-        window = (
-            select(TradeCalendar.trade_date.label("window_date"), TradeCalendar.pretrade_date.label("window_prev"))
-            .select_from(TradeCalendar).join(anchor, true())
-            .where(TradeCalendar.exchange == "SSE", TradeCalendar.is_open.is_(True),
-                   TradeCalendar.trade_date.between(start, expected_end))
-            .order_by(TradeCalendar.trade_date.desc()).limit(limit).cte("sse_kline_window")
-        )
-        rows = session.execute(
-            select(*anchor.c, *window.c).select_from(anchor.outerjoin(window, true()))
-            .order_by(window.c.window_date)
-        ).all()
-        context = self._context_from_row(rows[0], "CN_A", requested_trade_date, local_now)
-        return context, tuple((row.window_date, True, row.window_prev) for row in rows if row.window_date is not None)
 
     def resolve_sse_period_context(
         self, session, *, period, requested_trade_date, reference_data=None, timeout_seconds=None,

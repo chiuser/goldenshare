@@ -92,7 +92,7 @@ def test_dg_chart_fills_original_window_without_warmup_for_complete_ma(chart_lak
     service = IndexDetailKlineQueryService(daily_lake=chart_lake)
     result = kline_response(*service.query_kline(
         object(), ts_code=_CODE, period="day",
-        start_date=date(2009, 12, 31), end_date=date(2010, 1, 5), limit=2,
+        end_date=date(2010, 1, 5), limit=2,
     ))
 
     assert batches == [(date(2010, 1, 4), date(2010, 1, 5)), (date(2009, 12, 31),)]
@@ -112,7 +112,7 @@ def test_dg_chart_fills_original_window_without_warmup_for_complete_ma(chart_lak
 )
 def test_dg_chart_checks_ma_against_earlier_effective_bars(chart_lake, trade_date, status, missing_count):
     result = kline_response(*IndexDetailKlineQueryService(daily_lake=chart_lake).query_kline(
-        object(), ts_code=_CODE, period="day", start_date=trade_date, end_date=trade_date, limit=1,
+        object(), ts_code=_CODE, period="day", end_date=trade_date, limit=1,
     ))
 
     assert len(result.bars) == 1

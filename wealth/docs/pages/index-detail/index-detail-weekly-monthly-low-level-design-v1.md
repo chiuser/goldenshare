@@ -2,6 +2,8 @@
 
 2026-11-22｜阶段一算子库已验收并提交（`9f77940c5`）。阶段二接口已提交（`bd71f1591`），DG、Prod 只读验收见 §7。阶段三前端已通过连接 DG 的本机真实页面验收，见 §8。本文细化[页面实施方案](index-detail-weekly-monthly-implementation-design-v1.md)，阶段一验收证据见[算子库 LLD](../../../../docs/architecture/technical-indicator-index-period-low-level-design-v1.md)。
 
+2026-11-28｜后续读取优化以[读取优化 LLD §15–16](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)为准。本地和 Prod 的周月线均按截止日和根数由算子读取器选页，行情与辅助字段复用同批数据。Prod 的选页、预热和本批校验在同一只读事务完成。§3 保留原实施阶段的取数设计。
+
 ## 1. 现状与改动位置
 
 阶段二实施前，接口只接受 `day`，页面已有禁用的「周K」「月K」按钮。CodeGraph 和当前源码核对覆盖了页面、请求封装、普通与核验路由、DTO、算子入口和相关测试。阶段二补齐接口能力，阶段三按 §4 接入现有页面。
@@ -24,9 +26,9 @@
 | --- | --- |
 | `tsCode` | 现有 `majorIndices/CN_A` 名单。未知或未开放的代码沿用原 404。 |
 | `period`、`limit` | `week` / `month`，`limit` 默认 300，允许 1–500。页面显式传 500。能力未开启、非法周期或超出上限走原 `ID_REQUEST_INVALID`。 |
-| `startDate`、`endDate` | 若提供下界，所选 K 线实际截止日在上下界内，含首尾。页面首批显式传 `page-init.asOfTradeDate`，续页显式传上次 `meta.nextEndDate`，二者均不传下界。省略 `endDate` 时复用初始化的市场日期和最近实际日行情日期查询，取实际日行情日期。无法取得该日期时按查询失败处理。 |
+| `endDate` | 所选 K 线的实际截止日截至该日。页面首批传 `page-init.asOfTradeDate`，续页传上次 `meta.nextEndDate`。省略时使用最近实际日行情日期，无法取得该日期时按查询失败处理。普通和调试请求传入 `startDate` 均返回 HTTP 400 / `ID_REQUEST_INVALID`。 |
 | `bars[].tradeDate` | 周／月线实际截止交易日，唯一、正序。后端用 `source_as_of` 生成。日期同时用于 K 线、横轴、鼠标提示和各指标。 |
-| `meta.count/limit/startDate/endDate` | `count=bars.length`；`limit` 为归一后的上限；`startDate` 为请求下界或 `null`；`endDate` 为本次有效查询上界。行情更新较晚时末根实际日期可早于查询上界。 |
+| `meta.count/limit/startDate/endDate` | `count=bars.length`，`limit` 为归一后的上限，`startDate` 固定为 `null`，`endDate` 为本次有效查询上界。行情更新较晚时末根实际日期可早于查询上界。 |
 | `meta.nextEndDate` | 按同一指数、同一周期向前多找一根，使用它的实际截止日，且早于本页首根。没有更早符合范围的 K 线时为 `null`，即使本页恰好 500 根。 |
 | `dataStatus`、`debugInfo` | 状态沿用 `EMPTY > PARTIAL > DELAYED > READY`，观测日为实际末根，普通响应 `debugInfo=null`。核验路由使用相同数据与游标，复用调试 DTO，提示按实际周期生成。 |
 

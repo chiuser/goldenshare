@@ -53,9 +53,6 @@ def build_router(*, daily_lake=None, run_sse_kline=None, run_period_kline=None, 
     )
     async def kline(request: Request, ts_code: str | None = Query(None, alias="tsCode"),
                     period: str | None = Query(None),
-                    start_date: str | None = Query(
-                        None, alias="startDate", include_in_schema=daily_lake is None,
-                    ),
                     end_date: str | None = Query(None, alias="endDate"), limit: str | None = Query(None),
                     _user=Depends(require_quote_access), session: Session = Depends(get_db_session)):
         def project(*facts):
@@ -64,7 +61,7 @@ def build_router(*, daily_lake=None, run_sse_kline=None, run_period_kline=None, 
             return kline_response(*facts, dg_daily=daily_lake is not None and period in (None, "day"))
 
         response = await query_kline_response(
-            request, session, ts_code=ts_code, period=period, start_date=start_date, end_date=end_date,
+            request, session, ts_code=ts_code, period=period, end_date=end_date,
             limit=limit, daily_lake=daily_lake, run_sse_kline=run_sse_kline,
             run_period_kline=run_period_kline, period_enabled=period_enabled, project=project,
         )

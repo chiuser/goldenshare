@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Protocol, TYPE_CHECKING
 
@@ -53,7 +54,11 @@ class TargetBarFacts:
     trade_date: date
     pre_close: float | None
     change_amount: float | None
-    pct_chg: float | None
+    pct_chg: float | Decimal | None
+    turnover_rate: float | None = None
+    volume_ratio: float | None = None
+    volume: float | None = None
+    amount: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

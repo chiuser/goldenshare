@@ -251,11 +251,10 @@ interface IndexDetailPageInitResponseDto {
 |---|---|---:|---|
 | `tsCode` | string | 是 | 同 page-init |
 | `period` | `day` / `week` / `month` | 否 | 默认 `day`，周月线仅在 §4.3 所述能力就绪时开放。其它值拒绝。 |
-| `startDate` | ISO date | 否 | 本地日线（含 debug 和省略 `period`）不支持此参数，传入返回 HTTP 400 / `ID_REQUEST_INVALID`。Prod 或周月线沿原规则，不得晚于 endDate。 |
 | `endDate` | ISO date | 否 | 首批传 `page-init.asOfTradeDate`。上证日线及周月线续页传上一成功页的 `meta.nextEndDate`。包含此日，省略时日线沿用行情上下文，周月线取该指数最近实际日行情日期。 |
 | `limit` | integer | 否 | 默认 300。日线范围 1–2,000，周月线范围 1–500。 |
 
-请求不声明也不接受 `adjustment`。FastAPI 参数进入业务前必须统一映射非法输入为 `ID_REQUEST_INVALID`，不能让同一语义随机落为全局 `validation_error`。
+日、周、月线的普通和调试请求传入 `startDate` 或 `adjustment` 均返回 HTTP 400 / `ID_REQUEST_INVALID`。本地和 Prod 使用同一参数规则。 [起始日退场设计](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-start-date-retirement)
 
 ### 5.2 响应
 
@@ -349,7 +348,7 @@ Kline 的日期、价格、量额和派生行情字段沿用同一日线因子�
 
 1. 查询按 `trade_date DESC LIMIT`，返回前反转为 ASC。
 2. `meta.count=bars.length`，`meta.limit` 是归一化后的请求上限。
-3. `meta.startDate` 是归一化请求下界；`meta.endDate` 是实际查询上界（显式 endDate，否则 pageContext.tradeDate），不是最后一根 bar 日期。
+3. `meta.startDate` 保留为 `null`。`meta.endDate` 是查询上界，末根 bar 日期以本批实际行情为准。
 4. 不返回 MA15/MA120。第 5–9 条为原日线分支的来源和状态规则。上证日线算子分支按 §5.5，周月线按 §5.6。
 5. `maN` 的源值非 null 时原样返回；为 null 时保持 null，图表断点，不补 0、不向前填充。
 6. 只有同一 code 截至该 bar 的实际有效历史 K 线根数小于 N 时，`maN=null` 才属于合理的历史不足；判断不得使用当前请求 `limit`、前端可见窗口、固定 code、固定日期或当前表起点代替真实历史。
@@ -366,12 +365,12 @@ Kline 的日期、价格、量额和派生行情字段沿用同一日线因子�
 |---|---|
 | `bars`、`factors` | 日期正序。原行情字段按原行组包，只把七条MA、BOLL、MACD、KDJ合计16个数值字段换成内核结果。结构、命名、输出精度及合法 null 沿用原协议。 |
 | `meta.endDate` | 本次查询上界。显式传休市日时仍返回该日期。 |
-| `meta.nextEndDate` | 新分支成功响应必有，值为交易日字符串或 `null`。满页时从本页最早K线对应的交易日历记录取得上一开市日。短页、空页、无上一开市日或上一开市日早于显式 `startDate` 时为 `null`。字段来自日历，无需多查一根K线。 |
+| `meta.nextEndDate` | 成功响应必有，值为交易日字符串或 `null`。Prod 满页时从本页最早 K 线的交易日历记录取得上一开市日。短页、空页或无上一开市日时为 `null`。本地游标按已有 DG 读取规则。 |
 | 下一次日K请求 | 将上一成功页的非空 `meta.nextEndDate` 原样作为 `endDate`。例如本页最早是周一且上周五开市，下一次传周五。失败后重试原截止日。 |
 | `dataStatus` | `expectedTradeDate` 用本次有效上界对应的最近开市日，`observedTradeDate` 用实际末根日期；空页的观测日为 `null`。日历中确无截止日及以前的开市日时，成功空页的 `expectedTradeDate` 使用本次查询上界。日期核对和调试信息用同一预期日期。 |
 | `debugInfo` | 按 §2 始终返回该字段。普通地址为 `null`，核验地址为完整对象。 |
 
-- **正常空页。** 按上交所日历、请求上下界与本环境已核实的上证行情起点，确认请求内本来没有应返回的交易日，返回 HTTP 200、`bars=[]`、`meta.count=0`、`meta.nextEndDate=null`、`dataStatus.status="EMPTY"`。有部分应有交易日且全部读到时按实际根数返回。预热不足且确实到历史起点时允许按实际有效历史初始化，MA、BOLL 未满窗口的 null 合法。
+- **正常空页。** 按上交所日历、请求截止日与本环境已核实的上证行情起点，确认请求内本来没有应返回的交易日，返回 HTTP 200、`bars=[]`、`meta.count=0`、`meta.nextEndDate=null`、`dataStatus.status="EMPTY"`。有部分应有交易日且全部读到时按实际根数返回。预热不足且确实到历史起点时允许按实际有效历史初始化，MA、BOLL 未满窗口的 null 合法。
 - **行情缺失。** 请求范围内应有交易日缺整根、日期与应有序列不符、或当页开高低收缺失或无效，返回 HTTP 500、`ID_QUERY_FAILED`。当页有数据或达到 `limit` 都不能掩盖缺口。预热数据缺失、读取或计算失败、内核结果日期或字段不完整，同样整页失败。
 - **已有部分缺项规则。** 日期和四价校验通过后，量额等原行情缺项、以及 MA 或 BOLL 窗口已满但指标值仍为空，沿用 `PARTIAL` 和原有调试信息。缺少指标字段或对应日期属于整页错误。分页继续与否由本页K线根数和 `meta.nextEndDate` 决定。
 - **图层衔接。** 本节分支的 Prod 首屏按原时机调用独立图层，历史页按实际首末交易日分别请求日线九转和[趋势历史范围](../../../../docs/architecture/sse-daily-trend-channel-realtime-computation-low-level-design-v1.md#trend-history-range-api)，每路传 500。历史空页结束翻页。本地日线按 §5.7 接入图层。

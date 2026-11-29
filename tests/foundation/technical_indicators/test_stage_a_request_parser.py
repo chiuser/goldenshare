@@ -186,7 +186,7 @@ def test_stage_a_enforces_item_limit_and_leaves_target_count_to_reader():
         parser.parse(replace(request, calculations=(MA3, MA3, MA3)))
 
 
-def test_latest_rows_uses_enabled_dg_datasets_and_the_configured_limit():
+def test_latest_rows_uses_enabled_market_datasets_and_the_configured_limit():
     registry = create_builtin_registry()
     locations = enable("stock_daily", "index_daily", "index_weekly", "index_monthly", backend="dg")
     cfg = replace(config("dg", locations), max_output_rows=2)
@@ -202,6 +202,10 @@ def test_latest_rows_uses_enabled_dg_datasets_and_the_configured_limit():
     assert parser.parse(index(period="month", start=None, latest_rows=2)).target.dataset_id == "index_monthly"
     with pytest.raises(ResourceLimitError, match="max_output_rows"):
         parser.parse(replace(request, latest_rows=3))
-    prod = CalculationRequestParser(config("prod_pg", enable("stock_daily", backend="prod_pg")), registry)
-    with pytest.raises(SourceUnsupportedError, match="selected DG market datasets"):
-        prod.parse(request)
+    prod_locations = enable("stock_daily", "index_daily", "index_weekly", "index_monthly", backend="prod_pg")
+    prod = CalculationRequestParser(config("prod_pg", prod_locations), registry)
+    assert prod.parse(request).target.dataset_id == "stock_daily"
+    for period_name, dataset in (("day", "index_daily"), ("week", "index_weekly"), ("month", "index_monthly")):
+        assert prod.parse(index(period=period_name, start=None, latest_rows=2)).target.dataset_id == dataset
+    with pytest.raises(SourceUnsupportedError, match="selected market datasets"):
+        prod.parse(replace(request, start=datetime(2026, 11, 10, tzinfo=timezone.utc)))

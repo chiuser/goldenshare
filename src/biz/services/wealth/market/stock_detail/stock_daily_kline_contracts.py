@@ -14,7 +14,6 @@ class StockDailyKlineRequest:
     period: str
     adjustment: str
     trade_date: date | None
-    start_date: date | None
     end_date: date | None
     limit: int
     debug: bool
@@ -23,7 +22,7 @@ class StockDailyKlineRequest:
         if any(type(value) is not str for value in (self.ts_code, self.period, self.adjustment)):
             raise TypeError("Stock daily request requires string identifiers")
         if any(value is not None and type(value) is not date
-               for value in (self.trade_date, self.start_date, self.end_date)):
+               for value in (self.trade_date, self.end_date)):
             raise TypeError("Stock daily request dates require date or None")
         if type(self.limit) is not int or type(self.debug) is not bool:
             raise TypeError("Stock daily request requires integer limit and boolean debug")

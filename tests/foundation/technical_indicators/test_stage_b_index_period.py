@@ -271,10 +271,14 @@ def test_prod_keeps_one_read_only_snapshot_for_dates_and_prices(warehouse, monke
                            .values(close=Decimal("11.5")))
         return open_stream(executor, description, requirement, read_context=read_context)
 
+    service = TechnicalIndicatorService(source=source, config=case[1], registry=create_builtin_registry())
+    request = CalculationRequest(security_type="index", ts_code=code, period="week", adjustment="none",
+                                 end=datetime.combine(_day("10-09"), time(), SHANGHAI), latest_rows=2,
+                                 calculations=(PRICE, MA2))
     with monkeypatch.context() as patch:
         patch.setattr(source, "open", change_after_date_selection)
-        before = _calculate(case, "week", "09-28", "10-09")
-    after = _calculate(case, "week", "09-28", "10-09")
+        before = service.calculate_with_source(request).result
+    after = service.calculate_with_source(request).result
     assert dict(before.calculations[0].fields)["close"] == (12., 11.)
     assert dict(after.calculations[0].fields)["close"] == (12., 11.5)
     assert engine.pool.checkedout() == 0

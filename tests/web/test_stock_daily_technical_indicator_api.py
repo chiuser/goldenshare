@@ -59,7 +59,7 @@ def test_original_limits_and_openapi(app_client, db_session, monkeypatch, record
             assert sum(spec["calculation_id"] == "price" for spec in item.calculations) == 1
     operation = app_client.app.openapi()["paths"][PATH]["get"]
     params = {item["name"]: item["schema"] for item in operation["parameters"] if item["in"] == "query"}
-    assert set(params) == {"tsCode", "period", "adjustment", "tradeDate", "startDate", "endDate", "limit", "debug"}
+    assert set(params) == {"tsCode", "period", "adjustment", "tradeDate", "endDate", "limit", "debug"}
     # The shared day/week/month route has no static limit default; day resolves
     # None to 500 in the route, already asserted by the real requests above.
     assert params["limit"]["anyOf"] and params["period"]["default"] == "day"
@@ -86,7 +86,13 @@ def test_prewait_errors_unknown_and_empty(app_client, db_session, monkeypatch, r
                         {"startDate": "2026-05-29", "endDate": "2026-05-28"}):
             response = app_client.get(PATH, params={"tsCode": "603806.SH", **changes})
             assert response.status_code == 400 and response.json()["code"] == "400001"
-        assert not admissions and not calls and len(controls) == 5
+        for period in ("day", "week", "month"):
+            for values in (("2026-05-28",), ("",), ("bad",), ("2026-05-28", "2026-05-28")):
+                params = [("tsCode", "603806.SH"), ("period", period), ("debug", "1"),
+                          *(("startDate", value) for value in values)]
+                response = app_client.get(PATH, params=params)
+                assert (response.status_code, response.json()["code"]) == (400, "400001")
+        assert not admissions and not calls and len(controls) == 4
         unknown = app_client.get(PATH, params={"tsCode": "UNKNOWN", "endDate": "2026-05-29"})
         assert unknown.status_code == 404 and unknown.json()["code"] == "404001"
         assert len(admissions) == 1 and not calls
@@ -97,7 +103,7 @@ def test_prewait_errors_unknown_and_empty(app_client, db_session, monkeypatch, r
         normal = app_client.get(PATH, params={"tsCode": " 603806.sh ", "endDate": "2026-05-29", "limit": 2, "sql": "ignored"})
         assert normal.status_code == 200 and len(normal.json()["bars"]) == 2
         assert len(admissions) == 3 and len(calls) == 1
-        assert len(controls) == 8 and not backend.runtime.admission.active_leases
+        assert len(controls) == 7 and not backend.runtime.admission.active_leases
 
 
 @pytest.mark.parametrize("debug", [False, True])

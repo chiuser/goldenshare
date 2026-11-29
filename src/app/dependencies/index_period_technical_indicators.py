@@ -28,13 +28,13 @@ def supports_index_period_kline(request):
                for period in ("week", "month"))
 
 
-async def run_index_period_kline(request, *, arrived_at, ts_code, period, start_date, end_date, limit, project=None):
+async def run_index_period_kline(request, *, arrived_at, ts_code, period, end_date, limit, project=None):
     runtime = request.app.state.technical_indicator_runtime
     use_dg = runtime.config.data_location == "dg"
     query = IndexDetailPeriodKlineQueryService(
         daily_lake=IndexDailyLakeReader(Path(runtime.config.goldenshare_lake_root)) if use_dg else None,
     )
-    params = dict(ts_code=ts_code, period=period, start_date=start_date, end_date=end_date, limit=limit)
+    params = dict(ts_code=ts_code, period=period, end_date=end_date, limit=limit)
 
     def work(options, control):
         zone = ZoneInfo("Asia/Shanghai")
@@ -42,32 +42,23 @@ async def run_index_period_kline(request, *, arrived_at, ts_code, period, start_
             source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
         )
 
-        def calculation_request(end, **bounds):
-            return CalculationRequest(
+        def calculate(end, latest_rows):
+            return service.calculate_with_source(CalculationRequest(
                 security_type="index", ts_code=ts_code, period=period, adjustment="none",
                 end=datetime.combine(end, time.min, zone), calculations=index_period_calculations(),
-                **bounds,
-            )
-
-        def calculate_recent(end, latest_rows):
-            return service.calculate_with_source(calculation_request(end, latest_rows=latest_rows))
-
-        def calculate_range(start, end):
-            return service.calculate(calculation_request(end, start=datetime.combine(start, time.min, zone)))
+                latest_rows=latest_rows,
+            ))
 
         try:
-            read_options = dict(options, source=runtime.source, control=control,
-                                calculate_recent=calculate_recent if use_dg else None)
+            context_params = dict(ts_code=options["ts_code"], end_date=options["end_date"], control=control)
             if use_dg and end_date is not None:
-                page = query.read_page(None, **read_options)
+                context = query.resolve_page_context(None, **context_params)
             else:
                 with open_technical_indicator_read_session(get_session_factory(), control) as session:
-                    page = query.read_page(session, **read_options)
-            control.check_active()
-            response, missing = query.query_period_kline(
-                page, ts_code=ts_code, period=period, start_date=start_date, limit=limit,
-                calculate=None if use_dg else calculate_range,
-            )
+                    context = query.resolve_page_context(session, **context_params)
+            page = query.read_page(*context, ts_code=ts_code, period=period, limit=limit,
+                                   control=control, calculate=calculate)
+            response, missing = query.query_period_kline(page, ts_code=ts_code, period=period, limit=limit)
             if project is not None:
                 response = project(response, missing)
             return encode_response_utf8(response.model_dump(mode="json"), control=control)

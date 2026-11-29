@@ -33,23 +33,23 @@ export function fetchIndexDetailPageInit(
 }
 
 export type IndexKlineLoader = (
-  params: { tsCode: string; period: IndexKlinePeriod; startDate?: string; endDate?: string; limit?: number },
+  params: { tsCode: string; period: IndexKlinePeriod; endDate?: string; limit?: number },
   options?: FetchOptions,
 ) => Promise<IndexDetailKlineResponseDto>;
 
 export function fetchIndexDetailKline(
-  params: { tsCode: "000001.SH"; period: "day"; startDate?: never; endDate?: string; limit: 500 },
+  params: { tsCode: "000001.SH"; period: "day"; endDate?: string; limit: 500 },
   options?: FetchOptions,
 ): Promise<IndexDetailSseDailyKlineResponseDto>;
 export function fetchIndexDetailKline(
-  params: { tsCode: string; period: IndexKlinePeriod; startDate?: string; endDate?: string; limit?: number },
+  params: { tsCode: string; period: IndexKlinePeriod; endDate?: string; limit?: number },
   options?: FetchOptions,
 ): Promise<IndexDetailKlineResponseDto>;
 export function fetchIndexDetailKline(
-  params: { tsCode: string; period: IndexKlinePeriod; startDate?: string; endDate?: string; limit?: number },
+  { tsCode, period, endDate, limit }: { tsCode: string; period: IndexKlinePeriod; endDate?: string; limit?: number },
   options: FetchOptions = {},
 ): Promise<IndexDetailKlineResponseDto> {
-  return fetchIndexDetail<IndexDetailKlineResponseDto>("kline", params, options);
+  return fetchIndexDetail<IndexDetailKlineResponseDto>("kline", { tsCode, period, endDate, limit }, options);
 }
 
 export function fetchIndexDetailMinutes(

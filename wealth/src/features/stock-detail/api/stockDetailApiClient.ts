@@ -54,7 +54,6 @@ type StockDetailKlineParams = {
   period?: StockKlinePeriod;
   adjustment?: "forward";
   tradeDate?: string;
-  startDate?: string;
   endDate?: string;
   limit?: number;
   debug?: 0 | 1;
@@ -70,9 +69,10 @@ export function fetchStockDetailKline(
   params: StockDetailKlineParams, options?: StockDetailFetchOptions,
 ): Promise<StockDetailKlineResponseDto>;
 export async function fetchStockDetailKline(
-  params: StockDetailKlineParams, options: StockDetailFetchOptions = {},
+  { tsCode, period, adjustment, tradeDate, endDate, limit, debug }: StockDetailKlineParams,
+  options: StockDetailFetchOptions = {},
 ): Promise<StockDetailKlineResponseDto> {
-  const response = await wealthFetch(buildUrl("kline", params), {
+  const response = await wealthFetch(buildUrl("kline", { tsCode, period, adjustment, tradeDate, endDate, limit, debug }), {
     method: "GET",
     headers: { Accept: "application/json" },
     signal: options.signal,

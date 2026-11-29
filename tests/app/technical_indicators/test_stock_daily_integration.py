@@ -7,6 +7,7 @@ JUnit reports this function's costs; historical reports are never read/written.
 
 import asyncio
 from dataclasses import replace
+from goldenshare_technical_indicators.sources.contracts import CalculationWithSource, SourceReadFacts, TargetBarFacts
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import inspect
@@ -337,7 +338,7 @@ def test_cancel_and_cleanup_release_once(monkeypatch, record_property):
                     if mode == "close_failure":
                         raise ResourceCleanupError("Controlled close failure")
 
-            def prepare(session, request, *, load_rows):
+            def prepare(session, request, *, remaining_seconds):
                 assert threading.get_ident() != threading.main_thread().ident
                 events.append(("prepare", threading.get_ident()))
                 return replace(source, request=request)
@@ -348,7 +349,9 @@ def test_cancel_and_cleanup_release_once(monkeypatch, record_property):
                 if mode == "cancel":
                     loop.call_soon_threadsafe(started.set)
                     assert gate.wait(2)
-                return result_for(source.ts_code, (date(2026, 1, 5),))
+                day = date(2026, 1, 5)
+                facts = SourceReadFacts(target_bars=(TargetBarFacts(day, day, 10.0, 0.0, 0.0),))
+                return CalculationWithSource(result_for(source.ts_code, (day,)), None, facts)
 
             def release(lease):
                 inspect_release_locals(failure=True)
@@ -358,8 +361,8 @@ def test_cancel_and_cleanup_release_once(monkeypatch, record_property):
                 original_release(lease)
 
             monkeypatch.setattr(wiring, "open_technical_indicator_read_session", session)
-            monkeypatch.setattr(backend.service, "prepare", prepare)
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate", calculate)
+            monkeypatch.setattr(backend.service, "resolve_input", prepare)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_with_source", calculate)
             monkeypatch.setattr(rt.admission, "release", release)
 
             async def invoke():
@@ -468,7 +471,7 @@ def test_fixed_stock_definitions_checked_once_at_startup(monkeypatch):
     backend = wiring.StockDailyKlineAppBackend(rt)
     expected = ["ma"] * 7 + ["boll", "macd", "kdj", "price", "nineturn", "trend_channel"]
     assert resolved == expected and validated == []
-    request = StockDailyKlineRequest("600000.SH", "day", "forward", None, None, None, 500, False)
+    request = StockDailyKlineRequest("600000.SH", "day", "forward", None, None, 500, False)
     assert backend.validate_before_wait(request) is request
     assert backend.validate_before_wait(replace(request, limit=250)).limit == 250
     with pytest.raises(WebAppError) as caught:
@@ -617,7 +620,6 @@ def test_database_session_ownership_and_timeout(monkeypatch, record_property):
 def test_lifespan_and_other_paths(monkeypatch, record_property):
     import ast
     from pathlib import Path
-    from types import SimpleNamespace
     from fastapi import FastAPI
     from starlette.middleware.base import BaseHTTPMiddleware
     from src.app.dependencies import stock_daily_technical_indicators as wiring

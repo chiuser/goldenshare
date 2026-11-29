@@ -139,15 +139,6 @@ class StockDetailQueryService:
             ),
         )
 
-    def prepare_kline_input(
-        self, session: Session | None, request: StockDailyKlineRequest,
-        *, load_rows: Callable[[str, date, date | None, int], StockDailyKlinePage],
-        remaining_seconds: Callable[[], float] | None = None,
-    ) -> StockDailyKlineInput:
-        source = self.resolve_kline_input(session, request, remaining_seconds=remaining_seconds)
-        page = load_rows(request.ts_code, source.query_end_date, request.start_date, request.limit)
-        return self.with_kline_page(source, page)
-
     def resolve_kline_input(
         self, session: Session | None, request: StockDailyKlineRequest, *,
         remaining_seconds: Callable[[], float] | None = None,

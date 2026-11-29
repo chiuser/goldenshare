@@ -9,6 +9,7 @@ DAILY_PRICE_FIELDS = ("open", "high", "low", "close", "volume", "amount")
 
 
 PROD_INDEX_DAILY_ORIGIN = date(1991, 7, 15)
+PROD_SSE_DAILY_PAGE_ORIGIN = date(2010, 1, 4)
 _DG_INDEX_DAILY_ORIGINS = {
     "000001.SH": date(2000, 1, 4),
     "399001.SZ": date(2000, 1, 4),

@@ -21,13 +21,9 @@ from goldenshare_technical_indicators.output.encoding import encode_response_utf
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 
 
-_PROD_SOURCE_ORIGIN = date(2010, 1, 4)
-
-
-
 async def run_index_daily_kline(
     request: Request, *, daily_lake: IndexDailyLakeReader | None, arrived_at: float,
-    ts_code: str, period: str, start_date: date | None, end_date: date | None, limit: int, project=None,
+    ts_code: str, period: str, end_date: date | None, limit: int, project=None,
 ) -> bytes:
     runtime = getattr(request.app.state, "technical_indicator_runtime", None)
     if runtime is None:
@@ -40,7 +36,7 @@ async def run_index_daily_kline(
         daily_lake = IndexDailyLakeReader(Path(runtime.config.goldenshare_lake_root))
     if not use_dg:
         daily_lake = None
-    query_params = dict(ts_code=ts_code, period=period, start_date=start_date, end_date=end_date,
+    query_params = dict(ts_code=ts_code, period=period, end_date=end_date,
                         limit=limit)
 
     def work(params, control) -> bytes:
@@ -49,19 +45,15 @@ async def run_index_daily_kline(
             source=runtime.source, registry=runtime.registry, config=runtime.config, control=control,
         )
 
-        def calculate(end, *, latest_rows=None, start=None):
+        def calculate(end, latest_rows):
             calculation = CalculationRequest(
                 security_type="index", ts_code=ts_code, period="day", adjustment="none",
-                calculations=index_daily_calculations(ts_code, include_price_and_nine_turn=latest_rows is not None),
-                start=datetime.combine(start, time.min, timezone) if start is not None else None,
+                calculations=index_daily_calculations(ts_code, include_nine_turn=use_dg),
                 end=datetime.combine(end, time.min, timezone),
                 latest_rows=latest_rows,
             )
             try:
-                if latest_rows is not None:
-                    return service.calculate_with_source(calculation)
-                prepared = service._prepare_calculation(calculation)
-                return service._calculate_library(prepared, control=control, collect_target_ohlc=True)
+                return service.calculate_with_source(calculation)
             except SourceReadError:
                 raise
             except TechnicalIndicatorError as exc:
@@ -69,24 +61,15 @@ async def run_index_daily_kline(
                 raise IndexDetailQueryError(f"{ts_code} 日线指标计算失败") from exc
 
         query = IndexDetailKlineQueryService(daily_lake=daily_lake)
-        options = dict(params, check_active=control.check_active)
-        if use_dg:
-            options["calculate_recent"] = lambda end, limit: calculate(end, latest_rows=limit)
-        else:
-            options["calculate"] = lambda dates: calculate(dates[-1], start=dates[0])
-            options["source_origin"] = _PROD_SOURCE_ORIGIN
-
-        def build(session):
-            if project is None:
-                return query.build_kline(session, **options)
-            return project(*query.query_kline(session, **options))
-
         try:
-            if daily_lake is None:
-                with open_technical_indicator_read_session(get_session_factory(), control) as session:
-                    response = build(session)
+            if use_dg:
+                facts = query.query_kline(None, **params, calculate_recent=calculate, check_active=control.check_active)
             else:
-                response = build(None)
+                with open_technical_indicator_read_session(get_session_factory(), control) as session:
+                    context, identity = query.resolve_prod_context(session, ts_code=ts_code, end_date=end_date)
+                control.check_active()
+                facts = query.query_prod_kline(context=context, identity=identity, limit=limit, calculate=calculate)
+            response = facts[0] if project is None else project(*facts)
         except SourceReadError as exc:
             reason = f"：{exc.detail}" if exc.detail else ""
             raise IndexDetailQueryError(f"{ts_code} 读取数据失败{reason}") from exc

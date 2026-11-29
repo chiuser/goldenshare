@@ -47,30 +47,26 @@ class StockDailyKlineService:
     def __init__(self, reference_data: ReferenceData | None = None) -> None:
         self._query = StockDetailQueryService(reference_data)
 
-    def prepare(
-        self, session: Session | None, request: StockDailyKlineRequest, *,
-        load_rows: Callable[[str, date, date | None, int], StockDailyKlinePage],
-        remaining_seconds: Callable[[], float] | None = None,
-    ) -> StockDailyKlineInput:
-        return self._query.prepare_kline_input(
-            session, request, load_rows=load_rows, remaining_seconds=remaining_seconds,
-        )
+    def resolve_input(self, session: Session | None, request: StockDailyKlineRequest, *, remaining_seconds):
+        return self._query.resolve_kline_input(session, request, remaining_seconds=remaining_seconds)
 
     def prepare_recent(
-        self, request: StockDailyKlineRequest, *,
+        self, source: StockDailyKlineInput, *,
         calculate: Callable[[CalculationRequest], CalculationWithSource],
-        load_basics: Callable[[str, tuple[date, ...]], Mapping[date, Mapping]],
-        remaining_seconds: Callable[[], float], paginated: bool,
+        paginated: bool,
+        load_basics: Callable[[str, tuple[date, ...]], Mapping[date, Mapping]] | None = None,
     ) -> tuple[StockDailyKlineInput, CalculationResult | None]:
-        source = self._query.resolve_kline_input(None, request, remaining_seconds=remaining_seconds)
         calculated = calculate(build_recent_calculation_request(source))
         result, facts = calculated.result, calculated.source_facts
         if result is None:
             return source, None
-        basics = load_basics(source.ts_code, tuple(row.trade_date for row in facts.target_bars))
+        basics = (None if load_basics is None else
+                  load_basics(source.ts_code, tuple(row.trade_date for row in facts.target_bars)))
         rows = []
         for row in facts.target_bars:
-            basic = basics.get(row.trade_date, {})
+            basic = basics.get(row.trade_date, {}) if basics is not None else {
+                "turnover_rate": row.turnover_rate, "volume_ratio": row.volume_ratio,
+            }
             rows.append(dict(
                 trade_date=row.trade_date, pre_close=row.pre_close, change=row.change_amount, pct_chg=row.pct_chg,
                 turnover_rate=basic.get("turnover_rate"), volume_ratio=basic.get("volume_ratio"),
@@ -167,7 +163,7 @@ class StockDailyKlineService:
             request = source.request
             observed = source.bars[-1].trade_date if source.bars else None
             meta_fields = dict(count=len(bars), limit=request.limit,
-                               startDate=request.start_date, endDate=source.query_end_date)
+                               startDate=None, endDate=source.query_end_date)
             meta = (LocalStockKlineMetaDto(**meta_fields, nextEndDate=source.next_end_date)
                     if paginated else StockKlineMetaDto(**meta_fields))
             response_fields = dict(

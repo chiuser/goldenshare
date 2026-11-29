@@ -47,9 +47,9 @@ class IndexDailyCalculatedPage:
     missing_count: int
 
 
-def _split_daily_results(ts_code, result, *, include_price_and_nine_turn):
+def _split_daily_results(ts_code, result, *, include_nine_turn):
     expected = {(item["calculation_id"], tuple(sorted(item["parameters"].items())))
-                for item in index_daily_calculations(ts_code, include_price_and_nine_turn=include_price_and_nine_turn)}
+                for item in index_daily_calculations(ts_code, include_nine_turn=include_nine_turn)}
     actual = {(item.calculation_id, tuple(sorted(item.parameters))): item for item in result.calculations}
     versions = {"ma": "1.0.0", "boll": "1.0.0", "macd": "2.0.0", "kdj": "2.0.0",
                 "price": "1.0.0", "nineturn": "1.0.0", "trend_channel": "1.0.0"}
@@ -91,46 +91,40 @@ def _build_nine_turn_markers(ts_code, dates, calculation) -> list[NineTurnMarker
 
 class IndexDailyKlineService:
     @staticmethod
-    def prepare_local_result(ts_code: str, calculated: CalculationWithSource) -> IndexDailyCalculatedPage:
+    def prepare_calculated_result(
+        ts_code: str, calculated: CalculationWithSource, *, include_nine_turn: bool, use_source_units: bool = False,
+    ) -> IndexDailyCalculatedPage:
         result = cast(CalculationResult, calculated.result)
         facts = calculated.source_facts
         dates = tuple(bar.trade_date for bar in facts.target_bars)
         if dates != result.times or len(dates) != result.range.count:
             raise IndexDetailQueryError(f"{ts_code} 指标结果日期或根数与本页行情不一致")
         indicators, direct_outputs, trend_fields = _split_daily_results(
-            ts_code, result, include_price_and_nine_turn=True,
+            ts_code, result, include_nine_turn=include_nine_turn,
         )
         values = dict(direct_outputs["price"].fields)
-        markers = _build_nine_turn_markers(ts_code, dates, direct_outputs["nineturn"])
+        markers = _build_nine_turn_markers(ts_code, dates, direct_outputs["nineturn"]) if include_nine_turn else []
         rows = []
         for index, bar in enumerate(facts.target_bars):
-            vol, amount = values["volume"][index], values["amount"][index]
+            if not use_source_units:
+                vol, amount = values["volume"][index], values["amount"][index]
+                vol, amount = (None if vol is None else vol / 100, None if amount is None else amount / 1000)
+            else:
+                vol, amount = bar.volume, bar.amount
             rows.append({
                 "trade_date": bar.trade_date,
                 **{name: values[name][index] for name in ("open", "high", "low", "close")},
                 "pre_close": bar.pre_close, "change": bar.change_amount, "pct_change": bar.pct_chg,
-                "vol": None if vol is None else vol / 100,
-                "amount": None if amount is None else amount / 1000,
+                "vol": vol, "amount": amount,
             })
         common_fields = validate_index_common_calculation_fields(ts_code, indicators, len(rows))
         missing_count = count_calculated_kline_missing(rows, common_fields, calculated.selection.preceding_rows)
         return IndexDailyCalculatedPage(rows, common_fields, trend_fields, markers, missing_count)
 
     @staticmethod
-    def prepare_prod_result(
-        ts_code: str, rows: list[dict[str, Any]], result: CalculationResult, preceding_rows: int,
-    ) -> IndexDailyCalculatedPage:
-        if result.range.count != len(rows):
-            raise IndexDetailQueryError(f"{ts_code} 指标结果日期或根数与本页行情不一致")
-        indicators, _, trend_fields = _split_daily_results(ts_code, result, include_price_and_nine_turn=False)
-        common_fields = validate_index_common_calculation_fields(ts_code, indicators, len(rows))
-        missing_count = count_calculated_kline_missing(rows, common_fields, preceding_rows)
-        return IndexDailyCalculatedPage(rows, common_fields, trend_fields, [], missing_count)
-
-    @staticmethod
     def assemble(
         *, context: MarketPageContextLike, identity: IndexDetailIdentityDto,
-        page: IndexDailyCalculatedPage | None, start_date: date | None, limit: int,
+        page: IndexDailyCalculatedPage | None, limit: int,
         next_end: date | None, include_nine_turn: bool,
     ) -> tuple[IndexDetailKlineResponseDto, int | None]:
         rows = page.rows if page is not None else []
@@ -166,7 +160,7 @@ class IndexDailyKlineService:
             period="day",
             bars=bars,
             meta=IndexDetailSseKlineMetaDto(
-                count=len(rows), limit=limit, startDate=start_date, endDate=query_end, nextEndDate=next_end,
+                count=len(rows), limit=limit, startDate=None, endDate=query_end, nextEndDate=next_end,
             ),
             dataStatus=data_status,
         )

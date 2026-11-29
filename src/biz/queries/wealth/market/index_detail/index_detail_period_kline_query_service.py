@@ -12,11 +12,10 @@ from src.biz.queries.wealth.market.index_detail.index_detail_query import IndexD
 from src.biz.schemas.wealth.market.index_detail import IndexDetailIndexRefDto
 from src.biz.services.wealth.market.index_detail.index_detail_field_mapper import require_index_kline_identity
 from src.biz.services.wealth.market.index_detail.index_detail_universe import (
-    IndexDetailQueryError, IndexDetailRequestError, IndexDetailUniverseService,
+    IndexDetailQueryError, IndexDetailUniverseService,
 )
 from src.biz.services.wealth.market.index_detail.index_period_kline_service import IndexPeriodKlineService
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
-from src.foundation.clients.technical_indicator_index_period import check_period_key
 
 
 @dataclass(frozen=True)
@@ -42,8 +41,7 @@ class IndexDetailPeriodKlineQueryService:
         self._daily_lake = daily_lake
         self._kline_service = IndexPeriodKlineService()
 
-    def read_page(self, session, *, source, ts_code, period, start_date, end_date, limit, control,
-                  calculate_recent=None):
+    def resolve_page_context(self, session, *, ts_code, end_date, control):
         self._universe_service.require_supported(ts_code)
         control.check_active()
         if self._daily_lake is None:
@@ -60,7 +58,6 @@ class IndexDetailPeriodKlineQueryService:
                 None, market="CN_A", requested_trade_date=end_date, now=now, calendar_rows=calendar,
             )
         identity = require_index_kline_identity(identity_row, ts_code=ts_code)
-        lookup = dict(session=session, period=period, ts_code=ts_code, control=control)
         end = end_date
         if end is None:
             control.check_active()
@@ -68,38 +65,23 @@ class IndexDetailPeriodKlineQueryService:
             if quote is None:
                 raise IndexDetailQueryError(f"{ts_code} 无可用指数日行情截止日")
             end = quote["trade_date"]
-        if start_date is not None and start_date > end:
-            raise IndexDetailRequestError("startDate 不能晚于 endDate")
         expected = end if end_date is None or context.is_trading_day else context.prev_trade_date
-        facts = result = next_end = None
-        if calculate_recent is None:
-            recent = source.index_period_page(**lookup, start=start_date, end=end, limit=limit + 1)
-            ordered = tuple(reversed(recent))
-            labels = tuple(check_period_key((row["period_start_date"], row["trade_date"]), period) for row in ordered)
-            cutoffs = tuple(row["trade_date"] for row in ordered)
-        else:
-            calculation = calculate_recent(end, limit)
-            result, facts = calculation.result, calculation.source_facts
-            labels = tuple(bar.position for bar in facts.target_bars)
-            cutoffs = tuple(bar.trade_date for bar in facts.target_bars)
-            ordered = tuple(dict(pre_close=bar.pre_close, change_amount=bar.change_amount, pct_chg=bar.pct_chg)
-                            for bar in facts.target_bars)
-            next_end = facts.previous_target_date
+        return context, identity, end, expected
+
+    def read_page(self, context, identity, end, expected, *, ts_code, period, limit, control, calculate):
+        calculation = calculate(end, limit)
+        result, facts = calculation.result, calculation.source_facts
+        labels = tuple(bar.position for bar in facts.target_bars)
+        cutoffs = tuple(bar.trade_date for bar in facts.target_bars)
+        ordered = tuple(dict(pre_close=bar.pre_close, change_amount=bar.change_amount, pct_chg=bar.pct_chg)
+                        for bar in facts.target_bars)
         control.check_active()
         if any(a >= b for a, b in zip(labels, labels[1:])) or any(a >= b for a, b in zip(cutoffs, cutoffs[1:])):
             raise IndexDetailQueryError(f"{ts_code} {period} 行情日期重复或顺序错误")
 
         if not ordered:
-            if expected is not None and (start_date is None or expected >= start_date):
-                if facts is None:
-                    first = source.index_period_boundary(**lookup, latest=False)
-                    first_period = (
-                        check_period_key((first["period_start_date"], first["trade_date"]), period)
-                        if first is not None else None
-                    )
-                else:
-                    first_period = facts.first_available_period
-                if first_period is None or end >= first_period:
+            if expected is not None:
+                if facts.first_available_period is None or end >= facts.first_available_period:
                     raise IndexDetailQueryError(f"{ts_code} {period} 应有行情未读到")
             else:
                 expected = end
@@ -107,30 +89,17 @@ class IndexDetailPeriodKlineQueryService:
             if expected is None or cutoffs[-1] > expected:
                 raise IndexDetailQueryError(f"{ts_code} {period} 行情日期与交易日历不一致")
             if cutoffs[-1] < expected:
-                if facts is None:
-                    latest = source.index_period_boundary(**lookup, latest=True)
-                    latest_cutoff = latest["trade_date"] if latest is not None else None
-                else:
-                    latest_cutoff = facts.latest_available_date
-                if latest_cutoff is None or latest_cutoff >= expected:
+                if facts.latest_available_date is None or facts.latest_available_date >= expected:
                     raise IndexDetailQueryError(f"{ts_code} {period} 已发布范围内缺少行情")
-                if facts is None:
-                    check_period_key((latest["period_start_date"], latest["trade_date"]), period)
-            if len(ordered) > limit:
-                next_end = cutoffs[0]
-                ordered, labels, cutoffs = ordered[1:], labels[1:], cutoffs[1:]
         return IndexPeriodPage(
             context, IndexDetailIndexRefDto(tsCode=identity.tsCode, name=identity.name),
-            ordered, labels, cutoffs, end, expected, next_end, result,
+            ordered, labels, cutoffs, end, expected, facts.previous_target_date, result,
         )
 
-    def query_period_kline(self, page, *, ts_code, period, start_date, limit, calculate=None):
-        result = None
-        if page.rows:
-            result = page.result if calculate is None else calculate(page.periods[0], page.cutoffs[-1])
+    def query_period_kline(self, page, *, ts_code, period, limit):
         return self._kline_service.assemble(
             ts_code=ts_code, context=page.context, index_ref=page.index_ref, auxiliary_rows=page.rows,
             periods=page.periods, cutoffs=page.cutoffs, end=page.end, expected=page.expected, next_end=page.next_end,
-            result=result, pct_scale=100 if self._daily_lake is None else 1,
-            period=period, start_date=start_date, limit=limit,
+            result=page.result, pct_scale=100 if self._daily_lake is None else 1,
+            period=period, start_date=None, limit=limit,
         )

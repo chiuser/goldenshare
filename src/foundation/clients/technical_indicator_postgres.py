@@ -1,8 +1,8 @@
 """Bounded PostgreSQL input for the technical indicator kernel."""
 
 from contextlib import contextmanager
-from dataclasses import replace
-from itertools import groupby
+from dataclasses import dataclass, replace
+from itertools import groupby, islice
 from operator import itemgetter
 from typing import Any
 
@@ -13,15 +13,18 @@ from goldenshare_technical_indicators.errors import (
     CalculationDeadlineError, ResourceLimitError, SourceContractError, SourceReadError,
     SourceUnsupportedError,
 )
-from goldenshare_technical_indicators.sources.contracts import PriceReadSelection, SourceBatch, SourceDescription
+from goldenshare_technical_indicators.sources.contracts import (
+    PriceReadSelection, SourceBatch, SourceDescription, SourceReadFacts, TargetBarFacts,
+)
 
 from .technical_indicator_index_period import (
-    INDEX_PERIOD_DATASETS, INDEX_PERIOD_KEYS, INDEX_PERIOD_PAGE_FIELDS,
-    check_index_period_cutoff, check_period_key, describe_index_period,
-    index_period_positions, period_bounds, period_request_start, preceding_limit, require_index_period,
+    INDEX_PERIOD_DATASETS,
+    IndexPeriodDates, check_index_period_cutoff, check_period_key, describe_index_period,
+    index_period_positions, index_period_projection, period_bounds, period_request_start, preceding_limit,
+    require_index_period,
 )
 from .technical_indicator_stock_daily import (
-    PROD_INDEX_DAILY_ORIGIN, daily_adjustment_paths, daily_price_projection, full_day_suspension,
+    PROD_INDEX_DAILY_ORIGIN, PROD_SSE_DAILY_PAGE_ORIGIN, daily_adjustment_paths, daily_price_projection, full_day_suspension,
     scheduled_open_days, scheduled_stock_days,
 )
 from .technical_indicator_stock_period import (
@@ -74,36 +77,25 @@ def _query(connection, control, sql, params):
             return result.fetchall()
 
 
+@dataclass(slots=True)
+class _RecentPriceRead:
+    rows: list
+    period_dates: IndexPeriodDates | None = None
+
+
+def _target_facts(row, *, position, basics=()):
+    fields = (row._mapping.get(field) for field in ("pre_close", "change_amount", "vol", "amount"))
+    pre_close, change, volume, amount = (None if value is None else float(value) for value in fields)
+    basic_fields = tuple(None if value is None else float(value) for value in basics)
+    # Prod period assembly scales the source NUMERIC fraction before converting it to float.
+    return TargetBarFacts(position, row.trade_date, pre_close, change, row.pct_chg, *basic_fields,
+                          volume=volume, amount=amount)
+
+
 class PostgresTechnicalIndicatorPriceSource:
     def __init__(self, config, session_factory):
         self._config = config
         self._session_factory = session_factory
-
-    def index_period_page(self, session, period, ts_code, *, start, end, limit, control):
-        relation = _relation(self._config.resolve_dataset_location(INDEX_PERIOD_DATASETS[period]))
-        columns = ", ".join(map(_identifier, INDEX_PERIOD_PAGE_FIELDS))
-        filters = "ts_code = %s AND period_start_date <= %s AND trade_date <= %s"
-        params = (ts_code, end, end)
-        if start is not None:
-            filters += " AND period_start_date >= %s AND trade_date >= %s"
-            params += (period_bounds(start, period)[0], start)
-        control.check_active()
-        with session.connection().exec_driver_sql(
-            f"SELECT {columns} FROM {relation} WHERE {filters} ORDER BY period_start_date DESC LIMIT %s",
-            (*params, limit),
-        ) as result:
-            return result.mappings().all()
-
-    def index_period_boundary(self, session, period, ts_code, *, latest, control):
-        relation = _relation(self._config.resolve_dataset_location(INDEX_PERIOD_DATASETS[period]))
-        columns = ", ".join(map(_identifier, INDEX_PERIOD_KEYS))
-        order = "DESC" if latest else "ASC"
-        control.check_active()
-        with session.connection().exec_driver_sql(
-            f"SELECT {columns} FROM {relation} WHERE ts_code = %s ORDER BY period_start_date {order} LIMIT 1",
-            (ts_code,),
-        ) as result:
-            return result.mappings().first()
 
     def _connection(self, read_context, control):
         control.check_active()
@@ -131,6 +123,12 @@ class PostgresTechnicalIndicatorPriceSource:
     def open(self, executor, description, requirement, *, read_context):
         if requirement.target.dataset_id in STOCK_PERIOD_DATASETS.values():
             return StockPeriodStream(description, requirement, read_context, executor.control)
+        recent = read_context.source_state
+        if isinstance(recent, _RecentPriceRead):
+            return _PostgresPriceStream(
+                None, None, (), description, read_context, executor.control, requirement.batch_rows,
+                rows=recent.rows, period_dates=recent.period_dates,
+            )
         connection = self._connection(read_context, executor.control)
         selection = description.selection
         columns = ", ".join(map(_identifier, description.source_projection))
@@ -148,6 +146,7 @@ class PostgresTechnicalIndicatorPriceSource:
         return _PostgresPriceStream(
             connection, statement, (*identity, start, end),
             description, read_context, executor.control, requirement.batch_rows,
+            period_dates=read_context.source_state,
         )
 
     def expected_positions(self, requirement, selection, *, read_context, control):
@@ -156,8 +155,12 @@ class PostgresTechnicalIndicatorPriceSource:
             return
         connection = self._connection(read_context, control)
         dates = read_context.source_state
+        if isinstance(dates, _RecentPriceRead):
+            dates = dates.period_dates
         if requirement.period in INDEX_PERIOD_DATASETS:
             start, end = dates.calendar_start, dates.calendar_end
+        elif requirement.latest_rows is not None:
+            start, end = selection.read_start, selection.target_end
         else:
             start, end = min(requirement.start, selection.read_start), requirement.end
         index = requirement.target.dataset_id == "index_daily"
@@ -266,6 +269,113 @@ class _PostgresPriceLocator:
 
         return describe_stock_period(request, self._read_context, read_rows)
 
+    def _previous(self, connection, columns, position, targets, probe=()):
+        requirement = self._requirement
+        wanted, needs_origin = preceding_limit(self._read_context.config, requirement, len(targets))
+        relation, filters, identity = _price_scope(requirement)
+        first = probe[-1] if probe else targets[0]
+        missing = wanted + 1 - len(probe)
+        earlier = _query(connection, self._control, f"""
+            SELECT {columns} FROM {relation} WHERE {filters} AND b.{position} < %s
+            ORDER BY b.{position} DESC LIMIT %s
+        """, (*identity, first._mapping[position], missing)) if missing else []
+        rows = [*reversed(earlier), *probe]
+        if needs_origin and len(rows) > wanted:
+            raise ResourceLimitError("The required warmup cannot fit without reaching the source origin")
+        if len(rows) > wanted:
+            self._read_context.record_locator_rows(1)
+        return rows, wanted
+
+    def _describe_recent_daily(self, connection):
+        requirement, context = self._requirement, self._read_context
+        index = requirement.target.dataset_id == "index_daily"
+        relation, filters, identity = _price_scope(requirement)
+        physical, _ = daily_price_projection(requirement.history.fields)
+        price_columns = ", ".join(map(_identifier, physical))
+        target_columns = f"{price_columns}, pre_close, change_amount, pct_chg"
+        previous_target = None
+        basics = {}
+        if index:
+            calendar = self._source._config.resolve_dataset_location("trade_calendar")
+            days = _query(connection, self._control, f"""
+                SELECT trade_date, pretrade_date FROM {_relation(calendar)}
+                WHERE exchange = %s AND is_open AND trade_date BETWEEN %s AND %s
+                ORDER BY trade_date DESC LIMIT %s
+            """, (calendar.location["filters"]["exchange"], PROD_SSE_DAILY_PAGE_ORIGIN,
+                  requirement.end, requirement.latest_rows))
+            dates = [row.trade_date for row in reversed(days)]
+            targets = _query(connection, self._control, f"""
+                SELECT {target_columns} FROM {relation} WHERE {filters} AND b.trade_date = ANY(%s)
+                ORDER BY b.trade_date
+            """, (*identity, dates)) if dates else []
+            if [row.trade_date for row in targets] != dates:
+                raise SourceContractError("Missing scheduled market data in the selected index page")
+            if len(days) == requirement.latest_rows:
+                previous_target = days[-1].pretrade_date
+        else:
+            targets = _query(connection, self._control, f"""
+                SELECT {target_columns} FROM {relation} WHERE {filters} AND b.trade_date <= %s
+                ORDER BY b.trade_date DESC LIMIT %s
+            """, (*identity, requirement.end, requirement.latest_rows))
+            targets.reverse()
+        selection = PriceReadSelection(None, None, None, None, 0, 0, False, ())
+        facts = SourceReadFacts()
+        if targets:
+            preceding, wanted = self._previous(connection, price_columns, "trade_date", targets)
+            history = preceding[-wanted:] if wanted else []
+            target_start, target_end = targets[0].trade_date, targets[-1].trade_date
+            selection = PriceReadSelection(target_start, target_end,
+                                           history[0].trade_date if history else target_start, target_end,
+                                           len(targets), len(history), len(preceding) <= wanted, ())
+            if not index and requirement.include_source_facts:
+                basic = self._source._config.resolve_dataset_location("stock_daily_basic")
+                rows = _query(connection, self._control, f"""
+                    SELECT trade_date, turnover_rate, volume_ratio FROM {_relation(basic)}
+                    WHERE ts_code = %s AND trade_date = ANY(%s)
+                """, (*identity, [row.trade_date for row in targets]))
+                basics = {day: (turnover, ratio) for day, turnover, ratio in rows}
+            context.source_state = _RecentPriceRead(history + [row[:len(physical)] for row in targets])
+            if requirement.include_source_facts:
+                facts = SourceReadFacts(
+                    target_bars=tuple(_target_facts(row, position=row.trade_date, basics=basics.get(row.trade_date, ()))
+                                      for row in targets), previous_target_date=previous_target,
+                )
+        return self._daily_description(selection, facts)
+
+    def _describe_recent_index_period(self, connection, first, latest):
+        requirement, context = self._requirement, self._read_context
+        relation, filters, identity = _price_scope(requirement)
+        physical, _ = index_period_projection(requirement)
+        columns = ", ".join(map(_identifier, physical)) + ", pre_close, change_amount, pct_chg"
+        selected = _query(connection, self._control, f"""
+            SELECT {columns} FROM {relation} WHERE {filters}
+            AND b.period_start_date <= %s AND b.trade_date <= %s
+            ORDER BY b.period_start_date DESC LIMIT %s
+        """, (*identity, requirement.end, requirement.end, requirement.latest_rows + 1))
+        targets = list(reversed(selected[:requirement.latest_rows]))
+        first_period = check_period_key(first, requirement.period)
+        facts = SourceReadFacts(first_available_period=first_period, latest_available_date=latest[1])
+        if not targets:
+            description = describe_index_period(requirement, context, (), (), first, latest)
+            return replace(description, source_facts=facts)
+        probe = selected[requirement.latest_rows:]
+        preceding, wanted = self._previous(connection, columns, "period_start_date", targets, probe)
+        def keys(rows):
+            return tuple((row.period_start_date, row.trade_date) for row in rows)
+
+        # The old calculation was bounded by the actual last selected close, not a later HTTP cutoff.
+        actual = replace(requirement, start=targets[0].period_start_date, end=targets[-1].trade_date)
+        description = describe_index_period(actual, context, keys(targets), keys(preceding), first, latest)
+        history = preceding[-wanted:] if wanted else []
+        context.source_state = _RecentPriceRead([row[:len(physical)] for row in history + targets], context.source_state)
+        if requirement.include_source_facts:
+            facts = replace(facts,
+                target_bars=tuple(_target_facts(row, position=check_period_key(key, requirement.period))
+                                  for row, key in zip(targets, keys(targets), strict=True)),
+                previous_target_date=probe[0].trade_date if probe else None,
+            )
+        return replace(description, source_facts=facts)
+
     def _describe_index_period(self, connection):
         requirement, context = self._requirement, self._read_context
         relation, filters, identity = _price_scope(requirement)
@@ -275,6 +385,9 @@ class _PostgresPriceLocator:
             return describe_index_period(requirement, context, (), (), None, None)
         latest = _query(connection, self._control, f"{scope} ORDER BY b.period_start_date DESC LIMIT 1", identity)[0]
         check_period_key(latest, requirement.period)
+        if requirement.latest_rows is not None:
+            self._read_context.record_locator_rows(2)
+            return self._describe_recent_index_period(connection, first[0], latest)
         start = period_request_start(requirement)
         last_start, last_end = period_bounds(requirement.end, requirement.period)
         if start > last_start:
@@ -314,6 +427,8 @@ class _PostgresPriceLocator:
             return self._describe_stock_period(connection)
         if requirement.period in INDEX_PERIOD_DATASETS:
             return self._describe_index_period(connection)
+        if requirement.latest_rows is not None:
+            return self._describe_recent_daily(connection)
         relation, filters, identity = _price_scope(requirement)
         start, end = requirement.start, requirement.end
         output_limit = requirement.output_limit(config)
@@ -346,6 +461,10 @@ class _PostgresPriceLocator:
                 raise ResourceLimitError("The required warmup cannot fit without reaching the source origin")
             selection = PriceReadSelection(first, last, oldest or first, last, count, min(scanned, wanted),
                                            scanned <= wanted, ())
+        return self._daily_description(selection, SourceReadFacts())
+
+    def _daily_description(self, selection, facts):
+        requirement = self._requirement
         physical, standard = daily_price_projection(requirement.history.fields)
         adjustments = daily_adjustment_paths(requirement, "prod_pg")
         converted = requirement.target_adjustment == "qfq"
@@ -357,6 +476,7 @@ class _PostgresPriceLocator:
             period_label_rule="period_start", history_origin_rule="earliest_available_formal_row",
             available_through=None, supports_partial_period=False, supported_adjustment_paths=adjustments,
             converted=converted, selection=selection, source_projection=physical, standard_projection=standard,
+            source_facts=facts,
         )
 
     def close(self):
@@ -364,13 +484,15 @@ class _PostgresPriceLocator:
 
 
 class _PostgresPriceStream:
-    def __init__(self, connection, sql, params, description, read_context, control, batch_rows):
+    def __init__(self, connection, sql, params, description, read_context, control, batch_rows,
+                 *, rows=None, period_dates=None):
         import pyarrow as pa
 
         self._connection, self._sql, self._params = connection, sql, params
         self._context, self._control = read_context, control
         self._columns, self._batch_rows = description.source_projection, batch_rows
-        self._period_dates = read_context.source_state
+        self._period_dates = period_dates
+        self._rows = None if rows is None else iter(rows)
         types = {"trade_date": pa.date32(), "period_start_date": pa.date32(),
                  "ts_code": pa.string(), "vol": pa.decimal128(20, 4),
                  "amount": pa.decimal128(20, 4)}
@@ -388,12 +510,16 @@ class _PostgresPriceStream:
             raise SourceContractError("PostgreSQL price stream is not ready for the next batch")
         if self._exhausted:
             return None
-        with _operation(self._connection, self._control):
-            if self._cursor is None:
-                self._cursor = self._connection.exec_driver_sql(
-                    self._sql, self._params, execution_options={"stream_results": True, "max_row_buffer": max_rows},
-                )
-            rows = self._cursor.fetchmany(max_rows)
+        self._control.check_active()
+        if self._rows is not None:
+            rows = list(islice(self._rows, max_rows))
+        else:
+            with _operation(self._connection, self._control):
+                if self._cursor is None:
+                    self._cursor = self._connection.exec_driver_sql(
+                        self._sql, self._params, execution_options={"stream_results": True, "max_row_buffer": max_rows},
+                    )
+                rows = self._cursor.fetchmany(max_rows)
         if not rows:
             self._exhausted = True
             return None
@@ -415,6 +541,7 @@ class _PostgresPriceStream:
 
     def close(self):
         self.release_current_batch()
+        self._rows = None
         if self._cursor is not None:
             self._cursor.close()
             self._cursor = None

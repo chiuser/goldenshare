@@ -253,7 +253,7 @@ def test_stock_daily_reference_reads_share_the_existing_deadline(lake, monkeypat
         work_until=5, clock=lambda: next(observed_clocks), check_active=lambda: None
     )
     request = StockDailyKlineRequest(
-        "000001.SZ", "day", "forward", date(2027, 1, 4), None, None, 2, False
+        "000001.SZ", "day", "forward", date(2027, 1, 4), None, 2, False
     )
 
     async def run_request():

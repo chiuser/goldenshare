@@ -1,8 +1,9 @@
 """Prod wiring against a new disposable PostgreSQL; no configured DB is used."""
 
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from functools import partial
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,6 +19,8 @@ from src.biz.api.wealth.market.index_detail import build_router
 from src.biz.api.wealth.market.index_detail_debug import (
     build_router as build_debug_router,
 )
+from src.biz.queries.wealth.market.context import market_page_context_query
+from src.foundation.clients.technical_indicator_postgres import _PostgresPriceLocator
 from src.foundation.config.settings import Settings
 from src.foundation.models.core.index_basic import IndexBasic
 from src.foundation.models.core.index_factor_pro import IndexFactorPro
@@ -30,6 +33,8 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
     pg = tmp_path / "pg"
     pg.mkdir()
     days = [date(2010, 1, n) for n in (4, 5, 6)]
+    before_origin = date(2009, 12, 31)
+    closed_day = date(2010, 1, 7)
     # Producers: IndexDailyServing Numeric fields and TradeCalendar DATE/bool.
     # Constant high/low gives an independently known EMA for every output.
     with isolated_postgres(pg) as engine:
@@ -46,13 +51,18 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
             conn.execute(
                 TradeCalendar.__table__.insert(),
                 [
+                    dict(exchange="SSE", trade_date=before_origin, is_open=True, pretrade_date=None),
+                    *(dict(exchange="SSE", trade_date=date(2010, 1, n), is_open=False, pretrade_date=before_origin)
+                      for n in (1, 2, 3)),
+                    *(
                     dict(
                         exchange="SSE",
                         trade_date=day,
                         is_open=True,
-                        pretrade_date=days[i - 1] if i else date(2009, 12, 31),
+                        pretrade_date=days[i - 1] if i else before_origin,
                     )
-                    for i, day in enumerate(days)
+                    for i, day in enumerate(days)),
+                    dict(exchange="SSE", trade_date=closed_day, is_open=False, pretrade_date=days[-1]),
                 ],
             )
             conn.execute(
@@ -71,7 +81,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                         vol=1234,
                         amount=2345,
                     )
-                    for day in days
+                    for day in (before_origin, *days)
                 ],
             )
             conn.execute(
@@ -184,11 +194,55 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
             assert "trendChannel" not in legacy.json()["bars"][0]["factors"]
             assert "nineTurnMarkers" not in legacy.json()
             assert len(calls) == 3
+            assert calls[0].start is None and calls[0].latest_rows == 2
             assert [item["calculation_id"] for item in calls[0].calculations] == [
                 *(["ma"] * 7),
                 "boll",
                 "macd",
                 "kdj",
+                "price",
                 "trend_channel",
             ]
+            for path in ("/kline", "/debug/kline"):
+                for values in (("2010-01-04",), ("",), ("invalid",), ("2010-01-04", "2010-01-05")):
+                    invalid = client.get(base + path, params=[*params.items(), *(("startDate", v) for v in values)])
+                    assert (invalid.status_code, invalid.json()["code"]) == (400, "ID_REQUEST_INVALID")
+            assert len(calls) == 3
+
+            closed = client.get(base + "/kline", params={**params, "endDate": closed_day.isoformat()}).json()
+            assert closed["bars"] == first["bars"]
+            assert closed["meta"]["endDate"] == closed_day.isoformat()
+            assert closed["dataStatus"]["expectedTradeDate"] == days[-1].isoformat()
+
+            at_origin = client.get(base + "/kline", params={**params, "endDate": str(days[0]), "limit": 1}).json()
+            assert [bar["tradeDate"] for bar in at_origin["bars"]] == [str(days[0])]
+            assert at_origin["meta"]["nextEndDate"] == str(before_origin)
+            empty = client.get(base + "/kline", params={**params, "endDate": str(before_origin), "limit": 1}).json()
+            assert empty["bars"] == [] and empty["dataStatus"]["status"] == "EMPTY"
+
+            monkeypatch.setattr(market_page_context_query, "_now_cn",
+                                lambda: datetime(2010, 1, 6, 20, tzinfo=ZoneInfo("Asia/Shanghai")))
+            default = client.get(base + "/kline", params={k: v for k, v in params.items() if k != "endDate"}).json()
+            assert default["bars"] == first["bars"] and default["meta"] == first["meta"]
+
+            original_read = _PostgresPriceLocator._describe_recent_daily
+
+            def stop_after_read(locator, connection):
+                selected = original_read(locator, connection)
+                locator._control.request_stop("cancel")
+                return selected
+
+            with monkeypatch.context() as patch:
+                patch.setattr(_PostgresPriceLocator, "_describe_recent_daily", stop_after_read)
+                cancelled = client.get(base + "/kline", params=params)
+                assert (cancelled.status_code, cancelled.json()["code"]) == (500, "ID_QUERY_FAILED")
+                assert engine.pool.checkedout() == 0
+                assert not app.state.technical_indicator_runtime.admission.active_leases
+            retry = client.get(base + "/kline", params=params).json()
+            assert retry["bars"] == first["bars"] and retry["meta"] == first["meta"]
+
+            with engine.begin() as conn:
+                conn.execute(IndexDailyServing.__table__.delete().where(IndexDailyServing.trade_date == days[-1]))
+            missing = client.get(base + "/kline", params=params)
+            assert (missing.status_code, missing.json()["code"]) == (500, "ID_QUERY_FAILED")
         assert engine.pool.checkedout() == 0

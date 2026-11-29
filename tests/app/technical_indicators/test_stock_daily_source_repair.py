@@ -214,7 +214,7 @@ def test_local_first_screen_shares_dg_result_and_never_opens_business_pg(source_
         openapi = client.get("/openapi.json").json()
         schema = openapi["paths"][PATH]["get"]
     assert {item["name"] for item in schema["parameters"] if item["in"] == "query"} == {
-        "tsCode", "period", "adjustment", "tradeDate", "startDate", "endDate", "limit", "debug",
+        "tsCode", "period", "adjustment", "tradeDate", "endDate", "limit", "debug",
     }
     assert {item["$ref"].rsplit("/", 1)[-1] for item in
             schema["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"]} == {
@@ -501,10 +501,9 @@ def test_local_stock_daily_rejects_retired_start_date_before_calculation(source_
 
     monkeypatch.setattr(wiring.StockDailyKlineAppBackend, "response", unexpected_work)
     with source_client.client_for() as client:
-        for value, status, code in (("2026-01-05", 400, "400001"), ("", 422, "validation_error"),
-                                    ("invalid", 422, "validation_error")):
+        for value in ("2026-01-05", "", "invalid"):
             response = request(client, startDate=value, debug=debug)
-            assert (response.status_code, response.json()["code"]) == (status, code)
+            assert (response.status_code, response.json()["code"]) == (400, "400001")
 
 
 @pytest.mark.parametrize("size", (0, 3))
@@ -583,7 +582,7 @@ def test_full_stock_daily_page_only_has_cursor_when_an_older_bar_exists(source_c
             assert older.json()["meta"]["nextEndDate"] is None
 
 
-def test_prod_stock_daily_preserves_start_date_at_the_shared_route():
+def test_prod_stock_daily_rejects_start_date_at_the_shared_route():
     from fastapi.responses import JSONResponse
     from src.biz.api.wealth.market.stock_detail_dependencies import get_stock_daily_kline_backend
 
@@ -591,7 +590,7 @@ def test_prod_stock_daily_preserves_start_date_at_the_shared_route():
 
     def respond(instruction, *, arrived_at):
         requests.append(instruction)
-        return JSONResponse({"startDate": instruction.start_date.isoformat()})
+        return JSONResponse({"endDate": instruction.end_date.isoformat()})
 
     app = FastAPI()
     app.include_router(build_router(local=False), prefix="/api/v1")
@@ -602,7 +601,8 @@ def test_prod_stock_daily_preserves_start_date_at_the_shared_route():
     with TestClient(app) as client:
         for debug in (0, 1):
             response = request(client, startDate="2026-01-29", debug=debug)
-            assert response.status_code == 200, response.text
-            assert response.json()["startDate"] == "2026-01-29"
-    assert [item.start_date for item in requests] == [date(2026, 1, 29)] * 2
+            assert (response.status_code, response.json()["code"]) == (400, "400001")
+            response = request(client, endDate="2026-01-29", debug=debug)
+            assert response.status_code == 200 and response.json()["endDate"] == "2026-01-29"
+    assert [item.end_date for item in requests] == [date(2026, 1, 29)] * 2
     assert [item.debug for item in requests] == [False, True]

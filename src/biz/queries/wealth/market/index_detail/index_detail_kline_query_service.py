@@ -5,7 +5,6 @@ from datetime import date, datetime, timedelta
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.biz.queries.wealth.market.context.market_page_context_query import MarketPageContextQuery
@@ -23,13 +22,10 @@ from src.biz.services.wealth.market.index_detail.index_detail_field_mapper impor
 )
 from src.biz.services.wealth.market.index_detail.index_detail_status_resolver import IndexDetailStatusResolver
 from src.biz.services.wealth.market.index_detail.index_detail_universe import (
-    IndexDetailQueryError,
     IndexDetailRequestError,
     IndexDetailUniverseService,
 )
-from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader, IndexDailyLakeSourceError
-from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
-from goldenshare_technical_indicators.contracts import CalculationResult
+from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from goldenshare_technical_indicators.sources.contracts import CalculationWithSource
 
 
@@ -54,8 +50,6 @@ _MA_FIELDS: tuple[tuple[str, int], ...] = (
     ("ma_bfq_90", 90),
     ("ma_bfq_250", 250),
 )
-SSE_DAILY_AUX_FIELDS = ("vol", "amount", "pre_close", "change_amount", "pct_chg")
-CalculateDailyFactors = Callable[[tuple[date, ...]], tuple[CalculationResult, int, tuple]]
 CalculateRecentDaily = Callable[[date, int], CalculationWithSource]
 
 
@@ -78,33 +72,20 @@ class IndexDetailKlineQueryService:
         *,
         ts_code: str,
         period: str,
-        start_date: date | None,
         end_date: date | None,
         limit: int,
-        calculate: CalculateDailyFactors | None = None,
         calculate_recent: CalculateRecentDaily | None = None,
-        source_origin: date | None = None,
         check_active: Callable[[], None] | None = None,
     ) -> tuple[IndexDetailKlineResponseDto, int | None]:
         if period != "day":
             raise IndexDetailRequestError("指数详情只支持 period=day")
         if limit < 1 or limit > 2000:
             raise IndexDetailRequestError("limit 必须在 1 到 2000 之间")
-        if start_date is not None and end_date is not None and start_date > end_date:
-            raise IndexDetailRequestError("startDate 不能晚于 endDate")
-
         self._universe_service.require_supported(ts_code)
         if calculate_recent is not None:
             return self._build_recent_daily_kline(
                 ts_code=ts_code, end_date=end_date, limit=limit,
                 calculate=calculate_recent, check_active=check_active,
-            )
-        if calculate is not None:
-            assert source_origin is not None and check_active is not None
-            return self._build_calculated_daily_kline(
-                session, ts_code=ts_code, start_date=start_date, end_date=end_date,
-                limit=limit, source_origin=source_origin,
-                calculate=calculate, check_active=check_active,
             )
         daily_lake = None if ts_code == "899050.BJ" else self._daily_lake
         history_before = None
@@ -113,7 +94,7 @@ class IndexDetailKlineQueryService:
             context = self._context_query.resolve_context(session, market="CN_A", requested_trade_date=end_date)
             query_end_date = end_date or context.trade_date
             rows = self._query.load_kline_rows(
-                session, ts_code=ts_code, end_date=query_end_date, start_date=start_date, limit=limit,
+                session, ts_code=ts_code, end_date=query_end_date, limit=limit,
             )
         else:
             identity = require_index_kline_identity(daily_lake.index_identity(ts_code), ts_code=ts_code)
@@ -122,7 +103,7 @@ class IndexDetailKlineQueryService:
             )
             query_end_date = end_date or context.trade_date
             rows, history_before = self._load_lake_rows(
-                daily_lake, ts_code=ts_code, start_date=start_date, end_date=query_end_date, limit=limit,
+                daily_lake, ts_code=ts_code, end_date=query_end_date, limit=limit,
             )
         observed_trade_date = rows[-1]["trade_date"] if rows else None
         if not rows:
@@ -140,7 +121,7 @@ class IndexDetailKlineQueryService:
                 meta=IndexDetailKlineMetaDto(
                     count=0,
                     limit=limit,
-                    startDate=start_date,
+                    startDate=None,
                     endDate=query_end_date,
                 ),
                 dataStatus=data_status,
@@ -182,7 +163,7 @@ class IndexDetailKlineQueryService:
             meta=IndexDetailKlineMetaDto(
                 count=len(rows),
                 limit=limit,
-                startDate=start_date,
+                startDate=None,
                 endDate=query_end_date,
             ),
             dataStatus=data_status,
@@ -206,7 +187,8 @@ class IndexDetailKlineQueryService:
             query_end = end_date
         calculated = calculate(query_end, limit)
         facts = calculated.source_facts
-        page = IndexDailyKlineService.prepare_local_result(ts_code, calculated) if calculated.result is not None else None
+        page = (IndexDailyKlineService.prepare_calculated_result(ts_code, calculated, include_nine_turn=True)
+                if calculated.result is not None else None)
         if context is None:
             calendar = tuple((day.trade_date, day.is_open, day.pretrade_date) for day in facts.calendar_days)
             context = self._context_query.resolve_local_context(
@@ -214,54 +196,30 @@ class IndexDetailKlineQueryService:
             )
         check_active()
         return IndexDailyKlineService.assemble(
-            context=context, identity=identity, page=page, start_date=None, limit=limit,
+            context=context, identity=identity, page=page, limit=limit,
             next_end=facts.previous_target_date, include_nine_turn=True,
         )
 
-    def _build_calculated_daily_kline(
-        self, session: Session | None, *, ts_code: str, start_date: date | None, end_date: date | None,
-        limit: int, source_origin: date, calculate: CalculateDailyFactors,
-        check_active: Callable[[], None],
-    ) -> tuple[IndexDetailKlineResponseDto, int | None]:
-        lower = max(source_origin, start_date or source_origin)
-        check_active()
+    def resolve_prod_context(self, session: Session, *, ts_code: str, end_date: date | None):
+        self._universe_service.require_supported(ts_code)
         identity_row = self._query.load_identity(session, ts_code=ts_code)
-        context, window = self._context_query.resolve_sse_kline_context(
-            session, requested_trade_date=end_date, start=lower, limit=limit,
-        )
-        identity = require_index_kline_identity(identity_row, ts_code=ts_code)
-        dates = tuple(row[0] for row in window)
-        rows, page = [], None
-        if dates:
-            result, preceding_rows, target_ohlc = calculate(dates)
-            if result.times != dates or target_ohlc is None or len(target_ohlc) != len(dates):
-                raise IndexDetailQueryError(f"{ts_code} 指标结果日期或根数与本页行情不一致")
-            aux = self._read_sse_auxiliary(session, ts_code, dates)
-            if tuple(aux) != dates:
-                raise IndexDetailQueryError(f"{ts_code} 读取数据失败：数据缺失")
-            for day, (open_price, high, low, close) in zip(dates, target_ohlc, strict=True):
-                row = aux[day]
-                rows.append({
-                    "trade_date": day, "open": open_price, "high": high, "low": low, "close": close,
-                    "pre_close": row["pre_close"], "change": row["change_amount"], "pct_change": row["pct_chg"],
-                    "vol": row["vol"], "amount": row["amount"],
-                })
-            page = IndexDailyKlineService.prepare_prod_result(ts_code, rows, result, preceding_rows)
-        next_end = window[0][2] if len(window) == limit else None
-        if next_end is not None and start_date is not None and next_end < start_date:
-            next_end = None
-        return IndexDailyKlineService.assemble(
-            context=context, identity=identity, page=page, start_date=start_date, limit=limit,
-            next_end=next_end, include_nine_turn=False,
-        )
+        context = self._context_query.resolve_context(session, market="CN_A", requested_trade_date=end_date)
+        return context, require_index_kline_identity(identity_row, ts_code=ts_code)
 
     @staticmethod
-    def _read_sse_auxiliary(session, ts_code, dates):
-        statement = select(IndexDailyServing.trade_date, *(getattr(IndexDailyServing, name)
-                                                           for name in SSE_DAILY_AUX_FIELDS)).where(
-            IndexDailyServing.ts_code == ts_code, IndexDailyServing.trade_date.in_(dates),
-        ).order_by(IndexDailyServing.trade_date)
-        return {row["trade_date"]: dict(row) for row in session.execute(statement).mappings()}
+    def query_prod_kline(*, context, identity, limit: int, calculate: CalculateRecentDaily):
+        end = context.trade_date if context.is_trading_day else context.prev_trade_date
+        calculated = calculate(end, limit) if end is not None else None
+        page = None
+        if calculated is not None and calculated.result is not None:
+            page = IndexDailyKlineService.prepare_calculated_result(
+                identity.tsCode, calculated, include_nine_turn=False, use_source_units=True,
+            )
+        return IndexDailyKlineService.assemble(
+            context=context, identity=identity, page=page, limit=limit,
+            next_end=calculated.source_facts.previous_target_date if calculated is not None else None,
+            include_nine_turn=False,
+        )
 
     @staticmethod
     def _count_non_ma_missing(rows: list[Mapping[str, Any]]) -> int:
@@ -273,11 +231,10 @@ class IndexDetailKlineQueryService:
         reader: IndexDailyLakeReader,
         *,
         ts_code: str,
-        start_date: date | None,
         end_date: date,
         limit: int,
     ) -> tuple[list[dict[str, Any]], date | None]:
-        dates = reader.factor_dates(start=start_date, end=end_date)
+        dates = reader.factor_dates(start=None, end=end_date)
         rows = []
         stop = len(dates)
         while stop and len(rows) < limit:

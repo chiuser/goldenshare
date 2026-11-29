@@ -39,8 +39,6 @@ def validate_stock_period_request(request):
         raise ValueError("股票周月线只支持 adjustment=forward")
     if request.period == "week" and not 1 <= request.limit <= 100:
         raise ValueError("股票周线 limit 必须在 1 到 100 之间")
-    if request.start_date is not None:
-        raise ValueError("股票周月线按截止日期读取")
 
 
 class StockPeriodKlineService:

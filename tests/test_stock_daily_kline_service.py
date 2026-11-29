@@ -14,7 +14,7 @@ from src.biz.api.wealth.market.stock_detail_dependencies import get_stock_daily_
 from src.biz.queries.wealth.market.context.market_page_context_query import MarketPageContext
 from src.biz.services.wealth.market.stock_detail.stock_daily_kline_calculations import (
     STOCK_DAILY_ALGORITHM_VERSIONS, STOCK_DAILY_CALCULATIONS, STOCK_DAILY_OUTPUT_FIELDS,
-    build_calculation_request, build_recent_calculation_request, validate_stock_daily_request,
+    build_recent_calculation_request, validate_stock_daily_request,
 )
 from src.biz.services.wealth.market.stock_detail.stock_daily_kline_contracts import (
     StockDailyKlineInput, StockDailyKlinePage, StockDailyKlineRequest, StockDailyKlineRow,
@@ -24,7 +24,7 @@ from goldenshare_technical_indicators.calculation.indicators import create_built
 
 def _request(**overrides):
     return replace(StockDailyKlineRequest(
-        "600000.SH", "day", "forward", None, None, None, 300, False,
+        "600000.SH", "day", "forward", None, None, 300, False,
     ), **overrides)
 
 
@@ -79,29 +79,20 @@ def test_request_and_fixed_calculations():
         ({"adjustment": "qfq", "limit": 0}, "股票详情首期只支持 adjustment=forward"),
         ({"limit": 0}, "limit 必须在 1 到 500 之间"),
         ({"limit": 501}, "limit 必须在 1 到 500 之间"),
-        ({"start_date": date(2026, 1, 9), "end_date": date(2026, 1, 8)}, "startDate 不能晚于 endDate"),
     ):
         with pytest.raises(ValueError) as caught:
             validate_stock_daily_request(_request(**changed))
         assert str(caught.value) == message
     for limit in (1, 300, 500):
         validate_stock_daily_request(_request(ts_code="UNKNOWN", limit=limit))
-    # The old rule compares explicit start/end only, not the eventual context.
-    validate_stock_daily_request(_request(start_date=date(2026, 1, 12)))
-    source = _source((_row(date(2026, 1, 5)), _row(date(2026, 1, 6))))
-    calculation = build_calculation_request(source)
-    assert (calculation.security_type, calculation.ts_code, calculation.period,
-            calculation.adjustment, calculation.start, calculation.end) == (
+    source = _source(())
+    calculation = build_recent_calculation_request(source)
+    assert (calculation.security_type, calculation.ts_code, calculation.period, calculation.adjustment) == (
         "stock", "600000.SH", "day", "qfq",
-        datetime(2026, 1, 5, tzinfo=ZoneInfo("Asia/Shanghai")),
-        datetime(2026, 1, 6, tzinfo=ZoneInfo("Asia/Shanghai")),
     )
+    assert calculation.start is None and calculation.latest_rows == 300
+    assert calculation.end == datetime(2026, 1, 9, tzinfo=ZoneInfo("Asia/Shanghai"))
     assert calculation.calculations == STOCK_DAILY_CALCULATIONS
-    recent = build_recent_calculation_request(source)
-    assert recent.calculations == calculation.calculations
-    assert recent.start is None and recent.latest_rows == 300
-    assert source.request.limit == 300 and source.query_end_date == date(2026, 1, 9)
-    assert build_calculation_request(_source(())) is None
 
 
 def test_input_is_detached_and_immutable():
@@ -153,22 +144,17 @@ def test_mapping_and_legal_nulls(monkeypatch):
         order.append(("security", kw)) or SimpleNamespace(ts_code="600000.SH", name="浦发银行")))
     rows = [asdict(row) | {"ts_code": "600000.SH"} for row in source.bars]
     rows[0]["pre_close"] = Decimal("10.00000000001")
-    monkeypatch.setattr(query._query, "load_kline_rows", lambda session, **kw: (
-        order.append(("bars", kw)) or rows))
-    load_rows = lambda code, end, start, count: StockDailyKlinePage(query._query.load_kline_rows(
-        object(), ts_code=code, end_date=end, start_date=start, limit=count,
-    ))
-    prepared = service.prepare(object(), source.request, load_rows=load_rows)
-    assert [name for name, _ in order] == ["context", "security", "bars"]
-    assert order[-1][1] == {"ts_code": "600000.SH", "end_date": date(2026, 1, 9),
-                            "start_date": None, "limit": 300}
+    resolved = service.resolve_input(object(), source.request, remaining_seconds=lambda: 1.0)
+    prepared = query.with_kline_page(resolved, StockDailyKlinePage(rows))
+    assert [name for name, _ in order] == ["context", "security"]
+    assert resolved.bars == () and resolved.query_end_date == date(2026, 1, 9)
     assert type(prepared.bars[0].pre_close) is float
     assert prepared.bars[0].pre_close == 10.00000000001  # no early rounding
     rows[0]["pre_close"] = 999
     assert prepared.bars[0].pre_close == 10.00000000001
     del rows[0]["change"]
     with pytest.raises(KeyError, match="change"):
-        service.prepare(object(), source.request, load_rows=load_rows)
+        query.with_kline_page(resolved, StockDailyKlinePage(rows))
 
     result = result_for(source.ts_code, (date(2026, 1, 5), date(2026, 1, 6)), {
         ("ma250", "value"): None, ("boll", "middle"): None,

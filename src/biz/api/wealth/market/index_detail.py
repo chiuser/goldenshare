@@ -144,16 +144,13 @@ def build_router(
         request: Request,
         ts_code: str | None = Query(default=None, alias="tsCode"),
         period: str | None = Query(default=None),
-        start_date: str | None = Query(
-            default=None, alias="startDate", include_in_schema=daily_lake is None,
-        ),
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
         session: Session = Depends(get_db_session),
     ) -> IndexDetailKlineResponseDto | Response:
         return await query_kline_response(
-            request, session, ts_code=ts_code, period=period, start_date=start_date, end_date=end_date,
+            request, session, ts_code=ts_code, period=period, end_date=end_date,
             limit=limit, daily_lake=daily_lake, run_sse_kline=run_sse_kline,
             run_period_kline=run_period_kline, period_enabled=period_enabled,
         )
@@ -167,37 +164,27 @@ def build_router(
 
 async def query_kline_response(
     request: Request, session: Session, *, ts_code: str | None, period: str | None,
-    start_date: str | None, end_date: str | None, limit: str | None,
+    end_date: str | None, limit: str | None,
     daily_lake: IndexDailyLakeReader | None, run_sse_kline: Callable[..., Awaitable[bytes]] | None,
     run_period_kline=None, period_enabled=None, project=None,
 ):
     arrived_at = monotonic()
     try:
         requested_period = "day" if period is None else period
-        allowed = {"tsCode", "period", "endDate", "limit"}
-        if daily_lake is None:
-            allowed.add("startDate")
-        _validate_query_shape(request, allowed=allowed)
+        _validate_query_shape(request, allowed={"tsCode", "period", "endDate", "limit"})
         params = dict(
             ts_code=_normalize_ts_code(ts_code), period=requested_period,
-            start_date=_parse_date(start_date, field_name="startDate"),
             end_date=_parse_date(end_date, field_name="endDate"), limit=_parse_limit(limit),
         )
         if params["period"] in ("week", "month"):
             if params["limit"] > 500:
                 raise IndexDetailRequestError("周月线 limit 必须在 1 到 500 之间")
-            start, end = params["start_date"], params["end_date"]
-            if start is not None and end is not None and start > end:
-                raise IndexDetailRequestError("startDate 不能晚于 endDate")
             if run_period_kline is None or period_enabled is None or not period_enabled(request):
                 raise IndexDetailRequestError("当前环境未启用指数周月线")
             body = await run_period_kline(request, arrived_at=arrived_at, project=project, **params)
             return Response(content=body, media_type="application/json")
         legacy_sse = params["ts_code"] == "000001.SH" and params["limit"] <= 500
         if params["period"] == "day" and (daily_lake is not None or legacy_sse):
-            start, end = params["start_date"], params["end_date"]
-            if start is not None and end is not None and start > end:
-                raise IndexDetailRequestError("startDate 不能晚于 endDate")
             if run_sse_kline is None:
                 raise IndexDetailQueryError(f"{params['ts_code']} 日线指标运行环境未装配")
             body = await run_sse_kline(request, arrived_at=arrived_at, project=project, **params)

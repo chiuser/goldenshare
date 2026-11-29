@@ -88,17 +88,16 @@ def build_router(*, local: bool) -> APIRouter:
         period: str = Query(default="day"),
         adjustment: str = Query(default="forward"),
         trade_date: date | None = Query(default=None, alias="tradeDate"),
-        start_date: date | None = Query(default=None, alias="startDate"),
         end_date: date | None = Query(default=None, alias="endDate"),
         limit: int | None = Query(default=None),
         debug: int = Query(default=0, ge=0, le=1),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
         backend: StockDailyKlineBackend = Depends(get_stock_daily_kline_backend),
     ) -> Response:
-        if local and period == "day" and "startDate" in request.query_params:
-            raise WebAppError(status_code=400, code="400001", message="本地股票日线不支持 startDate。")
+        if "startDate" in request.query_params:
+            raise WebAppError(status_code=400, code="400001", message="股票 K 线不支持 startDate。")
         return backend.response(StockDailyKlineRequest(
-            ts_code.strip().upper(), period, adjustment, trade_date, start_date, end_date,
+            ts_code.strip().upper(), period, adjustment, trade_date, end_date,
             limit if limit is not None else (100 if period == "week" else 500), bool(debug),
         ), arrived_at=request.state.stock_daily_arrived_at)
 

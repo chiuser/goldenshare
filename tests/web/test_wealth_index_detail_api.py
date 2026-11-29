@@ -84,12 +84,16 @@ def test_kline_1000_limit_returns_latest_ordered_rows_preserves_overlap(app_clie
     assert previous["meta"]["limit"] == previous["meta"]["count"] == 501
     assert previous["bars"] == bars[-501:]
 
-    short_response = app_client.get(url, params={**params, "startDate": days[-2].isoformat(), "limit": "1000"})
+    max_page = app_client.get(url, params={**params, "limit": 2000}).json()
+    assert max_page["meta"]["limit"] == 2000 and max_page["meta"]["count"] == len(days)
+    assert max_page["bars"][1:] == bars
+
+    short_response = app_client.get(url, params={**params, "endDate": days[1].isoformat(), "limit": "1000"})
     assert short_response.status_code == 200
     short = short_response.json()
     assert short["meta"]["limit"] == 1000
     assert short["meta"]["count"] == 2
-    assert [bar["tradeDate"] for bar in short["bars"]] == [days[-2].isoformat(), "2026-08-10"]
+    assert [bar["tradeDate"] for bar in short["bars"]] == [day.isoformat() for day in days[:2]]
 
 
 def _ensure_index_detail_tables(db_session) -> None:
@@ -547,39 +551,22 @@ def test_ma250_null_reclassifies_after_earlier_history_arrives(app_client, db_se
     )
     history_start = date(2024, 1, 1)
     for offset in range(248):
-        history_row = IndexFactorPro(
-            ts_code=_INDEX_CODE,
-            trade_date=history_start + timedelta(days=offset),
-            source="tushare",
-        )
-        history_row.close = 90.0
-        db_session.add(history_row)
+        db_session.add(_factor_row(ts_code=_INDEX_CODE, trade_date=history_start + timedelta(days=offset), close=90.0))
     db_session.commit()
 
-    params = {
-        "tsCode": _INDEX_CODE,
-        "startDate": "2026-08-10",
-        "endDate": "2026-08-10",
-        "limit": 501,
-    }
+    params = {"tsCode": _INDEX_CODE, "endDate": "2026-08-10", "limit": 501}
     before_backfill = app_client.get("/api/v1/wealth/market/index-detail/debug/kline", params=params)
     assert before_backfill.status_code == 200
-    assert before_backfill.json()["bars"][0]["factors"]["ma"]["ma250"] is None
+    assert before_backfill.json()["bars"][-1]["factors"]["ma"]["ma250"] is None
     assert before_backfill.json()["dataStatus"]["status"] == "READY"
 
-    earlier_history = IndexFactorPro(
-        ts_code=_INDEX_CODE,
-        trade_date=date(2023, 12, 31),
-        source="tushare",
-    )
-    earlier_history.close = 89.0
-    db_session.add(earlier_history)
+    db_session.add(_factor_row(ts_code=_INDEX_CODE, trade_date=date(2023, 12, 31), close=89.0))
     db_session.commit()
 
     after_backfill = app_client.get("/api/v1/wealth/market/index-detail/debug/kline", params=params)
     assert after_backfill.status_code == 200
     payload = after_backfill.json()
-    assert payload["bars"][0]["factors"]["ma"]["ma250"] is None
+    assert payload["bars"][-1]["factors"]["ma"]["ma250"] is None
     assert payload["dataStatus"]["status"] == "PARTIAL"
     assert "ID_FACTOR_PARTIAL" in {item["code"] for item in payload["debugInfo"]["exceptions"]}
 

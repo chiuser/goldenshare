@@ -232,7 +232,6 @@ class IndexDetailQuery:
         *,
         ts_code: str,
         end_date: date,
-        start_date: date | None,
         limit: int,
         fields: tuple[str, ...] = _KLINE_FIELD_NAMES,
     ) -> list[dict[str, Any]]:
@@ -240,8 +239,6 @@ class IndexDetailQuery:
             IndexFactorPro.ts_code == ts_code,
             IndexFactorPro.trade_date <= end_date,
         ]
-        if start_date is not None:
-            conditions.append(IndexFactorPro.trade_date >= start_date)
         columns = KLINE_COLUMNS if fields == _KLINE_FIELD_NAMES else tuple(getattr(IndexFactorPro, name) for name in fields)
         statement = select(*columns).where(*conditions).order_by(desc(IndexFactorPro.trade_date)).limit(limit)
         rows = [dict(row) for row in session.execute(statement).mappings().all()]

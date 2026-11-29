@@ -9,7 +9,12 @@ import json
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import and_, select
 from sqlalchemy.orm import sessionmaker
+
+from goldenshare_technical_indicators.sources.contracts import CalculationWithSource, SourceReadFacts, TargetBarFacts
+from src.foundation.models.core_serving.equity_daily_bar import EquityDailyBar
+from src.foundation.models.core_serving.equity_daily_basic import EquityDailyBasic
 
 from tests.app.technical_indicators.test_admission import FakeControl, make_config
 from src.app.dependencies import stock_daily_technical_indicators as wiring
@@ -109,14 +114,8 @@ def backend_for_client(client, monkeypatch, engine, record_property, *, override
             rt, lambda: factory,
         )
         calls, reads, other_rows = [], [], []
-        original_query = StockDetailQuery.load_kline_rows
         original_security = StockDetailQuery.load_security
         original_context = MarketPageContextQuery.resolve_context
-
-        def query(self, session, **kwargs):
-            rows = original_query(self, session, **kwargs)
-            reads.append(len(rows))
-            return rows
 
         def security(self, session, **kwargs):
             result = original_security(self, session, **kwargs)
@@ -131,21 +130,28 @@ def backend_for_client(client, monkeypatch, engine, record_property, *, override
         def calculate(service, request):
             assert len(request.calculations) == 13
             assert threading.get_ident() != threading.main_thread().ident
+            assert request.start is None
+            statement = select(
+                EquityDailyBar.trade_date, EquityDailyBar.pre_close, EquityDailyBar.change_amount,
+                EquityDailyBar.pct_chg, EquityDailyBasic.turnover_rate, EquityDailyBasic.volume_ratio,
+            ).outerjoin(EquityDailyBasic, and_(EquityDailyBasic.ts_code == EquityDailyBar.ts_code,
+                                             EquityDailyBasic.trade_date == EquityDailyBar.trade_date)).where(
+                EquityDailyBar.ts_code == request.ts_code, EquityDailyBar.trade_date <= request.end.date(),
+            ).order_by(EquityDailyBar.trade_date.desc()).limit(request.latest_rows)
+            with factory() as session:
+                rows = list(reversed(session.execute(statement).all()))
+            reads.append(len(rows))
+            if not rows:
+                return CalculationWithSource(None, None, SourceReadFacts())
             calls.append(request)
-            days = tuple(day for day in available_days if request.start.date() <= day <= request.end.date())
-            return result_for(request.ts_code, days, overrides)
+            days = tuple(row.trade_date for row in rows)
+            facts = SourceReadFacts(target_bars=tuple(TargetBarFacts(row.trade_date, *row) for row in rows))
+            return CalculationWithSource(result_for(request.ts_code, days, overrides), None, facts)
 
-        # Available dates come from this test's temporary DB, not product calculation.
-        from sqlalchemy import select
-        from src.foundation.models.core_serving.equity_daily_bar import EquityDailyBar
-        with factory() as session:
-            available_days = tuple(session.scalars(select(EquityDailyBar.trade_date)
-                                                   .distinct().order_by(EquityDailyBar.trade_date)))
-        monkeypatch.setattr(StockDetailQuery, "load_kline_rows", query)
         monkeypatch.setattr(StockDetailQuery, "load_security", security)
         monkeypatch.setattr(MarketPageContextQuery, "resolve_context", context)
         monkeypatch.setattr(wiring, "open_technical_indicator_read_session", sqlite_session)
-        monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate", calculate)
+        monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_with_source", calculate)
         previous = client.app.dependency_overrides.get(get_stock_daily_kline_backend)
         client.app.dependency_overrides[get_stock_daily_kline_backend] = lambda: backend
         try:
@@ -157,4 +163,4 @@ def backend_for_client(client, monkeypatch, engine, record_property, *, override
                 client.app.dependency_overrides.pop(get_stock_daily_kline_backend, None)
             else:
                 client.app.dependency_overrides[get_stock_daily_kline_backend] = previous
-            record_property("stock_daily_sqlite_rows", sum(reads) + sum(other_rows) + len(available_days))
+            record_property("stock_daily_sqlite_rows", sum(reads) + sum(other_rows))

@@ -20,6 +20,7 @@ from src.app.runtime.technical_indicators.composition import create_runtime
 from src.biz.api.wealth.market import index_detail, index_detail_debug
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
+from src.foundation.clients.technical_indicator_postgres import _PostgresPriceLocator
 from src.foundation.config.settings import Settings, get_settings
 from src.foundation.models.core.index_basic import IndexBasic
 from src.foundation.models.core.index_factor_pro import IndexFactorPro
@@ -61,11 +62,12 @@ def period_rows(values, *, dg):
         for start, cutoff, close in values:
             if values is WEEKS and code == GAP and cutoff == "09-30":
                 continue
+            pct = Decimal("0.17") if values is WEEKS and cutoff == "09-30" else Decimal(close - 100)
             yield dict(
                 ts_code=code, period_start_date=day(start), trade_date=day(cutoff),
                 open=Decimal(close - 1), high=Decimal(close + 2), low=Decimal(close - 2), close=Decimal(close),
                 pre_close=Decimal("100"), change_amount=Decimal(close - 100),
-                pct_chg=Decimal(close - 100) / (1 if dg else 100),
+                pct_chg=pct / (1 if dg else 100),
                 vol=Decimal("12.25" if dg else "1225.00"), amount=Decimal("36.125" if dg else "36125.00"),
             )
 
@@ -120,12 +122,11 @@ def period_client(request, tmp_path, monkeypatch):
                 write_table(tmp_path / f"silver/{name}/full/part-000.parquet",
                             pa.Table.from_pylist(list(period_rows(values, dg=True)), schema=price_schema))
         calls, materializations = [], []
-        method = "calculate_with_source" if dg else "calculate"
+        method = "calculate_with_source"
         original = getattr(execution.TechnicalIndicatorService, method)
 
         def calculate(self, request):
-            if dg:
-                assert request.start is None
+            assert request.start is None
             result = original(self, request)
             calls.append(request)
             return result
@@ -143,12 +144,6 @@ def period_client(request, tmp_path, monkeypatch):
         @asynccontextmanager
         async def lifespan(app):
             runtime = create_runtime(settings, session_factory=sessions)
-            if dg:
-                def reject_second_read(*args, **kwargs):
-                    pytest.fail("DG page bounds and auxiliary fields must come from the retained prices")
-
-                monkeypatch.setattr(runtime.source, "index_period_page", reject_second_read)
-                monkeypatch.setattr(runtime.source, "index_period_boundary", reject_second_read)
             app.state.technical_indicator_runtime = runtime
             try:
                 yield
@@ -188,6 +183,7 @@ def test_weekly_pages_and_monthly_use_actual_dates_and_daily_units(period_client
     assert body["meta"] == {"count": 2, "limit": 2, "startDate": None,
                             "endDate": "2026-10-09", "nextEndDate": "2026-09-24"}
     assert [bar["tradeDate"] for bar in body["bars"]] == ["2026-09-30", "2026-10-09"]
+    assert body["bars"][0]["changePct"] == 0.17
     bar = body["bars"][-1]
     assert [bar[name] for name in ("open", "high", "low", "close")] == [107, 110, 106, 108]
     assert [bar[name] for name in ("vol", "amount", "preClose", "change", "changePct", "amplitude")] == [
@@ -215,14 +211,8 @@ def test_weekly_pages_and_monthly_use_actual_dates_and_daily_units(period_client
     assert [bar["tradeDate"] for bar in month["bars"]] == ["2026-09-30", "2026-10-09"]
     assert month["meta"]["nextEndDate"] is None
     bounded = kline(client, startDate="2026-09-30")
-    if period_client.dg:
-        assert (bounded.status_code, bounded.json()["code"]) == (400, "ID_REQUEST_INVALID")
-        assert len(period_client.calls) == 3
-    else:
-        assert bounded.status_code == 200, bounded.text
-        assert [bar["tradeDate"] for bar in bounded.json()["bars"]] == ["2026-09-30", "2026-10-09"]
-        assert bounded.json()["meta"]["nextEndDate"] is None
-        assert len(period_client.calls) == 4
+    assert (bounded.status_code, bounded.json()["code"]) == (400, "ID_REQUEST_INVALID")
+    assert len(period_client.calls) == 3
 
 
 def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
@@ -235,7 +225,7 @@ def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
         assert body["dataStatus"]["status"] == "EMPTY"
         assert body["debugInfo"]["exceptions"][0]["code"] == "ID_SOURCE_EMPTY"
         assert ("周线" if period == "week" else "月线") in body["debugInfo"]["exceptions"][0]["message"]
-    assert len(period_client.calls) == (2 if period_client.dg else 0)
+    assert len(period_client.calls) == 2
     for period in ("week", "month"):
         delayed = kline(client, period=period, end="10-12", debug=True, limit=1)
         assert delayed.status_code == 200, delayed.text
@@ -250,14 +240,12 @@ def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
     missing_bar = kline(client, tsCode=GAP)
     assert missing_bar.status_code == 500 and missing_bar.json()["code"] == "ID_QUERY_FAILED"
 
-    method = "calculate_with_source" if period_client.dg else "calculate"
+    method = "calculate_with_source"
     calculate = getattr(execution.TechnicalIndicatorService, method)
 
     def misalign(self, request):
         result = calculate(self, request)
-        if period_client.dg:
-            return replace(result, result=replace(result.result, source_as_of=(day("10-08"),)))
-        return replace(result, source_as_of=(day("10-08"),))
+        return replace(result, result=replace(result.result, source_as_of=(day("10-08"),)))
 
     monkeypatch.setattr(execution.TechnicalIndicatorService, method, misalign)
     response = kline(client, limit=1)
@@ -266,9 +254,8 @@ def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
 
 
 def test_selection_failure_and_cancellation_release_resources(period_client, monkeypatch):
-    source = period_client.app.state.technical_indicator_runtime.source
     owner, method = ((LakePriceLocator, "_read_rows") if period_client.dg else
-                     (source, "index_period_page"))
+                     (_PostgresPriceLocator, "_describe_recent_index_period"))
     original = getattr(owner, method)
     cleanup = DuckDBExecutor.cleanup_drop
     dropped = []
@@ -288,7 +275,7 @@ def test_selection_failure_and_cancellation_release_resources(period_client, mon
             args[0].control.request_stop("cancel")
             return original(*args, **kwargs)
         page = original(*args, **kwargs)
-        kwargs["control"].request_stop("cancel")
+        args[0]._control.request_stop("cancel")
         return page
 
     for interrupt in (fail, cancel):
@@ -335,21 +322,17 @@ def test_route_capability_validation_and_existing_auth(period_client, monkeypatc
 
 @pytest.mark.parametrize("period", ("week", "month"))
 @pytest.mark.parametrize("debug", (False, True))
-def test_index_period_start_date_contract_is_scoped_to_local(period_client, period, debug):
+def test_index_period_start_date_is_rejected_before_reading(period_client, period, debug):
     client = period_client.client
     path = PATH + ("/debug/kline" if debug else "/kline")
     parameters = client.get("/openapi.json").json()["paths"][path]["get"]["parameters"]
-    assert any(item["name"] == "startDate" for item in parameters) is not period_client.dg
+    assert not any(item["name"] == "startDate" for item in parameters)
     normal = [("tsCode", CODE), ("period", period), ("endDate", "2026-10-09"), ("limit", "1")]
-
-    if period_client.dg:
-        for values in (("2026-09-30",), ("",), ("bad",), ("2026-09-30", "2026-09-30")):
-            response = client.get(path, params=[*normal, *(("startDate", value) for value in values)])
-            assert (response.status_code, response.json()["code"]) == (400, "ID_REQUEST_INVALID")
-        assert period_client.calls == []
-    else:
-        response = client.get(path, params=[*normal, ("startDate", "2026-09-30")])
-        assert response.status_code == 200, response.text
-        assert response.json()["meta"]["startDate"] == "2026-09-30"
-        invalid = client.get(path, params=[*normal, ("startDate", "")])
-        assert (invalid.status_code, invalid.json()["code"]) == (400, "ID_REQUEST_INVALID")
+    for values in (("2026-09-30",), ("",), ("bad",), ("2026-09-30", "2026-09-30")):
+        response = client.get(path, params=[*normal, *(("startDate", value) for value in values)])
+        assert (response.status_code, response.json()["code"]) == (400, "ID_REQUEST_INVALID")
+    assert period_client.calls == []
+    response = client.get(path, params=normal)
+    assert response.status_code == 200, response.text
+    assert response.json()["meta"]["startDate"] is None
+    assert period_client.calls[0].latest_rows == 1

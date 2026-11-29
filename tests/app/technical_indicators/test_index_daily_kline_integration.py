@@ -266,13 +266,12 @@ def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp
             operation = schema["paths"][path]["get"]
             params = {item["name"]: item for item in operation["parameters"]}
             output = operation["responses"]["200"]["content"]["application/json"]["schema"]
+            assert "startDate" not in params
             if lake is None:
-                assert "description" not in params["startDate"]
                 assert local_model not in str(output)
                 for reference in output["anyOf"]:
                     assert "nineTurnMarkers" not in schema["components"]["schemas"][reference["$ref"].split("/")[-1]]["properties"]
             else:
-                assert "startDate" not in params
                 assert {"$ref": f"#/components/schemas/{local_model}"} in output["anyOf"]
                 assert "nineTurnMarkers" in schema["components"]["schemas"][local_model]["required"]
 

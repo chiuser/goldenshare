@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useIndexDetailController } from "../controller/useIndexDetailController";
 import { makeKline, makeOrdinaryKline, makePageInit } from "../testing/indexDetailTestFixtures";
+import { fetchDebugKline } from "../debug/apiClient";
+import { fetchStockDetailKline } from "../../stock-detail/api/stockDetailApiClient";
 import { fetchStockMinuteChart } from "../../stock-detail/api/stockMinuteApiClient";
 import {
   fetchIndexDetailKline, fetchIndexDetailMinuteIndicators, fetchIndexDetailMinutes,
@@ -42,21 +44,27 @@ describe("index daily history requests", () => {
     expect(urls[3]!.searchParams.get("startDate")).toBe("2026-07-30");
   });
 
-  it("passes the research start/end, 1000 limit and cancellation signal unchanged", async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json(makeKline()));
+  it("sends only the supported K-line inputs and keeps the large Prod limit and abort signal", async () => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json(makeKline()));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
+    const params = { tsCode: "000001.SH", period: "day" as const,
+      startDate: "2023-10-24", endDate: "2026-10-21", limit: 1000 };
 
-    await fetchIndexDetailKline({ tsCode: "000001.SH", period: "day",
-      startDate: "2023-10-24", endDate: "2026-10-21", limit: 1000 },
-    { signal: controller.signal });
+    await fetchIndexDetailKline(params, { signal: controller.signal });
+    await fetchDebugKline(params, { signal: controller.signal });
+    await fetchStockDetailKline({ ...params, tsCode: "600519.SH", limit: 500 }, { signal: controller.signal });
 
-    const [input, options] = fetch.mock.calls[0]!;
-    const url = new URL(String(input));
-    expect(url.pathname).toBe("/api/v1/wealth/market/index-detail/kline");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ tsCode: "000001.SH", period: "day",
-      startDate: "2023-10-24", endDate: "2026-10-21", limit: "1000" });
-    expect(options.signal).toBe(controller.signal);
+    const path = "/api/v1/wealth/market/";
+    expect(fetch.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+      path + "index-detail/kline", path + "index-detail/debug/kline", path + "stock-detail/kline",
+    ]);
+    for (const [index, [input, options]] of fetch.mock.calls.entries()) {
+      const url = new URL(String(input));
+      expect(Object.fromEntries(url.searchParams)).toEqual({ tsCode: index === 2 ? "600519.SH" : "000001.SH",
+        period: "day", endDate: "2026-10-21", limit: index === 2 ? "500" : "1000" });
+      expect(options.signal).toBe(controller.signal);
+    }
   });
 
   it("gets four rails from the same 500 Klines on initial load and whole-page retry", async () => {

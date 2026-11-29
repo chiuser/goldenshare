@@ -1,6 +1,6 @@
 """The stock daily API's fixed requests; no indicator arithmetic or source access."""
 
-from datetime import date, datetime, time
+from datetime import datetime, time
 from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
@@ -55,36 +55,20 @@ def validate_stock_daily_request(request: StockDailyKlineRequest) -> None:
         raise ValueError("股票详情首期只支持 adjustment=forward")
     if request.limit < 1 or request.limit > 500:
         raise ValueError("limit 必须在 1 到 500 之间")
-    if (request.start_date is not None and request.end_date is not None
-            and request.start_date > request.end_date):
-        raise ValueError("startDate 不能晚于 endDate")
 
 
 def is_stock_detail_first_page(request: StockDailyKlineRequest) -> bool:
     return (
         request.trade_date is not None
         and request.end_date == request.trade_date
-        and request.start_date is None
     )
 
 
-def build_calculation_request(source: StockDailyKlineInput) -> CalculationRequest | None:
-    """Use actual returned dates; the kernel determines its own preceding history."""
-    if not source.bars:
-        return None
-    start = datetime.combine(source.bars[0].trade_date, time.min, ZoneInfo("Asia/Shanghai"))
-    return _calculation_request(source, source.bars[-1].trade_date, start=start)
-
-
 def build_recent_calculation_request(source: StockDailyKlineInput) -> CalculationRequest:
-    return _calculation_request(source, source.query_end_date, latest_rows=source.request.limit)
-
-
-def _calculation_request(source: StockDailyKlineInput, end: date, **bounds):
     timezone = ZoneInfo("Asia/Shanghai")
     return CalculationRequest(
         security_type="stock", ts_code=source.ts_code, period="day", adjustment="qfq",
         calculations=stock_daily_calculations(),
-        end=datetime.combine(end, time.min, timezone),
-        **bounds,
+        end=datetime.combine(source.query_end_date, time.min, timezone),
+        latest_rows=source.request.limit,
     )

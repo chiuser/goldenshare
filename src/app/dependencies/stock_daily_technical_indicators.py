@@ -17,12 +17,11 @@ from src.biz.api.wealth.market.stock_detail_dependencies import (
     StockDailyKlineBackend, get_stock_daily_kline_backend,
 )
 from src.biz.queries.wealth.market.stock_detail.stock_detail_query_service import StockDetailNotFoundError
-from src.biz.queries.wealth.market.stock_detail.stock_detail_query import STOCK_DAILY_BASIC_FIELDS, StockDetailQuery
+from src.biz.queries.wealth.market.stock_detail.stock_detail_query import STOCK_DAILY_BASIC_FIELDS
 from src.biz.services.wealth.market.stock_detail.stock_daily_kline_calculations import (
-    STOCK_DAILY_ALGORITHM_VERSIONS, build_calculation_request, is_stock_detail_first_page,
+    STOCK_DAILY_ALGORITHM_VERSIONS, is_stock_detail_first_page,
     stock_daily_calculations, validate_stock_daily_request,
 )
-from src.biz.services.wealth.market.stock_detail.stock_daily_kline_contracts import StockDailyKlinePage
 from src.biz.services.wealth.market.stock_detail.stock_daily_kline_service import StockDailyKlineService
 from src.biz.services.wealth.market.stock_detail.stock_period_kline_service import (
     StockPeriodKlineService, validate_stock_period_request,
@@ -44,7 +43,6 @@ class StockDailyKlineAppBackend:
         self.session_factory_provider = session_factory_provider
         self.service = StockDailyKlineService(reference_data)
         self.period_service = StockPeriodKlineService(reference_data)
-        self._price_query = StockDetailQuery()
         self._use_dg = runtime.config.data_location == "dg"
         self._source_tables = (
             (STOCK_BASIC_LOCATION, TRADE_CALENDAR_LOCATION,
@@ -93,30 +91,27 @@ class StockDailyKlineAppBackend:
             return self._work_period(request, control, indicators, remaining_seconds)
         if self._use_dg:
             try:
+                source = self.service.resolve_input(None, request, remaining_seconds=remaining_seconds)
                 snapshot, result = self.service.prepare_recent(
-                    request, calculate=indicators.calculate_with_source,
+                    source, calculate=indicators.calculate_with_source,
                     load_basics=lambda code, dates: self.runtime.source.daily_rows(
                         "stock_daily_basic", code, dates, STOCK_DAILY_BASIC_FIELDS,
                         control=control, read_context=SourceReadContext(self.runtime.config),
                     ),
-                    remaining_seconds=remaining_seconds, paginated=paginated,
+                    paginated=paginated,
                 )
             except TimeoutError as error:
                 control.check_active()
                 raise CalculationDeadlineError("stock_daily_reference_data/deadline") from error
         else:
             with open_technical_indicator_read_session(self.session_factory_provider(), control) as session:
-                snapshot = self.service.prepare(
-                    session, request,
-                    load_rows=lambda code, end, start, count: StockDailyKlinePage(
-                        self._price_query.load_kline_rows(
-                            session, ts_code=code, end_date=end, start_date=start, limit=count,
-                        ),
-                    ),
+                source = self.service.resolve_input(
+                    session, request, remaining_seconds=remaining_seconds,
                 )
             control.check_active()
-            calculation = build_calculation_request(snapshot)
-            result = None if calculation is None else indicators.calculate(calculation)
+            snapshot, result = self.service.prepare_recent(
+                source, calculate=indicators.calculate_with_source, paginated=False,
+            )
         control.check_active()
         dto = self.service.assemble(
             snapshot, result, source_tables=self._source_tables,

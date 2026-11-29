@@ -15,8 +15,8 @@ import { decodeDebugXxmResponse } from "./xxmAdapter";
 export const debugRequests = new IndexDetailRequestScheduler();
 export const fetchDebugPageInit: typeof fetchIndexDetailPageInit = (params, options = {}) =>
   fetchIndexDetail("debug/page-init", params, options);
-export const fetchDebugKline: IndexKlineLoader = (params, options = {}) =>
-  fetchIndexDetail("debug/kline", params, options);
+export const fetchDebugKline: IndexKlineLoader = ({ tsCode, period, endDate, limit }, options = {}) =>
+  fetchIndexDetail("debug/kline", { tsCode, period, endDate, limit }, options);
 export const fetchDebugWeights: typeof fetchIndexDetailWeights = (params, options = {}) =>
   fetchIndexDetail("debug/weights", params, options);
 

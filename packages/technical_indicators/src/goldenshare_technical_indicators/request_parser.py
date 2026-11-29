@@ -62,12 +62,12 @@ class CalculationRequestParser:
         if normalized.latest_rows is not None:
             if normalized.latest_rows > self._config.max_output_rows:
                 raise ResourceLimitError("Target positions exceed max_output_rows")
-            local_recent = target.backend == "dg" and target.dataset_id in (
+            recent_page = target.dataset_id in (
                 "stock_daily", "index_daily", "index_weekly", "index_monthly",
-            )
+            ) and (target.backend == "dg" or target.backend == "prod_pg" and normalized.start is None)
             stock_recent = target.dataset_id == "stock_weekly" and normalized.adjustment == "qfq"
-            if not (local_recent or stock_recent):
-                raise SourceUnsupportedError("Reading by row count is only enabled for selected DG market datasets")
+            if not (recent_page or stock_recent):
+                raise SourceUnsupportedError("Reading by row count is only enabled for selected market datasets")
         return _PreparedCalculation(normalized, plan, target)
 
 

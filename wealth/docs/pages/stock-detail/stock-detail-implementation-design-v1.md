@@ -157,10 +157,11 @@ wealth/src/
 | `tsCode` | 是 | string | 股票代码。 |
 | `period` | 否 | string | 日线使用 `day`，省略时默认 `day`。 |
 | `adjustment` | 否 | string | 首期只允许 `forward`。 |
-| `startDate` | 否 | date | Prod 股票日线的起始日期。本地股票日线按截止日、根数和实际 DG 行情边界读取。 [本地合同](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) |
 | `endDate` | 否 | date | 截止日期。 |
 | `limit` | 否 | int | 默认 500，合法范围 1～500。 |
 | `debug` | 否 | boolean | 返回调试信息。 |
+
+本地和 Prod 的股票日、周、月 K 线请求传入 `startDate` 均返回 HTTP 400 / `400001`。回包 `meta.startDate` 保留为 `null`。Prod 日线可用更早的 `endDate` 单独取一批历史。 [起始日退场设计](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-start-date-retirement)
 
 原阶段查询记录（现有环境选源和算子计算以股票日线专项LLD为准，本次九转增量以本节后续合同为准）：
 
