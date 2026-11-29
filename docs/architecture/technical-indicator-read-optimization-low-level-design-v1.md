@@ -596,7 +596,7 @@ LIMIT %s
 
 隔离回归为各入口使用合法的其它参数，分别覆盖省略 `startDate`、有效日期、空值、无效文本和重复键。带键的请求断言对应错误码，行情读表和算子调用均为零。正常请求验证两端 OpenAPI 中 K 线入参无 `startDate`，输出 `meta.startDate` 为 `null`。用 [指数日 K 路由回归](../../tests/web/test_wealth_index_detail_api.py) 核对一个非上证成品标的，以及上证 `500`、`501`、`2,000` 根分流。把现有依赖起始日得到短页的用例改用截止日和根数构造，比较 K 线日期、数量、状态和字段。成品分支的新增参数与分流验证使用隔离样本，正式只读样本范围按 §16.3 执行。
 
-这里的退场范围限 K 线接口。独立指数日线九转和量化结构的时间参数分别由现有路由处理，独立日线九转按阶段 5–7 接入、切换、退场。股票周月线沿用当前成品来源、周线续页和月线整段回包。 [独立九转入口](../../src/biz/api/wealth/market/index_detail_nine_turn.py) · [量化结构入口](../../src/biz/api/wealth/market/index_detail_xxm.py) · [股票周月线验收](technical-indicator-stock-period-low-level-design-v1.md#stock-period-phase-three-acceptance)
+这里的退场范围限 K 线接口。独立指数日线九转和量化结构的时间参数分别由现有路由处理，独立日线九转按阶段 5–7 接入、切换、退场。股票周月线沿用当前成品来源、周线续页和月线整段回包。 [独立九转入口](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/api/wealth/market/index_detail_nine_turn.py) · [量化结构入口](../../src/biz/api/wealth/market/index_detail_xxm.py) · [股票周月线验收](technical-indicator-stock-period-low-level-design-v1.md#stock-period-phase-three-acceptance)
 
 <a id="prod-kline-baseline-acceptance"></a>
 
@@ -656,7 +656,7 @@ LIMIT %s
 | [公共请求](../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L49) | 删除 `CalculationRequest.start`、起止比较及对起始日的时区转换。`end` 仍要求带时区并归一到上海时间。分页要求正整数 `latest_rows`，缺省仅允许股票前复权月线。其它请求少传根数时，构造阶段报 `RequestInvalidError`，不进入读取。显式传旧 `start` 由构造函数拒绝，包含传 `None` 的情况。 |
 | [请求解析](../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L31) · [内部读数要求](../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/contracts.py#L137) | 删去 Prod 按根数选页分支中的 `normalized.start is None` 判定及 `_build_read_requirement()` 的起始日转换和转发。分钟 `end` 仍带时间，日、周、月内部读取仍转换为日期。保留数据集、复权、分钟接口和运行环境的能力限制及原有根数上限。 |
 | [算子回包](../../packages/technical_indicators/src/goldenshare_technical_indicators/output/result.py#L145) | 保留 `RequestedRange.start` 及序列化字段，固定输出 `requested.start = null`，`requested.end` 回显归一后的截止时间。`range.actual_start` 仍为实际首根。`SourceDescription`、`PriceReadSelection` 的来源起点、实际首末根和预热起点照常计算，选页与组装继续使用实际日期。 |
-| [独立指数日线九转](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L47) · [实施顺序](technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start) | K 线 HTTP 参数和回包沿用阶段 2、3 的合同，包括已有 `meta.startDate = null`。普通分钟的 v1 游标继续按原规则处理旧起始日槽。独立指数日线九转走专用查询，随阶段 5–7 接入、切换和退场。量化结构、顶底识别、DG 数据生产、Prod 成品日 K 分流及前端保持现有行为。 |
+| [独立指数日线九转](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/api/wealth/market/index_detail_nine_turn.py#L47) · [实施顺序](technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start) | K 线 HTTP 参数和回包沿用阶段 2、3 的合同，包括已有 `meta.startDate = null`。普通分钟的 v1 游标继续按原规则处理旧起始日槽。独立指数日线九转走专用查询，随阶段 5–7 接入、切换和退场。量化结构、顶底识别、DG 数据生产、Prod 成品日 K 分流及前端保持现有行为。 |
 
 ### 17.2 删除旧区间读数分支
 

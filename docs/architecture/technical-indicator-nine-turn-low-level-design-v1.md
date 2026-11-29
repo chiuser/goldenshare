@@ -2,7 +2,9 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧独立日线九转接口及专用查询。现行设计见[§12](#prod-stock-nine-turn-lld)，验收见[阶段 1](#prod-stock-nine-turn-stage1)、[阶段 2](#prod-stock-nine-turn-stage2-audit)、[管理员人工验收](#prod-stock-nine-turn-manual-acceptance)及[阶段 3 真实 Prod 只读技术验收](#prod-stock-nine-turn-stage3-audit)。下方原阶段“Prod不变／无标记数组／保留独立接口”的要求仅适用于原实施阶段，历史验收结果保留。
 
-**2026-11-29｜阶段 6 前后端同批发布，正式只读验收通过。** 线上代码、安装的技术指标包和财富页面产物均对应 `dcb79bad0`。上证综指和深证成指普通页、深证成指调试 API 共 11 次正式业务请求通过，旧日线九转接口调用为 0。阶段 7 尚未开始。 [正式发布验收](#index-daily-nine-turn-stage-6-prod-acceptance) · [隔离验收](#index-daily-nine-turn-stage-6-isolated-audit)
+**2026-11-29｜阶段 6 前后端同批发布，正式只读验收通过。** 线上代码、安装的技术指标包和财富页面产物均对应 `dcb79bad0`。上证综指和深证成指普通页、深证成指调试 API 共 11 次正式业务请求通过，旧日线九转接口调用为 0。 [正式发布验收](#index-daily-nine-turn-stage-6-prod-acceptance) · [隔离验收](#index-daily-nine-turn-stage-6-isolated-audit)
+
+**2026-11-29｜阶段 7 候选开发、隔离验收和独立审计通过。** 实际 Web 应用在本地和 Prod 配置下均对旧指数日线九转地址返回 404。OpenAPI 路径对照及指数、股票分钟九转回归通过。正式发布待后续按 §13.3.3 执行。 [阶段 7 隔离审计](#index-daily-nine-turn-stage-7-isolated-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](#10-本机切换后复验) · [专项方案](technical-indicator-nine-turn-plan-v1.md)
 
@@ -227,7 +229,7 @@ class LocalStockDetailFirstKlineResponseDto(LocalStockDetailPagedKlineResponseDt
 - **读取与性能。** 复用 [设置中的算子预算](../../src/foundation/config/settings.py)和各接口的限制。日线一批一次行情计算；分钟行情及九转一次，独立常用指标仍为原请求。按当前行情 SQL 一批传入一组文件，九转只在内存中的已有行情上运行。原既定 1.5 秒 P95 目标、5 秒硬门禁和每个分钟响应 5,000,000 字节上限继续用于验收。按同一标的和日期测首轮及取消后的同参重试，记录文件数、读取 SQL 数、目标与实际预热根数、响应体和耗时。验证原分钟合同的首批及续页各 5,000 根代表窗口，超 5 MB 走原 HTTP 400；实际回包大小待开发后测量。[已有指数分钟合同与性能依据](../../wealth/docs/pages/index-detail/index-detail-minutes-api-contract-v1.md#6-m5-b-正式验收与切换边界)
 - **恢复。** 请求失败或取消沿用算子会话资源清理，重试重新计算原窗口。首屏及摘要的日期锚保持 `page-init` 回包值，日线续页和独立分钟九转拿各自游标。前后端按阶段同次切换、回退同批部署版本。实现前把批准后的回包字段及其范围同步到现有指数日线、分钟 API 合同，切换后再更新总审计 HTML 的实际数据来源。
 - **阶段 1。** 在 [九转计算测试](../../tests/foundation/technical_indicators/test_nine_turn_calculation.py)和 [指数分钟读取测试](../../tests/foundation/technical_indicators/test_index_minutes_recent.py)增补定向用例。用可手算序列验证 1–9、10–13、换向、等价归零和首根预热；以实际 DG 同一标的有界窗口对照六档单算与同行情合算。核对合成周期按合成后收盘比较。另验收 1 分钟以及 Prod 注册仍拒绝新的指数分钟九转组合。
-- **阶段 2。** 回归 [本地指数日 K HTTP](../../tests/web/test_wealth_index_detail_dg_kline.py)、[独立日线九转](../../tests/web/test_wealth_index_nine_turn_api.py)和 [指数详情页面](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx)。用上证综指、深证成指、北证 50、中证 A500 覆盖全页及短页。实际请求首屏和上一页，按日期与独立读到的旧标记对照，复核边界差异、无标记与空页。浏览器向左翻页和打开技术面时，确认本地日线独立请求为零，原日期、光标和趋势通道行为正常。
+- **阶段 2。** 回归 [本地指数日 K HTTP](../../tests/web/test_wealth_index_detail_dg_kline.py)、[独立日线九转](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/tests/web/test_wealth_index_nine_turn_api.py)和 [指数详情页面](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx)。用上证综指、深证成指、北证 50、中证 A500 覆盖全页及短页。实际请求首屏和上一页，按日期与独立读到的旧标记对照，复核边界差异、无标记与空页。浏览器向左翻页和打开技术面时，确认本地日线独立请求为零，原日期、光标和趋势通道行为正常。
 - **阶段 3。** 回归 [分钟 HTTP](../../tests/web/test_index_detail_minutes_api.py)、[独立分钟九转](../../tests/web/test_wealth_index_minute_nine_turn_api.py)和 [分钟图控制](../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.test.tsx)。用上证综指或深证成指的有界真实窗口逐档验收六频，以 90／120 分钟核对时间键、旧游标续页和合成后的收盘价。对照旧标记时若来源收盘价或时间键不同，用本次实际 K 线独立复算该处并记录原因。浏览器确认当前图表与摘要共用一次九转结果，未加载周期的摘要从独立接口拿到算子结果，1 分钟无九转、北证 50 分钟为空，常用指标失败时行情和九转还可显示。通过隔离数据或读数追踪验证两个新路径都无需读取 DG 主要指数分钟九转成品。复验 Prod 分钟路由仍未开放。
 - **验收后盘点。** 用实际浏览器网络和接口调用确认本地指数详情依赖退出。保留旧独立日线接口的 Prod 消费和DG 生成、同步等外部依赖的审计记录。旧数据源的对照限代表性指数、周期和窗口，不做全量扫描。
 
@@ -544,7 +546,7 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 | --- | --- |
 | [指数日 K 分流](../../src/biz/api/wealth/market/index_detail.py#L165) | 本地指数日线进 DG 算子。Prod 上证 `000001.SH` 的 1–500 根走算子，其余 Prod 指数和上证 501–2,000 根走指数日线技术因子成品。普通和调试走同一分流，鉴权、`tsCode`、`period`、`endDate`、`limit`、缺省和超限规则照旧。算子日线保留 `meta.nextEndDate`，成品日线保留不带日 K 游标的 `meta`。 |
 | [算子调用](../../src/app/dependencies/index_daily_technical_indicators.py#L48) · [Prod 组装](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L210) · [算子结果映射](../../src/biz/services/wealth/market/index_detail/index_daily_kline_service.py#L92) | `run_index_daily_kline()` 当前只向 DG 请求九转，Prod 上证在现有 `CalculationRequest` 加入 `nineturn`，`query_prod_kline()` 使用 `prepare_calculated_result()` 和 `assemble()` 开启九转映射。保持 `use_source_units=True`、四轨和常用指标，核对 `result.times` 与目标日期和根数。九转最多需要前 16 根，按现有规则取各指标预热最大值，上证趋势通道 500 根已覆盖。目标和预热价格从原批次取得，历史不足按现有起点初始化。 [九转历史需求](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/nine_turn.py#L69) · [预热合并](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/history.py#L39) |
-| [Prod 成品日 K](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L90) · [主查询](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L229) · [按日期匹配](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L68) | 仍从 `core_serving.index_factor_pro` 一次选出本页。在 `IndexDetailQuery` 复用现有按日期匹配语义，只按标的及本页实际交易日对 `core_serving.index_nineturn_daily` 执行一次业务 SELECT，投影交易日、上下计数和 `formula_version`。按日 K 升序恢复匹配结果，缺失日保留为未覆盖，空 K 线页跳过查询。复用现有版本、非负整数、方向互斥校验及标记组装。新日 K 不依赖将退场的路由和专用服务，阶段 7 前旧路由继续可用。 |
+| [Prod 成品日 K](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L90) · [主查询](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L229) · [按日期匹配](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L68) | 仍从 `core_serving.index_factor_pro` 一次选出本页。在 `IndexDetailQuery` 复用现有按日期匹配语义，只按标的及本页实际交易日对 `core_serving.index_nineturn_daily` 执行一次业务 SELECT，投影交易日、上下计数和 `formula_version`。按日 K 升序恢复匹配结果，缺失日保留为未覆盖，空 K 线页跳过查询。复用现有版本、非负整数、方向互斥校验及标记组装。新日 K 不依赖将退场的路由和专用服务，阶段 7 前旧路由继续可用。 |
 | [普通日 K DTO](../../src/biz/schemas/wealth/market/index_detail.py#L217) · [调试 DTO](../../src/biz/schemas/wealth/market/index_detail_debug.py) · [调试投影](../../src/biz/queries/wealth/market/index_detail/debug_response.py#L68) | 两端普通和调试日线均必有 `nineTurnMarkers`、`nineTurnDataStatus`，包括空页。区分现有带游标的算子日线、保留四轨的上证算子日线及无游标成品日线。路由声明、实际 DTO、调试投影与 OpenAPI 对齐。周月线响应分支只接受 `period=week/month`，避免缺字段的日线被通用模型接受。周月线线上字段不变。阶段 5 同步指数详情 API 合同的日线字段和错误，独立接口合同留到阶段 7 退场。 |
 
 #### 日线九转回包和失败处理
@@ -558,7 +560,7 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 | 部分交易日未匹配 | `PARTIAL`、`NT_ALIGNMENT_PARTIAL`，保留已匹配日期的有效标记和最后覆盖日。 |
 | 全部日期已匹配，最后覆盖日早于期望日期 | `DELAYED`、`NT_SOURCE_NOT_READY`，保留有效标记。 |
 | 全部覆盖且达到期望日期 | `READY`，无可展示标记时为 `[]`。 |
-| 成品附加九转查询失败、超时或已知九转合同错误 | HTTP 200 返回已选 K 线，九转 `ERROR`、`[]`，观测日期为 `null`。查询失败和超时用 `NT_QUERY_FAILED`，版本或计数校验失败用 `NT_SOURCE_CONTRACT_INVALID`。阶段 6 按原参数重试该页。 [原错误映射](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L76) |
+| 成品附加九转查询失败、超时或已知九转合同错误 | HTTP 200 返回已选 K 线，九转 `ERROR`、`[]`，观测日期为 `null`。查询失败和超时用 `NT_QUERY_FAILED`，版本或计数校验失败用 `NT_SOURCE_CONTRACT_INVALID`。阶段 6 按原参数重试该页。 [原错误映射](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/api/wealth/market/index_detail_nine_turn.py#L76) |
 | 原日 K 失败，或本地／Prod 上证联合算子执行和输出校验失败 | 沿用原日 K 错误处理及 `ID_QUERY_FAILED` 等响应。联合计算只执行一次。 |
 
 正常读数按上表前四行依次判定。对成品路径，若附加查询或校验失败，直接用该项 `ERROR` 规则。
@@ -662,10 +664,10 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 | 位置 | 改动及保留内容 |
 | --- | --- |
-| [App 路由注册](../../src/app/api/v1/router.py#L95) · [旧日线路由](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L44) | 从 `src/app/api/v1/router.py` 删除 `wealth_market_index_detail_nine_turn` 的导入和 `include_router()`。删除 `src/biz/api/wealth/market/index_detail_nine_turn.py`，包括旧路由、专用参数白名单和异常转换。保留普通和调试的日 K 路由、`_include_local_minute_router()` 与现有分钟挂载条件。 |
-| [专用查询服务](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L41) · [专用 SQL 查询](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L22) | 删除 `src/biz/queries/wealth/market/index_nine_turn/` 下的查询服务、SQL 查询和只含包说明的 `__init__.py`。两个专用异常随查询服务一并删除。旧查询在 Prod 用指数日线技术因子表选日期，在本地用 DG 日线选日期，再匹配指数日线九转结果表，两条路径均随旧路由退场。 |
-| [日线专用游标](../../src/biz/services/wealth/market/nine_turn/daily_nine_turn_cursor.py) · [DG 日线读取器](../../src/foundation/clients/local_lake/index_daily_reader.py#L119) · [九转回包组装](../../src/biz/services/wealth/market/nine_turn/nine_turn_response_policy.py#L28) | 删除 `daily_nine_turn_cursor.py`、`IndexDailyLakeReader.ordinary_daily_page_dates()` 及 `validate_index_daily_nine_turn_version()`。保留日线读取器的行情、交易日历和分区共用函数。指数、股票分钟都调用 `build_nine_turn_response()`，保留该方法、共用参数解析 `nine_turn_query_params.py`、错误类型、DTO、分钟游标和回包大小限制。普通和调试日 K 继续用 `compose/nine_turn.py` 及原有算子组装。 |
-| [旧接口测试](../../tests/web/test_wealth_index_nine_turn_api.py) · [本地混合夹具](../../tests/web/test_wealth_index_detail_local_daily_sources.py#L46) | 删除旧接口的成功、参数校验、结果覆盖和分页用例及专用造数。混合夹具撤掉旧路由导入与挂载、旧九转表的建表和造数，以及仅调用旧接口的 `test_local_nine_turn_*`。保留普通和调试盘口测试、临时行情及交易日历、估值和权重夹具，以及拒绝读取旧技术因子文件的断言。实际 App 路由的退场测试按 §13.3.2 放到指数详情 Web 测试。 |
+| [App 路由注册](../../src/app/api/v1/router.py#L95) · [旧日线路由](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/api/wealth/market/index_detail_nine_turn.py#L44) | 从 `src/app/api/v1/router.py` 删除 `wealth_market_index_detail_nine_turn` 的导入和 `include_router()`。删除 `src/biz/api/wealth/market/index_detail_nine_turn.py`，包括旧路由、专用参数白名单和异常转换。保留普通和调试的日 K 路由、`_include_local_minute_router()` 与现有分钟挂载条件。 |
+| [专用查询服务](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L41) · [专用 SQL 查询](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L22) | 删除 `src/biz/queries/wealth/market/index_nine_turn/` 下的查询服务、SQL 查询和只含包说明的 `__init__.py`。两个专用异常随查询服务一并删除。旧查询在 Prod 用指数日线技术因子表选日期，在本地用 DG 日线选日期，再匹配指数日线九转结果表，两条路径均随旧路由退场。 |
+| [日线专用游标](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/services/wealth/market/nine_turn/daily_nine_turn_cursor.py) · [DG 日线读取器旧选页方法](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/foundation/clients/local_lake/index_daily_reader.py#L119) · [九转回包组装](../../src/biz/services/wealth/market/nine_turn/nine_turn_response_policy.py#L28) | 删除 `daily_nine_turn_cursor.py`、`IndexDailyLakeReader.ordinary_daily_page_dates()` 及 `validate_index_daily_nine_turn_version()`。保留日线读取器的行情、交易日历和分区共用函数。指数、股票分钟都调用 `build_nine_turn_response()`，保留该方法、共用参数解析 `nine_turn_query_params.py`、错误类型、DTO、分钟游标和回包大小限制。普通和调试日 K 继续用 `compose/nine_turn.py` 及原有算子组装。 |
+| [旧接口测试](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/tests/web/test_wealth_index_nine_turn_api.py) · [本地混合夹具](../../tests/web/test_wealth_index_detail_local_daily_sources.py#L46) | 删除旧接口的成功、参数校验、结果覆盖和分页用例及专用造数。混合夹具撤掉旧路由导入与挂载、旧九转表的建表和造数，以及仅调用旧接口的 `test_local_nine_turn_*`。保留普通和调试盘口测试、临时行情及交易日历、估值和权重夹具，以及拒绝读取旧技术因子文件的断言。实际 App 路由的退场测试按 §13.3.2 放到指数详情 Web 测试。 |
 | [Prod 日 K 混合夹具](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L156) · [上证四轨回归](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py#L33) | 从 Prod 日 K 夹具删除 `build_legacy_router` 的导入和挂载。保留故意与基础行情不同的旧表记录及 SQL 断言，用来证明日 K 不查旧成品。保留上证四轨、首批、续页、数据起点、取消和同参重试回归。共用回包的大小限制测试仍有效，不按测试里的周期字符串清理。 |
 | [波段审计脚本](../../scripts/research/index_market/xxm_page_request_audit.py#L475) | 只删除 `isolated_app()` 中旧日线九转模块的导入项和 `target.include_router(index_detail_nine_turn.router)`。保留盘口、日 K、分钟、量化结构和波段的审计入口。脚本原有的 `run_sse_kline` 实参与部分模块 `.router` 写法已独立于本次退场过时，本阶段只核对旧引用清零和离线语法，不运行正式数据审计，也不顺带修补其他路径。 |
 | [在用 API 合同 §5.8](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api) · [运营表卡](../../src/ops/queries/biz_table_card_query_service.py#L47) | 实施时同步 API 合同，标明旧入口已退场，实际日 K 合同仍见 §5.7。保留历史记录，删除文件后把有关历史代码链接改为对应版本的链接。运营仍用 `IndexNineTurnDaily` 表模型，波段核对等仍使用指数日线技术因子。两张表、模型、DG 文件、生产和同步，均按现行合同运行。 |
@@ -702,11 +704,27 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 用 `codegraph_explore` 和逐项源码核对旧路由、专用查询、游标、分钟共用函数、两类测试夹具及审计脚本。另以实际 App 隔离装配复核两种配置的 OpenAPI。修改前均有旧日线路径和现行日 K，指数和股票分钟路径在启用的本地配置存在，在 Prod 配置中缺席。现行版本已有 107 项本地隔离基线通过，其中 102 项覆盖指数及股票分钟路由、合并回包、游标和共用组装，另 5 项覆盖指数及股票分钟计算、预热和合成周期。基线来自改动前，候选必须重跑 §13.3.2。文档补齐后具备阶段 7 开发及隔离验收条件。正式发布仍需复查日志、核对恢复材料并确认本节读取预算。本轮只编写文档和核对基线。
 
+<a id="index-daily-nine-turn-stage-7-isolated-audit"></a>
+
+#### 13.3.5 阶段 7 隔离验收与独立审计（2026-11-29）
+
+方案和 LLD 先提交为 `561ddd147`，随后完成 §13.3.1 的旧路由、专用查询及游标清理。以阶段 6 发布版本 `dcb79bad0` 为基线，逐项核对 §13.3.2。隔离验收与独立审计通过。
+
+| 验收项 | 证据 |
+| --- | --- |
+| 旧地址和 OpenAPI | 用实际 Web 应用的本地和 Prod 配置，对无查询参数的旧地址发 GET。两种配置的基线均返回 400，候选均返回 404。完整 OpenAPI 路径集合对照只少了旧日线九转地址。普通和调试日 K 路径均保留。开启分钟能力的本地配置继续挂载指数和股票各自的分钟行情、指标和九转，Prod 仍按配置缺席。装配检查连接临时 SQLite，本地分钟使用临时 Lake 路径。 [Web 回归](../../tests/web/test_wealth_index_detail_api.py#L672) |
+| 盘口和日 K | 临时 Parquet 的本地盘口和日 K，以及隔离 PostgreSQL 中的 Prod 盘口和日 K 均通过。核对普通和调试首批、续页、量额、九转与状态、游标、上证四轨、满页到头、取消和同参重试。合并日 K 的旧成品表零查询断言继续通过。 [本地盘口](../../tests/web/test_wealth_index_detail_local_daily_sources.py) · [本地日 K](../../tests/app/technical_indicators/test_index_daily_kline_integration.py) · [Prod 日 K](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py) |
+| 指数与股票分钟 | 两个版本使用同一批临时 Parquet，对照 11 个场景，回包内容一致。指数 5、15、30、60、90、120 分钟的独立九转与分钟图同批结果相同，首批和续页日期时间按原游标接续。指数 5 分钟非空样本校出 `11:05`、`11:10`、`11:15` 的下序 1、2、3，1 分钟无九转。股票 30、90 分钟首批和续页的图表与独立九转相同。股票 30 分钟样本在续页的 `13:30`、`14:00` 显示上序 1、2，首批的 `14:30`、`15:00` 显示上序 3、4。请求 501 根仍返回 400 / `NT_REQUEST_INVALID`。另由现有回归验证行情不足时的空结果、非法请求不读行情、预热和合成周期。股票回包对照使用隔离身份夹具，行情读取、计算、组装和被测路由使用实际代码。 [指数分钟](../../tests/web/test_index_detail_minutes_api.py) · [股票分钟](../../tests/web/test_stock_detail_minutes_api.py) |
+| 技术面和请求 | 财富前端 4 个测试文件的 65 项通过。日线摘要只使用同批日 K。已打开的分钟周期复用分钟图回包，技术面只补查尚未加载且支持的周期，失败只重试该周期，1 分钟及旧日线地址的请求数为 0。 [指数详情页](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx) · [补查与重试](../../wealth/src/features/nine-turn/controller/useNineTurnSeriesRegistry.test.tsx) |
+| 清理边界 | 对照基线和当前源码，旧模块、日线专用游标和版本校验在运行代码及工具中无引用。共用分钟组装和日线行情读取除对应专用函数外与基线一致。算子、前端运行代码、DG 产出、运营表模型和正式数据未参与变更。波段审计脚本只清理旧路由引用，Python 语法和文档链接检查通过。脚本既有的装配问题见 §13.3.1，未执行该脚本的行情审计。 |
+
+后端回归共 206 项，其中 Web、本地日 K 和依赖边界 163 项，共用回包策略与分钟计算 35 项，隔离 PostgreSQL 8 项。使用 `codegraph_explore` 初查路由、查询和保留能力后，独立复核用源码补核了指数、股票分钟对同一回包组装的调用，并复查完整 OpenAPI 路径和留存的分钟回包。本次正式 DG、Prod 行情及正式 SQL 请求均为 0。发布前须按 §13.3.3 更新线上日志检查并确认回退版本与正式验收预算。
+
 <a id="index-daily-nine-turn-stage-5-acceptance"></a>
 
 ### 13.4 阶段 5 独立验收和正式只读预算
 
-**隔离验收先行。** 用同一套临时 Parquet 和隔离 PostgreSQL 比较 `3fed23fba` 与候选，走实际 HTTP 路由。复用 [Prod 上证日线测试](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py)、[本地日线及 OpenAPI 测试](../../tests/app/technical_indicators/test_index_daily_kline_integration.py)、[成品分流测试](../../tests/web/test_wealth_index_detail_api.py#L416)和[旧九转测试](../../tests/web/test_wealth_index_nine_turn_api.py)。
+**隔离验收先行。** 用同一套临时 Parquet 和隔离 PostgreSQL 比较 `3fed23fba` 与候选，走实际 HTTP 路由。复用 [Prod 上证日线测试](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py)、[本地日线及 OpenAPI 测试](../../tests/app/technical_indicators/test_index_daily_kline_integration.py)、[成品分流测试](../../tests/web/test_wealth_index_detail_api.py#L416)和[旧九转测试](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/tests/web/test_wealth_index_nine_turn_api.py)。
 
 | 场景 | 首批、续页及通过条件 |
 | --- | --- |

@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -10,11 +10,10 @@ from sqlalchemy import event
 from src.app.auth.dependencies import require_quote_access
 from src.app.dependencies.db import get_db_session
 from src.app.exceptions.web import install_exception_handlers
-from src.biz.api.wealth.market import index_detail, index_detail_debug, index_detail_nine_turn
+from src.biz.api.wealth.market import index_detail, index_detail_debug
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.models.core.index_daily_basic import IndexDailyBasic
 from src.foundation.models.core.index_weight import IndexWeight
-from src.foundation.models.core_serving.index_nineturn_daily import IndexNineTurnDaily
 
 
 BASE = "/api/v1/wealth/market/index-detail"
@@ -23,7 +22,7 @@ STAR = "000688.SH"
 WED, THU, FRI, SAT, SUN, MON = (date(2026, 11, day) for day in range(18, 24))
 
 
-def write_daily(root, day, *, ts_code=CODE, row_day=None, **overrides):
+def write_daily(root, day, *, ts_code=CODE, **overrides):
     # Match the DG Silver DATE/VARCHAR/DOUBLE contract verified on 2026-11-20.
     path = root / f"silver/index_daily/trade_date={day}/part-000.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -31,7 +30,7 @@ def write_daily(root, day, *, ts_code=CODE, row_day=None, **overrides):
                   change_amount=2.0, pct_chg=2.0, vol=123456.0, amount=654321.0)
     fields.update(overrides)
     pq.write_table(pa.table({
-        "ts_code": [ts_code], "trade_date": [row_day or day],
+        "ts_code": [ts_code], "trade_date": [day],
         **{name: pa.array([value], type=pa.float64()) for name, value in fields.items()},
     }), path)
 
@@ -55,15 +54,8 @@ def local_index_client(tmp_path, db_session, monkeypatch):
         write_daily(tmp_path, day)
     write_daily(tmp_path, date(2019, 12, 31), ts_code=STAR, open=None, high=None, low=None, close=1000.0)
     engine = db_session.get_bind()
-    for table in (IndexDailyBasic.__table__, IndexWeight.__table__, IndexNineTurnDaily.__table__):
+    for table in (IndexDailyBasic.__table__, IndexWeight.__table__):
         table.create(engine, checkfirst=True)
-    db_session.add_all([
-        IndexNineTurnDaily(ts_code=CODE, trade_date=day, close=102.0, up_count=count, down_count=0,
-                           nine_up_turn="+9" if count == 9 else None, formula_version=1,
-                           published_at=datetime(2026, 11, 20, tzinfo=timezone.utc))
-        for day, count in ((WED, 9), (FRI, 0))
-    ])
-    db_session.commit()
 
     def reject_factor_files(*args, **kwargs):
         pytest.fail("local requests must not read DG index daily technical factors")
@@ -80,7 +72,7 @@ def local_index_client(tmp_path, db_session, monkeypatch):
     install_exception_handlers(app)
     app.dependency_overrides[get_db_session] = lambda: db_session
     app.dependency_overrides[require_quote_access] = lambda: None
-    for module in (index_detail, index_detail_debug, index_detail_nine_turn):
+    for module in (index_detail, index_detail_debug):
         app.include_router(module.build_router(daily_lake=reader), prefix="/api/v1")
     event.listen(engine, "before_cursor_execute", reject_legacy_sql)
     try:
@@ -123,39 +115,3 @@ def test_local_page_init_null_quantity_and_pre_origin_are_distinct(local_index_c
     body = reply.json()
     assert body["quote"] is body["asOfTradeDate"] is None
     assert body["dataStatus"]["status"] == "EMPTY"
-
-
-def test_local_nine_turn_keeps_sql_results_and_uses_dg_dates_for_alignment_and_cursor(local_index_client):
-    params = {"tsCode": CODE, "startDate": str(WED), "endDate": str(FRI), "limit": 3, "debug": 1}
-    reply = local_index_client.get(BASE + "/nine-turn", params=params)
-    assert reply.status_code == 200, reply.text
-    body = reply.json()
-    assert [row["tradeDate"] for row in body["markers"]] == [str(WED)]
-    assert body["dataStatus"]["code"] == "NT_ALIGNMENT_PARTIAL"
-    assert (body["meta"]["sourceRowCount"], body["meta"]["matchedRowCount"], body["meta"]["missingRowCount"]) == (3, 2, 1)
-    assert body["latestMarker"] is None
-    assert body["debugInfo"]["sourceTables"] == ["silver/index_daily", "core_serving.index_nineturn_daily"]
-
-    params["limit"] = 2
-    reply = local_index_client.get(BASE + "/nine-turn", params=params)
-    assert reply.status_code == 200, reply.text
-    first = reply.json()
-    assert first["meta"]["sourceRowCount"] == 2 and first["meta"]["hasMore"]
-    assert first["meta"]["observedStartDate"] == str(FRI) and first["markers"] == []
-    reply = local_index_client.get(BASE + "/nine-turn", params={**params, "cursor": first["meta"]["nextCursor"]})
-    assert reply.status_code == 200, reply.text
-    second = reply.json()
-    assert second["meta"]["sourceRowCount"] == 1 and not second["meta"]["hasMore"]
-    assert second["meta"]["nextCursor"] is None
-    assert [(row["tradeDate"], row["sequenceNumber"]) for row in second["markers"]] == [(str(WED), 9)]
-
-
-@pytest.mark.parametrize("wrong_partition_key", [False, True])
-def test_local_nine_turn_fails_when_required_dg_bar_is_missing(local_index_client, tmp_path, wrong_partition_key):
-    if wrong_partition_key:
-        write_daily(tmp_path, THU, row_day=FRI)
-    else:
-        write_daily(tmp_path, THU, ts_code=STAR)
-    reply = local_index_client.get(BASE + "/nine-turn", params={"tsCode": CODE, "endDate": str(FRI), "limit": 2})
-    assert reply.status_code == 500, reply.text
-    assert reply.json()["code"] == "NT_QUERY_FAILED"

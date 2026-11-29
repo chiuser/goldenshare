@@ -472,7 +472,7 @@ def isolated_app(settings, *, group):
     from src.app.dependencies.stock_daily_technical_indicators import stock_daily_technical_indicators_lifespan
     from functools import partial
     from src.app.exceptions import install_exception_handlers
-    from src.biz.api.wealth.market import index_detail, index_detail_debug, index_detail_nine_turn
+    from src.biz.api.wealth.market import index_detail, index_detail_debug
     from src.biz.queries.wealth.market.context.market_page_context_query import MarketPageContextQuery
     from goldenshare_technical_indicators.xxm.spec import MAIN_SPEC
     from src.biz.services.wealth.market.index_detail_xxm.forecast_spec import FORECAST_SPEC
@@ -497,7 +497,6 @@ def isolated_app(settings, *, group):
         runner = partial(run_index_daily_kline, daily_lake=daily_lake)
         target.include_router(index_detail.build_router(daily_lake=daily_lake, run_sse_kline=runner))
         target.include_router(index_detail_debug.build_router(daily_lake=daily_lake, run_sse_kline=runner))
-        target.include_router(index_detail_nine_turn.router)
         if group.period != 'day':
             from src.foundation.config.local_minute_capability import resolve_index_minute_capability, resolve_index_nine_turn_minute_capability
             if not resolve_index_minute_capability(settings).enabled or not resolve_index_nine_turn_minute_capability(settings).enabled:

@@ -1,6 +1,6 @@
 # 指数详情页正式 API / DTO 合同 v1
 
-> 2026-11-29｜合同 `1.8.0` 已随 `dcb79bad0` 发布。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。Prod 普通页和调试 API 已通过正式只读验收。独立日线九转继续按 §5.8 提供。 [阶段 6 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+> 2026-11-29｜合同 `1.8.0` 已随 `dcb79bad0` 发布。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。Prod 普通页和调试 API 已通过正式只读验收。阶段 7 候选已移除旧独立日线九转，当前线上阶段 6 暂仍挂载旧路由。 [阶段 6 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
 
 > 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
 
@@ -32,7 +32,7 @@
 2. `GET /api/v1/wealth/market/index-detail/kline`
 3. `GET /api/v1/wealth/market/index-detail/weights`
 
-趋势通道见 §5.9。两端日线九转随 §5.7 的日 K 返回。阶段 7 退场前，旧独立日线九转查询按 §5.8 提供服务。page-init 声明当前环境支持的九转周期。分钟图及技术面摘要的分钟九转取数见[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
+趋势通道见 §5.9。两端日线九转随 §5.7 的日 K 返回。旧独立日线九转的退场状态见 §5.8。page-init 声明当前环境支持的九转周期。分钟图及技术面摘要的分钟九转取数见[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
 
 ## 2. 全局序列化规则
 
@@ -402,12 +402,11 @@ interface IndexDailyNineTurnFields {
 - 阶段 6 普通页及调试页的首批和续页都读取同一份日 K 回包里的标记、状态和游标。盘口成功后，首批日 K 失败只以原参数重发日 K，续页失败保留已显示行情及原游标。图表和技术面日线摘要不再请求 §5.8，技术面分钟周期仍按原分钟合同补取。指数周月线沿用 §5.6。 [页面验收与重试](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit)
 
 <a id="local-index-daily-nine-turn-api"></a>
-### 5.8 指数日线九转独立查询
+### 5.8 指数日线九转独立查询退场
 
-`GET /api/v1/wealth/market/index-detail/nine-turn` 保留现有鉴权、参数、回包及 `cursor` 编码。独立接口的 `limit` 默认 300，上限 2,000。两端都按指数代码及交易日从 `core_serving.index_nineturn_daily` 读取已有九转结果。
+阶段 7 候选在本地和 Prod 配置下都已移除 `GET /api/v1/wealth/market/index-detail/nine-turn`。旧地址返回 HTTP 404，OpenAPI 不再列出该路径。指数日线九转由 §5.7 的日 K 同批返回。分钟行为继续遵循[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
 
-- 本地 `local/dev` 用 DG 交易日历选出日期，按同一普通指数日线起点、`startDate`、`endDate` 与 `cursor` 限定范围，逐日核对 DG 普通指数日线。最多读取 `limit+1` 个应有日期，用额外一根判断是否还有下一页。Prod 继续由 `core_serving.index_factor_pro` 提供选页日期。
-- DG 应有的日线缺失，返回 HTTP 500 / `NT_QUERY_FAILED`。目标行情存在时，九转零计数算命中，部分九转结果缺失返回 200 / `PARTIAL` 并保留已有标记，全部缺失沿用 `EMPTY`。早于历史起点的空页照常成功。
+线上仍运行阶段 6。旧接口的鉴权、参数、分页和结果说明保留在[阶段 6 历史合同](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api)。发布前按 [阶段 7 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-release)复查调用日志。
 
 <a id="index-trend-channel-operator-api"></a>
 ### 5.9 上证趋势通道随日 K 返回（第三阶段源码已实现，未部署）

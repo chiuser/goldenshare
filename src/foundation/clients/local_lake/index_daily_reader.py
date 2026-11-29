@@ -116,35 +116,6 @@ class IndexDailyLakeReader:
             return dict(zip(("trade_date", *_QUOTE_FIELDS), rows[0], strict=True))
         return None
 
-    def ordinary_daily_page_dates(
-        self, ts_code: str, *, start: date, end: date, before: date | None, limit: int,
-    ) -> tuple[date, ...]:
-        """Return the requested exchange dates after checking each published daily row."""
-        bound, include_bound = (before, False) if before is not None and before <= end else (end, True)
-        try:
-            open_days = LakeTradeCalendarReader(self.root).recent_open_rows(
-                exchange="SSE", bound=bound,
-                include_bound=include_bound, start=start, limit=limit,
-            )
-        except ReferenceDataReadError as exc:
-            raise IndexDailyLakeSourceError(str(exc)) from exc
-        dates = tuple(row.trade_date for row in open_days)
-        if not dates:
-            return ()
-        paths = _part_paths(self._path(_DAILY_DIR), dates)
-        observed = _read(
-            """
-            SELECT filename, trade_date
-            FROM read_parquet(?, hive_partitioning=false, filename=true)
-            WHERE ts_code = ?
-            ORDER BY filename
-            """,
-            [paths, ts_code], (("filename", "VARCHAR"), ("trade_date", "DATE")),
-        )
-        if observed != list(zip(paths, dates, strict=True)):
-            raise IndexDailyLakeSourceError(f"{ts_code} 的 DG 普通日线缺失、重复或与分区日期不一致。")
-        return dates
-
     def _path(self, relative: Path) -> Path:
         if self.root is None:
             raise IndexDailyLakeSourceError("本机DG指数日线来源未配置。")

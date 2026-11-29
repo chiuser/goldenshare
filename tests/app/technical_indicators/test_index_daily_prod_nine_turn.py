@@ -19,7 +19,6 @@ from src.app.exceptions.web import install_exception_handlers
 from src.app.runtime.technical_indicators.composition import create_runtime
 from src.biz.api.wealth.market.index_detail import build_router
 from src.biz.api.wealth.market.index_detail_debug import build_router as build_debug_router
-from src.biz.api.wealth.market.index_detail_nine_turn import build_router as build_legacy_router
 from src.biz.queries.wealth.market.context import market_page_context_query
 from src.foundation.clients.technical_indicator_postgres import _PostgresPriceLocator
 from src.foundation.config.settings import Settings
@@ -159,7 +158,6 @@ def prod(tmp_path, monkeypatch):
         runner = partial(execution.run_index_daily_kline, daily_lake=None)
         app.include_router(build_router(run_daily_kline=runner))
         app.include_router(build_debug_router(run_daily_kline=runner))
-        app.include_router(build_legacy_router())
         with TestClient(app) as client:
             yield client, engine, days, requests, statements
 

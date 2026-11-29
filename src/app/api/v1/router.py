@@ -20,9 +20,6 @@ from src.biz.api.wealth.market import breadth as wealth_market_breadth
 from src.biz.api.wealth.market import context as wealth_market_context
 from src.biz.api.wealth.market import index_detail as wealth_market_index_detail
 from src.biz.api.wealth.market import index_detail_debug, index_detail_xxm, index_detail_xxm_forecast
-from src.biz.api.wealth.market import (
-    index_detail_nine_turn as wealth_market_index_detail_nine_turn,
-)
 from src.biz.api.wealth.market import leaderboards as wealth_market_leaderboards
 from src.biz.api.wealth.market import limit_up as wealth_market_limit_up
 from src.biz.api.wealth.market import major_indices as wealth_market_major_indices
@@ -92,7 +89,6 @@ router.include_router(index_detail_debug.build_router(
     run_daily_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
     run_period_kline=run_index_period_kline, period_enabled=supports_index_period_kline,
 ))
-router.include_router(wealth_market_index_detail_nine_turn.build_router(daily_lake=_index_daily_lake))
 router.include_router(wealth_market_summary.router)
 router.include_router(wealth_market_major_indices.router)
 router.include_router(wealth_market_breadth.router)

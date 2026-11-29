@@ -196,7 +196,7 @@
               <td>九转序列</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>用同批 DG 普通指数日线 <code>silver/index_daily</code> 的收盘价计算。首屏、续页、技术面日线摘要均用 <code>/kline</code> 返回的标记。</p></td>
               <td><p><strong>正在使用 · 直接读成品</strong></p><p>页面首屏另调 <code>/index-detail/nine-turn</code>。后端用 <code>core_serving.index_factor_pro</code> 取交易日，再匹配 <code>core_serving.index_nineturn_daily</code>。上证综指向左翻页也另查这两张表。</p></td>
-              <td>本地 <code>/kline</code> 返回 <code>nineTurnMarkers</code>，无标记时返回空数组。Prod 的 <code>/kline</code> 没有该字段，页面调用独立接口。<br><a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">首屏调用条件</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L157">续页</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L23">Prod 取数</a></td>
+              <td>本地 <code>/kline</code> 返回 <code>nineTurnMarkers</code>，无标记时返回空数组。Prod 的 <code>/kline</code> 没有该字段，页面调用独立接口。<br><a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">首屏调用条件</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L157">续页</a> · <a class="ref" href="https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L23">Prod 取数</a></td>
             </tr>
             <tr id="index-active-trend-channel">
               <th scope="row">日线<span class="sub">上证综指</span></th>
@@ -274,7 +274,7 @@
               <td>独立九转</td>
               <td><p><strong>接口仍在 · 本地详情页没有使用</strong></p><p>直接请求时，先用 DG 普通指数日线 <code>silver/index_daily</code> 取交易日，再到 Prod <code>core_serving.index_nineturn_daily</code> 匹配结果。</p></td>
               <td><p><strong>正在使用 · 直接读成品</strong></p><p>指数详情首屏和上证综指续页调用。用 Prod <code>core_serving.index_factor_pro</code> 取日期，匹配 <code>core_serving.index_nineturn_daily</code>。</p></td>
-              <td><code>/index-detail/nine-turn</code>。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L88">两端数据来源</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">页面调用</a></td>
+              <td><code>/index-detail/nine-turn</code>。<br><a class="ref" href="https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L88">两端数据来源</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">页面调用</a></td>
               <td><strong>需要迁移</strong>。让 Prod 的 <code>/kline</code> 从 Prod 普通指数日线计算并返回九转。页面切换通过后，再清理独立接口。</td>
             </tr>
             <tr>

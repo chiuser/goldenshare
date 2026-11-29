@@ -25,11 +25,6 @@ class NineTurnContractError(RuntimeError):
     """Raised when a serving/Lake row violates the frozen nine-turn contract."""
 
 
-def validate_index_daily_nine_turn_version(version: object) -> None:
-    if version != 1:
-        raise NineTurnContractError("指数日线九转 serving formula_version 不是 1。")
-
-
 def build_nine_turn_response(
     *,
     subject_type: NineTurnSubjectType,

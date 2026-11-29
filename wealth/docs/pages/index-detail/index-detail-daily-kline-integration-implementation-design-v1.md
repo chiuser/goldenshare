@@ -85,7 +85,7 @@
 
 日K的成功回包用于判断到头。历史空页不触发图层。历史图层按页面、日期范围和图层登记，在途和成功的请求由对应显示位置复用。九转或趋势单独失败时，在对应图层提示并重试原请求，已成功的日K和图层继续显示。
 
-参考 [九转查询](../../../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L23)、[趋势通道接口](https://github.com/chiuser/goldenshare/blob/75006c992c05239b79aeec6e93a126691b55c141/src/biz/api/quote.py#L123)和[趋势通道计算与截取](https://github.com/chiuser/goldenshare/blob/75006c992c05239b79aeec6e93a126691b55c141/src/biz/services/quote_trend_channel_query_service.py#L181)。
+参考 [九转查询](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L23)、[趋势通道接口](https://github.com/chiuser/goldenshare/blob/75006c992c05239b79aeec6e93a126691b55c141/src/biz/api/quote.py#L123)和[趋势通道计算与截取](https://github.com/chiuser/goldenshare/blob/75006c992c05239b79aeec6e93a126691b55c141/src/biz/services/quote_trend_channel_query_service.py#L181)。
 
 ## 4. 缓存和图表如何衔接
 

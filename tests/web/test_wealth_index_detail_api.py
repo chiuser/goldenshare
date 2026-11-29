@@ -669,6 +669,19 @@ def test_non_member_and_missing_identity_both_use_frozen_404_code(app_client, db
     assert missing_identity.json()["code"] == "ID_NOT_FOUND"
 
 
+def test_retired_index_daily_nine_turn_is_absent_from_the_web_app(app_client) -> None:
+    prefix = "/api/v1/wealth/market/index-detail"
+    old_path = f"{prefix}/nine-turn"
+
+    assert app_client.get(old_path).status_code == 404
+    response = app_client.get("/api/openapi.json")
+    assert response.status_code == 200
+    paths = response.json()["paths"]
+    assert old_path not in paths
+    assert f"{prefix}/kline" in paths
+    assert f"{prefix}/debug/kline" in paths
+
+
 def test_invalid_universe_config_fails_closed_with_query_error(app_client, monkeypatch) -> None:
     def fail_config(*_args, **_kwargs):
         raise StrategyConfigValidationError("broken config details must not leak")
