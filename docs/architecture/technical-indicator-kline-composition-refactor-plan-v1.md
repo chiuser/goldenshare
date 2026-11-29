@@ -2,6 +2,8 @@
 
 **状态**　2026-11-27，三个阶段均已通过验收。本次架构改造完成。
 
+2026-11-30，主要指数日线趋势通道扩展的范围、预热和默认图层已确认，实施设计见 §5 和 [扩展 LLD §10](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)。
+
 逐行审计、文件和函数迁移对照及验收见[架构改进 LLD](technical-indicator-kline-composition-refactor-low-level-design-v1.md)。
 
 ## 1. 目标与范围
@@ -118,20 +120,21 @@ flowchart TD
 
 ## 5. 后续功能改造：主要指数日线趋势通道
 
-已确认范围是指数详情页现有 `majorIndices` 名单内的主要指数，**仅日线**。由指数日线入口在同一次请求中加入 `trend_channel`，继续用算子现有的 500 根预热规则，四轨随本批 K 线的 `factors.trendChannel` 返回。后续上线前需要下列工作，实施和验收独立于本次架构改进。
+在本地和 Prod 为指数详情页现有 `majorIndices / CN_A` 名单内的十个指数提供**日线**趋势通道。股票、指数周月线和分钟线沿用各自的计算和接口合同。本功能基于已完成正式验收的指数日 K 统一计算、现有页面分页和旧独立九转接口退场版本，实施和验收独立于上文的架构改造。 [主要指数名单](../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json) · [现行日线方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [九转专项收尾](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
 
-本功能接在已验收的主要指数日线统一计算和阶段 6 页面分页之后，实施顺序排在旧独立九转接口退场之后。复用已有入口、基础行情、每页最多 500 根和下一页截止日。旧九转接口删除与四轨计算没有代码依赖。 [统一日线方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [读数和分页 LLD](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+**管理员已确认的计算与展示。** 趋势通道继续由现有算子固定预热 **500 根**，到有效历史起点前置不足时用实际已有行情。中证 A500 留存样本的 `0.020596617` 点差异已接受。本次扩展以固定预热规则及同输入四轨计算正确为验收口径，保留从起点连续计算的偏差记录。原专项的 `0.01` 点不作为扩展开工或验收门槛，`0.02` 点也不设为新的统一上限。每页返回仍最多 **500 根**。上证综指有首批四轨时继续默认显示趋势通道，其他主要指数默认均线，用户可点选趋势通道。 [原算子与误差记录](technical-indicator-trend-channel-plan-v1.md#3-计算预热与返回) · [本次回放证据与验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-precision)
 
 | 位置 | 后续改动与验证 |
 | --- | --- |
-| 名单与请求清单 | 从 `IndexDetailUniverseService.load_universe()` 取得现有名单。普通和调试日线复用已统一的算子入口，在 `index_daily_calculations()` 为名单加入趋势通道。首批、续页与超限继续沿用阶段 5 补充的合同。 [名单](/Users/congming/github/goldenshare/src/biz/services/wealth/market/index_detail/index_detail_universe.py) · [日线算子清单](/Users/congming/github/goldenshare/src/biz/services/wealth/market/index_detail/index_kline_calculations.py) |
-| 本地及 Prod 数据源 | 复用已接通并验收的基础日线读取器和历史边界。针对趋势通道核对同批最高价和最低价，以及历史不足 500 根预热时的结果。预热由算子决定，原页面根数和游标继续沿用。 [Prod 日线装配](/Users/congming/github/goldenshare/src/app/dependencies/index_daily_technical_indicators.py) · [算子预热合同](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py) |
-| 返回合同 | 将现有上证专用的四轨回包合同推广到支持趋势通道的主要指数日线。同步普通、debug、OpenAPI 及前端类型。每次首批和续页只调用一次算子库，行情与四轨使用同一批日期。保持已有其他日线指标及本地九转回包口径。 [现有指数返回类型](/Users/congming/github/goldenshare/src/biz/schemas/wealth/market/index_detail.py) · [debug 回包](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/debug_response.py) |
-| 前端 | 后端 `supportsTrendChannel` 与图层选项按同一名单和日线能力返回。图表及四轨适配按日线能力工作，清理图层和四轨类型上针对 `000001.SH` 的约束。复用阶段 6 已统一的 `nextEndDate` 翻页。用上证和非上证指数验证首屏、翻页、换周期及日期和四轨逐根对应。 [后端能力](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py) · [前端四轨适配](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts) · [前端历史入口](/Users/congming/github/goldenshare/wealth/src/features/index-detail/controller/useIndexDetailController.ts) |
+| 名单与算子 | `IndexDetailUniverseService` 继续从 `majorIndices / CN_A` 校验指数。普通和调试日线复用统一入口，在 `index_daily_calculations()` 追加 `trend_channel`。本地复用 DG 普通指数日线，Prod 复用基础指数日线服务表。盘口与日 K 沿用各自环境的同一起点，Prod 上证保留展示起点之前的价格预热。业务传截止日和期望根数，读取器按已有规则确定预热和游标。 [日线算子清单](../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py) · [读数和分页 LLD](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld) |
+| 日 K 回包 | 每次首批和续页共用一批行情、一次联合计算。每根有效日 K 的 `factors.trendChannel` 返回四个有限数值，空页照常返回空数组。行情、原指标、九转和 `nextEndDate` 沿用现有合同。同步普通、调试、OpenAPI 和前端类型。坏结果走日 K 整页失败和同参重试。 [日线组装](../../src/biz/services/wealth/market/index_detail/index_daily_kline_service.py) · [调试投影](../../src/biz/queries/wealth/market/index_detail/debug_response.py) |
+| 页面 | `supportsTrendChannel` 与日线图层选项随盘口能力声明。首批和续页分别消费同页四轨，趋势通道选项只控制绘制，技术面摘要用首批最后一根，翻页和切换图层不改变摘要。换周期、换指数、失败重试继续走现有日 K 生命周期。 [四轨适配](../../wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts) · [历史加载](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts) |
+
+先完成后端和接口合同的隔离对照，再完成页面和普通、调试入口的隔离浏览器验收。后端与财富前端同批发布，使用固定样本做有界正式只读核验。以首批、续页、历史到头、原字段和读取次数对照判定通过。具体文件、读数和失败恢复见 [扩展 LLD §10](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)。
 
 ## 6. 推进与验收
 
-阶段 1 记录基线、迁移只读会话并完成股票改名。阶段 2 完成指数日线、周月线组装拆分及消费者迁移。阶段 3 完成全阶段回归和独立对照审计，使用同一份隔离 PostgreSQL 样本核对股票 Prod 日、周、月 K 线的接口回包、读取范围和算子调用。验收明细见[架构改进 LLD §9](technical-indicator-kline-composition-refactor-low-level-design-v1.md#9-阶段-3-完整回归与独立对照审计2026-11-27)。九转旧能力删除维持暂停，主要指数日线趋势通道扩展依后续功能方案推进。
+本节记录架构改造当时的验收范围。阶段 1 完成只读会话迁移和股票改名，阶段 2 完成指数日线、周月线组装拆分，阶段 3 完成全阶段回归和独立对照审计。历史验收时暂缓的九转旧能力清理已在后续专项完成。主要指数日线趋势通道扩展以 §5 为准。 [架构改进验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#9-阶段-3-完整回归与独立对照审计2026-11-27) · [指数九转收尾](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
 
 | 检查 | 通过条件 |
 | --- | --- |
