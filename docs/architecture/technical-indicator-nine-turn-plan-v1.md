@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜阶段 5 补充已完成后端开发和隔离验收。** Prod 主要指数日 K 候选版用基础行情统一计算，盘口共用历史起点。原阶段 5 的 18 次正式只读对照保留为基线。补充版正式只读对照待授权，阶段 6 暂停。补充后的后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [原阶段 5 验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit) · [阶段 5 补充隔离验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-isolated-audit)
+**2026-11-29｜阶段 5 补充已完成后端开发及正式只读验收。** 候选提交 `796f03c95` 通过隔离验收、32 次 Prod 只读对照及独立复核。Prod 主要指数日 K 使用基础行情统一计算，盘口共用历史起点。阶段 6 等待单独启动，后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [原阶段 5 验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit) · [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
