@@ -3,9 +3,9 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict
 
-from .nine_turn import NineTurnMarkerDto
+from .nine_turn import NineTurnDataStatus, NineTurnDataStatusDto, NineTurnMarkerDto
 
 
 IndexDetailDataStatusValue = Literal["READY", "DELAYED", "PARTIAL", "EMPTY"]
@@ -224,21 +224,35 @@ class IndexDetailKlineDataDto(BaseModel):
     meta: IndexDetailSseKlineMetaDto | IndexDetailKlineMetaDto
     dataStatus: IndexDetailDataStatusDto
 
-    @model_validator(mode="after")
-    def require_period_cursor(self):
-        if self.period != "day" and not isinstance(self.meta, IndexDetailSseKlineMetaDto):
-            raise ValueError("周月线 meta 必须包含 nextEndDate")
-        return self
+
+class IndexDetailPeriodKlineDataDto(IndexDetailKlineDataDto):
+    period: Literal["week", "month"]
+    meta: IndexDetailSseKlineMetaDto
 
 
-class IndexDetailKlineResponseDto(IndexDetailKlineDataDto):
+class IndexDetailKlineResponseDto(IndexDetailPeriodKlineDataDto):
     debugInfo: None = None
 
 
-class LocalIndexDetailDailyKlineResponseDto(IndexDetailKlineResponseDto):
+class IndexDailyNineTurnDataStatusDto(NineTurnDataStatusDto):
+    status: NineTurnDataStatus | Literal["ERROR"]
+    expectedEndDate: date
+
+
+class IndexDetailDailyKlineDataDto(IndexDetailKlineDataDto):
     period: Literal["day"]
-    meta: IndexDetailSseKlineMetaDto
     nineTurnMarkers: list[NineTurnMarkerDto]
+    nineTurnDataStatus: IndexDailyNineTurnDataStatusDto
+
+
+class IndexDetailDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
+    meta: IndexDetailKlineMetaDto
+    debugInfo: None = None
+
+
+class IndexDetailPagedDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
+    meta: IndexDetailSseKlineMetaDto
+    debugInfo: None = None
 
 
 class IndexTrendChannelFactorsDto(BaseModel):
@@ -258,14 +272,13 @@ class IndexSseDailyKlineBarDto(IndexKlineBarDto):
     factors: IndexSseDailyKlineFactorsDto
 
 
-class IndexDetailSseDailyKlineResponseDto(IndexDetailKlineResponseDto):
-    period: Literal["day"]
+class IndexDetailSseDailyKlineResponseDto(IndexDetailPagedDailyKlineResponseDto):
     bars: list[IndexSseDailyKlineBarDto]
-    meta: IndexDetailSseKlineMetaDto
 
 
-class LocalIndexDetailSseDailyKlineResponseDto(LocalIndexDetailDailyKlineResponseDto):
-    bars: list[IndexSseDailyKlineBarDto]
+IndexDetailDailyKlineResponse = (
+    IndexDetailDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailSseDailyKlineResponseDto
+)
 
 
 class IndexDetailWeightRowDto(BaseModel):

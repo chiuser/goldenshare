@@ -48,7 +48,7 @@ async def run_index_daily_kline(
         def calculate(end, latest_rows):
             calculation = CalculationRequest(
                 security_type="index", ts_code=ts_code, period="day", adjustment="none",
-                calculations=index_daily_calculations(ts_code, include_nine_turn=use_dg),
+                calculations=index_daily_calculations(ts_code),
                 end=datetime.combine(end, time.min, timezone),
                 latest_rows=latest_rows,
             )

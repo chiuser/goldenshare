@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧独立日线九转接口及专用查询。现行设计见[§12](#prod-stock-nine-turn-lld)，验收见[阶段 1](#prod-stock-nine-turn-stage1)、[阶段 2](#prod-stock-nine-turn-stage2-audit)、[管理员人工验收](#prod-stock-nine-turn-manual-acceptance)及[阶段 3 真实 Prod 只读技术验收](#prod-stock-nine-turn-stage3-audit)。下方原阶段“Prod不变／无标记数组／保留独立接口”的要求仅适用于原实施阶段，历史验收结果保留。
 
-**2026-11-29｜指数日线九转后续实施。** 阶段 5 独立验收日 K 回包，与阶段 6 页面同批发布。阶段 7 单独删除旧路由。当前待开发。 [指数日线九转 §13](#index-daily-nine-turn-retirement-lld)
+**2026-11-29｜指数日线九转阶段 5 后端与隔离验收已完成。** 正式 Prod 只读对照待授权，阶段 6 尚未开始。阶段 5 后端与阶段 6 页面同批发布，阶段 7 单独删除旧路由。 [阶段 5 隔离验收](#index-daily-nine-turn-stage-5-isolated-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](#10-本机切换后复验) · [专项方案](technical-indicator-nine-turn-plan-v1.md)
 
@@ -615,3 +615,27 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 ### 13.6 阶段 5 开工复核（2026-11-29）
 
 以阶段 4 提交和已保存的验收记录为依据，用 CodeGraph 和源码核对普通及调试的算子和成品两条路径、请求会话、预热、状态 DTO 和旧页面消费方式。两条路径均有隔离测试入口，现有代码能承载新回包。发布顺序与方案 §7 一致。阶段 5 已具备开发和隔离验收的开工条件，正式样本覆盖和读取授权留待 §13.4 验收。该次开工复核未执行正式读取。
+
+<a id="index-daily-nine-turn-stage-5-isolated-audit"></a>
+### 13.7 阶段 5 隔离验收与独立审计（2026-11-29）
+
+阶段 5 后端已按 §13.1 实现，隔离验收通过。用临时 Parquet 和隔离 PostgreSQL 分别运行基线 `3fed23fba` 与候选，同一组 38 个 HTTP 请求逐项对照。本地 15 组、模拟 Prod 23 组。两版均有 34 组 HTTP 200、2 组预期 HTTP 400、2 组预期 HTTP 500。排除随运行时刻变化的生成时间、会话状态及请求标识后，原字段、已有九转标记、诊断、游标及错误逐项一致。
+
+| LLD 要求 | 实际核验 |
+| --- | --- |
+| 算子日 K 复用同批行情和预热 | 两端普通和调试均使用实际回包游标续页。本地同批行情及日历读取数与基线一致，上证首批示例两版均读取 4 个临时行情分区、1 次日历。Prod 上证 500 根首批及续页各用一次联合计算，每页 500 根预热，基线与候选的指数日线行情各 2 次 SQL、交易日历各 3 次、指数身份各 1 次，九转成品查询均为 0 次。取紧邻的前 16 根与本页收盘价独立复算，上下计数、标记及完成位逐根一致。隔离夹具中的旧独立接口标记也一致，首批 212 枚，续页 214 枚，同页覆盖各 500 根。两端均核对了休市、短页、空页和应有行情缺失。 [本地验收](../../tests/app/technical_indicators/test_index_daily_kline_integration.py) · [Prod 计算验收](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L176) · [休市与取消](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py) |
+| 成品日 K 只按实际日期查九转 | 沪深 300 夹具在两根可见 K 线之间保留一条页外九转记录，SQL 绑定只含本页日期，页外标记未进入回包。上证 501 根及沪深 300 的 3／2,000 根在普通和调试的 6 个非空请求中各执行 1 次九转业务 SELECT，成品空页和超过 2,000 根各为 0 次。原行情及辅助读取数一致，成品仍无日 K 游标。 [选页查询](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L249) · [成品验收](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L207) |
+| 状态、失败和恢复 | 覆盖 `READY + []`、`PARTIAL`、`DELAYED`、`EMPTY`。未知公式版本和负计数返回九转合同错误。隔离 PostgreSQL 实际取消超时的语句、主动断开九转附加查询会话，日 K 均返回 HTTP 200，九转状态为 `ERROR`，连接归还后同参重试成功。已有 200 毫秒数据库时限更短时取 200 毫秒。请求只剩 125 毫秒时限为 125 毫秒，随后恢复为 200 毫秒。读数预算用完时跳过九转 SELECT。联合算子在行情读取后注入取消，结果为原日 K 错误，连接与执行名额归还，同参重试成功。 [保存点与超时](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L212) · [失败验收](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L249) |
+| 回包和现有调用方 | 普通与调试日线两字段必有，OpenAPI 和实际回包一致。缺任一字段的 Prod 日线响应校验失败，周月线使用独立周期声明及原回包。回归包含两端指数周月线、旧独立指数日线九转、指数与股票分钟九转、股票日线。后端回归共 154 项通过。 [OpenAPI 验收](../../tests/app/technical_indicators/test_index_daily_kline_integration.py#L247) · [API 合同 §5.7](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-kline-api) |
+
+隔离环境单次正常请求的耗时和回包大小记录如下。耗时包含 HTTP 应用处理，单位为毫秒，回包按实际 UTF-8 字节数记录。数值只用于本次代码对照。
+
+| 普通请求 | 基线 → 候选耗时（毫秒） | 基线 → 候选回包（字节） |
+| --- | ---: | ---: |
+| Prod 上证 500 根首批 | 237.91 → 247.39 | 356,697 → 377,806 |
+| Prod 上证 500 根续页 | 140.74 → 148.90 | 356,672 → 377,982 |
+| Prod 沪深 300 成品 2,000 根 | 142.91 → 159.87 | 873,386 → 958,276 |
+| Prod 上证读取后取消 | 32.65 → 34.39 | 81 → 81 |
+| Prod 上证取消后同参重试 | 140.07 → 153.73 | 356,697 → 377,806 |
+
+用 CodeGraph 的 `codegraph_explore`、`codegraph_impact` 和源码复核了普通及调试路由、算子执行入口、成品查询、DTO、旧独立路由和前端首批及续页消费者。页面读取新状态和处理重试的验收归阶段 6。正式 DG、Prod 读取均为 0 次，§13.4 的正式 Prod 对照待单独授权。阶段 6 尚未开始。

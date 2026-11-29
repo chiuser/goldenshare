@@ -25,6 +25,11 @@ class NineTurnContractError(RuntimeError):
     """Raised when a serving/Lake row violates the frozen nine-turn contract."""
 
 
+def validate_index_daily_nine_turn_version(version: object) -> None:
+    if version != 1:
+        raise NineTurnContractError("指数日线九转 serving formula_version 不是 1。")
+
+
 def build_nine_turn_response(
     *,
     subject_type: NineTurnSubjectType,
@@ -44,15 +49,15 @@ def build_nine_turn_response(
     limit: int,
     debug_info: dict[str, Any] | None,
 ) -> NineTurnSeriesDto:
-    markers = [marker for row in rows if (marker := _marker_from_row(row)) is not None]
-    latest_marker = _marker_from_row(rows[-1]) if rows else None
+    markers = [marker for row in rows if (marker := build_nine_turn_marker_from_row(row)) is not None]
+    latest_marker = build_nine_turn_marker_from_row(rows[-1]) if rows else None
     response = NineTurnSeriesDto(
         subjectType=subject_type,
         tsCode=ts_code,
         period=period,
         markers=markers,
         latestMarker=latest_marker,
-        dataStatus=_build_status(
+        dataStatus=build_nine_turn_data_status(
             source_row_count=source_row_count,
             matched_row_count=matched_row_count,
             missing_row_count=missing_row_count,
@@ -79,7 +84,7 @@ def build_nine_turn_response(
     return response
 
 
-def _marker_from_row(row: dict[str, Any]) -> NineTurnMarkerDto | None:
+def build_nine_turn_marker_from_row(row: dict[str, Any]) -> NineTurnMarkerDto | None:
     if not row.get("nine_turn_matched", False):
         return None
     up_count = _validated_count(row.get("up_count"), "up_count")
@@ -125,7 +130,7 @@ def _validated_count(value: object, field_name: str) -> int:
     return value
 
 
-def _build_status(
+def build_nine_turn_data_status(
     *,
     source_row_count: int,
     matched_row_count: int,

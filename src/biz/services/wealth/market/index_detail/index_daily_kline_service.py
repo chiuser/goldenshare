@@ -11,20 +11,20 @@ from goldenshare_technical_indicators.sources.contracts import CalculationWithSo
 from src.biz.schemas.wealth.market.index_detail import (
     IndexDetailIdentityDto,
     IndexDetailIndexRefDto,
-    IndexDetailKlineResponseDto,
+    IndexDetailDailyKlineResponse,
     IndexDetailSseDailyKlineResponseDto,
     IndexDetailSseKlineMetaDto,
     IndexKlineBarDto,
     IndexKlineFactorsDto,
     IndexSseDailyKlineBarDto,
     IndexSseDailyKlineFactorsDto,
-    LocalIndexDetailDailyKlineResponseDto,
-    LocalIndexDetailSseDailyKlineResponseDto,
+    IndexDetailPagedDailyKlineResponseDto,
 )
 from src.biz.schemas.wealth.market.nine_turn import NineTurnMarkerDto
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import build_nine_turn_marker
 
 from .compose.common import build_index_common_factors
+from .compose.nine_turn import build_index_daily_nine_turn_status
 from .compose.trend_channel import build_index_trend_channel_factors
 from .index_detail_field_mapper import MarketPageContextLike, build_index_kline_bar_fields, build_page_context
 from .index_detail_status_resolver import IndexDetailStatusResolver
@@ -47,9 +47,9 @@ class IndexDailyCalculatedPage:
     missing_count: int
 
 
-def _split_daily_results(ts_code, result, *, include_nine_turn):
+def _split_daily_results(ts_code, result):
     expected = {(item["calculation_id"], tuple(sorted(item["parameters"].items())))
-                for item in index_daily_calculations(ts_code, include_nine_turn=include_nine_turn)}
+                for item in index_daily_calculations(ts_code)}
     actual = {(item.calculation_id, tuple(sorted(item.parameters))): item for item in result.calculations}
     versions = {"ma": "1.0.0", "boll": "1.0.0", "macd": "2.0.0", "kdj": "2.0.0",
                 "price": "1.0.0", "nineturn": "1.0.0", "trend_channel": "1.0.0"}
@@ -92,18 +92,16 @@ def _build_nine_turn_markers(ts_code, dates, calculation) -> list[NineTurnMarker
 class IndexDailyKlineService:
     @staticmethod
     def prepare_calculated_result(
-        ts_code: str, calculated: CalculationWithSource, *, include_nine_turn: bool, use_source_units: bool = False,
+        ts_code: str, calculated: CalculationWithSource, *, use_source_units: bool = False,
     ) -> IndexDailyCalculatedPage:
         result = cast(CalculationResult, calculated.result)
         facts = calculated.source_facts
         dates = tuple(bar.trade_date for bar in facts.target_bars)
         if dates != result.times or len(dates) != result.range.count:
             raise IndexDetailQueryError(f"{ts_code} 指标结果日期或根数与本页行情不一致")
-        indicators, direct_outputs, trend_fields = _split_daily_results(
-            ts_code, result, include_nine_turn=include_nine_turn,
-        )
+        indicators, direct_outputs, trend_fields = _split_daily_results(ts_code, result)
         values = dict(direct_outputs["price"].fields)
-        markers = _build_nine_turn_markers(ts_code, dates, direct_outputs["nineturn"]) if include_nine_turn else []
+        markers = _build_nine_turn_markers(ts_code, dates, direct_outputs["nineturn"])
         rows = []
         for index, bar in enumerate(facts.target_bars):
             if not use_source_units:
@@ -125,8 +123,8 @@ class IndexDailyKlineService:
     def assemble(
         *, context: MarketPageContextLike, identity: IndexDetailIdentityDto,
         page: IndexDailyCalculatedPage | None, limit: int,
-        next_end: date | None, include_nine_turn: bool,
-    ) -> tuple[IndexDetailKlineResponseDto, int | None]:
+        next_end: date | None,
+    ) -> tuple[IndexDetailDailyKlineResponse, int | None]:
         rows = page.rows if page is not None else []
         missing_count = page.missing_count if page is not None else None
         query_end = context.trade_date
@@ -163,9 +161,11 @@ class IndexDailyKlineService:
                 count=len(rows), limit=limit, startDate=None, endDate=query_end, nextEndDate=next_end,
             ),
             dataStatus=data_status,
+            nineTurnMarkers=page.nine_turn_markers if page is not None else [],
+            nineTurnDataStatus=build_index_daily_nine_turn_status(
+                expected=data_status.expectedTradeDate, observed=data_status.observedTradeDate,
+                target_count=len(rows), matched_count=len(rows),
+            ),
         )
-        if include_nine_turn:
-            model = LocalIndexDetailSseDailyKlineResponseDto if is_sse else LocalIndexDetailDailyKlineResponseDto
-            return model(**fields, nineTurnMarkers=page.nine_turn_markers if page is not None else []), missing_count
-        model = IndexDetailSseDailyKlineResponseDto if is_sse else IndexDetailKlineResponseDto
+        model = IndexDetailSseDailyKlineResponseDto if is_sse else IndexDetailPagedDailyKlineResponseDto
         return model(**fields), missing_count

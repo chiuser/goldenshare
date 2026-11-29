@@ -244,7 +244,7 @@ def test_dg_nine_turn_markers_follow_each_daily_page(dg_client, tmp_path):
     assert "trendChannel" in previous_page["bars"][0]["factors"]
 
 
-def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp_path):
+def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(tmp_path):
     for lake in (IndexDailyLakeReader(tmp_path), None):
         app = FastAPI()
         app.include_router(build_router(daily_lake=lake), prefix="/api/v1")
@@ -259,8 +259,8 @@ def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp
         assert "trendChannel" in components["IndexSseDailyKlineFactorsDto"]["required"]
         assert "trendChannel" not in components["IndexKlineFactorsDto"]["properties"]
         for endpoint, local_model in (
-            ("kline", "LocalIndexDetailDailyKlineResponseDto"),
-            ("debug/kline", "LocalIndexDetailDailyKlineDebugResponseDto"),
+            ("kline", "IndexDetailPagedDailyKlineResponseDto"),
+            ("debug/kline", "IndexDetailPagedDailyKlineDebugResponseDto"),
         ):
             path = f"/api/v1/wealth/market/index-detail/{endpoint}"
             operation = schema["paths"][path]["get"]
@@ -269,11 +269,18 @@ def test_index_daily_nine_turn_openapi_only_declares_markers_for_local_daily(tmp
             assert "startDate" not in params
             if lake is None:
                 assert local_model not in str(output)
-                for reference in output["anyOf"]:
-                    assert "nineTurnMarkers" not in schema["components"]["schemas"][reference["$ref"].split("/")[-1]]["properties"]
             else:
                 assert {"$ref": f"#/components/schemas/{local_model}"} in output["anyOf"]
-                assert "nineTurnMarkers" in schema["components"]["schemas"][local_model]["required"]
+            for reference in output["anyOf"]:
+                model_name = reference["$ref"].split("/")[-1]
+                model = components[model_name]
+                period = model["properties"]["period"]
+                fields = {"nineTurnMarkers", "nineTurnDataStatus"}
+                if period.get("const") == "day":
+                    assert fields <= set(model["required"])
+                else:
+                    assert period["enum"] == ["week", "month"]
+                    assert not fields & set(model["properties"])
 
 
 @pytest.mark.parametrize("missing_file", [True, False])
@@ -440,6 +447,6 @@ def test_sse_normal_and_debug_keep_the_same_daily_rails_dates_and_nine_turn(dg_c
     normal = client.get(PATH, params=params)
     debug = client.get(PATH.replace("/kline", "/debug/kline"), params=params)
     assert normal.status_code == debug.status_code == 200
-    for field in ("bars", "meta", "nineTurnMarkers", "dataStatus"):
+    for field in ("bars", "meta", "nineTurnMarkers", "nineTurnDataStatus", "dataStatus"):
         assert normal.json()[field] == debug.json()[field]
     assert len(calculated) == 2

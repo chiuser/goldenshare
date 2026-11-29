@@ -16,11 +16,11 @@ INDEX_COMMON_CALCULATIONS = (
 )
 
 
-def index_daily_calculations(ts_code: str, *, include_nine_turn: bool):
+def index_daily_calculations(ts_code: str):
     return (
         *INDEX_COMMON_CALCULATIONS,
         {"calculation_id": "price", "parameters": {}},
-        *(({"calculation_id": "nineturn", "parameters": {}},) if include_nine_turn else ()),
+        {"calculation_id": "nineturn", "parameters": {}},
         *(({"calculation_id": "trend_channel", "parameters": {}},) if ts_code == "000001.SH" else ()),
     )
 

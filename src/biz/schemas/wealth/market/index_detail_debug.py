@@ -6,13 +6,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from .index_detail import (
+    IndexDetailDailyKlineDataDto,
     IndexDetailDataStatusValue,
+    IndexDetailKlineMetaDto,
     IndexDetailPageInitDataDto,
-    IndexDetailKlineDataDto, IndexSseDailyKlineBarDto,
+    IndexDetailPeriodKlineDataDto,
     IndexDetailSseKlineMetaDto,
     IndexDetailWeightsDataDto,
+    IndexSseDailyKlineBarDto,
 )
-from .nine_turn import NineTurnMarkerDto
 
 
 IndexDetailSeverity = Literal["info", "warn", "error"]
@@ -68,25 +70,23 @@ class IndexDetailPageInitDebugResponseDto(IndexDetailPageInitDataDto):
     debugInfo: IndexDetailDebugInfoDto
 
 
-class IndexDetailKlineDebugResponseDto(IndexDetailKlineDataDto):
+class IndexDetailKlineDebugResponseDto(IndexDetailPeriodKlineDataDto):
     debugInfo: IndexDetailDebugInfoDto
 
 
-class LocalIndexDetailDailyKlineDebugResponseDto(IndexDetailKlineDebugResponseDto):
-    period: Literal["day"]
+class IndexDetailDailyKlineDebugResponseDto(IndexDetailDailyKlineDataDto):
+    meta: IndexDetailKlineMetaDto
+    debugInfo: IndexDetailDebugInfoDto
+
+
+class IndexDetailPagedDailyKlineDebugResponseDto(IndexDetailDailyKlineDataDto):
     meta: IndexDetailSseKlineMetaDto
-    nineTurnMarkers: list[NineTurnMarkerDto]
+    debugInfo: IndexDetailDebugInfoDto
 
 
 class IndexDetailWeightsDebugResponseDto(IndexDetailWeightsDataDto):
     debugInfo: IndexDetailDebugInfoDto
 
 
-class IndexDetailSseDailyKlineDebugResponseDto(IndexDetailKlineDebugResponseDto):
-    period: Literal["day"]
-    bars: list[IndexSseDailyKlineBarDto]
-    meta: IndexDetailSseKlineMetaDto
-
-
-class LocalIndexDetailSseDailyKlineDebugResponseDto(LocalIndexDetailDailyKlineDebugResponseDto):
+class IndexDetailSseDailyKlineDebugResponseDto(IndexDetailPagedDailyKlineDebugResponseDto):
     bars: list[IndexSseDailyKlineBarDto]

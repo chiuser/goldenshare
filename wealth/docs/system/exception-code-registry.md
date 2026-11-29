@@ -262,6 +262,7 @@
 3. 股票 1/5/15 分钟与指数 1 分钟在前端为 UNSUPPORTED 且零请求；若直接调用非法 minute endpoint，使用 `NT_REQUEST_INVALID`。
 4. `899050.BJ` 分钟使用 `NT_SOURCE_NOT_READY`，不得补造；`000680.SH` 使用 `NT_NOT_FOUND`。
 5. 401/403 继续由认证层提供，不登记同义九转业务码。
+6. 指数成品日 K 已取得行情后，附加九转查询失败或合同不符时，HTTP 200 保留本页行情及其他指标，把上述两个错误码放在 `nineTurnDataStatus`，并返回 `ERROR` 和空标记。独立九转接口仍使用表中 HTTP 状态。 [指数详情 API 合同 §5.7](../pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-kline-api)
 
 ---
 

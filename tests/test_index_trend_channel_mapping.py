@@ -52,11 +52,11 @@ RAILS = (
 DAYS = (date(2026, 8, 6), date(2026, 8, 7))
 
 
-def outputs(*, local):
+def outputs():
     specs = (
         *COMMON,
         {"calculation_id": "price", "parameters": {}},
-        *(({"calculation_id": "nineturn", "parameters": {}},) if local else ()),
+        {"calculation_id": "nineturn", "parameters": {}},
     )
     return (
         *tuple(
@@ -72,34 +72,33 @@ def outputs(*, local):
     )
 
 
-@pytest.mark.parametrize("local", [False, True])
-def test_daily_list_preserves_common_order_and_appends_sse_only(local):
+def test_daily_list_preserves_common_order_and_appends_sse_only():
     aux = (
         {"calculation_id": "price", "parameters": {}},
-        *(({"calculation_id": "nineturn", "parameters": {}},) if local else ()),
+        {"calculation_id": "nineturn", "parameters": {}},
     )
-    assert index_daily_calculations("000001.SH", include_nine_turn=local) == (
+    assert index_daily_calculations("000001.SH") == (
         *COMMON,
         *aux,
         {"calculation_id": "trend_channel", "parameters": {}},
     )
     for code in ("399001.SZ", "899050.BJ", "000510.SH"):
-        assert index_daily_calculations(code, include_nine_turn=local) == (
+        assert index_daily_calculations(code) == (
             *COMMON,
             *aux,
         )
     result = SimpleNamespace(
-        calculations=outputs(local=local), times=(date(2026, 8, 6), date(2026, 8, 7))
+        calculations=outputs(), times=(date(2026, 8, 6), date(2026, 8, 7))
     )
     common, direct, fields = _split_daily_results(
-        "000001.SH", result, include_nine_turn=local
+        "000001.SH", result
     )
     assert [item.calculation_id for item in common] == ["ma"] * 7 + [
         "boll",
         "macd",
         "kdj",
     ]
-    assert set(direct) == ({"price", "nineturn"} if local else {"price"})
+    assert set(direct) == {"price", "nineturn"}
     assert fields["short_upper"] is result.calculations[-1].fields[0][1]
 
 
@@ -124,7 +123,7 @@ def test_period_list_starts_with_prices_and_keeps_common_order():
     ],
 )
 def test_complete_daily_contract_rejects_wrong_or_incomplete_results(fault):
-    items = outputs(local=True)
+    items = outputs()
     last = items[-1]
     if fault == "missing":
         items = items[:-1]
@@ -154,7 +153,6 @@ def test_complete_daily_contract_rejects_wrong_or_incomplete_results(fault):
         _split_daily_results(
             "000001.SH",
             SimpleNamespace(calculations=items, times=(1, 2)),
-            include_nine_turn=True,
         )
 
 
@@ -166,7 +164,7 @@ def calculation_values(*, ma=None, boll=None, macd=None, kdj=None):
         "kdj": dict.fromkeys(("k", "d", "j"), (0.0, 0.0)),
     }
     values = []
-    for item in outputs(local=False):
+    for item in outputs():
         calculation_id = item.calculation_id
         if calculation_id not in columns:
             continue
@@ -226,7 +224,10 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
     ))
     calculated = SimpleNamespace(
         result=SimpleNamespace(
-            calculations=(*values, price, CalculationValues("trend_channel", "1.0.0", (), RAILS)),
+            calculations=(
+                *values, price, CalculationValues("trend_channel", "1.0.0", (), RAILS),
+                CalculationValues("nineturn", "1.0.0", (), (("up_count", (0.0, 0.0)), ("down_count", (0.0, 0.0)))),
+            ),
             times=DAYS, range=SimpleNamespace(count=2),
         ),
         source_facts=SimpleNamespace(target_bars=tuple(SimpleNamespace(
@@ -236,7 +237,7 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
         selection=SimpleNamespace(preceding_rows=0),
     )
     page = IndexDailyKlineService.prepare_calculated_result(
-        "000001.SH", calculated, include_nine_turn=False, use_source_units=True,
+        "000001.SH", calculated, use_source_units=True,
     )
     context = SimpleNamespace(
         trade_date=DAYS[-1], prev_trade_date=DAYS[0], is_trading_day=True, session_status="CLOSED",
@@ -244,7 +245,7 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
     )
     response, missing_count = IndexDailyKlineService.assemble(
         context=context, identity=SimpleNamespace(tsCode="000001.SH", name="上证指数"),
-        page=page, limit=2, next_end=None, include_nine_turn=False,
+        page=page, limit=2, next_end=None,
     )
     assert missing_count == 0
     assert row == price_row(DAYS[-1])
@@ -349,7 +350,7 @@ def test_local_daily_checks_nine_turn_before_resolving_later_context(monkeypatch
     ))
     monkeypatch.setattr(query._context_query, "resolve_local_context",
                         lambda *_a, **_kw: pytest.fail("无效九转必须在解析后续上下文之前拒绝"))
-    items = list(outputs(local=True))
+    items = list(outputs())
     items[-2] = replace(items[-2], fields=(("up_count", (14.0, 0.0)), ("down_count", (0.0, 0.0))))
     calculated = SimpleNamespace(
         result=SimpleNamespace(times=DAYS, range=SimpleNamespace(count=2), calculations=tuple(items)),

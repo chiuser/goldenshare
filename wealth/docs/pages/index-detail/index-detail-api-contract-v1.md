@@ -2,7 +2,7 @@
 
 > 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
 
-> 2026-11-25。合同 `1.6.0` 为本地指数日 K 九转，实施见 [九转 LLD §11.2](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-lld)。日线的普通、核验回包适用 §5.7，独立日线查询适用 §5.8。
+> 2026-11-29。合同 `1.7.0` 定义本地和 Prod 普通、核验日 K 的九转回包，见 §5.7。后端阶段 5 与页面阶段 6 同批发布。独立日线查询在阶段 7 退场前继续适用 §5.8。 [九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)
 
 > 2026-11-22。本地全部支持指数的日 K 首屏与向左翻页已验收，每批最多 500 根。见[日 K 合同 §5.7](#local-index-daily-kline-api)和[浏览器验收记录](index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)。
 
@@ -30,7 +30,7 @@
 2. `GET /api/v1/wealth/market/index-detail/kline`
 3. `GET /api/v1/wealth/market/index-detail/weights`
 
-趋势通道继续直接消费既有 `GET /api/v1/quote/detail/trend-channel`。本地日线九转随 §5.7 的日 K 返回，Prod 日线按 §5.8 查询。page-init 声明当前环境支持的九转周期。分钟图及技术面摘要的九转取数见[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
+趋势通道见 §5.9。两端日线九转随 §5.7 的日 K 返回。阶段 7 退场前，旧独立日线九转查询按 §5.8 提供服务。page-init 声明当前环境支持的九转周期。分钟图及技术面摘要的分钟九转取数见[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
 
 ## 2. 全局序列化规则
 
@@ -373,7 +373,7 @@ Kline 的日期、价格、量额和派生行情字段沿用同一日线因子�
 - **正常空页。** 按上交所日历、请求截止日与本环境已核实的上证行情起点，确认请求内本来没有应返回的交易日，返回 HTTP 200、`bars=[]`、`meta.count=0`、`meta.nextEndDate=null`、`dataStatus.status="EMPTY"`。有部分应有交易日且全部读到时按实际根数返回。预热不足且确实到历史起点时允许按实际有效历史初始化，MA、BOLL 未满窗口的 null 合法。
 - **行情缺失。** 请求范围内应有交易日缺整根、日期与应有序列不符、或当页开高低收缺失或无效，返回 HTTP 500、`ID_QUERY_FAILED`。当页有数据或达到 `limit` 都不能掩盖缺口。预热数据缺失、读取或计算失败、内核结果日期或字段不完整，同样整页失败。
 - **已有部分缺项规则。** 日期和四价校验通过后，量额等原行情缺项、以及 MA 或 BOLL 窗口已满但指标值仍为空，沿用 `PARTIAL` 和原有调试信息。缺少指标字段或对应日期属于整页错误。分页继续与否由本页K线根数和 `meta.nextEndDate` 决定。
-- **图层衔接。** 本节分支的 Prod 首屏按原时机调用独立图层，历史页按实际首末交易日分别请求日线九转和[趋势历史范围](../../../../docs/architecture/sse-daily-trend-channel-realtime-computation-low-level-design-v1.md#trend-history-range-api)，每路传 500。历史空页结束翻页。本地日线按 §5.7 接入图层。
+- **九转接入。** 阶段 5 与阶段 6 同批发布后，Prod 首屏和历史页使用 §5.7 随日 K 返回的九转标记和状态。此前旧页面使用 §5.8 补查。历史空页结束翻页。趋势通道见 §5.9。
 
 ### 5.6 指数周线和月线（1.5.0）
 
@@ -386,16 +386,16 @@ Kline 的日期、价格、量额和派生行情字段沿用同一日线因子�
 例如调用 `/kline?tsCode=000001.SH&period=week&endDate=2026-11-20&limit=500`，返回的 `meta` 为 `{"count":500,"limit":500,"startDate":null,"endDate":"2026-11-20","nextEndDate":"2017-02-10"}`。下一页把 `2017-02-10` 原样作为 `endDate`。详细日期及验收规则见[指数周月线 LLD](index-detail-weekly-monthly-low-level-design-v1.md)。
 
 <a id="local-index-daily-kline-api"></a>
-### 5.7 本地全部支持指数日 K
+### 5.7 本地与 Prod 指数日 K 九转
 
-沿用 `GET /api/v1/wealth/market/index-detail/kline`、对应的 `/debug/kline` 及现有鉴权。本地 `local/dev` 的 `period=day`（含省略周期）适用本节。后端及页面接入已验收，见 [LLD §28.9](index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)。§5.1 和 §5.5 保留原日线范围，Prod 继续按原条款处理。
+沿用 `GET /api/v1/wealth/market/index-detail/kline`、对应的 `/debug/kline` 及现有鉴权。两端的 `period=day`（含省略周期）适用本节。§5.1 和 §5.5 保留原日线范围。已验收的本地日线分页见 [LLD §28.9](index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)。以下分页要求适用于本地，Prod 游标按 §5.5。
 
 - `limit` 缺省为 300，算子库单次上限为 500，沿用现有部署限制。超过生效上限时，取数前返回 HTTP 400 / `ID_REQUEST_INVALID`。
 - 全部支持指数页面的首屏以 `page-init.asOfTradeDate` 为 `endDate`，显式传 `limit=500`。向左翻页时，续页沿用同一 `tsCode` 和日线周期，将上一成功页的 `meta.nextEndDate` 原样作为 `endDate`，同样显式传 `limit=500`。续页失败按原指数和原截止日重试。
 - 结果日期正序。所有支持指数的本地成功页都提供 `meta.nextEndDate`。先于本批最早日 K 的上一开市日仍在有效范围内时，满页返回该日期。短页、空页或没有更早日 K 时返回 `null`，调用方结束翻页。前端收到其他指数的旧 Prod 回包时，沿用缺少该字段时的页面行为。
 - 日 K 从 DG 普通指数日线取得四价和辅助行情，同批算子计算 MA、BOLL、MACD、KDJ。字段、正常空值和读取失败的对外行为沿用 §5.5，历史起点按指数核定。`meta.nextEndDate` 是全部支持指数本地日 K 的响应字段；字段为 `null` 时表示历史结束。Prod 仍按 §5.5 的适用范围返回此字段。
 
-本地日 K 在原回包上增加必有的 `nineTurnMarkers` 数组。首屏和续页都用同一算子请求的收盘价计算九转并返回本批标记。
+两端日 K 的 `nineTurnMarkers` 和 `nineTurnDataStatus` 均为必有字段。本地日线和 Prod 上证 1–500 根的首批和续页使用同一算子请求的收盘价计算九转。Prod 其余成品日线按指数代码和本页实际交易日匹配 `core_serving.index_nineturn_daily`，非空页最多查询一次，空页跳过查询。两条路径沿用对应的日 K 行情来源和 `meta` 形状。
 
 ```ts
 interface IndexDailyNineTurnMarkerDto {
@@ -406,17 +406,23 @@ interface IndexDailyNineTurnMarkerDto {
   completed: boolean;  // 第 9 根时为 true。
 }
 
-interface LocalIndexDetailDailyKlineResponseDto extends IndexDetailKlineResponseDto {
+interface IndexDailyNineTurnFields {
   period: "day";
-  meta: IndexDetailSseKlineMetaDto;
   nineTurnMarkers: IndexDailyNineTurnMarkerDto[];
+  nineTurnDataStatus: {
+    status: "READY" | "DELAYED" | "EMPTY" | "PARTIAL" | "ERROR";
+    code: string | null;
+    message: string | null;
+    expectedEndDate: string;
+    observedEndDate: string | null;
+  };
 }
 ```
 
-- 标记按交易日升序，每日最多一枚。合法空页或本批无可显示标记时返回 `[]`。普通地址仍返回 `debugInfo: null`，核验地址返回原诊断对象和同一标记数组。
-- 计算或结果错误沿用日 K 的 HTTP 500 / `ID_QUERY_FAILED`。续页失败后当前画面和下一次请求日期继续使用既有状态。
-- 页面首屏、续页直接用同批标记。「技术面」日线摘要使用首屏最后一根 K 线的标记，末根无标记时显示空。向左翻页只补图表历史。Prod、指数周月线继续使用原回包类型。
-- 上证综指的趋势通道仍按原图层取数，续页使用实际首末交易日。原分页交互见[方案 §9](index-detail-daily-kline-integration-implementation-design-v1.md#local-index-daily-library-expansion)，日线九转实施见[九转 LLD §11.2](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-lld)。
+- 标记按交易日升序，每日最多一枚。预热日期不返回。零计数及超过 9 的计数仍计入覆盖。普通地址返回 `debugInfo: null`，核验地址返回原诊断对象，两端九转字段相同。
+- 九转期望日期取日 K 的 `dataStatus.expectedTradeDate`，观测日期取本页最后一个有合法九转结果的交易日。无行情或全未匹配为 `EMPTY / NT_SOURCE_NOT_READY`。部分日期未匹配为 `PARTIAL / NT_ALIGNMENT_PARTIAL`。全覆盖但观测日期早于期望日期为 `DELAYED / NT_SOURCE_NOT_READY`。全覆盖且达到期望日期为 `READY`，没有 1–9 标记时返回 `[]`。
+- 成品附加查询失败或超时为 HTTP 200，保留 K 线和其他指标，九转为 `ERROR / NT_QUERY_FAILED`。成品九转版本或计数不合约为 `ERROR / NT_SOURCE_CONTRACT_INVALID`。两类错误均返回空标记和空观测日期。行情或联合算子失败沿用原日 K 错误。
+- 现有本地页面首屏及续页读取同批标记。阶段 6 的页面接入与状态、同页重试要求见[九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)。指数周月线沿用 §5.6。
 
 <a id="local-index-daily-nine-turn-api"></a>
 ### 5.8 指数日线九转独立查询
@@ -445,9 +451,9 @@ interface IndexTrendChannelFactorsDto {
 
 四轨由算子库同次请求计算，与本批行情按日期对应，预热不返回。固定前置 500 根，合法历史不足据实初始化；每轨绝对误差不超过 0.01 点，不以显示舍入替代误差验收。没有位置、方向、组合状态、说明空串或 JSON 说明字段。
 
-后端使用明确的 `IndexSseDailyKlineFactorsDto`、`IndexSseDailyKlineBarDto`、`IndexDetailSseDailyKlineResponseDto` 及 `LocalIndexDetailSseDailyKlineResponseDto`，debug 有对应两种专用响应；嵌套字段声明和前端类型必须完整保留四轨。详细定义、函数和消费者见[专项 LLD §4.3.2](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#432-上证日线接入计算与组装)。
+后端的 `IndexSseDailyKlineFactorsDto` 和 `IndexSseDailyKlineBarDto` 声明四轨。本地与 Prod 的普通、核验地址分别共用 `IndexDetailSseDailyKlineResponseDto` 和 `IndexDetailSseDailyKlineDebugResponseDto`。四轨计算见[专项 LLD §4.3.2](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#432-上证日线接入计算与组装)。
 
-- 普通/debug 四轨、行情、日期、游标完全一致，只保留原诊断差异，debug 不另算一次。本地仍必有 `nineTurnMarkers`，Prod 不新增此字段；其他指数及周月线回包保持原样。
+- 普通/debug 四轨、行情、日期、游标一致，单次请求只计算一次。两端日 K 的九转字段适用 §5.7，周月线适用 §5.6。
 - 合法空页 `bars=[]`，游标按原规则结束；没有 bar 时不造空通道对象。合法短历史不因不足 500 根而被拒绝。非空目标页缺轨、错位或非有限值按日 K 原计算失败合同返回，不能用 null、PARTIAL 或旧通道补齐。
 - 页面首批和续页只用本批四轨，开关不取数；失败保留原画面和游标、重试原截止日。技术面摘要用首批最后一根，历史翻页不改摘要。
 - 上述切换完成后，§1、§5.7 中“直接消费旧通道、单独加载”的说明只适用于切换前；页面不再请求 `/api/v1/quote/detail/trend-channel`。旧端点本身留至阶段四消费者审计，不在本步改造成代理或改其上限。
@@ -549,13 +555,14 @@ interface IndexDetailErrorResponseDto {
 
 1. v1 实现不得向股票详情、主要指数卡片或 Quote trend DTO 添加字段。
 2. 新增 response 字段、修改 nullable/required、枚举值、来源或状态语义都需要提升合同版本并同步 LLD、M2 gate、后端 schema、前端类型和契约测试。
-3. 技术结论、分钟数据和独立九转查询由各自合同管理。本地日 K 标记由 §5.7 管理，page-init 只声明九转能力与周期列表。
+3. 技术结论、分钟数据和独立九转查询由各自合同管理。两端日 K 标记及状态由 §5.7 管理，page-init 声明九转能力与周期列表。
 4. API 测试必须断言 `extra="forbid"`、debug null/object、非法字段、null 保留、字段来源和旧 DTO 无漂移。
 
 ## 9. 版本记录
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
+| `1.7.0` | 2026-11-29 | 两端普通和核验日 K 必有九转标记及独立状态。阶段 5 后端与阶段 6 页面同批发布。 |
 | `1.6.0` | 2026-11-25 | 本地指数普通和核验日 K 随首屏及续页返回九转标记，技术面摘要复用首屏 |
 | `1.5.0` | 2026-11-22 | 指数详情周月线接口及能力声明，复用原行情和指标字段 |
 | `1.4.0` | 2026-11-05 | 定稿上证日K新分支、`meta.nextEndDate`、完整性错误与16个指标回填，待实现和验收 |

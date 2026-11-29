@@ -24,6 +24,7 @@ from src.biz.services.wealth.market.nine_turn.daily_nine_turn_cursor import (
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import (
     NineTurnContractError,
     build_nine_turn_response,
+    validate_index_daily_nine_turn_version,
 )
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader, IndexDailyLakeSourceError
 from src.foundation.clients.technical_indicator_stock_daily import dg_index_daily_origin
@@ -100,10 +101,8 @@ class IndexNineTurnQueryService:
                 page = self._query.load_daily_page_for_dates(session, ts_code=normalized_code, dates=dates, limit=limit)
                 daily_source = "silver/index_daily"
             for row in page.rows:
-                if row["nine_turn_matched"] and row["formula_version"] != 1:
-                    raise IndexNineTurnSourceContractError(
-                        "指数日线九转 serving formula_version 不是 1。"
-                    )
+                if row["nine_turn_matched"]:
+                    validate_index_daily_nine_turn_version(row["formula_version"])
             source_row_count = len(page.rows)
             matched_row_count = sum(1 for row in page.rows if row["nine_turn_matched"])
             next_cursor = None
@@ -148,8 +147,6 @@ class IndexNineTurnQueryService:
                     else None
                 ),
             )
-        except IndexNineTurnSourceContractError:
-            raise
         except NineTurnContractError as exc:
             raise IndexNineTurnSourceContractError(str(exc)) from exc
         except (SQLAlchemyError, IndexDailyLakeSourceError, SourceReadError) as exc:

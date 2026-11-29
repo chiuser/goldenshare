@@ -25,10 +25,13 @@ from src.biz.queries.wealth.market.index_detail.index_detail_weights_query_servi
     IndexDetailWeightsQueryService,
 )
 from src.biz.schemas.wealth.market.index_detail import (
+    IndexDetailDailyKlineResponse,
+    IndexDetailDailyKlineResponseDto,
     IndexDetailKlineResponseDto,
     IndexDetailPageInitResponseDto,
+    IndexDetailSseDailyKlineResponseDto,
     IndexDetailWeightsResponseDto,
-    LocalIndexDetailDailyKlineResponseDto, IndexDetailSseDailyKlineResponseDto, LocalIndexDetailSseDailyKlineResponseDto,
+    IndexDetailPagedDailyKlineResponseDto,
 )
 from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailNotFoundError,
@@ -136,9 +139,10 @@ def build_router(
 
     @router.get(
         "/kline",
-        response_model=(LocalIndexDetailSseDailyKlineResponseDto | LocalIndexDetailDailyKlineResponseDto
-                        | IndexDetailSseDailyKlineResponseDto | IndexDetailKlineResponseDto
-                        if daily_lake is not None else IndexDetailSseDailyKlineResponseDto | IndexDetailKlineResponseDto),
+        response_model=(IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto
+                        | IndexDetailKlineResponseDto if daily_lake is not None else
+                        IndexDetailSseDailyKlineResponseDto | IndexDetailDailyKlineResponseDto
+                        | IndexDetailKlineResponseDto),
     )
     async def get_index_detail_kline(
         request: Request,
@@ -148,7 +152,7 @@ def build_router(
         limit: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
         session: Session = Depends(get_db_session),
-    ) -> IndexDetailKlineResponseDto | Response:
+    ) -> IndexDetailDailyKlineResponse | IndexDetailKlineResponseDto | Response:
         return await query_kline_response(
             request, session, ts_code=ts_code, period=period, end_date=end_date,
             limit=limit, daily_lake=daily_lake, run_sse_kline=run_sse_kline,
@@ -190,6 +194,7 @@ async def query_kline_response(
             body = await run_sse_kline(request, arrived_at=arrived_at, project=project, **params)
             return Response(content=body, media_type="application/json")
         service = IndexDetailKlineQueryService(daily_lake=daily_lake)
+        params["arrived_at"] = arrived_at
         if project is None:
             return await run_in_threadpool(partial(service.build_kline, session, **params))
         def build():

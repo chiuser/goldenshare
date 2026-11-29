@@ -26,6 +26,7 @@ from src.foundation.models.core.index_basic import IndexBasic
 from src.foundation.models.core.index_factor_pro import IndexFactorPro
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
+from src.foundation.models.core_serving.index_nineturn_daily import IndexNineTurnDaily
 from tests.wealth_watchlist_postgres_support import isolated_postgres
 
 
@@ -42,7 +43,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
         monkeypatch.setattr(execution, "get_session_factory", lambda: sessions)
         with engine.begin() as conn:
             conn.exec_driver_sql("CREATE SCHEMA core_serving")
-            for model in (IndexBasic, IndexFactorPro, TradeCalendar, IndexDailyServing):
+            for model in (IndexBasic, IndexFactorPro, TradeCalendar, IndexDailyServing, IndexNineTurnDaily):
                 model.__table__.create(conn)
             conn.execute(
                 IndexBasic.__table__.insert(),
@@ -156,9 +157,11 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                 "2010-01-06",
             ]
             assert first["meta"]["nextEndDate"] == "2010-01-04"
-            assert (
-                "nineTurnMarkers" not in first and "nineTurnMarkers" not in debug.json()
-            )
+            assert first["nineTurnMarkers"] == debug.json()["nineTurnMarkers"] == []
+            assert first["nineTurnDataStatus"] == debug.json()["nineTurnDataStatus"] == {
+                "status": "READY", "code": None, "message": None,
+                "expectedEndDate": str(days[-1]), "observedEndDate": str(days[-1]),
+            }
             for bar in first["bars"]:
                 assert bar["factors"]["trendChannel"] == pytest.approx(
                     {
@@ -192,7 +195,8 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
             assert legacy.status_code == 200, legacy.text
             assert legacy.json()["bars"][0]["close"] == 78
             assert "trendChannel" not in legacy.json()["bars"][0]["factors"]
-            assert "nineTurnMarkers" not in legacy.json()
+            assert legacy.json()["nineTurnMarkers"] == []
+            assert legacy.json()["nineTurnDataStatus"]["status"] == "EMPTY"
             assert len(calls) == 3
             assert calls[0].latest_rows == 2
             assert [item["calculation_id"] for item in calls[0].calculations] == [
@@ -201,6 +205,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                 "macd",
                 "kdj",
                 "price",
+                "nineturn",
                 "trend_channel",
             ]
             for path in ("/kline", "/debug/kline"):
@@ -213,12 +218,14 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
             assert closed["bars"] == first["bars"]
             assert closed["meta"]["endDate"] == closed_day.isoformat()
             assert closed["dataStatus"]["expectedTradeDate"] == days[-1].isoformat()
+            assert closed["nineTurnDataStatus"] == first["nineTurnDataStatus"]
 
             at_origin = client.get(base + "/kline", params={**params, "endDate": str(days[0]), "limit": 1}).json()
             assert [bar["tradeDate"] for bar in at_origin["bars"]] == [str(days[0])]
             assert at_origin["meta"]["nextEndDate"] == str(before_origin)
             empty = client.get(base + "/kline", params={**params, "endDate": str(before_origin), "limit": 1}).json()
             assert empty["bars"] == [] and empty["dataStatus"]["status"] == "EMPTY"
+            assert empty["nineTurnMarkers"] == [] and empty["nineTurnDataStatus"]["status"] == "EMPTY"
 
             monkeypatch.setattr(market_page_context_query, "_now_cn",
                                 lambda: datetime(2010, 1, 6, 20, tzinfo=ZoneInfo("Asia/Shanghai")))
@@ -240,6 +247,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                 assert not app.state.technical_indicator_runtime.admission.active_leases
             retry = client.get(base + "/kline", params=params).json()
             assert retry["bars"] == first["bars"] and retry["meta"] == first["meta"]
+            assert retry["nineTurnDataStatus"] == first["nineTurnDataStatus"]
 
             with engine.begin() as conn:
                 conn.execute(IndexDailyServing.__table__.delete().where(IndexDailyServing.trade_date == days[-1]))

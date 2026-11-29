@@ -13,6 +13,7 @@ from src.foundation.models.core.index_factor_pro import IndexFactorPro
 from src.foundation.models.core.index_weight import IndexWeight
 from src.foundation.models.core_serving.equity_daily_bar import EquityDailyBar
 from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
+from src.foundation.models.core_serving.index_nineturn_daily import IndexNineTurnDaily
 from src.foundation.clients.reference_data_relations import security_relation
 
 
@@ -244,6 +245,20 @@ class IndexDetailQuery:
         rows = [dict(row) for row in session.execute(statement).mappings().all()]
         rows.reverse()
         return rows
+
+    def load_daily_nine_turn_rows(
+        self, session: Session, *, ts_code: str, dates: list[date],
+    ) -> dict[date, dict[str, Any]]:
+        statement = select(
+            IndexNineTurnDaily.trade_date,
+            IndexNineTurnDaily.up_count,
+            IndexNineTurnDaily.down_count,
+            IndexNineTurnDaily.formula_version,
+        ).where(
+            IndexNineTurnDaily.ts_code == ts_code,
+            IndexNineTurnDaily.trade_date.in_(dates),
+        )
+        return {row["trade_date"]: dict(row) for row in session.execute(statement).mappings()}
 
     def count_effective_history_before(
         self,
