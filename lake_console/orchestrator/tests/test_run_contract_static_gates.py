@@ -198,6 +198,7 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/stock_adj_factor_sensor.py:silver_adj_factor_update_job_sensor",
         "sensors/stock_basic_sensor.py:raw_stock_basic_update_job_sensor",
         "sensors/stock_basic_sensor.py:silver_stock_basic_update_job_sensor",
+        "sensors/top10_floatholders_sensor.py:raw_top10_floatholders_update_job_sensor",
         "sensors/stock_current_trade_day_sensor.py:stock_current_trade_day_sensor",
         "sensors/stock_daily_qfq_nineturn_prod_core_sensor.py:prod_core_stock_daily_qfq_nineturn_sync_job_sensor",
         "sensors/stock_daily_qfq_nineturn_sensor.py:gold_stock_daily_qfq_nineturn_update_job_sensor",

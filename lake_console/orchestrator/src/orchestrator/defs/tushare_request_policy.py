@@ -266,8 +266,8 @@ class _RequestRateLimiter:
     def wait_seconds(self) -> float:
         if self._last_request_started_at is None:
             return 0.0
-        elapsed = self._clock() - self._last_request_started_at
-        return max(self._minimum_interval_seconds - elapsed, 0.0)
+        due_at = self._last_request_started_at + self._minimum_interval_seconds
+        return max(due_at - self._clock(), 0.0)
 
     def mark_request_started(self) -> None:
         self._last_request_started_at = self._clock()
@@ -281,6 +281,10 @@ class _RequestOutcome:
     budget_reason: str | None
 
 
+class _SendBudgetExceeded(ValueError):
+    pass
+
+
 class _BoundedRequestRunner:
     def __init__(
         self,
@@ -288,17 +292,32 @@ class _BoundedRequestRunner:
         policy: TushareRequestPolicy,
         clock: Callable[[], float],
         sleep_fn: Callable[[float], None],
+        pace_on_send: bool = False,
     ) -> None:
         self.policy = policy
         self.clock = clock
         self.sleep_fn = sleep_fn
         self.started_at = clock()
         self.limiter = _RequestRateLimiter(policy.minimum_interval_seconds, clock)
+        self.pace_on_send = pace_on_send
         self.request_count = 0
         self.retry_count = 0
 
     def elapsed_seconds(self) -> float:
         return self.clock() - self.started_at
+
+    def pace_send(self, check: Callable[[], None]) -> None:
+        if not self.pace_on_send:
+            raise ValueError("The request session is not configured for send-time pacing.")
+        while wait_seconds := self.limiter.wait_seconds():
+            remaining_seconds = self.policy.max_elapsed_seconds - self.elapsed_seconds()
+            if wait_seconds >= remaining_seconds:
+                raise _SendBudgetExceeded("rate_limit_wait_exceeds_time_budget")
+            self.sleep_fn(wait_seconds)
+        check()
+        if self.elapsed_seconds() >= self.policy.max_elapsed_seconds:
+            raise _SendBudgetExceeded("max_elapsed_seconds_exceeded")
+        self.limiter.mark_request_started()
 
     def execute(
         self,
@@ -324,21 +343,26 @@ class _BoundedRequestRunner:
                     budget_reason="max_elapsed_seconds_exceeded",
                 )
 
-            wait_seconds = self.limiter.wait_seconds()
-            if wait_seconds > remaining_seconds:
-                return _RequestOutcome(
-                    rows=None,
-                    failure=None,
-                    budget_exceeded=True,
-                    budget_reason="rate_limit_wait_exceeds_time_budget",
-                )
-            if wait_seconds:
-                self.sleep_fn(wait_seconds)
-            self.limiter.mark_request_started()
+            if not self.pace_on_send:
+                wait_seconds = self.limiter.wait_seconds()
+                if wait_seconds > remaining_seconds:
+                    return _RequestOutcome(
+                        rows=None,
+                        failure=None,
+                        budget_exceeded=True,
+                        budget_reason="rate_limit_wait_exceeds_time_budget",
+                    )
+                if wait_seconds:
+                    self.sleep_fn(wait_seconds)
+                self.limiter.mark_request_started()
             self.request_count += 1
 
             try:
                 response_rows = [dict(row) for row in request()]
+            except _SendBudgetExceeded as error:
+                return _RequestOutcome(
+                    rows=None, failure=None, budget_exceeded=True, budget_reason=str(error),
+                )
             except Exception as error:  # noqa: BLE001 - classify source failure below.
                 category, retryable = classify_tushare_error(error)
                 if retryable and attempt_index < self.policy.max_retries:
@@ -481,12 +505,18 @@ class BoundedCodePageRequestSession:
         policy: TushareRequestPolicy,
         clock: Callable[[], float] = perf_counter,
         sleep_fn: Callable[[float], None] = sleep,
+        pace_on_send: bool = False,
     ) -> None:
         self._runner = _BoundedRequestRunner(
             policy=policy,
             clock=clock,
             sleep_fn=sleep_fn,
+            pace_on_send=pace_on_send,
         )
+
+    def pace_send(self, check: Callable[[], None]) -> None:
+        """In send-time mode, call immediately before each transport send."""
+        self._runner.pace_send(check)
 
     @property
     def request_count(self) -> int:

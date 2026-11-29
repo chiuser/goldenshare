@@ -33,6 +33,14 @@ from orchestrator.tushare_download.contracts.index_weekly import (
 from orchestrator.tushare_download.contracts.stk_factor_pro import (
     STK_FACTOR_PRO_CONTRACT,
 )
+from orchestrator.tushare_download.contracts.top10_floatholders import (
+    TOP10_FLOAT_HOLDERS_CONTRACT,
+)
+
+RAW_TOP10_FLOAT_HOLDERS_SCHEMA = tuple(
+    ColumnContract(field.name, "VARCHAR", field.description)
+    for field in TOP10_FLOAT_HOLDERS_CONTRACT.fields
+)
 
 RAW_INDEX_WEEKLY_SCHEMA = tuple(
     ColumnContract(

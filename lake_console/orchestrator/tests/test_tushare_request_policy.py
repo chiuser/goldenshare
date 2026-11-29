@@ -366,6 +366,57 @@ class TushareRequestPolicyTests(unittest.TestCase):
             "code_scope_exceeds_remaining_request_budget",
         )
 
+    def test_send_time_pacing_does_not_send_if_wait_exceeds_budget(self) -> None:
+        clock = _FakeClock()
+        sends = []
+        session = BoundedCodePageRequestSession(
+            policy=TushareRequestPolicy(
+                minimum_interval_seconds=1.0, max_requests=3, max_elapsed_seconds=0.5,
+            ),
+            clock=clock.clock,
+            sleep_fn=clock.sleep,
+            pace_on_send=True,
+        )
+
+        def request_page(offset):
+            session.pace_send(lambda: sends.append((offset, clock.now)))
+            return [{"id": 1}]
+
+        result = session.execute_pages(
+            request_page=request_page, extract_rows=lambda rows: rows, page_size=1, scope="send",
+        )
+        self.assertTrue(result.budget_exceeded)
+        self.assertEqual(result.budget_reason, "rate_limit_wait_exceeds_time_budget")
+        self.assertEqual(sends, [(0, 0.0)])
+        self.assertEqual(clock.sleeps, [])
+
+    def test_send_time_pacing_preserves_spacing_even_with_short_retry_backoff(self) -> None:
+        clock = _FakeClock()
+        sends = []
+        session = BoundedCodePageRequestSession(
+            policy=TushareRequestPolicy(
+                minimum_interval_seconds=0.25, backoff_base_seconds=0.125,
+                max_requests=3, max_elapsed_seconds=4,
+            ),
+            clock=clock.clock,
+            sleep_fn=clock.sleep,
+            pace_on_send=True,
+        )
+
+        def request_page(offset):
+            session.pace_send(lambda: sends.append((offset, clock.now)))
+            if len(sends) == 1:
+                raise TimeoutError("timed out")
+            return [{"id": 1}]
+
+        result = session.execute_pages(
+            request_page=request_page, extract_rows=lambda rows: rows, page_size=2, scope="retry",
+        )
+        self.assertTrue(result.completed)
+        self.assertEqual(sends, [(0, 0.0), (0, 0.25)])
+        self.assertEqual(clock.sleeps, [0.125, 0.125])
+        self.assertEqual(result.retry_count, 1)
+
     def test_code_page_session_shares_elapsed_time_budget_across_batches(self) -> None:
         clock = _FakeClock()
         calls: list[str] = []

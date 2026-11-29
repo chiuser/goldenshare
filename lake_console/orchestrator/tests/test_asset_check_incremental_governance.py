@@ -96,6 +96,10 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     weekly_asset_key,
     weekly_check_names,
 )
+from orchestrator.defs.run_contracts.top10_floatholders import (
+    TOP10_FLOAT_HOLDERS_ASSET,
+    TOP10_FLOAT_HOLDERS_CHECK,
+)
 from orchestrator.defs.sensors.gold_major_index_quantitative_structure_update_job_sensor import (
     STRUCTURE_CHECK_KEYS,
 )
@@ -1074,6 +1078,10 @@ ASSET_CHECK_GOVERNANCE.update({
 ASSET_CHECK_GOVERNANCE[ANNOUNCEMENT_ASSET] = _rules(
     ANNOUNCEMENT_CHECKS, category=KEEP_BLOCKING_DAGSTER,
     phase="anns-d-onboarding", readiness=False, retention_allowed=False,
+)
+ASSET_CHECK_GOVERNANCE[TOP10_FLOAT_HOLDERS_ASSET] = _rules(
+    (TOP10_FLOAT_HOLDERS_CHECK,), category=KEEP_BLOCKING_DAGSTER,
+    phase="top10-floatholders-onboarding", readiness=False, retention_allowed=False,
 )
 
 PROTECTED_CHECK_GOVERNANCE = {

@@ -267,6 +267,17 @@ def raw_anns_d_path(root: Path, partition_key: str) -> Path:
     return lake_path(root, RAW, "tushare", "anns_d", f"ann_date={partition_key}", "part-000.parquet")
 
 
+def raw_top10_floatholders_path(root: Path, report_date: str) -> Path:
+    day = report_date if report_date == PATH_TEMPLATE_PARTITION_KEY else date.fromisoformat(report_date).isoformat()
+    return lake_path(root, RAW, "tushare", "top10_floatholders", f"report_period={day}", "part-000.parquet")
+
+
+def raw_top10_floatholders_workdir(root: Path, run_id: str) -> Path:
+    run = _safe_run_id_part(run_id, asset_family="top10_floatholders")
+    staging = root.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name
+    return staging / "top10_floatholders" / run.removeprefix("run_id=")
+
+
 def raw_daily_basic_path(root: Path, partition_key: str) -> Path:
     from orchestrator.defs.daily_basic_contract import daily_basic_trade_date
 

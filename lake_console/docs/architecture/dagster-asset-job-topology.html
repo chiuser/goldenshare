@@ -636,6 +636,15 @@
         </tr>
         <tr>
           <td><span class="tag">basic</span></td>
+          <td><code>raw_tushare_top10_floatholders</code></td>
+          <td><span class="tag raw">raw</span></td>
+          <td>无 Dagster 分区，物理文件按报告日期组织。</td>
+          <td><code>raw_top10_floatholders_history_job</code> 同步历史，<code>raw_top10_floatholders_update_job</code> 负责日更及人工指定期，两者支持整轮重跑。</td>
+          <td><code>raw_top10_floatholders_update_job_sensor</code> 按披露窗口的自然日触发，分类为 <code>basic_data / raw / asset_update</code>，定义默认停止。</td>
+          <td>股票清单沿用上游检查结果。日更只补当期缺失，同股缺两期合并请求。<a href="../design/dagster-top10-floatholders-onboarding-plan-and-low-level-design-v1.md">接入方案与 LLD</a>。</td>
+        </tr>
+        <tr>
+          <td><span class="tag">basic</span></td>
           <td><code>raw_tushare_namechange</code> → <code>silver_namechange</code></td>
           <td><span class="tag raw">raw</span><span class="tag silver">silver</span></td>
           <td>无分区，全量文件</td>

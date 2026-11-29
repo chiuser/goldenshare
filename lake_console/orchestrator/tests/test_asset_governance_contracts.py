@@ -190,6 +190,7 @@ from orchestrator.defs.assets.suspend_d import (
     raw_tushare_suspend_d,
     silver_stock_suspend_daily,
 )
+from orchestrator.defs.assets.top10_floatholders import raw_tushare_top10_floatholders
 from orchestrator.defs.assets.wealth_market_turnover import (
     WEALTH_MARKET_TURNOVER_COLUMNS,
     gold_wealth_market_turnover,
@@ -322,6 +323,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_moneyflow_mkt_dc,
     raw_tushare_stk_period_bar_adj_month,
     raw_tushare_anns_d,
+    raw_tushare_top10_floatholders,
     raw_tushare_stk_period_bar_adj_week,
     raw_tushare_daily_basic,
     raw_tushare_trade_calendar,

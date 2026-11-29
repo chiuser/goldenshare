@@ -67,6 +67,7 @@ from orchestrator.defs.paths import (
     raw_stock_basic_path,
     raw_stock_daily_path,
     raw_suspend_d_path,
+    raw_top10_floatholders_path,
     raw_trade_calendar_path,
     silver_adj_factor_path,
     silver_dc_daily_path,
@@ -135,6 +136,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_MAJOR_INDEX_MINS_SCHEMA,
     RAW_STK_MINS_SCHEMA,
     RAW_STK_PERIOD_BAR_ADJ_WEEK_SCHEMA,
+    RAW_TOP10_FLOAT_HOLDERS_SCHEMA,
     RAW_TUSHARE_ADJ_FACTOR_SCHEMA,
     RAW_TUSHARE_DC_DAILY_SCHEMA,
     RAW_TUSHARE_DC_INDEX_SCHEMA,
@@ -293,6 +295,14 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     weekly_source_api,
     weekly_source_doc,
 )
+from orchestrator.defs.run_contracts.top10_floatholders import (
+    TOP10_FLOAT_HOLDERS_ASSET,
+    TOP10_FLOAT_HOLDERS_CHECK,
+)
+from orchestrator.tushare_download.contracts.top10_floatholders import (
+    TOP10_FLOAT_HOLDERS_DATASET,
+    TOP10_FLOAT_HOLDERS_SOURCE_DOC,
+)
 
 
 class DataContractSource(str, Enum):
@@ -354,6 +364,9 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_SILVER_MONEYFLOW_MKT_DC = "trade_date_partition_silver_moneyflow_mkt_dc"
     MONTH_PARTITION_RAW_STK_PERIOD_BAR_ADJ_MONTH = "month_partition_raw_stk_period_bar_adj_month"
     ANN_DATE_PARTITION_RAW_ANNS_D = "ann_date_partition_raw_anns_d"
+    NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD = (
+        "non_partitioned_raw_top10_floatholders_by_report_period"
+    )
     WEEK_END_PARTITION_RAW_STK_PERIOD_BAR_ADJ_WEEK = "week_end_partition_raw_stk_period_bar_adj_week"
     FULL_FILE_SILVER_STOCK_SUSPEND_CONFIRMED = "full_file_silver_stock_suspend_confirmed"
     FULL_FILE_RAW_TRADE_CALENDAR = "full_file_raw_trade_calendar"
@@ -881,6 +894,12 @@ PARTITION_MODEL_DEFINITIONS = (
         "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(PartitionModel.ANN_DATE_PARTITION_RAW_ANNS_D, PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.RAW, "anns_d", "ann_date", PartitionPhysicalLayout.PARTITION_FILE, notes="自然日；空日合法；不依赖交易日或股票池"),
+    _model(
+        PartitionModel.NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD,
+        PartitionModelFamily.NON_PARTITIONED, AssetLayer.RAW, TOP10_FLOAT_HOLDERS_DATASET,
+        None, PartitionPhysicalLayout.PARTITION_FILE,
+        notes="无 Dagster 分区；按源 end_date 写 report_period 目录。",
+    ),
     _model(
         PartitionModel.FULL_FILE_SILVER_STOCK_SUSPEND_CONFIRMED,
         PartitionModelFamily.FULL_FILE, AssetLayer.SILVER, "stock_suspend_confirmed",
@@ -1965,6 +1984,24 @@ LAKE_ASSET_CATALOG = (
         performance_contract=_perf(batch_grain="one scheduled run: D-7..D+1; source/commit ann_date; bootstrap capture month", compute_engine=ComputeEngine.DUCKDB_SQL,
             source_request_policy="2000 rows/page; 5s interval; 100/day; 350/window; no window time limit",
             notes="单job九日；六字段版本合并；逐页持久化；2GB/2threads/20GB spill；自然日原子提升；事件不回滚文件"),
+    ),
+    _entry(
+        asset_key=TOP10_FLOAT_HOLDERS_ASSET, dataset_id=TOP10_FLOAT_HOLDERS_DATASET,
+        layer=AssetLayer.RAW, data_domain=DataDomain.BASIC_DATA, group_name="basic",
+        source_system=SourceSystem.TUSHARE, data_contract=TOP10_FLOAT_HOLDERS_DATASET,
+        data_contract_source=DataContractSource.TUSHARE_RAW_CONTRACT,
+        column_schema=RAW_TOP10_FLOAT_HOLDERS_SCHEMA,
+        path_template=lake_path_template(raw_top10_floatholders_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD,
+        source_api=TOP10_FLOAT_HOLDERS_DATASET, source_doc=TOP10_FLOAT_HOLDERS_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.TUSHARE_API,), default_daily_ingestion_source=IngestionSource.TUSHARE_API,
+        bootstrap_sources=(IngestionSource.TUSHARE_API,), blocking_check_names=(TOP10_FLOAT_HOLDERS_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE, event_policy=EventPolicy.DAGSTER_RUN_ONLY,
+        performance_contract=_perf(
+            batch_grain="approved stock batch, commit by report_period", compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="up to 1000 rows/page; per-run approved rate, request and time limits",
+            notes="自然日披露窗口；按股票与报告期补缺；双期合并；逐页暂存和逐期原子提升。",
+        ),
     ),
     _tushare_raw_entry(
         asset_key=DAILY_BASIC_ASSET,
