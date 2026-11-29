@@ -645,9 +645,68 @@ LIMIT %s
 
 ## 17. 阶段 4　彻底删除公共请求的 `start`
 
-依赖 §15、§16 的各消费者迁移和验收。按 [公共请求定义](../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L48) 删除 `CalculationRequest.start` 及只为此字段存在的时区转换、范围比较、构建参数和从公共请求转发给 `ReadRequirement` 的代码。`CalculationRequest.end` 和普通分页的 `latest_rows` 继续承担各自职责。股票月线无需 `start` 的整段可用历史路径按既有规则运行。
+### 17.1 目标、调用方与请求合同
 
-逐一检查 [算子解析](../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L77)、[输出范围](../../packages/technical_indicators/src/goldenshare_technical_indicators/output/result.py#L145)、[DG 取数](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L1017)、[PostgreSQL 取数](../../src/foundation/clients/technical_indicator_postgres.py#L307)、两端 `expected_positions()`、脚本和测试。`RequestedRange.start` 是现有可空的输出字段，保留字段和序列化形状，新计算结果在 `output/result.py` 构造 `RequestedRange` 时将 `start` 置为 `None`，`requested.end` 继续回显请求截止时间。实际首根日期取 `range.actual_start`。`SourceDescription`、`PriceReadSelection` 的实际起点、读数起点、预热时间以及仍供内部查询使用的时间筛选继续按原职责维护。
+依照[方案 §9](technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start)，阶段 4 删除算子库公共请求的 `start`、内部 `ReadRequirement.start` 和仅供旧区间计算使用的分支。以 §15、§16 验收后的行为为准，保留现有行情来源、每页根数、指标及预热、错误格式和历史可达范围。本节描述待开发内容。
 
-1. **删除前的门槛。** 阶段 2、3 各入口已经按截止日和根数成功验收。核对全部 `CalculationRequest(...)`、`replace(...)`、公共字段读取、直接运行脚本和测试，清除仍构造或依赖旧输入的引用。以本地、Prod 的候选请求和实际结果为删除前基线。
-2. **删除后的门槛。** 在实际删掉 `CalculationRequest.start` 的候选上，传旧参数应在构造请求时失败，正常 `end/latest_rows` 及股票月线原调用应成功。用[编码测试](../../tests/app/technical_indicators/test_output_encoding_correction.py#L72)核对 `requested.start: null`、`requested.end`、`range.actual_start` 及其它输出结构。回归日线、周月线和分钟的实际目标、预热、游标、读取次数、错误和资源控制。正常、取消和同参重试沿前两阶段的预算及样本。删字段后的候选通过回归和独立审计才达到阶段 4 交付条件。
+以 `f7cf69d32` 为基线，核对仓库内六处正式请求构造。指数日线覆盖 DG 和 Prod 上证的普通及调试接线，指数周月线覆盖 DG 和 Prod，股票日线和周月线覆盖 DG 与 Prod，普通分钟覆盖 DG 的股票、指数行情、指标和九转接口。分页均已传 `end`、`latest_rows`。股票前复权月线只传 `end`，继续返回截至该日的整段可用历史，并沿用当前输出和输入预算。 [指数日线](../../src/app/dependencies/index_daily_technical_indicators.py#L49) · [指数周月线](../../src/app/dependencies/index_period_technical_indicators.py#L46) · [股票日线](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L69) · [股票周月线](../../src/biz/services/wealth/market/stock_detail/stock_period_kline_service.py#L73) · [指数分钟](../../src/biz/queries/wealth/market/index_detail_minutes/index_minute_calculation_reader.py#L97) · [股票分钟](../../src/biz/queries/wealth/market/stock_detail_minutes/stock_minute_calculation_reader.py#L88)
+
+| 位置 | 开发要求 |
+| --- | --- |
+| [公共请求](../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L49) | 删除 `CalculationRequest.start`、起止比较及对起始日的时区转换。`end` 仍要求带时区并归一到上海时间。分页要求正整数 `latest_rows`，缺省仅允许股票前复权月线。其它请求少传根数时，构造阶段报 `RequestInvalidError`，不进入读取。显式传旧 `start` 由构造函数拒绝，包含传 `None` 的情况。 |
+| [请求解析](../../packages/technical_indicators/src/goldenshare_technical_indicators/request_parser.py#L31) · [内部读数要求](../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/contracts.py#L137) | 删去 Prod 按根数选页分支中的 `normalized.start is None` 判定及 `_build_read_requirement()` 的起始日转换和转发。分钟 `end` 仍带时间，日、周、月内部读取仍转换为日期。保留数据集、复权、分钟接口和运行环境的能力限制及原有根数上限。 |
+| [算子回包](../../packages/technical_indicators/src/goldenshare_technical_indicators/output/result.py#L145) | 保留 `RequestedRange.start` 及序列化字段，固定输出 `requested.start = null`，`requested.end` 回显归一后的截止时间。`range.actual_start` 仍为实际首根。`SourceDescription`、`PriceReadSelection` 的来源起点、实际首末根和预热起点照常计算，选页与组装继续使用实际日期。 |
+| [独立指数日线九转](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L47) · [实施顺序](technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start) | K 线 HTTP 参数和回包沿用阶段 2、3 的合同，包括已有 `meta.startDate = null`。普通分钟的 v1 游标继续按原规则处理旧起始日槽。独立指数日线九转走专用查询，随阶段 5–7 接入、切换和退场。量化结构、顶底识别、DG 数据生产、Prod 成品日 K 分流及前端保持现有行为。 |
+
+### 17.2 删除旧区间读数分支
+
+| 文件与调用位置 | 删除和保留的实现 |
+| --- | --- |
+| [DG 读数定位器](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L1017) | `describe()` 保留股票周期专用路径和指数周月线按根数路径。删除旧指数周期 `_describe_index_period()` 及仅它使用的 `_index_period_keys()`。日线固定走 `_select_recent_daily()`，删旧 `_select()`、仅旧分支用的 `_Group`、`FIXED_SQL_STEPS`、`_count_group()`、`_read_stock_daily_group()`、`_bounds()`、键批次临时表及相关清理状态。清理 `time_range.py` 中仅这条旧链调用的 `range_filter()`、`check_period_cutoff()`。`_read_stock_period_partition()` 也用 `_open_metadata()`、`_may_match()` 和 `_check_group_bytes()`，股票周期仍需要这些函数。读数定位器的临时表、注册释放仍服务现行周期选页和股票分钟复权，保留。`PriceInputSession.next_batch()` 仍用 `stage_input.sql` 物化已读批次，共用模板继续使用。 |
+| [DG 日线选页与日历](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L914) · [DG 数据源](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L274) | 去掉 `_select_recent_daily()` 的起始分区下界及旧游标日期判断，继续从截止日倒序取目标、预热和更早一根。`_read_recent_index_calendar()` 用现有 `dg_index_daily_origin()` 代替原 `request.start is None` 时的下界，保留短页、探测更早一根和缺应有行情的校验。`expected_positions()` 去掉旧日线按区间查日历、上市退市及逐日停牌的分支，保留日线已读批次日期、股票周期及指数周月线处理。股票日线以 DG 实际可用行情到头为准，股票周月线专用 `stock_period_suspensions()` 继续服务收盘覆盖校验。 |
+| [DG 普通分钟](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L720) | `_describe_recent_stock_minutes()` 去掉按起始日估算目标根数的分支，`_select_recent_minutes()` 统一用 `latest_rows` 计算目标，删除 `target_limit` 覆盖和 `crossed_start`、起始时间过滤。保留从 `end` 向前读取、合成后计根数、历史预热、更早行情探测、交易所映射与股票前复权。达不到请求根数时返回实际可用根数，源读取和数据合同错误按各入口已有映射处理。 |
+| [DG 行情交付](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L388) | 现行股票周期走 `StockPeriodStream`，其余 DG 品种使用定位器保留的 Arrow 批次，空页由 `PriceInputSession.prepare()` 结束。删除 `_LakePriceStream` 为旧区间保留的行情文件二次打开、行组扫描及周期文件二次检查，保留合批、释放和 `IndexPeriodDates.check_delivery()`。现行 DG 指数周期仍在 `_describe_recent_index_period()` 读取成品前后检查文件版本；公共数据源合同中的 `price_paths`、`row_groups` 字段本阶段不调整。 |
+| [PostgreSQL 读数定位器](../../src/foundation/clients/technical_indicator_postgres.py#L379) · [PostgreSQL 数据源](../../src/foundation/clients/technical_indicator_postgres.py#L123) | `_describe_index_period()` 保留实际首尾日期探测及按根数选择，去掉按起止日查当期、目标和预热的旧 SQL。`describe()` 删除旧日线 `BETWEEN` 计数和预热选取，日线复用 `_describe_recent_daily()`。`open()` 保留 `StockPeriodStream` 和 `_RecentPriceRead`，删掉旧区间再次查行情的流及 `_PostgresPriceStream.next_batch()` 的游标取数分支。`expected_positions()` 保留指数周期日历及日线从 `selection.read_start` 至 `selection.target_end` 的校验。Prod 日线仍维持原指数页起点、股票上市退市和停牌检查、前复权和股票每日指标，同一只读事务消费已选批次。 |
+| [股票周月线公用读取](../../src/foundation/clients/technical_indicator_stock_period.py#L55) | 删除 `describe_stock_period()` 从 `requirement.start` 得到下界的逻辑。继续使用现行周线起点和月线数据范围、截止日、周线分页与预热、当期覆盖判断和文件或 SQL 的内部时间过滤。前复权月线继续使用现有输出预算检查整段历史。 |
+
+### 17.3 保留指数周月线交易日历校验
+
+当前 [DG](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L570) 和 [Prod](../../src/foundation/clients/technical_indicator_postgres.py#L345) 都先按截止日和根数选出目标，再读取预热。两端把首个目标周期和末根实际交易日写进临时的 `ReadRequirement` 副本，交给 `describe_index_period()` 推出日历起止日期。本阶段直接用已选日期推导相同范围：
+
+1. DG 目标 SQL 删除可空的起始日条件，保留 `period_start` 和 `trade_date` 的截止条件、倒序、`latest_rows + 1` 和重复周期检查。Prod 保留已有截止条件和多取一根。多取的一根用于探测有无续页或来源起点，只有它被选入实际预热时，才纳入交付和日历范围。两端去掉 `replace(..., start=..., end=...)`，将原 `requirement`、升序目标日期对、预热日期对和来源首尾传给共用函数。
+2. 在 [describe_index_period()](../../src/foundation/clients/technical_indicator_index_period.py#L90) 保留 `preceding_limit()`、来源起点判断、目标／预热根数和周期键校验。`calendar_start` 取来源最早合法周期标签与实际交付的第一根周期标签的较晚者，第一根可为预热。原按根数路径的 `period_request_start()` 总是落在目标首期，实际交付的第一根必在该期或更早，因此这个下界与基线一致。`calendar_end` 取末个目标实际交易日与来源最晚实际交易日的较早者，沿用原上界语义。请求截止日仍用于选页及回包，即使较晚也不拿它来补算末期交易日。空页不构造 `IndexPeriodDates`，不打开行情流。旧区间使用的 `period_request_start()`、`check_index_period_cutoff()` 及 `describe_index_period()` 的旧文件行组参数和 `IndexPeriodDates.file_version` 随旧分支删除。
+3. DG 和 Prod 的 `expected_positions()` 继续从 `IndexPeriodDates` 读取范围和实际日期对，经 `index_period_positions()` 核对每个应有周期及其最后实际开市日，接着由 `check_delivery()` 核对交付批次。有效节假日、全休市周期和截至已发布交易日的未完成期能通过。实际交付范围内少一期、错截止日、重复或交付错位仍报错。若文件或表只有晚于请求截止的当期成品，仍由 [read_page()](../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L71) 根据已发布范围、实际截止日和应有日期区分延迟、缺数和合法空页，普通和调试入口沿用阶段 3 的响应。记录选页、预热、日历查询与组装的读数，保持一次请求只消费这一批行情。
+
+### 17.4 测试迁移与退场检查
+
+| 测试位置 | 迁移和验收要求 |
+| --- | --- |
+| [公共合同](../../tests/foundation/technical_indicators/test_contracts.py) · [请求解析](../../tests/foundation/technical_indicators/test_stage_a_request_parser.py) | 请求夹具按实际样本给 `end` 和根数。以显式 `start` 和 `start=None` 被拒绝覆盖旧字段退场，停止用 `replace(..., start=...)` 模拟 Prod 能力判断。保留带时区的 `end` 转换、缺时区、非正整数、普通分钟 501 根拒绝、来源与复权不支持的反例。验证日、周、月及分钟的分页成功，缺根数拒绝，股票前复权月线省略根数成功。 |
+| [DG 股票日线](../../tests/foundation/technical_indicators/test_stage_b_stock_daily.py) · [日线 HTTP 回归](../../tests/app/technical_indicators/test_stock_daily_source_repair.py) · [Prod 股票](../../tests/app/technical_indicators/test_stock_daily_prod_recent.py) · [Prod 上证](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py) | 原区间选页用例按夹具独立给出的预期日期数和截止日请求，分别断言目标、预热、前复权、指标、日期错位／重复、文件／复权因子缺失与资源释放。旧 DG 股票用上市退市、停牌和交易日历补判区间缺数的测试退出旧规则，使用 §15.3 的零、三根、500／501 根证据，区分可用历史到头和真实读取失败。Prod 股票仍覆盖上市退市、全日停牌、应有行情缺失。现行指数日线继续覆盖短页、游标及应有交易日缺失。 |
+| [指数周月线源测试](../../tests/foundation/technical_indicators/test_stage_b_index_period.py) · [指数周月线 HTTP](../../tests/web/test_wealth_index_detail_weekly_monthly_api.py) · [股票周月线](../../tests/foundation/technical_indicators/test_stock_period_calculation.py) | 两种指数周期及两种后端均用实际 `end` 和根数验证预热首期、首批、续页、短页、空页、节假日最后交易日、全休市周期和合法当期。保留实际交付范围内缺期、重复、错误截止日和交付错位的反例；为缺期夹具保留前后真实周期，让校验范围确实覆盖缺口。旧区间抛出“later version”的断言改到现行普通和调试 HTTP，用 `endDate=2026-10-08`、只存在 `2026-10-09` 当期成品的夹具验证 `ID_QUERY_FAILED`，并用有效延迟作对照。保留 DG 文件读取过程中替换的失败、Prod 一次请求内的只读快照。股票继续覆盖周线当前期与续页、前复权月线全历史、超限、预热和九转。 |
+| [指数分钟](../../tests/foundation/technical_indicators/test_index_minutes_recent.py) · [股票分钟](../../tests/foundation/technical_indicators/test_stock_minutes_recent.py) · [指数分钟 HTTP](../../tests/web/test_index_detail_minutes_api.py) · [股票分钟 HTTP](../../tests/web/test_stock_detail_minutes_api.py) | 删除夹具的 `start` 参数。指数原“只取当日四根并预热”用例改为请求四根，验证仍可向前翻、预热值正确，保留同批文件读取次数。股票原“有起始日才为空或到头”改用确无更早有效行情的夹具；含旧日期行情时应返回它，缺其复权因子仍报错。合成短页按实际可用日期构造，保留跨日、90／120 分钟、指标和九转、截止时点、501 拒绝及旧游标槽拒绝非空日期的回归。原独立分钟区间调用的反例并入公共旧参数拒绝，环境不支持的反例仍用真实按根数请求。 |
+| [输出及算法](../../tests/foundation/technical_indicators/test_stage_c_output.py) · [编码](../../tests/app/technical_indicators/test_output_encoding_correction.py) · [取消与释放](../../tests/app/technical_indicators/test_execution_cancellation.py) | 输出测试改用现行指数分钟文件合同及 `calculate_with_source()`，移除对已删 `test_stage_b_index_minutes.py` 的导入，用已知分钟序列验证上海时区和空页。日线及周期保留独立数值预期、日期和 `source_as_of`，分别断言 `requested.start = null`、`requested.end`、`range.actual_start` 和 `source.read_start`。编码测试修正 `prepare_once()`，转发 `include_source_facts`；改用无 `start` 的正常请求和独立的字面 JSON 预期，保留一次最终编码及错误释放检查。同步 `test_admission.py`、`test_stock_daily_integration.py`、九转、趋势通道和注册表测试的公共请求夹具。取消测试使用有效的同参请求触发已存在的清理路径。 |
+
+现行路由测试抓到的算子请求应核对实际 `end`、`latest_rows`、股票月线省略根数，以及 `CalculationRequest` 与 `ReadRequirement` 均没有 `start` 字段。若旧测试以早已停用的二次打开行情函数作为拦截点，改为记录实际行情文件读取或业务 SQL，并检查交付批次沿用定位器的结果。按仓库追踪的 Python 文件检查构造、`replace()`、属性读取、导出和诊断入口，确保可运行调用已清零。历史诊断 `technical_indicator_d2_acceptance.py`、`technical_indicator_resources.py` 在当前合同下会在读源前退出，旧报告中的脚本是执行证据，均按[算子库实施 LLD](technical-indicator-operator-library-implementation-lld-v1.md#L163)处理。引用已退役 `CalculationInstance` 的底层测试先按基线收集记录，不计入通过数。若仍有本节要求的现行合同只有这些旧用例覆盖，将断言迁入上表可运行的用例并实际执行。
+
+### 17.5 验收基线、读数预算和交付条件
+
+**冻结基线。** `f7cf69d32` 是删字段前的代码基线。§15.5 的正式 DG 和 §16.4 的正式 Prod 回包对照、读数与取消记录用来核对来源、样本和现行合同。阶段 2 的 51 次 DG 和阶段 3 的 22 次 Prod 是历史实际读取数。若留存有可核对版本、参数和输入来源的回放数据，可用于同参对照。回放不完整时，从 Git 导出阶段 3 提交到 `/private/tmp`，在同一份符合现行合同的隔离 Parquet、PostgreSQL 夹具上运行两版。显式指定隔离 Lake 根和隔离数据库连接，夹具结果单列为隔离证据。正常样本实际选页和异常样本错误语义用相同输入对照，按 §16.4 处理回包生成时间与会话状态。
+
+| 隔离环境 | 正常对照请求数，每个版本各执行一次 |
+| --- | --- |
+| DG | 沿用 §15.3，六个普通分钟入口各首批、续页（12 次），股票 90／120 分钟各首批、续页（4 次），股票日线首批、续页、三根短页（3 次），指数周、月线各首批、续页（4 次）。另加 DG 指数日线首批、续页（2 次），股票周线首批、续页和股票月线整段（3 次）。共 `12 + 4 + 3 + 4 + 2 + 3 = 28` 次。 |
+| 隔离 PostgreSQL | 复用 §16.3 的路线，股票日线首批、上证日线及指数周月线各首批和续页（7 次）。另加股票周线首批、续页和股票月线整段（3 次）。共 `7 + 3 = 10` 次。 |
+| 候选额外的取消和同参重试 | DG 股票分钟、DG 指数周线、Prod 上证日线、Prod 指数周线，各在首条行情读数以后取消一次，再按相同参数重试一次，共 `4 × 2 = 8` 次。两版正常对照加上候选取消和重试共 `2 × (28 + 10) + 8 = 84` 次隔离读数尝试。参数拒绝用例读行情次数为零，§17.4 的异常、配置和输出用例也在隔离测试中完成。 |
+
+续页使用各版本返回的实际游标。事先确认隔离夹具能产生上表的续页，夹具的截止日、根数与预期页数写入验收记录。隔离夹具可以用更少的根数覆盖同一边界，另以定向测试核对实际 500 根和超限请求。回包先核对日期、根数及游标是否一致，再逐页比较目标和预热日期／根数、四价量额、涨跌幅、指标空值和数值、九转、状态及算子回包字段。记录 DG 行情 SQL 次数和涉及的不同路径数、Prod 业务 SQL 次数、预热和探测根数、回包大小与耗时。隔离两版同参下行情和日历读取次数、范围不得增加，也不得重新读已交付给算子的行情。缺文件、缺记录、超限、合法空页和取消继续按各自原有合同处理。
+
+**资源和中断。** 沿用 §14.3、§15.3 的现行资源配置，仓库默认工作含清理总时限 8,000 毫秒、清理预留和等待上限分别为 2,000 毫秒、算子输入上限 1,500,000 根、源文件上限 10,000 个。记录实际配置。取消后确认无成功回包，临时表、Arrow 批次、只读事务、连接与执行槽按已有时限释放。重试重新执行同一请求批次，结果和未取消请求一致。失败已进入读数的尝试计入记录，保留失败原因和使用量。隔离数据与过程记录置于 `/private/tmp`，两版复用同一输入快照，完成后在本节记录验收结果。
+
+**本阶段新增正式读取预算为零。** 已验收真实来源作为合同依据，删字段候选使用相同读取路径及真实合同的隔离样本验收。本阶段无需重采正式 DG 或 Prod 数据。若隔离发现无法解释的差异，暂停该项结论，列明标的、周期、截止日、根数及受影响字段，先查已有回包和读数记录。确需正式补测时另行确认，优先用已有同参基线加一次候选读取，缺基线才补成一对。任何正式补测须先明确实际读数上限及失败、取消和重试的占用，前两阶段的额度不延续。无正式数据写入、发布或部署操作。
+
+**交付条件。** 先确认基线、六处业务调用和以上清理清单，按 §17.2–17.3 同次删除输入字段和旧读取分支。再逐项核对 §17.4 的正反例、§17.5 的隔离对照与资源记录，确认回包合同、日期、预热、翻页和读数均符合原口径。独立审计通过后，方可进入方案阶段 5。
+
+### 17.6 开工复核（2026-11-29）
+
+阶段 3 的代码和验收记录已提交。对照方案 §9、阶段 2 和 3 的验收记录，用 CodeGraph 和仓库源码复核了六处业务请求构造、DG 和 Prod 两套读取器、输出组装及测试消费者。用周线和月线的已选日期构造零、一、两根预热的样例，复算前后的交易日历起止一致。旧编码替身签名和旧分钟测试导入的两个问题已落实到 §17.4 的迁移清单。新增正式读取预算、隔离对照及取消重试范围见 §17.5。现有仓库范围已具备开发条件，代码修改、隔离回归和交付审计待执行。
