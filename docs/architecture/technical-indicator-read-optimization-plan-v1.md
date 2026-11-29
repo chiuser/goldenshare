@@ -131,13 +131,15 @@
 | 2. 本地起始日清理 | 阶段 1 通过后，清理 §7 的分钟起始日和股票三年限制、§8 的本地股票日线起始日及补传上市日，以及本地指数周月线的起始日。用已交付的本地指数日线作为回归基线，验证首批、续页、短页、空页和未完成周期。 [LLD §15](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) |
 | 3. Prod 选页迁移 | 阶段 2 通过后，用实际交付的版本冻结旧版正式只读 HTTP 回包和读取次数。股票日线、上证算子日线和指数周月线从 PostgreSQL 同批读数用于选页、计算和组装，保留各自的缺数和历史查询行为。股票、指数普通和调试 K 线统一拒绝 `startDate`，包含 Prod 指数成品日 K。成品分支按截止日和根数读取原成品，原上限为 2,000 根。 [LLD §16](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld) |
 | 4. 删除公共 `start` | 阶段 2、3 完成后先证明所有调用方清零，再删除 `CalculationRequest.start` 和旧区间分支。删字段后的候选重新验收算法、预热、日期、分页和序列化合同。 [LLD §17](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld) |
-| 5. 指数日 K 带九转 | 阶段 4 通过后，以已验收的 Prod 上证按根数选页作为基线。普通、调试、首批及现有续页提供九转，继续提供旧独立路由供在用页面调用。 [九转 LLD 阶段 5](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
-| 6. 指数页面切换 | 阶段 5 回包对照通过后切换日线图和技术面，验证翻页、状态和重试，确认在用前端和调用方已切换。 [九转 LLD 阶段 6](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
+| 5. 指数日 K 带九转并统一计算 | 原九转同页回包范围已验收。按管理员确认的后端补充，先核实 Prod 基础行情的量额及历史覆盖，再将全部主要指数普通和调试日 K 统一为同批算子计算，单页最多 500 根，首屏盘口切到已核实的基础行情。后端独立验收通过后交阶段 6。 [现行方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [后端补充 LLD](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld) |
+| 6. 指数页面切换 | 后端补充通过后，按本地游标切换主要指数日线图、续页和技术面，验证日 K 同页重试，与统一计算后端同批发布。验证正常页面无旧独立日线九转请求。 [九转 LLD 阶段 6](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
 | 7. 独立日线九转退场 | 阶段 6 验收通过且受支持调用方无旧请求后，删除独立日线九转路由、专用查询和剩余引用。验收旧路由 404 及 OpenAPI 清零。 [九转 LLD 阶段 7](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
 
-实施依赖和退场条件见 [本地起始日 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)、[Prod 选页迁移 LLD](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)和[公共请求退场 LLD](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)。依次按实际回包、错误及翻页语义、读取和取消重试预算、有界真实验收判断能否清理。Prod 指数成品日 K 的九转同页接入按阶段 5 做对照。
+实施依赖和退场条件见 [本地起始日 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)、[Prod 选页迁移 LLD](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)和[公共请求退场 LLD](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)。依次按实际回包、错误及翻页语义、读取和取消重试预算、有界真实验收判断能否清理。旧 Prod 成品日 K 和 2,000 根已完成的对照属于历史记录。阶段 6、7 以后，主要指数趋势通道扩展复用统一后的日线计算和分页。 [趋势通道后续方案](technical-indicator-kline-composition-refactor-plan-v1.md#5-后续功能改造主要指数日线趋势通道)
 
 ### 9.1 阶段 3 的改动边界
+
+以下记录阶段 3 交付时的行为。旧 Prod 成品日 K、无游标回包及 2,000 根单页，在统一日线阶段按 [九转方案 §7.1](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment)退场。
 
 阶段 3 的算子取数迁移限于 Prod 股票日线、上证走算子的日线、指数周线和指数月线。沿用算子库现有的 `PriceSource` 接口，本地继续由 DG 读取器读文件，Prod 由 PostgreSQL 读取器查表，两套业务后端各自沿用现有的业务规则。改动集中在 Prod 选页、同批行情复用及对应的回包接线。HTTP 起始日退场覆盖所有股票、指数普通和调试 K 线入口的相应分支。 [数据源接口](../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/contracts.py#L196) · [运行时装配](../../src/app/runtime/technical_indicators/composition.py#L58)
 

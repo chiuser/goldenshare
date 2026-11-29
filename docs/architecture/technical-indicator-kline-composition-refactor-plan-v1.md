@@ -120,12 +120,14 @@ flowchart TD
 
 已确认范围是指数详情页现有 `majorIndices` 名单内的主要指数，**仅日线**。由指数日线入口在同一次请求中加入 `trend_channel`，继续用算子现有的 500 根预热规则，四轨随本批 K 线的 `factors.trendChannel` 返回。后续上线前需要下列工作，实施和验收独立于本次架构改进。
 
+本功能接在已验收的主要指数日线统一计算和阶段 6 页面分页之后，实施顺序排在旧独立九转接口退场之后。复用已有入口、基础行情、每页最多 500 根和下一页截止日。旧九转接口删除与四轨计算没有代码依赖。 [统一日线方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [读数和分页 LLD](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+
 | 位置 | 后续改动与验证 |
 | --- | --- |
-| 名单与路由 | 从 `IndexDetailUniverseService.load_universe()` 取得现有名单。Prod 普通与 debug 日线入口当前进入算子链路的条件含 `000001.SH` 和原页大小限制。按名单扩展可进算子的请求，分别明确详情首屏、历史页与超出算子页大小请求的行为。 [名单](/Users/congming/github/goldenshare/src/biz/services/wealth/market/index_detail/index_detail_universe.py) · [日线路由](/Users/congming/github/goldenshare/src/biz/api/wealth/market/index_detail.py) |
-| 本地及 Prod 数据源 | `daily_adjustment_paths()` 目前将 Prod 的普通指数日线限制在上证。扩大前，以名单为范围核对各指数的正式日线行情覆盖、可用历史起点、交易日、最高价和最低价。验证现有日线窗口、读取器及辅助字段读取能匹配其他指数，再开放对应来源。特别核对历史较短的指数和可读历史不足预热根数的页面。 [读取器合同](/Users/congming/github/goldenshare/src/foundation/clients/technical_indicator_stock_daily.py) · [Prod 日线装配](/Users/congming/github/goldenshare/src/app/dependencies/index_daily_technical_indicators.py) · [算子预热合同](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py) |
+| 名单与请求清单 | 从 `IndexDetailUniverseService.load_universe()` 取得现有名单。普通和调试日线复用已统一的算子入口，在 `index_daily_calculations()` 为名单加入趋势通道。首批、续页与超限继续沿用阶段 5 补充的合同。 [名单](/Users/congming/github/goldenshare/src/biz/services/wealth/market/index_detail/index_detail_universe.py) · [日线算子清单](/Users/congming/github/goldenshare/src/biz/services/wealth/market/index_detail/index_kline_calculations.py) |
+| 本地及 Prod 数据源 | 复用已接通并验收的基础日线读取器和历史边界。针对趋势通道核对同批最高价和最低价，以及历史不足 500 根预热时的结果。预热由算子决定，原页面根数和游标继续沿用。 [Prod 日线装配](/Users/congming/github/goldenshare/src/app/dependencies/index_daily_technical_indicators.py) · [算子预热合同](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py) |
 | 返回合同 | 将现有上证专用的四轨回包合同推广到支持趋势通道的主要指数日线。同步普通、debug、OpenAPI 及前端类型。每次首批和续页只调用一次算子库，行情与四轨使用同一批日期。保持已有其他日线指标及本地九转回包口径。 [现有指数返回类型](/Users/congming/github/goldenshare/src/biz/schemas/wealth/market/index_detail.py) · [debug 回包](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/debug_response.py) |
-| 前端 | 后端 `supportsTrendChannel` 与图层选项按同一名单和日线能力返回。前端图表、四轨适配和历史加载根据日线能力及 `nextEndDate` 工作，清理这条链上针对 `000001.SH` 的判断及上证专用类型约束。用上证和非上证指数验证首屏、翻页、换周期及日期和四轨逐根对应。 [后端能力](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py) · [前端四轨适配](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts) · [前端历史入口](/Users/congming/github/goldenshare/wealth/src/features/index-detail/controller/useIndexDetailController.ts) |
+| 前端 | 后端 `supportsTrendChannel` 与图层选项按同一名单和日线能力返回。图表及四轨适配按日线能力工作，清理图层和四轨类型上针对 `000001.SH` 的约束。复用阶段 6 已统一的 `nextEndDate` 翻页。用上证和非上证指数验证首屏、翻页、换周期及日期和四轨逐根对应。 [后端能力](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py) · [前端四轨适配](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts) · [前端历史入口](/Users/congming/github/goldenshare/wealth/src/features/index-detail/controller/useIndexDetailController.ts) |
 
 ## 6. 推进与验收
 

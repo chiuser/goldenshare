@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜指数日线九转阶段 5 已通过验收。** 上证和沪深 300 的正式 Prod 对照及独立审计通过。共 18 次正式只读请求，含原预算 17 次及单独授权的 1 次旧版沪深 300 普通首批补读。阶段 6 尚未开始。后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [方案 §7](#index-daily-nine-turn-retirement) · [阶段 5 最终审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
+**2026-11-29｜阶段 5 原范围已验收，主要指数 Prod 日线统一计算待补做。** 原验收覆盖上证和沪深 300 的九转随日 K 回包，共 18 次正式只读请求。阶段 6 暂停，先核实 Prod 基础日线量额和历史覆盖，再完成 [§7.1 后端补充](#prod-index-daily-source-alignment)。后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [阶段 5 原验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
@@ -105,14 +105,26 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 
 **管理员已确认的顺序。** 阶段 5 先独立完成后端验收。阶段 6 的页面能读取本批九转状态并完成同页重试后，与阶段 5 后端同批发布。随后确认在用页面和受支持客户端已切换，再由阶段 7 单独删除 `GET /api/v1/wealth/market/index-detail/nine-turn` 及专用后端查询。现有页面收到标记数组就会跳过旧查询，并把空数组显示为暂无标记。前后端同批发布可让正常无标记、缺数和失败保持可辨。 [页面首批识别](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [页面状态处理](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L119)
 
-**当前代码。** 本地指数日 K 已在同一次算子请求中计算并返回 `nineTurnMarkers`。Prod 上证 1–500 根走已有算子选页，计算和组装尚未加入九转。其余 Prod 指数以及上证 501–2,000 根走指数日线技术因子成品路径，九转仍由页面另查。上证算子日 K 沿现有游标续页，Prod 成品日 K 沿现有单页合同。 [路由分流](../../src/biz/api/wealth/market/index_detail.py#L165) · [本地同批回包](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L172) · [Prod 上证算子清单](../../src/app/dependencies/index_daily_technical_indicators.py#L48) · [Prod 上证组装](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L210) · [成品日 K](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L90)
+**阶段 5 候选现状。** 本地指数日线与 Prod 上证 1–500 根，同批计算并返回九转，支持游标续页。其余 Prod 指数及上证 501–2,000 根从指数日线技术因子表选本页，再按本页交易日查九转结果表，合在一个日 K 回包中，成品回包没有日 K 游标。独立日线九转接口仍挂载。 [路由分流](../../src/biz/api/wealth/market/index_detail.py#L190) · [算子清单](../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py#L19) · [成品日 K 与九转](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L184)
 
 | 顺序 | 方案和通过标准 |
 | --- | --- |
-| 5. 日 K 回包覆盖所有在用分支 | 本地及 Prod 上证现有算子日 K 共用本批行情和预热，成品日 K 只按已选交易日匹配指数日线九转成品，保留最大 2,000 根。普通和调试日线提供必有的 `nineTurnMarkers`、`nineTurnDataStatus`。成功无标记保持 `READY` 和空数组。成品九转读数或合同失败时，已取得的日 K 随九转 `ERROR` 返回。独立验收首批、已有续页及读取开销后交给阶段 6，继续提供旧接口。 [后端接入 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
-| 6. 切换指数页面 | 普通和调试页的日线图、续页和技术面摘要使用本批标记与状态，九转出错可重试同一页。前后端联调通过后与阶段 5 同批发布，旧 HTTP 路由继续可用。 [页面切换 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
+| 5. 日 K 回包覆盖所有在用分支 | 原范围已验收，保留基线和证据。发布前先做 [§7.1 后端补充](#prod-index-daily-source-alignment)，独立验收统一算子计算、盘口量额和全部主要指数的日线分页。 [原后端接入 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
+| 6. 切换指数页面 | 后端补充通过后，普通和调试页的日线图、续页和技术面摘要使用本批标记与状态，失败按原参数重试本页。前后端联调通过后同批发布，旧独立日线九转 HTTP 路由继续可用。 [页面切换 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
 | 7. 单独删除旧支路 | 确认同批发布版本及受支持调用方已切换后，单独删除旧后端路由、专用查询、已退出的 HTTP 合同和只服务旧路径的测试。验收旧路由返回 404、OpenAPI 无该路由、分钟九转可用。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
 
-**阶段 5 验收边界。** 以阶段 4 提交为比较基线，先用隔离 PostgreSQL 和本地 Parquet 验证日 K、九转状态、首批和原有续页。正式验证另行授权，最多 12 次日 K、3 次旧九转对照、2 次取消和重试，共 17 次 Prod 只读请求。样本、逐次计数及停止条件见 [LLD §13.4](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-acceptance)。
+**阶段 5 原验收记录。** 以阶段 4 提交为基线，隔离环境和正式 Prod 已完成原范围对照。原预算 17 次和单独批准的 1 次补读已用完。 [原验收条件](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-acceptance) · [实测结果](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
 
-清理范围是指数**日线**独立九转支路。技术面查看未加载分钟周期仍使用 `/minute-nine-turn`。Prod 成品日 K 继续使用指数日线九转成品，DG 数据生产、同步及正式数据各按其现行职责。候选版本的回包、OpenAPI、前后端及退场交接见[九转实施 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)。
+<a id="prod-index-daily-source-alignment"></a>
+
+### 7.1 阶段 5 补充　主要指数 Prod 日线与本地对齐
+
+1. **日 K 与指标共用一批基础行情。** 范围为指数详情现有 `majorIndices` 名单的 Prod 普通和调试日线。业务把截止日和期望根数交给算子库，算子从 `core_serving.index_daily_serving` 读取本页及所需前置历史。一次计算生成原有价格、MA、BOLL、MACD、KDJ、九转及上证现有四轨，按本页交易日组包。移除日 K 对指数日线技术因子表与指数日线九转结果表的查询。其他主要指数扩展趋势通道按其单独需求执行。 [主要指数配置](../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json) · [现行算子入口](../../src/app/dependencies/index_daily_technical_indicators.py#L48)
+2. **Prod 按本地方式翻页。** 日 K 单页 1–500 根，首批和续页的页面请求都为 500 根。保留省略 HTTP `limit` 时的既有 300 根默认值。普通、调试入口在读行情前统一拒绝 501–2,000 根；所有主要指数随日 K 返回 `meta.nextEndDate`，续页按该日期向前取，到头回 `null`。以基础行情的可用历史和已核实的原页面范围确定各指数的历史边界，保留上证算子原有分页范围，避免把上证的固定日期套给其他指数。 [本地续页](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L149) · [现行 HTTP 解析](../../src/biz/api/wealth/market/index_detail.py#L68)
+3. **先核实量额，再切首屏和日 K。** Prod 首屏盘口的成交量、成交额当前仍与指数日线技术因子表关联。先以指数公司可复核的同日数据和已留存独立证据核实 Prod 基础日线，重点核对深证成指、创业板指的历史差异和近期值。已完成的深证成指历史修复仅覆盖 DG。若 Prod 基础日线需修，按原数据方案另行完成有界修正和读回后再切源。目标是普通和调试的首屏盘口与日 K 对同一个指数同一天使用同一来源和单位。 [首屏代码](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L96) · [量额审计及修复记录](../datasets/index-volume-normalization-plan-v1.md#55-正式修复与独立验收)
+
+**通过标准。** 所有名单内指数首批和续页连续、无重复，短页与到头行为和本地一致。普通与调试的字段、单位和业务日期对齐，同一页的价格和指标日期逐根一致，九转以同批收盘价独立复算。用隔离测试及另行批准的正式只读对照核实旧表读数为零、资源预算与取消重试。具体实现、数据前置核验与验收见 [LLD §13.10](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)。
+
+**后续交接。** 后端补充验收通过后，阶段 6 用与本地一致的日 K 回包接通所有主要指数的首批、续页和技术面。联合计算失败时按原参数重试日 K，已显示的数据保持。后端与页面同批发布后，日线业务对指数日线技术因子表、九转结果表和旧独立日线九转接口均为零依赖。阶段 7 确认调用归零后，删除旧接口及专用代码。其他主要指数趋势通道扩展随后复用这套已验收的日线入口、基础行情和分页，只补四轨、能力声明和图层。 [页面与重试](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) · [旧接口退场](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) · [趋势通道后续方案](technical-indicator-kline-composition-refactor-plan-v1.md#5-后续功能改造主要指数日线趋势通道)
+
+阶段 7 的删除范围是指数 **日线** 独立九转支路。技术面查看未加载分钟周期继续用 `/minute-nine-turn`。量化结构、顶底识别、波段核对、股票、其他周期，以及 DG/Prod 数据集生产和发布仍按各自现行合同。

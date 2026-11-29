@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧独立日线九转接口及专用查询。现行设计见[§12](#prod-stock-nine-turn-lld)，验收见[阶段 1](#prod-stock-nine-turn-stage1)、[阶段 2](#prod-stock-nine-turn-stage2-audit)、[管理员人工验收](#prod-stock-nine-turn-manual-acceptance)及[阶段 3 真实 Prod 只读技术验收](#prod-stock-nine-turn-stage3-audit)。下方原阶段“Prod不变／无标记数组／保留独立接口”的要求仅适用于原实施阶段，历史验收结果保留。
 
-**2026-11-29｜指数日线九转阶段 5 已通过验收。** 隔离验收、正式 Prod 只读对照及独立审计均通过。正式读取共 18 次，含原预算 17 次及单独授权的 1 次旧版沪深 300 普通首批补读。阶段 6 尚未开始。阶段 5 后端与阶段 6 页面同批发布，阶段 7 单独删除旧路由。 [阶段 5 最终审计](#index-daily-nine-turn-stage-5-final-audit)
+**2026-11-29｜阶段 5 原范围已验收，主要指数 Prod 日线统一计算待补做。** 正式只读对照共 18 次。阶段 6 暂停，待 [§13.10 后端补充](#prod-index-daily-source-alignment-lld)验收通过后恢复。补充后的后端与阶段 6 页面同批发布，发布后的日线图、续页和技术面统一使用日 K 回包。阶段 7 单独删除旧路由。 [阶段 5 原验收](#index-daily-nine-turn-stage-5-final-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](#10-本机切换后复验) · [专项方案](technical-indicator-nine-turn-plan-v1.md)
 
@@ -536,6 +536,8 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 ### 13.1 阶段 5　执行依赖与回包规则
 
+§13.1、§13.4、§13.6–13.9 保留原阶段 5 的设计和验收快照，含 2,000 根成品日 K 和附加查询失败规则。现行后端开发按 §13.10，阶段 6 和阶段 7 分别按更新后的 §13.2、§13.3、§13.5 执行。
+
 本节落实[方案 §7](technical-indicator-nine-turn-plan-v1.md#index-daily-nine-turn-retirement)。以阶段 4 提交 `3fed23fba` 为改造前基线，现有日 K 只按截止日和根数选页。阶段 5 独立验收后端，通过后交给阶段 6 联调，前后端同批发布。阶段 7 单独退场旧独立路由。原日 K 的行情、指标、量价单位、空页和分页规则继续适用。分钟和股票九转、量化结构、波段核对及 DG 数据生产沿现行路径。 [阶段 4 验收](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)
 
 | 现行代码 | 开发要求 |
@@ -567,12 +569,17 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 ### 13.2 阶段 6　页面切换
 
+**进入条件。** §13.10 的后端独立验收通过，普通、调试首屏和日 K 均已使用已核实的 Prod 基础行情，同页指标和九转都由算子计算。以前的成品联查验收只能作为阶段 5 基线。
+
 | 位置 | 迁移和退场动作 |
 | --- | --- |
-| [首屏控制器](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [历史页控制器](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L122) | 首批和已有续页直接解析日 K 的数组与九转状态。从当前日 K 实际日期索引标记，检查日期超出本页、重复或顺序错及切换请求的过期回包。删除 `loadLayer()` 对独立日线的请求、按首尾区间补查、`embeddedNineTurn` 双路径和只服务其存在的重试。日线九转错误重试使用同一批 `/kline` 的参数，成功后更新该批，续页不得额外推进或把同一批 K 线再拼一次。 |
-| [共享指数页面](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L106) · [普通页](../../wealth/src/pages/index-detail/IndexDetailPage.tsx) · [调试页](../../wealth/src/pages/index-detail/IndexDetailDebugPage.tsx) | 日线主图与技术面摘要用同一份当前批次标记和状态。删除日线 `stateFor("day")`、独立 ensure/retry 分支；保留分钟期 `useNineTurnSeriesRegistry()` 和指数分钟加载、调试页现有识别与波段控件。`indexNineTurnLoader.ts`、`nineTurnApiClient.ts` 只删除指数日线 URL 与已退出的日期参数分支，其他证券及分钟消费者按现行合同。 |
+| [首屏控制器](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [历史页控制器](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L149) | 所有主要指数都用日 K 回包的 `nextEndDate` 进入本地同款翻页，取消按 `000001.SH` 特判的历史能力。首批 `endDate` 来自 `page-init.asOfTradeDate`，接下来按本页游标。同一份日 K 数据解析标记、状态及本页交易日，删除 `loadLayer()` 的日线九转补查、`embeddedNineTurn` 双路径及对应专用重试。校验重复、越过本页的标记和过期回包，只把新页合并一次。到头停止请求。 |
+| [共享指数页面](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L106) · [普通页](../../wealth/src/pages/index-detail/IndexDetailPage.tsx) · [调试页](../../wealth/src/pages/index-detail/IndexDetailDebugPage.tsx) | 主图和技术面摘要读取同一份日线状态和标记。删除 `stateFor("day")`、`ensure("day")` 与独立日线重试，保留分钟 `useNineTurnSeriesRegistry()`、指数分钟图及摘要补查和调试页现有识别与波段控件。`READY + []` 提示「当前窗口暂无九转标记」，有合法空日 K 则显示日 K 无数据，延迟和缺项按各自回包说明。 |
+| [指数九转前端读取](../../wealth/src/features/index-detail/api/indexNineTurnLoader.ts#L7) · [九转客户端](../../wealth/src/features/nine-turn/api/nineTurnApiClient.ts#L28) | 删除指数日线 `startDate` 映射、独立日线 URL、服务它的分支和只验证 fallback 的前端夹具。保留分钟 URL、频率、游标、校验、取消，回归股票和指数分钟消费者。阶段 6 页面可运行代码中旧日线 URL 和请求数归零。 |
 
-页面按 [现有九转状态映射](../../wealth/src/features/nine-turn/model/nineTurnAdapter.ts#L142)保留区别。九转源正常且无可显示标记时提示「当前窗口暂无九转标记」。全部缺结果、延迟或部分覆盖沿用各自提示和可用标记。查询失败时保留本页 K 线及其他图层，九转显示错误并允许同页重试。必须有独立测试避免把所有空数组都解释成同一种状态。首批与历史页使用实际交易日核对结果，重试只更新该页，已加载历史及游标继续有效。联调须验证 `READY + []`、`EMPTY` 和 `ERROR` 分别显示正确的提示和操作。当前客户端一看到标记数组就停止旧请求，且按数组是否为空判断状态。阶段 5 的产物验收后留待阶段 6，只有同时包含新状态读取和重试的前后端版本才可发布。 [当前首批识别](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [当前图层与技术面](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L119)
+**重试规则。** 联合算子错误走日 K 失败流程。若已经取得 `page-init.asOfTradeDate`，日 K 首批失败时重发同一指数、同一截止日、500 根的普通或调试日 K，主图和技术面复用该请求结果。`page-init` 自身失败才重试原首屏请求。续页失败保留已显示的日 K、标记、视野和未推进的游标，重试同一个失败页，成功后合并一次。切换指数、交易日或离开时取消旧请求，迟到结果不改变当前页面。旧成品附加查询的 HTTP 200 与九转 `ERROR` 用例保留为历史阶段 5 记录，当前页面联调改验实际日 K 错误与恢复。
+
+**联调。** 普通、调试各验上证与非上证的首批、左拖续页和到头行为，检查每条请求均走当前普通或调试 `/kline`、`limit=500`、下页截止日取上一页游标。技术面核对日线标记与主图一致，打开技术面允许当前支持的未加载分钟周期继续补查分钟九转。页面测试和浏览器用隔离后端触发首批失败、续页失败、同参重试、取消快切、合法空页和有行情无标记。对照普通与调试盘口相同来源、上证四轨延续、非上证原有能力及周月线和分钟回归。网络记录中旧日线九转请求必须为零。 [页面测试](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx) · [控制器测试](../../wealth/src/features/index-detail/controller/useIndexDetailController.test.tsx) · [现有状态映射](../../wealth/src/features/nine-turn/model/nineTurnAdapter.ts#L142)
 
 <a id="index-daily-nine-turn-stage-7"></a>
 
@@ -580,7 +587,9 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 | 位置 | 迁移和退场动作 |
 | --- | --- |
-| [路由装配](../../src/app/api/v1/router.py#L85) · [旧日线路由](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L47) · [旧查询服务](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L49) | 阶段 5／6 同批发布验收通过、确认在用页面及受支持调用方无需旧请求后，单独删除旧独立路由挂载、文件、专用查询和不用的日线游标和用例。新日 K 使用的按实际日期匹配、版本和标记规则在阶段 5 已迁出。九转 DTO、状态策略、分钟路由及其游标按实际引用保留。同步[指数详情 API 合同](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md)和 OpenAPI 当前说明，明确旧路由退出。 |
+| [路由装配](../../src/app/api/v1/router.py#L85) · [旧日线路由](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L47) | §13.5 同批发布验收通过，在用页面和受支持调用方的独立日线九转请求归零后，删除旧挂载、路由文件和 `/index-detail/nine-turn` 的参数合同。此步骤不再修改日 K 选页、行情来源或指标组装。 |
+| [旧查询服务](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L41) · [旧查询](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L22) · [日线专用游标](../../src/biz/services/wealth/market/nine_turn/daily_nine_turn_cursor.py) · [DG 旧日线日期读取方法](../../src/foundation/clients/local_lake/index_daily_reader.py#L119) | 退场两份专用查询、专用异常、`daily_nine_turn_cursor.py` 和 `ordinary_daily_page_dates()`。按改动后的真实引用复查，只有独立日线成品使用的版本验证和测试可一起清理。保留 `IndexDailyLakeReader` 的基础行情／交易日历方法，保留分钟依赖的 `nine_turn_query_params.py`、`build_nine_turn_response()`、共用 DTO 和分钟游标。日 K 同批组装继续用 `compose/nine_turn.py` 的状态函数。 |
+| [独立日线 API 测试](../../tests/web/test_wealth_index_nine_turn_api.py) · [本地来源混合测试](../../tests/web/test_wealth_index_detail_local_daily_sources.py) · [运营表卡](../../src/ops/queries/biz_table_card_query_service.py#L47) | 只删旧日线接口成功、专用查询和游标用例及仅为旧入口准备的夹具。增加旧路由 404、OpenAPI 无路径的退场断言，保留并回归日 K 和首屏、分钟、技术面。`IndexNineTurnDaily` 表模型仍为运营表卡使用，指数日线技术因子表仍有量化结构与波段核对消费者，保留两张表、数据模型、生产和同步。实现时同步[指数详情 API 合同](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md)。 |
 
 <a id="index-daily-nine-turn-stage-5-acceptance"></a>
 
@@ -608,9 +617,9 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 ### 13.5 联调、同批发布和旧接口退场
 
-1. 阶段 5 后端单独通过 §13.4 后交阶段 6。用[页面测试](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx)及[控制器测试](../../wealth/src/features/index-detail/controller/useIndexDetailController.test.tsx)核对普通和调试页首批、横向翻页、图层、技术面、同页重试、快速切换取消与跨页去重。浏览器联调确认日线图、历史页和技术面不再查询旧接口，其他九转入口照常。
-2. 阶段 5 后端和阶段 6 静态前端作为同一发版组合切换，旧日线九转路由继续可用。按现有发版流程核对运行后端和在用页面版本，验收首批、续页、技术面及错误重试。任一部分失败，同批回退到上一个已验收的前后端组合。
-3. 阶段 7 单独发布旧接口删除。确认阶段 5／6 已发布且受支持调用方已切换后进入。回归旧路由 404、OpenAPI 无旧路径、仓库内可运行的旧日线 URL 及专用查询已清理，以及日 K 首批和续页、分钟九转与技术面。
+1. 阶段 5 补充按 §13.10 完成独立验收，阶段 6 按 §13.2 用隔离环境做页面联调。联调通过后核对候选后端、前端构建产物、技术指标包和实际配置属于同一版本。保留一份上一个已验收前后端组合的恢复记录。阶段 5 原候选单独通过，只用于对照。
+2. 按已有[发版流程](../release/release-process-v1.md)将补充后的后端与阶段 6 静态前端同批切换，可以按管理员此前确认的方式停机、更新、再启动。发布后通过浏览器网络记录验普通与调试的首屏量额、首批与实际游标续页、图表和技术面九转一致、旧 URL 零调用。失败重试与取消先在隔离浏览器完成。正式业务回归以普通上证、调试深证成指各一次首屏加两页日 K 为最小覆盖，发版前按实际页面请求清单确认读取预算和失败恢复的范围。发版及正式验证范围单独批准，阶段 5 的只读额度不延续。任何一端验证失败时按原流程恢复上一个已验收的前后端组合，再核对两端运行版本和日 K。旧路由在阶段 6 仍挂载，与正常日线业务无依赖。
+3. 阶段 7 单独发布 §13.3 的物理删除。进入前以当前页面产物、浏览器网络记录和受支持调用方引用检查证明旧接口已退出。发布后再核实旧路由 404、OpenAPI 无旧路径、日 K 首批与续页正常、分钟九转及技术面正常。引用检查或验证失败就停止该次退场，按原发版流程恢复阶段 6 整套已验收组合。阶段 7 的代码和验收均不改正式数据。
 
 ### 13.6 阶段 5 开工复核（2026-11-29）
 
@@ -674,3 +683,37 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 与已保存的 `9230ba4de` 候选普通回包逐字段对照。日期、价格、量额、指标、行情状态、分页形状和其余原有业务字段一致。生成时间单列，两次的会话状态分别按生成时间复算通过。旧版使用 4 条业务 SELECT，分别读取指数身份、交易日历、指数日线技术因子成品和日线日期。候选这 4 条 SQL 的文本和绑定逐项一致，另有 1 条按本页 500 个交易日查询九转的业务 SELECT。该页九转状态为 `READY`，468 枚标记（14 枚完成）与旧独立接口逐项一致。
 
 独立审计合并复核了 18 条请求记录、6 对新旧日 K、3 组旧独立九转，以及上证的断开清理和同参重试，满足 §13.4。总计原预算 17 次加授权补读 1 次，其中 16 次 HTTP 200、1 次原脚本错误导致的 HTTP 500、1 次客户端断开。正式 DG 读取、数据写入和发布均为 0，阶段 6 尚未开始。
+
+<a id="prod-index-daily-source-alignment-lld"></a>
+
+### 13.10 阶段 5 补充　主要指数 Prod 日线统一计算
+
+落实[方案 §7.1](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment)。以已验收的 `9230ba4de` 候选和 §13.7–13.9 的证据为迁移基线。本轮顺序是**先核实基础行情，再开发和独立验收后端，接着恢复阶段 6，最后由阶段 7 删除旧独立路由**。指数日线可用历史边界、成交量和成交额以核实后的 Prod 基础行情为准。当前 `majorIndices` 配置含 10 个代码，实际支持名单由 `IndexDetailUniverseService.load_universe()` 取得。上证现有四轨随日 K 保留，其他主要指数四轨扩展按[独立方案 §5](technical-indicator-kline-composition-refactor-plan-v1.md#5-后续功能改造主要指数日线趋势通道)。 [主要指数配置](../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json) · [名单入口](../../src/biz/services/wealth/market/index_detail/index_detail_universe.py#L50)
+
+#### 13.10.1 开工前核验基础行情
+
+1. **先复用已核实证据。** 8 月的旧审计在深证成指 `399001.SZ`、创业板指 `399006.SZ` 发现两表量额自 2026-07-06 分叉。11 月更细的独立记录发现深证成指 Prod 普通日线 7 月 6 日已与国证指数官网相符，7 月 2／3 日有已知差异，当前 Prod 记录和更早历史仍须按实际样本核对。11 月 26 日完成的是 DG 最近三年的修复，不能据此判断 Prod 已修。2026-07-06 两表不相等不能直接判基础行情错，必须核对指数公司同代码、同交易日数据。 [8 月生产审计](../../wealth/docs/pages/index-detail/index-detail-m0-production-audit-v1.md#62-量额异常) · [11 月旧值核对及 DG 修复](../datasets/index-volume-normalization-plan-v1.md)
+2. **固定读取范围。** 第一条只读 SQL 取名单内各指数在 `core_serving.index_daily_serving` 与 `core_serving.index_factor_pro` 不晚于 `2026-11-27` 的首、末交易日，按指数代码和交易日定位，最多 10 个指数 × 2 表 × 2 个边界记录。第二条按明确的键对照两表日期、四价、昨收、涨跌幅、成交量和成交额。以该日作为首屏近期对照。键为名单内各指数在该截止日的实际最新行情日，加深证成指和创业板指各自的 2026-07-02、07-03、07-06、07-07，以及深证成指 2000-01-04，去重前最多 `10 + 2 × 4 + 1 = 19` 个。使用同一个只读可重复读事务。计划为 2 条业务 SELECT，允许因中断或瞬时错误对其中一条按原参数重试 1 次，合计上限 3 条。已执行的查询含失败和取消都记账。此前阶段的额度已结清，本清单经单独授权后执行。
+3. **用独立数据定对错。** 核对上游数据是指数样本汇总，保存日期、源值、原单位和换算结果。Prod 日线回包成交量为手、成交额为千元。若引用国证指数官网的股数和元值，用每手 100 股、每千元 1,000 元换算到同一单位后按字段存储精度比较。两表差异时按已留存的指数公司记录裁决。独立记录缺失时列出缺哪几个键，补取只包含这些键的源证据前单列范围。本步只核对历史覆盖和量额，旧指标列仅在后续回包对照中使用。 [现行字段及单位](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#43-状态与字段规则) · [基础行情模型](../../src/foundation/models/core_serving/index_daily_serving.py#L19)
+4. **开工判定。** 每个代码给出已核实的可服务历史边界，确认切源不会少掉原来能按 500 根游标翻到的历史，也覆盖原普通指数单页可达的有效历史。上证延用已验收的 2010-01-04 页面起点，更早的基础行情仍供预热。发现原来可翻的日期缺行、量额错误或独立证据不足，记录标的、日期、双方实际值和影响。按原数据修复方案核准必要处理，修复与读回独立执行。用修复后的证据再审计开工。暂不增加数据来源回退、前端倍率或运行时日期限制来掩盖差异。
+
+#### 13.10.2 实现位置与职责
+
+| 位置 | 实现与验收规则 |
+| --- | --- |
+| [普通路由](../../src/biz/api/wealth/market/index_detail.py#L147) · [调试路由](../../src/biz/api/wealth/market/index_detail_debug.py#L57) · [App 路由装配](../../src/app/api/v1/router.py#L85) | `query_kline_response()` 对所有支持的 `period=day` 接到同一个 `run_index_daily_kline()`，把装配参数从 `run_sse_kline` 改为与职责相符的 `run_daily_kline`。普通及调试日线在进入应用执行和行情读取前校验 `limit=1–500`，省略沿用 300，501、2,000、2,001 根均返回 `ID_REQUEST_INVALID`。统一拒绝 `startDate`。响应声明改用现有带游标的日线模型，保留现有上证四轨模型及周月线模型，更新 OpenAPI 和调试投影。同时更新指数详情 API 合同的量额、选页及失败规则，独立日线九转接口条目留到阶段 7 删除。 |
+| [App 算子请求](../../src/app/dependencies/index_daily_technical_indicators.py#L48) · [日线算子清单](../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py#L19) | `CalculationRequest` 维持 `security_type=index`、`period=day`、`adjustment=none`。业务只给取数边界 `end`、`latest_rows`，使用配置名单校验，算子仍负责历史需求。保留 MA 5/10/20/30/60/90/250、BOLL、MACD、KDJ、九转及价格输出，上证随同一次计算返回现有四轨。一次日 K 请求只执行一次联合算子。 |
+| [日线数据源能力](../../src/foundation/clients/technical_indicator_stock_daily.py#L34) · [PostgreSQL 选页](../../src/foundation/clients/technical_indicator_postgres.py#L264) · [本地选页](../../src/foundation/clients/local_lake/technical_indicator_price_locator.py#L516) | `daily_adjustment_paths()` 开放经业务名单校验的 Prod 普通指数日线，底层保持按标的、数据源与复权类型选取。`_describe_recent_daily()` 的指数分支使用 §13.10.1 核实的边界。其他指数在选页的同一只读快照内按指数代码取基础行情最早有效日，复用 `(ts_code, trade_date)` 索引，优先合并到现有定位查询。上证继续用已验收的页面边界，保留既有严格校验。沿用交易日历和完成日规则，按本页和预热实际日期核对已发布范围内应有的交易日，区分早于可用历史的合法空页和日期范围中间缺数。真实缺数继续走日 K 错误。用同一只读快照交付行情和 `SourceReadFacts`，本页按日期升序，最早可见 K 线之前有历史时，满页回实际上一根作为 `nextEndDate`。短页、合法空页和读到边界的满页均回 `null`。不能用预热根数或上一自然日推造游标。 |
+| [查询服务](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L89) · [日线组装](../../src/biz/services/wealth/market/index_detail/index_daily_kline_service.py#L94) · [九转组装](../../src/biz/services/wealth/market/index_detail/compose/nine_turn.py) | 两端各自确定行情截止日，由 `prepare_calculated_result()`、`assemble()` 按日组包，逐根校验返回日期和目标行情相同，保留同批量额、诊断、九转和上证四轨。移除 `query_kline()` 的成品日 K 整条退场分支及其私有方法，含 `_load_daily_nine_turn()`、`IndexDetailQuery.load_kline_rows()`、`load_daily_nine_turn_rows()`、成品 MA 缺项探查及专用九转组装 `build_index_daily_nine_turn_from_serving()`。先逐一核对 callers，再移除只被这条分支引用的读取、SQL、DTO 和调试分支。本地保留 `_build_recent_daily_kline()`；旧独立日线九转继续有自己的查询和路由，阶段 7 退场。 |
+| [首屏盘口](../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L59) · [盘口 SQL](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L96) · [周月线日期消费者](../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L44) | 验证量额通过后，`load_latest_quote()` 从最新同日基础行情返回 `vol` 和 `amount`，删除对 `IndexFactorPro` 的 JOIN。普通和调试 `page-init` 使用同一行的日期、四价与量额，保留 `asOfTradeDate`、现有量额空值语义与诊断码，文案指明实际缺少的基础行情字段。周月线在省略截止日时复用该方法，依赖的仅是 `trade_date`，回归日期一致。财务估值、权重、成分涨跌使用原有查询。盘口和日 K 是先后两个请求。每个请求复用自己的已读行情，禁止为了组包再查同一页或同日量额。 |
+
+#### 13.10.3 回包、失败与验收
+
+- **成功和失败。** 保留日 K 现有行情、指标、状态、调试和 `nineTurnMarkers`、`nineTurnDataStatus`，以及 `meta.startDate=null`。指标和标记以本页实际行情为准，九转有计算结果但无 1–9 标记时为 `READY + []`，合法空页为 `EMPTY + []`，迟到或缺项按算子日线真实覆盖和行情状态判定。应有基础行情缺失、字段或日期对不齐、联合算子执行失败沿用日 K `ID_QUERY_FAILED`、取消和超时规则。原来 HTTP 200 随九转 `ERROR` 的原因是已选出行情后再查九转成品表失败，成品查询删除后不再产生该错误路径。页面按 §13.2 重试整次日 K，保留已成功显示的页面和历史数据。
+- **隔离对照。** 复用 [Prod 九转测试](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py)、[上证四轨测试](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py)、[DG 日线及分页测试](../../tests/app/technical_indicators/test_index_daily_kline_integration.py)和[指数详情接口测试](../../tests/web/test_wealth_index_detail_api.py)。隔离 PostgreSQL 用现行各表结构，固定旧版正常样本独立检查原字段、日期和单位；对候选所有名单代码的普通和调试首批、续页验正反例。覆盖只传截止日和根数、省略默认 300、500 根、拒绝 501/2,000/2,001 且零行情读数、拒绝起始日、首尾连续、休市日、满页恰好到头、短历史、空页、缺行情、量额空值、错误代码和取消后同参成功。用刻意不同的旧表值证明不读取旧数据，用目标和必要前置价格独立核算 MA/BOLL/MACD/KDJ 和九转，抽查上证四轨及周月线回归。同输入对齐是计算标准。旧成品不同的值逐字段记录原因，不把旧成品预先当成标准答案。调试与普通除调试信息外返回相同结果，OpenAPI 只有带游标的日线合同。
+- **读取与耗时。** 复用[阶段 5 原记录](#index-daily-nine-turn-stage-5-prod-audit)及[现行算子预算](technical-indicator-read-optimization-low-level-design-v1.md#175-验收基线读数预算和交付条件)。仓库默认含清理总时限 8,000 毫秒，清理预留和执行槽等待上限各 2,000 毫秒，验收记录实际运行配置。分开计本页根数、预热、游标／边界探测、身份、日历、行情及事务设置 SQL，核对键和执行计划。继承 §13.8 记录的同页读取基线，若因确认其他指数历史边界需要额外查询，必须说明必要性和有界读取量，不重复读取目标行情。每页最多返回 500 根，预热按现有算子规则合并，九转最多需前 16 根、上证四轨预热 500 根。普通／调试日 K 以及首屏盘口对指数日线技术因子表和指数日线九转结果表读取均为零。取消后确认执行槽、只读连接及计算临时资源释放，未发成功回包；中断后只重试原页。
+- **候选正式验收。** 隔离通过后另行批准，使用已有 §13.8–13.9 的合格基线作为对照，首批每页 500 根。上证、沪深 300 沿用 `endDate=2026-11-17` 复用原正式基线，其余指数使用 `endDate=2026-11-27`。按本次 10 指数名单，普通首批、按实际游标续页各一次，计 20 次。上海上证、深圳深证成指、北京北证 50 的调试首批及续页计 6 次。深证成指和创业板指以 `tradeDate=2026-11-27` 请求普通、调试首屏各一次，计 4 次。另计 1 次取消及 1 次同参重试，合计候选正式请求上限 `20 + 6 + 4 + 2 = 32`。失败、空页和取消计入。发生超预算、缺可比基线、日期或覆盖无法解释时保留已获证据，本项停在待验收，新增读取单独定范围。该预算不包含开工前核验、阶段 6 正式发布验证、正式 DG 读取或数据写入。
+
+#### 13.10.4 开工审计
+
+CodeGraph `codegraph_explore` 和源码已核对普通及调试 K 线入口、App 装配、现有本地及上证算子路径、Prod 成品回包、盘口和周月线日期消费者、主要指数配置、前端历史页及旧九转接口的引用。实现位置、分页、回包和阶段交接已明确。**当前可进入有界只读核验准备，后端开发尚未开工。** 缺少 §13.10.1 对 Prod 成交量、成交额及历史覆盖的核验结论，尤其是已知异常的深证成指、创业板指。阶段 6 继续暂停，阶段 7 等阶段 6 同批上线及消费者检查结束。此审计仅用仓库证据，没有新读正式 DG 或 Prod，也没有修改代码。
