@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜阶段 5 补充已完成后端开发及正式只读验收。** 候选提交 `796f03c95` 通过隔离验收、32 次 Prod 只读对照及独立复核。Prod 主要指数日 K 使用基础行情统一计算，盘口共用历史起点。阶段 6 等待单独启动，后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [原阶段 5 验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit) · [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit)
+**2026-11-29｜阶段 5 补充通过正式只读验收，阶段 6 具备开发条件。** 候选后端 `796f03c95` 通过 32 次 Prod 只读对照及独立复核。阶段 6 先开发和隔离验收，再按单独批准的维护窗口和读取预算同批发布。阶段 7 单独删除指数日线独立九转接口。 [阶段 5 补充正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit) · [阶段 6 开工复核](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-readiness)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
@@ -110,7 +110,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 | 顺序 | 方案和通过标准 |
 | --- | --- |
 | 5. 日 K 回包覆盖所有在用分支 | 原范围已验收，保留基线和证据。发布前先做 [§7.1 后端补充](#prod-index-daily-source-alignment)，独立验收统一算子计算、盘口量额和全部主要指数的日线分页。 [原后端接入 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
-| 6. 切换指数页面 | 后端补充通过后，普通和调试页的日线图、续页和技术面摘要使用本批标记与状态，失败按原参数重试本页。前后端联调通过后同批发布，旧独立日线九转 HTTP 路由继续可用。 [页面切换 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
+| 6. 切换指数页面 | 主要指数普通与调试页用同一日 K 合同，首批、续页、技术面摘要和同参重试先在隔离浏览器验收。Prod 前后端同批发布后，用普通页验上证与深证成指，再用调试 API 核对深证成指。旧独立日线九转 HTTP 路由留到阶段 7。 [页面切换和发布 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
 | 7. 单独删除旧支路 | 确认同批发布版本及受支持调用方已切换后，单独删除旧后端路由、专用查询、已退出的 HTTP 合同和只服务旧路径的测试。验收旧路由返回 404、OpenAPI 无该路由、分钟九转可用。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
 
 **阶段 5 原验收记录。** 以阶段 4 提交为基线，隔离环境和正式 Prod 已完成原范围对照。原预算 17 次和单独批准的 1 次补读已用完。 [原验收条件](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-acceptance) · [实测结果](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
@@ -128,3 +128,11 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 **后续交接。** 后端补充验收通过后，阶段 6 用与本地一致的日 K 回包接通所有主要指数的首批、续页和技术面。联合计算失败时按原参数重试日 K，已显示的数据保持。后端与页面同批发布后，日线业务对指数日线技术因子表、九转结果表和旧独立日线九转接口均为零依赖。阶段 7 确认调用归零后，删除旧接口及专用代码。其他主要指数趋势通道扩展随后复用这套已验收的日线入口、基础行情和分页，只补四轨、能力声明和图层。 [页面与重试](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) · [旧接口退场](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) · [趋势通道后续方案](technical-indicator-kline-composition-refactor-plan-v1.md#5-后续功能改造主要指数日线趋势通道)
 
 阶段 7 的删除范围是指数 **日线** 独立九转支路。技术面查看未加载分钟周期继续用 `/minute-nine-turn`。量化结构、顶底识别、波段核对、股票、其他周期，以及 DG/Prod 数据集生产和发布仍按各自现行合同。
+
+<a id="prod-index-daily-page-cutover"></a>
+
+### 7.2 阶段 6　指数详情页切换和同批发布
+
+1. **首批和续页使用本页日 K。** 普通与调试页各自先取盘口，再以 `asOfTradeDate` 请求首批 500 根。续页使用上一成功页的 `nextEndDate`。日 K、九转状态和标记整页核对后一起保存，坏回包走日 K 失败流程。短页、空页和恰好满页到头时停止翻页。上证四轨随同一页显示。主图可显示已加载各页的标记，技术面日线摘要只看首批最后一根，历史页不改变摘要。打开技术面可按原能力补取未加载的分钟九转。 [分工、回包和验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6)
+2. **按失败的请求重试。** 盘口已成功时，首批日 K 失败只重发相同地址、指数、截止日和 500 根日 K。盘口本身失败重试盘口。向左翻页失败保留已显示的行情、标记、视野和原游标，下一次越过左端的拖动重试原页。主图与摘要共享日 K 结果，页面切换时取消旧请求。 [重试与取消 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-retry)
+3. **隔离浏览器验普通和调试，Prod 保留现有入口。** 隔离验证失败、恢复、到头和旧日线九转零调用。正式发布按已确认的停机、更新、再启动执行，固定同一提交的后端、实际装载的技术指标包和财富前端静态产物。Prod 浏览器用普通页检查上证与深证成指，深证成指的调试合同用现有调试 API 核对。候选验收计划最多 11 次业务读取，回退后的核对另预留 2 次，健康探测单列；正式执行预算和恢复清单在发版前单独确认。恢复时整套切回上一已验收的后端和静态产物，并核对上一版的盘口与首批。 [读取预算和回退 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-release)
