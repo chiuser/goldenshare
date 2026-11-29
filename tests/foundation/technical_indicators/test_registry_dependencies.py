@@ -85,7 +85,7 @@ def request(*instances, period="day"):
     instant = datetime(2026, 10, 23, tzinfo=timezone.utc)
     return CalculationRequest(
         security_type="stock", ts_code="000001.SZ", period=period, adjustment="none",
-        start=instant, end=instant, calculations=instances,
+        end=instant, latest_rows=1, calculations=instances,
     )
 
 

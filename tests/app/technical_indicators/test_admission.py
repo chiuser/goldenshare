@@ -114,7 +114,7 @@ def test_normal_grant_and_prewait_validation(monkeypatch):
             instant = datetime(2026, 10, 23, tzinfo=timezone.utc)
             bad = CalculationRequest(
                 security_type="stock", ts_code="600000.SH", period="day", adjustment="none",
-                start=instant, end=instant,
+                end=instant, latest_rows=1,
                 calculations=({"calculation_id": "ma", "parameters": {"period": 0}},),
             )
             with pytest.raises(RequestInvalidError):

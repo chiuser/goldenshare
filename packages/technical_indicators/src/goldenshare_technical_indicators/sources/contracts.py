@@ -138,7 +138,6 @@ class ReadRequirement:
     target: DatasetReadTarget
     ts_code: str
     period: Period
-    start: TimePosition | None
     end: TimePosition
     history: HistoryRequirement
     batch_rows: int

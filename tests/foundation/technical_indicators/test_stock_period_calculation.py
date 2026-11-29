@@ -111,9 +111,9 @@ def warehouse(request, tmp_path, monkeypatch):
             event.remove(engine, "before_cursor_execute", trace)
 
 
-def request_for(period, start, end, calculations=(PRICE, MA2, NINE), *, adjustment="qfq"):
+def request_for(period, end, calculations=(PRICE, MA2, NINE), *, count=None, adjustment="qfq"):
     return CalculationRequest(security_type="stock", ts_code=CODE, period=period, adjustment=adjustment,
-                              start=datetime.combine(start, time(), TZ), end=datetime.combine(end, time(), TZ),
+                              end=datetime.combine(end, time(), TZ), latest_rows=count,
                               calculations=calculations)
 
 
@@ -122,7 +122,7 @@ def test_stock_period_cutoff_pages_share_reads_and_keep_current_coverage(warehou
     first, second, third, latest = (date(2026, 10, day) for day in (2, 9, 23, 30))
     seed("week", ((first, first, 10), (second, second, 11), (third, third, 12), (latest, None, 13)))
     kernel = service()
-    recent = replace(request_for("week", latest, latest), start=None, latest_rows=2)
+    recent = request_for("week", latest, count=2)
     page = kernel.calculate_with_source(recent, output_rows=100, warmup_error_budget=0.00001,
                                         require_current_period_end_date=True)
     assert page.result.source_as_of == (second, third)
@@ -143,7 +143,7 @@ def test_stock_period_cutoff_pages_share_reads_and_keep_current_coverage(warehou
     assert empty.result is None and empty.source_facts.previous_target_date is None
 
     seed("month", ((latest, latest, 20), (date(2026, 11, 30), date(2026, 11, 20), 24)))
-    monthly = replace(request_for("month", latest, date(2026, 11, 20)), start=None)
+    monthly = request_for("month", date(2026, 11, 20))
     page = kernel.calculate_with_source(monthly, require_current_period_end_date=True)
     assert page.result.source_as_of == (latest, date(2026, 11, 30))
     assert dict(page.result.calculations[1].fields)["value"] == (None, 22.)
@@ -162,7 +162,7 @@ def test_boundaries_period_dates_and_pre_adjusted_input(warehouse):
     seed("week", ((sep, sep, 14),))
     seed("month", ((sep, None, 20), (nov, finished_through, 24)))
     kernel = service()
-    result = kernel.calculate(request_for("week", outside, next_week))
+    result = kernel.calculate(request_for("week", next_week, count=2))
     assert result.times == (date(2013, 12, 30), date(2014, 1, 13))
     assert result.source_as_of == (origin, next_week)
     assert result.period_bars[0].end_date == date(2026, 10, 16)
@@ -173,13 +173,13 @@ def test_boundaries_period_dates_and_pre_adjusted_input(warehouse):
         open=(9., 11.), high=(12., 14.), low=(8., 10.), close=(10., 12.),
         volume=(1225., 1225.), amount=(36125., 36125.),
     )
-    previous = kernel.calculate(request_for("week", next_week, next_week))
+    previous = kernel.calculate(request_for("week", next_week, count=1))
     assert previous.statistics.source_rows == 2
     assert dict(previous.calculations[1].fields)["value"] == (11.,)
-    short_week = kernel.calculate(request_for("week", date(2026, 9, 28), sep, (PRICE,)))
+    short_week = kernel.calculate(request_for("week", sep, (PRICE,), count=1))
     assert short_week.times == (date(2026, 9, 28),) and short_week.source_as_of == (sep,)
     assert dict(short_week.calculations[0].fields)["close"] == (14.,)
-    result = kernel.calculate(request_for("month", date(2026, 9, 1), finished_through))
+    result = kernel.calculate(request_for("month", finished_through))
     assert result.times == (date(2026, 9, 1), date(2026, 11, 1))
     assert result.source_as_of == (sep, nov)
     assert [bar.end_date for bar in result.period_bars] == [None, finished_through]
@@ -192,7 +192,7 @@ def test_boundaries_period_dates_and_pre_adjusted_input(warehouse):
         ("stock", "week", "qfq"), ("stock", "month", "qfq"),
     }
     with pytest.raises(SourceUnsupportedError):
-        kernel.calculate(request_for("week", origin, next_week, (PRICE,), adjustment="none"))
+        kernel.calculate(request_for("week", next_week, (PRICE,), count=2, adjustment="none"))
     assert all("2013-12-27" not in str(path) for path in opened)
     assert all("adj_factor" not in sql for sql, _ in queries)
 
@@ -202,8 +202,8 @@ def test_output_and_warmup_options_share_reads_without_leaking(warehouse):
     days = tuple(date(2014, 1, 3) + timedelta(weeks=i) for i in range(620))
     seed("week", ((day, day, 10 + (i * 17) % 29) for i, day in enumerate(days)))
     kernel = service()
-    page = request_for("week", days[-100], days[-1], (PRICE, MACD, KDJ, NINE))
-    full = request_for("week", days[-500], days[-1], (PRICE, MACD, KDJ, NINE))
+    page = request_for("week", days[-1], (PRICE, MACD, KDJ, NINE), count=100)
+    full = request_for("week", days[-1], (PRICE, MACD, KDJ, NINE), count=500)
     limited = kernel.calculate(page, output_rows=100, warmup_error_budget=0.00001)
     assert limited.range.count == 100 and limited.statistics.source_rows == 459
     assert limited.source_as_of == days[-100:]
@@ -211,14 +211,15 @@ def test_output_and_warmup_options_share_reads_without_leaking(warehouse):
         assert len(opened) == 459 and set(opened.values()) == {1}
     else:
         assert len(queries) == 2
-        assert queries[1][1][3] < queries[0][1][2]
+        assert queries[0][1][-1] == 100
+        assert queries[1][1][3] == days[-100] - timedelta(days=5)
         assert '"pct_chg"' in queries[0][0] and '"end_date"' not in queries[1][0]
         assert queries[1][1][-1] == 359
 
     first_reads = opened.copy(), queries.copy()
     opened.clear()
     queries.clear()
-    without_nine = request_for("week", days[-100], days[-1], (PRICE, MACD, KDJ))
+    without_nine = request_for("week", days[-1], (PRICE, MACD, KDJ), count=100)
     same = kernel.calculate(without_nine, output_rows=100, warmup_error_budget=0.00001)
     assert (opened, queries) == first_reads
     assert same.statistics.source_rows == limited.statistics.source_rows
@@ -236,7 +237,7 @@ def test_output_and_warmup_options_share_reads_without_leaking(warehouse):
     for left, right in zip(limited.calculations[1:3], wide.calculations[1:3], strict=True):
         for (_, actual), (_, reference) in zip(left.fields, right.fields, strict=True):
             assert actual == pytest.approx(reference[-100:], abs=0.00001, rel=0)
-    alternative = request_for("week", days[-100], days[-1], (KDJ, MACD))
+    alternative = request_for("week", days[-1], (KDJ, MACD), count=100)
     assert kernel.calculate(alternative, output_rows=100, warmup_error_budget=0.00001).statistics.source_rows == 459
     assert kernel.calculate(page, output_rows=100, warmup_error_budget=0.00001).statistics.source_rows == 459
     with pytest.raises(ResourceLimitError, match="max_output_rows"):
@@ -258,20 +259,20 @@ def test_nine_turn_consumes_its_sixteenth_preceding_period(warehouse, freq, firs
         # Close dates can precede the calendar month-end.
         days = tuple(date(2024 + index // 12, 1 + index % 12, 28) for index in range(17))
     seed(freq, ((day, day, close) for day, close in zip(days, (first_close, *range(1, 17)), strict=True)))
-    result = service().calculate(request_for(freq, days[-1], days[-1], (NINE,)))
+    result = service().calculate(request_for(freq, days[-1], (NINE,), count=1 if freq == "week" else None))
     assert result.statistics.source_rows == 17
-    assert result.calculations[0].fields == (("up_count", (counts,)), ("down_count", (0,)))
+    fields = dict(result.calculations[0].fields)
+    assert fields["up_count"][-1] == counts and fields["down_count"][-1] == 0
+    assert result.range.count == (1 if freq == "week" else 17)
 
 
-@pytest.mark.parametrize("recent", (False, True), ids=("range", "cutoff"))
+@pytest.mark.parametrize("recent", (False, True), ids=("calculate", "calculate-with-source"))
 def test_cancel_stock_period_read_and_retry(warehouse, monkeypatch, recent, record_property):
     seed, service, _, _, _, engine = warehouse
     first, last = date(2014, 1, 3), date(2014, 1, 10)
     seed("week", ((first, first, 10), (last, last, 12)))
     kernel = service(control_factory=lambda cfg: ExecutionControl(arrived_at=monotonic(), config=cfg))
-    request = request_for("week", first, last)
-    if recent:
-        request = replace(request, start=None, latest_rows=2)
+    request = request_for("week", last, count=2)
 
     def calculate(kernel):
         return kernel.calculate_with_source(request, require_current_period_end_date=True).result if recent else kernel.calculate(request)

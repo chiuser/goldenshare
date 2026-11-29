@@ -157,13 +157,13 @@ def test_sse_kline_reuses_page_and_uses_previous_trading_day(dg_client, monkeypa
     assert calendars == [(MON, MON)]
     assert sorted(p.parent.name for p in price_paths) == [f"trade_date={day}" for day in (ORIGIN, THU, FRI, MON)]
     assert len(encoded) == len(calculated) == 1
-    assert (calculated[0].start, calculated[0].end.date(), calculated[0].latest_rows) == (None, MON, 1)
+    assert (calculated[0].end.date(), calculated[0].latest_rows) == (MON, 1)
 
     response = client.get(PATH.replace("/kline", "/debug/kline"), params={**params, "endDate": body["meta"]["nextEndDate"]})
     assert response.status_code == 200, response.text
     assert [bar["tradeDate"] for bar in response.json()["bars"]] == [str(FRI)]
     assert response.json()["meta"]["nextEndDate"] == str(THU)
-    assert (calculated[1].start, calculated[1].end.date(), calculated[1].latest_rows) == (None, FRI, 1)
+    assert (calculated[1].end.date(), calculated[1].latest_rows) == (FRI, 1)
 
     response = client.get(PATH.replace("/kline", "/debug/kline"), params={**params, "endDate": str(SUN)})
     assert response.status_code == 200, response.text
@@ -205,7 +205,7 @@ def test_sse_kline_origin_short_page_and_empty_page(dg_client, monkeypatch):
     assert body["meta"]["nextEndDate"] is None
     assert not reads
     assert len(calculated) == 2
-    assert (calculated[1].start, calculated[1].end.date(), calculated[1].latest_rows) == (None, BEFORE_ORIGIN, 300)
+    assert (calculated[1].end.date(), calculated[1].latest_rows) == (BEFORE_ORIGIN, 300)
     assert len(encoded) == 2
 
 
@@ -318,7 +318,7 @@ def test_default_end_date_keeps_the_previous_open_date_before_the_switch(dg_clie
     assert body["meta"]["endDate"] == body["bars"][0]["tradeDate"] == str(FRI)
     assert body["meta"]["nextEndDate"] == str(THU)
     assert not reads
-    assert (calculated[0].start, calculated[0].end.date(), calculated[0].latest_rows) == (None, FRI, 1)
+    assert (calculated[0].end.date(), calculated[0].latest_rows) == (FRI, 1)
 
 
 def test_missing_amount_keeps_the_bar_and_marks_its_page_partial(dg_client, tmp_path):

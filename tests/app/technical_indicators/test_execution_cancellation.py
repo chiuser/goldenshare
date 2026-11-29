@@ -35,7 +35,7 @@ from goldenshare_technical_indicators.errors import (
 def request():
     stamp = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Shanghai"))
     return CalculationRequest(security_type="stock", ts_code="600000.SH", period="day", adjustment="qfq",
-                              start=stamp, end=stamp, calculations=(
+                              end=stamp, latest_rows=1, calculations=(
                                   {"calculation_id": "ma", "parameters": {"period": 20}},
                               ))
 
@@ -46,7 +46,7 @@ def literal_result():
     return CalculationResult(
         "3.0.0", SeriesDescription("stock", "600000.SH", "day", "qfq", "Asia/Shanghai",
                                   "CNY", "share", "CNY"),
-        RequestedRange(request().start, request().end),
+        RequestedRange(None, request().end),
         SourceResult("controlled-lifecycle", "1", "qfq", None, day, day, None),
         PriceAdjustmentResult(None, None, None, None, False, "1"),
         (day,), None,

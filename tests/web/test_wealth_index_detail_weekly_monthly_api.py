@@ -126,7 +126,6 @@ def period_client(request, tmp_path, monkeypatch):
         original = getattr(execution.TechnicalIndicatorService, method)
 
         def calculate(self, request):
-            assert request.start is None
             result = original(self, request)
             calls.append(request)
             return result
@@ -235,8 +234,9 @@ def test_empty_delayed_and_wrong_dates(period_client, monkeypatch):
         assert body["meta"]["nextEndDate"] == "2026-09-30"
         assert body["debugInfo"]["exceptions"][0]["code"] == "ID_SOURCE_DELAYED"
         assert ("周线" if period == "week" else "月线") in body["debugInfo"]["exceptions"][0]["message"]
-    missing_version = kline(client, period="week", end="10-08")
-    assert missing_version.status_code == 500 and missing_version.json()["code"] == "ID_QUERY_FAILED"
+    for debug in (False, True):
+        missing_version = kline(client, period="week", end="10-08", debug=debug)
+        assert missing_version.status_code == 500 and missing_version.json()["code"] == "ID_QUERY_FAILED"
     missing_bar = kline(client, tsCode=GAP)
     assert missing_bar.status_code == 500 and missing_bar.json()["code"] == "ID_QUERY_FAILED"
 

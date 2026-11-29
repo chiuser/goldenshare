@@ -23,10 +23,9 @@ from goldenshare_technical_indicators.execution_control import ExecutionControl
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from goldenshare_technical_indicators.sources.read_context import SourceReadContext
 from src.foundation.clients.local_lake.technical_indicator_price_source import (
-    LakeTechnicalIndicatorPriceSource, _LakePriceStream,
+    LakeTechnicalIndicatorPriceSource,
 )
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
-from src.foundation.clients.technical_indicator_stock_daily import full_day_suspension
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
 
 
@@ -42,7 +41,7 @@ def _write(root, relative_path, schema, rows):
     pq.write_table(pa.Table.from_pylist(rows, schema=pa.schema(schema)), path)
 
 
-def _dg(root, prices, *, suspensions=None, listed=FRI, delisted=None):
+def _dg(root, prices):
     # Field names and physical DATE/Boolean/DOUBLE types from the formal DG
     # files for 2026-11-16/17. Four prices and quantities here are test values.
     for day, closes in prices.items():
@@ -51,23 +50,10 @@ def _dg(root, prices, *, suspensions=None, listed=FRI, delisted=None):
                 *((column, pa.float64()) for column in ("open", "high", "low", "close", "vol", "amount"))],
                [dict(ts_code=CODE, trade_date=day, open=close-1, high=close+1, low=close-2, close=close,
                      vol=12.25, amount=36.125) for close in closes])
-    _write(root, "silver/basic/stock_lifecycle/full/part-000.parquet",
-           [("ts_code", pa.string()), ("list_date", pa.date32()), ("delist_date", pa.date32())],
-           [dict(ts_code=CODE, list_date=listed, delist_date=delisted)])
-    _write(root, "silver/calendar/trade_calendar/full/part-000.parquet",
-           [("exchange", pa.string()), ("trade_date", pa.date32()), ("is_open", pa.bool_())],
-           [dict(exchange="SSE", trade_date=day, is_open=day in (FRI, MON, TUE))
-            for day in (FRI, SAT, SUN, MON, TUE)])
-    for day in (FRI, MON, TUE):
-        _write(root, f"silver/quote/stock_suspend_daily/trade_date={day}/part-000.parquet",
-               [("ts_code", pa.string()), ("trade_date", pa.date32()), ("suspend_type", pa.string()),
-                ("suspend_timing", pa.string())],
-               [dict(ts_code=CODE, trade_date=day, suspend_type=kind, suspend_timing=timing)
-                for kind, timing in (suspensions or {}).get(day, ())])
 
 
 @contextmanager
-def _read(root, first, last, *, max_output=2, batch_rows=1, calculations=(PRICE,), latest_rows=None):
+def _read(root, last, *, max_output=2, batch_rows=1, calculations=(PRICE,), latest_rows=2):
     locations = deepcopy(DATASET_LOCATIONS)
     locations["stock_daily"]["dg"]["enabled_adjustments"] = ("none",)
     config = technical_indicator_config_from_settings(Settings(
@@ -79,7 +65,6 @@ def _read(root, first, last, *, max_output=2, batch_rows=1, calculations=(PRICE,
     service = TechnicalIndicatorService(config=config, source=source, registry=create_builtin_registry())
     request = CalculationRequest(
         security_type="stock", ts_code=CODE, period="day", adjustment="none",
-        start=datetime.combine(first, datetime.min.time(), tzinfo=timezone.utc),
         end=datetime.combine(last, datetime.min.time(), tzinfo=timezone.utc),
         calculations=calculations,
         latest_rows=latest_rows,
@@ -112,7 +97,7 @@ def _windows(session, connection):
 
 def test_shared_input_units_and_prewarm_with_two_target_rows_at_the_limit(tmp_path):
     _dg(tmp_path, {FRI: [10], MON: [20], TUE: [30]})
-    with _read(tmp_path, SAT, TUE, calculations=(PRICE, MA2)) as (session, connection, context, _):
+    with _read(tmp_path, TUE, calculations=(PRICE, MA2)) as (session, connection, context, _):
         resolved = session.resolved_description()
         assert (resolved.selection.target_rows, resolved.selection.preceding_rows) == (2, 1)
         assert (resolved.volume_unit, resolved.amount_unit) == ("share", "CNY")
@@ -123,145 +108,94 @@ def test_shared_input_units_and_prewarm_with_two_target_rows_at_the_limit(tmp_pa
         ]
         assert context.source_rows == 3
     with pytest.raises(ResourceLimitError, match="max_output_rows"):
-        with _read(tmp_path, FRI, TUE):
+        with _read(tmp_path, TUE, latest_rows=3):
             pytest.fail("Excess target rows must never be truncated")
 
 
-def test_dg_stock_daily_and_suspension_each_open_one_reader(tmp_path, monkeypatch):
+def test_dg_stock_daily_reads_each_price_file_once_without_lifecycle_facts(tmp_path, monkeypatch):
     _dg(tmp_path, {FRI: [10], MON: [20], TUE: [30]})
-    opened = Counter()
-    stock_datasets = {"stock_daily", "stock_suspend_daily"}
+    reads = Counter()
+    read_rows = LakePriceLocator._read_rows
 
-    def record(path):
-        path = Path(path)
-        if path.parent.parent.name in stock_datasets:
-            opened[path] += 1
+    def observe(locator, sql, bindings, **kwargs):
+        if "read_parquet" in sql:
+            reads.update(map(Path, bindings[0]))
+        return read_rows(locator, sql, bindings, **kwargs)
 
-    original_parquet, original_table = pq.ParquetFile, pq.read_table
-    original_open = _LakePriceStream._open_file
+    def reject_auxiliary_facts(*args, **kwargs):
+        pytest.fail("DG stock daily must use available prices without rereading lifecycle or suspension facts")
 
-    def parquet_file(path, *args, **kwargs):
-        record(path)
-        return original_parquet(path, *args, **kwargs)
-
-    def read_table(path, *args, **kwargs):
-        record(path)
-        return original_table(path, *args, **kwargs)
-
-    def open_stream_file(stream, path):
-        record(path)
-        return original_open(stream, path)
-
-    monkeypatch.setattr(pq, "ParquetFile", parquet_file)
-    monkeypatch.setattr(pq, "read_table", read_table)
-    monkeypatch.setattr(_LakePriceStream, "_open_file", open_stream_file)
-
-    with _read(tmp_path, MON, TUE, calculations=(PRICE, MA2)) as (session, connection, context, _):
+    monkeypatch.setattr(LakePriceLocator, "_read_rows", observe)
+    monkeypatch.setattr(LakeTechnicalIndicatorPriceSource, "_fact_rows", reject_auxiliary_facts)
+    with _read(tmp_path, TUE, calculations=(PRICE, MA2)) as (session, connection, context, _):
         assert [window[-1][4] for window in _windows(session, connection)] == [10, 20, 30]
         assert context.source_rows == 3
-    assert opened == {tmp_path / f"silver/quote/{dataset}/trade_date={day}/part-000.parquet": 1
-                      for dataset in stock_datasets for day in (FRI, MON, TUE)}
+    assert reads == {tmp_path / f"silver/quote/stock_daily/trade_date={day}/part-000.parquet": 1
+                     for day in (FRI, MON, TUE)}
 
 
-def test_dg_stock_daily_validates_price_schema_for_selected_rows(tmp_path):
-    _dg(tmp_path, {MON: [20], TUE: [30]}, suspensions={TUE: [("S", None)]})
-    path = tmp_path / f"silver/quote/stock_daily/trade_date={TUE}/part-000.parquet"
-    original = pq.read_table(path, partitioning=None)
-    close_column = original.schema.get_field_index("close")
-    with_bad_price = original.set_column(close_column, "close", pa.array(["invalid"], type=pa.string()))
-    pq.write_table(with_bad_price.set_column(0, "ts_code", pa.array(["600000.SH"])), path)
-    with _read(tmp_path, MON, TUE) as (session, connection, _, _):
-        assert [window[-1][0] for window in _windows(session, connection)] == [MON]
-
-    pq.write_table(with_bad_price, path)
-    with pytest.raises(SourceContractError, match="price field.*close"):
-        with _read(tmp_path, MON, TUE):
-            pytest.fail("The selected price column must match its declared type")
-
-
-def test_no_target_stops_before_reading_auxiliary_facts(tmp_path):
-    _dg(tmp_path, {FRI: [10]})
-    (tmp_path / "silver/calendar/trade_calendar/full/part-000.parquet").unlink()
-    (tmp_path / f"silver/quote/stock_daily/trade_date={FRI}/part-000.parquet").write_bytes(b"bad footer")
-    with pytest.raises(SourceReadError, match="读取数据失败") as error:
-        with _read(tmp_path, MON, TUE):
-            pytest.fail("A pre-warm row cannot substitute for a missing target")
-    assert error.value.detail == "数据缺失"
-
-
-@pytest.mark.parametrize(("suspension", "error"), (
-    ([], "Missing scheduled market data"),
-    ([("S", "09:30-10:30")], "Missing scheduled market data"),
-    ([("S", None), ("R", None)], "Missing scheduled market data"),
-    ([("S", None)], None),
-))
-def test_missing_open_day_and_full_day_suspension(tmp_path, suspension, error):
-    _dg(tmp_path, {FRI: [10], TUE: [30]}, suspensions={MON: suspension})
-    if error:
-        with pytest.raises(SourceContractError, match=error):
-            with _read(tmp_path, FRI, TUE) as (session, connection, _, _):
-                _windows(session, connection)
-    else:
-        with _read(tmp_path, FRI, TUE) as (session, connection, _, _):
-            assert [window[-1][0] for window in _windows(session, connection)] == [FRI, TUE]
-    assert full_day_suspension(iter(suspension)) is (error is None)
-
-
-@pytest.mark.parametrize(("listed", "delisted", "prices", "expected"), (
-    (MON, None, {MON: [20], TUE: [30]}, [MON, TUE]),
-    (FRI, TUE, {FRI: [10], MON: [20]}, [FRI, MON]),
-))
-def test_listing_is_inclusive_and_delisting_is_exclusive(tmp_path, listed, delisted, prices, expected):
-    _dg(tmp_path, prices, listed=listed, delisted=delisted)
-    with _read(tmp_path, FRI, TUE) as (session, connection, _, _):
-        assert [window[-1][0] for window in _windows(session, connection)] == expected
-
-
-def test_missing_last_open_day_and_duplicate_dates_fail(tmp_path):
-    _dg(tmp_path, {MON: [20]})
-    with pytest.raises(SourceContractError, match="Missing scheduled market data: 2026-11-17"):
-        with _read(tmp_path, MON, TUE) as (session, connection, _, _):
-            _windows(session, connection)
-    _dg(tmp_path, {MON: [20, 20]})
-    with pytest.raises(SourceContractError, match="Duplicate stock daily positions"):
-        with _read(tmp_path, MON, MON, max_output=1) as (session, connection, _, _):
-            _windows(session, connection)
-
-
-def test_price_with_wrong_partition_date_reports_contract_error(tmp_path):
+def test_dg_stock_daily_rejects_an_invalid_selected_price(tmp_path):
     _dg(tmp_path, {MON: [20]})
     path = tmp_path / f"silver/quote/stock_daily/trade_date={MON}/part-000.parquet"
     original = pq.read_table(path, partitioning=None)
-    pq.write_table(original.set_column(1, "trade_date", pa.array([TUE], type=pa.date32())), path)
-    with pytest.raises(SourceContractError, match="partition date"):
-        with _read(tmp_path, MON, MON):
-            pytest.fail("A misplaced price must not be mistaken for missing target data")
+    close_column = original.schema.get_field_index("close")
+    malformed = original.set_column(close_column, "close", pa.array(["invalid"]))
+    pq.write_table(malformed, path)
+    with pytest.raises(SourceReadError):
+        with _read(tmp_path, MON, latest_rows=1):
+            pytest.fail("A malformed price cannot be delivered")
+
+
+def test_no_target_stops_before_opening_price_stream(tmp_path, monkeypatch):
+    _dg(tmp_path, {FRI: [10]})
+    (tmp_path / f"silver/quote/stock_daily/trade_date={FRI}/part-000.parquet").write_bytes(b"bad footer")
+
+    def unexpected_stream(*args, **kwargs):
+        pytest.fail("Missing targets must stop before opening the price stream")
+
+    monkeypatch.setattr(LakeTechnicalIndicatorPriceSource, "open", unexpected_stream)
+    with pytest.raises(SourceReadError, match="读取数据失败") as error:
+        with _read(tmp_path, date(2026, 11, 12), latest_rows=1):
+            pytest.fail("An empty source range should be reported")
+    assert error.value.detail == "数据缺失"
+
+
+def test_partial_history_is_returned_and_duplicate_delivery_fails(tmp_path):
+    _dg(tmp_path, {FRI: [10], TUE: [30]})
+    with _read(tmp_path, TUE, latest_rows=3, max_output=3) as (session, connection, _, _):
+        assert [window[-1][0] for window in _windows(session, connection)] == [FRI, TUE]
+
+    _dg(tmp_path, {TUE: [30, 31]})
+    with pytest.raises(SourceContractError):
+        with _read(tmp_path, TUE, batch_rows=2) as (session, connection, _, _):
+            _windows(session, connection)
 
 
 def test_incomplete_delivery_and_io_error_are_distinct(tmp_path, monkeypatch):
     _dg(tmp_path, {MON: [20], TUE: [30]})
-    with _read(tmp_path, MON, TUE) as (session, connection, _, _):
+    with _read(tmp_path, TUE) as (session, connection, _, _):
         with monkeypatch.context() as patch:
             patch.setattr(session._stream, "next_batch", lambda limit: None)
             with pytest.raises(SourceContractError) as error:
                 _windows(session, connection)
     assert (error.value.reason, error.value.expected_count, error.value.actual_count) == (
         "selection_count_mismatch", 2, 0)
-    (tmp_path / f"silver/quote/stock_suspend_daily/trade_date={MON}/part-000.parquet").unlink()
-    with pytest.raises(SourceReadError, match="stock_suspend_daily") as error:
-        with _read(tmp_path, MON, TUE):
-            pytest.fail("A missing suspension file cannot establish the stock's schedule")
+    malformed = tmp_path / f"silver/quote/stock_daily/trade_date={MON}/part-000.parquet"
+    malformed.write_bytes(b"bad footer")
+    with pytest.raises(SourceReadError, match="daily price batch") as error:
+        with _read(tmp_path, TUE):
+            pytest.fail("An unreadable price file must not be treated as an empty page")
     assert error.value.detail is None
 
 
 def test_cancelled_request_releases_input_and_restarts_from_the_beginning(tmp_path):
     _dg(tmp_path, {MON: [20], TUE: [30]})
     with pytest.raises(CalculationCancelledError):
-        with _read(tmp_path, MON, TUE) as (session, _, _, control):
+        with _read(tmp_path, TUE) as (session, _, _, control):
             assert session.next_batch().new_last_seq == 1
             control.request_stop("cancel")
             session.executor.control.check_active()
-    with _read(tmp_path, MON, TUE) as (session, connection, _, _):
+    with _read(tmp_path, TUE) as (session, connection, _, _):
         assert [window[-1][0] for window in _windows(session, connection)] == [MON, TUE]
 
 
@@ -278,16 +212,16 @@ def test_cancelled_daily_batch_restarts_from_the_same_cutoff(tmp_path, monkeypat
     with monkeypatch.context() as patch:
         patch.setattr(LakePriceLocator, "_read_recent_daily_batch", cancel_after_read)
         with pytest.raises(CalculationCancelledError):
-            with _read(tmp_path, FRI, TUE, latest_rows=2):
+            with _read(tmp_path, TUE):
                 pytest.fail("A cancelled read must not hand off input")
-    with _read(tmp_path, FRI, TUE, latest_rows=2) as (session, connection, context, _):
+    with _read(tmp_path, TUE) as (session, connection, context, _):
         assert [window[-1][0] for window in _windows(session, connection)] == [MON, TUE]
         assert context.source_rows == 2
 
 
 def test_dg_reader_rejects_a_prod_target_before_checking_its_path(tmp_path, monkeypatch):
     _dg(tmp_path, {MON: [20]})
-    with _read(tmp_path, MON, MON) as (session, _, context, _):
+    with _read(tmp_path, MON, latest_rows=1) as (session, _, context, _):
         prod = replace(session.requirement.target, backend="prod_pg")
         wrong_backend = replace(session.requirement, target=prod)
 

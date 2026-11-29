@@ -21,9 +21,9 @@ from goldenshare_technical_indicators.errors import (
     CalculationCancelledError, ResourceLimitError, SourceContractError, SourceReadError, SourceUnsupportedError,
 )
 from goldenshare_technical_indicators.execution_control import ExecutionControl
+from goldenshare_technical_indicators.executor import DuckDBExecutor
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.app.runtime.technical_indicators.composition import build_runtime_config
-from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.clients.local_lake.technical_indicator_price_source import LakeTechnicalIndicatorPriceSource
 from src.foundation.clients.technical_indicator_postgres import PostgresTechnicalIndicatorPriceSource
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
@@ -116,24 +116,24 @@ def warehouse(request, tmp_path):
     return create, engine
 
 
-def _calculate(case, period, start, end, calculations=(PRICE, MA2), *, control=None, adjustment="none"):
+def _calculate(case, period, end, count, calculations=(PRICE, MA2), *, control=None, adjustment="none"):
     code, config, source, _ = case
     service = TechnicalIndicatorService(source=source, config=config, registry=create_builtin_registry(), control=control)
     return service.calculate(CalculationRequest(
         security_type="index", ts_code=code, period=period, adjustment=adjustment,
-        start=datetime.combine(_day(start), time(), SHANGHAI),
+        latest_rows=count,
         end=datetime.combine(_day(end), time(), SHANGHAI), calculations=calculations,
     ))
 
 
-@pytest.mark.parametrize("period,source,lower,upper,labels,cutoffs", [
-    ("week", WEEKS, "09-28", "10-09", ("09-28", "10-05"), ("09-30", "10-09")),
-    ("month", MONTHS, "10-01", "11-20", ("10-01", "11-01"), ("10-30", "11-20")),
+@pytest.mark.parametrize("period,source,upper,labels,cutoffs", [
+    ("week", WEEKS, "10-09", ("09-28", "10-05"), ("09-30", "10-09")),
+    ("month", MONTHS, "11-20", ("10-01", "11-01"), ("10-30", "11-20")),
 ])
-def test_periods_share_one_price_input_with_actual_cutoffs(warehouse, period, source, lower, upper, labels, cutoffs):
+def test_periods_share_one_price_input_with_actual_cutoffs(warehouse, period, source, upper, labels, cutoffs):
     create, engine = warehouse
     case = create(period, source, limit=2)
-    result = _calculate(case, period, lower, upper, (PRICE, MA2, MA250))
+    result = _calculate(case, period, upper, 2, (PRICE, MA2, MA250))
     assert result.series.price_unit == "index_point"
     assert (result.series.volume_unit, result.series.amount_unit) == ("share", "CNY")
     assert result.times == tuple(map(_day, labels))
@@ -145,9 +145,9 @@ def test_periods_share_one_price_input_with_actual_cutoffs(warehouse, period, so
     assert dict(result.calculations[1].fields)["value"] == (11., 11.5)
     assert dict(result.calculations[2].fields)["value"] == (None, None)
     with pytest.raises(ResourceLimitError, match="max_output_rows"):
-        _calculate(case, period, source[0][0], upper)
+        _calculate(case, period, upper, 3)
     with pytest.raises(SourceUnsupportedError):
-        _calculate(case, period, lower, upper, adjustment="qfq")
+        _calculate(case, period, upper, 2, adjustment="qfq")
     if engine is not None:
         assert engine.pool.checkedout() == 0
 
@@ -155,7 +155,7 @@ def test_periods_share_one_price_input_with_actual_cutoffs(warehouse, period, so
 def test_indicators_and_legal_null_continue_across_batches(warehouse):
     create, _ = warehouse
     case = create("week", WEEKS, batch_rows=1, null_amount=True)
-    result = _calculate(case, "week", "09-28", "10-09", (PRICE, MA2, BOLL2, MACD, KDJ))
+    result = _calculate(case, "week", "10-09", 2, (PRICE, MA2, BOLL2, MACD, KDJ))
     price, ma, boll, macd, kdj = (dict(calculation.fields) for calculation in result.calculations)
     assert price["amount"] == (36125., None)
     assert ma["value"] == (11., 11.5)
@@ -181,25 +181,23 @@ def test_indicators_and_legal_null_continue_across_batches(warehouse):
     assert kdj["j"] == pytest.approx((3 * k_second - 2 * d_second, 3 * k_third - 2 * d_third))
 
 
-def test_partial_updates_keep_period_and_reject_the_later_version(warehouse):
+def test_partial_updates_keep_period_and_actual_cutoff(warehouse):
     create, _ = warehouse
     monday = create("week", (*WEEKS, ("10-12", "10-12", 14)))
-    first = _calculate(monday, "week", "10-12", "10-12")
+    first = _calculate(monday, "week", "10-12", 1)
     tuesday = create("week", (*WEEKS, ("10-12", "10-13", 16)))
-    second = _calculate(tuesday, "week", "10-12", "10-13")
+    second = _calculate(tuesday, "week", "10-13", 1)
     assert first.times == second.times == (_day("10-12"),)
     assert first.source_as_of == (_day("10-12"),)
     assert second.source_as_of == (_day("10-13"),)
     assert dict(first.calculations[1].fields)["value"] == (12.5,)
     assert dict(second.calculations[1].fields)["value"] == (13.5,)
-    with pytest.raises(SourceUnsupportedError, match="later version"):
-        _calculate(tuesday, "week", "10-12", "10-12")
 
 
 @pytest.mark.parametrize("broken,message", [
     ((WEEKS[0], ("09-28", "09-29", 12), WEEKS[2]), "expected 2026-09-30"),
     ((WEEKS[0], WEEKS[2]), "Missing scheduled index period starting 2026-09-28"),
-    ((WEEKS[0], ("09-28", "09-29", 12), ("09-29", "09-30", 12), WEEKS[2]), "duplicated"),
+    ((WEEKS[0], ("09-28", "09-29", 12), ("09-29", "09-30", 12), WEEKS[2]), "duplicate"),
     ((WEEKS[0], ("09-28", "10-08", 12), WEEKS[2]), "does not belong"),
 ])
 def test_bad_period_dates_cannot_reach_price_input(warehouse, monkeypatch, broken, message):
@@ -211,17 +209,17 @@ def test_bad_period_dates_cannot_reach_price_input(warehouse, monkeypatch, broke
 
     monkeypatch.setattr(case[2], "open", fail_if_opened)
     with pytest.raises(SourceContractError, match=message):
-        _calculate(case, "week", "09-21", "10-09")
+        _calculate(case, "week", "10-09", 4)
 
 
 def test_all_closed_week_is_skipped_and_empty_has_no_warmup(warehouse):
     create, _ = warehouse
     case = create("week", (*WEEKS, ("10-12", "10-16", 14), ("10-26", "10-30", 16)))
-    result = _calculate(case, "week", "10-12", "10-30")
+    result = _calculate(case, "week", "10-30", 2)
     assert result.times == (_day("10-12"), _day("10-26"))
     assert result.source_as_of == (_day("10-16"), _day("10-30"))
     with pytest.raises(SourceReadError) as error:
-        _calculate(case, "week", "10-19", "10-23")
+        _calculate(case, "week", "09-18", 2)
     assert error.value.detail == "数据缺失"
 
 
@@ -247,11 +245,11 @@ def test_cancel_releases_read_resources_and_retries(warehouse, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(source, "open", cancel_after_first_read)
         with pytest.raises(CalculationCancelledError):
-            _calculate(case, "week", "09-28", "10-09", control=control)
+            _calculate(case, "week", "10-09", 2, control=control)
     assert control.resources_released_at is not None
     if engine is not None:
         assert engine.pool.checkedout() == 0
-    assert _calculate(case, "week", "09-28", "10-09").range.count == 2
+    assert _calculate(case, "week", "10-09", 2).range.count == 2
 
 
 @pytest.mark.parametrize("warehouse", ["prod_pg"], indirect=True)
@@ -301,36 +299,34 @@ def test_runtime_config_and_discovery_enable_index_and_adjusted_stock_periods(en
 
 
 @pytest.mark.parametrize("warehouse", ["dg"], indirect=True)
-def test_dg_reads_each_date_group_once_and_rejects_file_replacement(warehouse, monkeypatch):
+def test_dg_materializes_period_once_and_rejects_file_replacement(warehouse, monkeypatch):
     create, _ = warehouse
     case = create("week", WEEKS)
-    *_, source, target = case
-    read_keys = LakePriceLocator._index_period_keys
+    *_, target = case
     scanned = []
+    execute = DuckDBExecutor.execute
 
-    def record_keys(locator, path, index):
-        scanned.append(index)
-        yield from read_keys(locator, path, index)
+    def observe_materialization(executor, step):
+        result = execute(executor, step)
+        if step.name == "materialize_index_period":
+            scanned.append(step.bindings[1])
+        return result
 
-    def fail_old_pass(*args, **kwargs):
-        pytest.fail("Period data must not use the second date pass")
+    monkeypatch.setattr(DuckDBExecutor, "execute", observe_materialization)
+    path = Path(target.location["path_template"])
+    assert _calculate(case, "week", "10-09", 2).range.count == 2
+    assert scanned == [str(path)]
 
-    monkeypatch.setattr(LakePriceLocator, "_bounds", fail_old_pass)
-    monkeypatch.setattr(LakePriceLocator, "_index_period_keys", record_keys)
-    assert _calculate(case, "week", "09-28", "10-09").range.count == 2
-    assert scanned == [0, 1]
-
-    open_stream = source.open
-
-    def replace_before_read(*args, **kwargs):
-        path = Path(target.location["path_template"])
-        replacement = path.with_suffix(".replacement.parquet")
-        pq.write_table(pq.read_table(path), replacement)
-        replacement.replace(path)
-        return open_stream(*args, **kwargs)
+    def replace_during_read(executor, step):
+        result = observe_materialization(executor, step)
+        if step.name == "materialize_index_period":
+            replacement = path.with_suffix(".replacement.parquet")
+            pq.write_table(pq.read_table(path), replacement)
+            replacement.replace(path)
+        return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(source, "open", replace_before_read)
+        patch.setattr(DuckDBExecutor, "execute", replace_during_read)
         with pytest.raises(SourceReadError, match="file changed"):
-            _calculate(case, "week", "09-28", "10-09")
-    assert _calculate(case, "week", "09-28", "10-09").range.count == 2
+            _calculate(case, "week", "10-09", 2)
+    assert _calculate(case, "week", "10-09", 2).range.count == 2

@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import groupby, islice
 from operator import itemgetter
-from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,8 +18,8 @@ from goldenshare_technical_indicators.sources.contracts import (
 
 from .technical_indicator_index_period import (
     INDEX_PERIOD_DATASETS,
-    IndexPeriodDates, check_index_period_cutoff, check_period_key, describe_index_period,
-    index_period_positions, index_period_projection, period_bounds, period_request_start, preceding_limit,
+    IndexPeriodDates, check_period_key, describe_index_period,
+    index_period_positions, index_period_projection, preceding_limit,
     require_index_period,
 )
 from .technical_indicator_stock_daily import (
@@ -124,29 +123,9 @@ class PostgresTechnicalIndicatorPriceSource:
         if requirement.target.dataset_id in STOCK_PERIOD_DATASETS.values():
             return StockPeriodStream(description, requirement, read_context, executor.control)
         recent = read_context.source_state
-        if isinstance(recent, _RecentPriceRead):
-            return _PostgresPriceStream(
-                None, None, (), description, read_context, executor.control, requirement.batch_rows,
-                rows=recent.rows, period_dates=recent.period_dates,
-            )
-        connection = self._connection(read_context, executor.control)
-        selection = description.selection
-        columns = ", ".join(map(_identifier, description.source_projection))
-        relation, filters, identity = _price_scope(requirement)
-        position = "b.trade_date"
-        start, end = selection.read_start, selection.read_end
-        if requirement.period in INDEX_PERIOD_DATASETS:
-            keys = read_context.source_state.keys
-            position = "b.period_start_date"
-            start, end = keys[0][0], keys[-1][0]
-        statement = (
-            f"SELECT {columns} FROM {relation} "
-            f"WHERE {filters} AND {position} BETWEEN %s AND %s ORDER BY {position}"
-        )
         return _PostgresPriceStream(
-            connection, statement, (*identity, start, end),
             description, read_context, executor.control, requirement.batch_rows,
-            period_dates=read_context.source_state,
+            rows=recent.rows, period_dates=recent.period_dates,
         )
 
     def expected_positions(self, requirement, selection, *, read_context, control):
@@ -154,15 +133,11 @@ class PostgresTechnicalIndicatorPriceSource:
             yield from read_context.source_state.positions
             return
         connection = self._connection(read_context, control)
-        dates = read_context.source_state
-        if isinstance(dates, _RecentPriceRead):
-            dates = dates.period_dates
+        dates = read_context.source_state.period_dates
         if requirement.period in INDEX_PERIOD_DATASETS:
             start, end = dates.calendar_start, dates.calendar_end
-        elif requirement.latest_rows is not None:
-            start, end = selection.read_start, selection.target_end
         else:
-            start, end = min(requirement.start, selection.read_start), requirement.end
+            start, end = selection.read_start, selection.target_end
         index = requirement.target.dataset_id == "index_daily"
         if index:
             start = max(start, PROD_INDEX_DAILY_ORIGIN)
@@ -363,9 +338,7 @@ class _PostgresPriceLocator:
         def keys(rows):
             return tuple((row.period_start_date, row.trade_date) for row in rows)
 
-        # The old calculation was bounded by the actual last selected close, not a later HTTP cutoff.
-        actual = replace(requirement, start=targets[0].period_start_date, end=targets[-1].trade_date)
-        description = describe_index_period(actual, context, keys(targets), keys(preceding), first, latest)
+        description = describe_index_period(requirement, context, keys(targets), keys(preceding), first, latest)
         history = preceding[-wanted:] if wanted else []
         context.source_state = _RecentPriceRead([row[:len(physical)] for row in history + targets], context.source_state)
         if requirement.include_source_facts:
@@ -385,83 +358,20 @@ class _PostgresPriceLocator:
             return describe_index_period(requirement, context, (), (), None, None)
         latest = _query(connection, self._control, f"{scope} ORDER BY b.period_start_date DESC LIMIT 1", identity)[0]
         check_period_key(latest, requirement.period)
-        if requirement.latest_rows is not None:
-            self._read_context.record_locator_rows(2)
-            return self._describe_recent_index_period(connection, first[0], latest)
-        start = period_request_start(requirement)
-        last_start, last_end = period_bounds(requirement.end, requirement.period)
-        if start > last_start:
-            return describe_index_period(requirement, context, (), (), first[0], latest)
-        last_period = _query(connection, self._control, f"""
-            {scope} AND b.period_start_date BETWEEN %s AND %s ORDER BY b.period_start_date LIMIT 2
-        """, (*identity, last_start, last_end))
-        if len(last_period) > 1:
-            raise SourceContractError("Index period positions are duplicated or out of order")
-        if last_period:
-            check_period_key(last_period[0], requirement.period)
-            check_index_period_cutoff(last_period[0][1], requirement, last_end)
-        output_limit = requirement.output_limit(context.config)
-        targets = _query(connection, self._control, f"""
-            {scope} AND b.period_start_date BETWEEN %s AND %s ORDER BY b.period_start_date LIMIT %s
-        """, (*identity, start, last_end, output_limit + 1))
-        context.record_locator_rows(len(first) + 1 + len(last_period) + len(targets))
-        if len(targets) > output_limit:
-            raise ResourceLimitError("Target positions exceed max_output_rows")
-        preceding = []
-        if targets:
-            wanted, _ = preceding_limit(context.config, requirement, len(targets))
-            preceding = _query(connection, self._control, f"""
-                {scope} AND b.period_start_date < %s ORDER BY b.period_start_date DESC LIMIT %s
-            """, (*identity, targets[0][0], wanted + 1))
-            context.record_locator_rows(len(preceding))
-            preceding.reverse()
-        return describe_index_period(requirement, context, targets, preceding, first[0], latest)
+        self._read_context.record_locator_rows(2)
+        return self._describe_recent_index_period(connection, first[0], latest)
 
     def describe(self):
         if self._described:
             raise SourceContractError("A source locator can only describe one request")
         self._described = True
-        requirement, config = self._requirement, self._read_context.config
+        requirement = self._requirement
         connection = self._source._connection(self._read_context, self._control)
         if requirement.target.dataset_id in STOCK_PERIOD_DATASETS.values():
             return self._describe_stock_period(connection)
         if requirement.period in INDEX_PERIOD_DATASETS:
             return self._describe_index_period(connection)
-        if requirement.latest_rows is not None:
-            return self._describe_recent_daily(connection)
-        relation, filters, identity = _price_scope(requirement)
-        start, end = requirement.start, requirement.end
-        output_limit = requirement.output_limit(config)
-        count, first, last = _query(connection, self._control, f"""
-            SELECT count(*), min(position), max(position) FROM (
-                SELECT b.trade_date AS position FROM {relation}
-                WHERE {filters} AND b.trade_date BETWEEN %s AND %s ORDER BY b.trade_date LIMIT %s
-            ) AS target
-        """, (*identity, start, end, output_limit + 1))[0]
-        self._read_context.record_locator_rows(count)
-        if count > output_limit:
-            raise ResourceLimitError("Target positions exceed max_output_rows")
-        selection = PriceReadSelection(None, None, None, None, 0, 0, False, ())
-        if count:
-            available = config.max_input_rows - count
-            if available < 0:
-                raise ResourceLimitError("Selected input exceeds max_input_rows")
-            history = requirement.history
-            needs_origin = history.requires_source_origin or history.warmup_rows > available
-            wanted = available if needs_origin else history.warmup_rows
-            scanned, oldest = _query(connection, self._control, f"""
-                SELECT count(*), min(position) FILTER (WHERE ordinal <= %s) FROM (
-                    SELECT b.trade_date AS position, row_number() OVER (ORDER BY b.trade_date DESC) AS ordinal
-                    FROM {relation} WHERE {filters} AND b.trade_date < %s
-                    ORDER BY b.trade_date DESC LIMIT %s
-                ) AS preceding
-            """, (wanted, *identity, first, wanted + 1))[0]
-            self._read_context.record_locator_rows(scanned)
-            if needs_origin and scanned > wanted:
-                raise ResourceLimitError("The required warmup cannot fit without reaching the source origin")
-            selection = PriceReadSelection(first, last, oldest or first, last, count, min(scanned, wanted),
-                                           scanned <= wanted, ())
-        return self._daily_description(selection, SourceReadFacts())
+        return self._describe_recent_daily(connection)
 
     def _daily_description(self, selection, facts):
         requirement = self._requirement
@@ -484,21 +394,18 @@ class _PostgresPriceLocator:
 
 
 class _PostgresPriceStream:
-    def __init__(self, connection, sql, params, description, read_context, control, batch_rows,
-                 *, rows=None, period_dates=None):
+    def __init__(self, description, read_context, control, batch_rows, *, rows, period_dates):
         import pyarrow as pa
 
-        self._connection, self._sql, self._params = connection, sql, params
         self._context, self._control = read_context, control
         self._columns, self._batch_rows = description.source_projection, batch_rows
         self._period_dates = period_dates
-        self._rows = None if rows is None else iter(rows)
+        self._rows = iter(rows)
         types = {"trade_date": pa.date32(), "period_start_date": pa.date32(),
                  "ts_code": pa.string(), "vol": pa.decimal128(20, 4),
                  "amount": pa.decimal128(20, 4)}
         fallback = pa.decimal128(18, 4)
         self._schema = pa.schema((name, types.get(name, fallback)) for name in self._columns)
-        self._cursor: Any = None
         self._current = None
         self._delivered = 0
         self._closed = self._exhausted = False
@@ -511,15 +418,7 @@ class _PostgresPriceStream:
         if self._exhausted:
             return None
         self._control.check_active()
-        if self._rows is not None:
-            rows = list(islice(self._rows, max_rows))
-        else:
-            with _operation(self._connection, self._control):
-                if self._cursor is None:
-                    self._cursor = self._connection.exec_driver_sql(
-                        self._sql, self._params, execution_options={"stream_results": True, "max_row_buffer": max_rows},
-                    )
-                rows = self._cursor.fetchmany(max_rows)
+        rows = list(islice(self._rows, max_rows))
         if not rows:
             self._exhausted = True
             return None
@@ -542,7 +441,4 @@ class _PostgresPriceStream:
     def close(self):
         self.release_current_batch()
         self._rows = None
-        if self._cursor is not None:
-            self._cursor.close()
-            self._cursor = None
         self._closed = True

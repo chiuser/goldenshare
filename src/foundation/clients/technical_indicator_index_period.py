@@ -20,7 +20,6 @@ class IndexPeriodDates:
     keys: tuple[tuple[date, date], ...]
     calendar_start: date
     calendar_end: date
-    file_version: tuple[int, int, int, int] | None = None
 
     def check_delivery(self, offset, keys):
         if tuple(keys) != self.keys[offset:offset + len(keys)]:
@@ -41,11 +40,6 @@ def period_bounds(day, period):
     return day.replace(day=1), day.replace(day=monthrange(day.year, day.month)[1])
 
 
-def period_request_start(requirement):
-    start, end = period_bounds(requirement.start, requirement.period)
-    return start if requirement.start <= end else start + timedelta(days=7)
-
-
 def check_period_key(key, period):
     start, cutoff = key
     if type(start) is not date or type(cutoff) is not date:
@@ -54,11 +48,6 @@ def check_period_key(key, period):
     if not start <= cutoff <= end:
         raise SourceContractError(f"Index period cutoff {cutoff} does not belong to the period starting {label}")
     return label
-
-
-def check_index_period_cutoff(cutoff, requirement, period_end):
-    if requirement.end < period_end and cutoff > requirement.end:
-        raise SourceUnsupportedError("Source has only a later version of the unfinished period")
 
 
 def preceding_limit(config, requirement, target_rows):
@@ -87,8 +76,7 @@ def index_period_projection(requirement):
     )
 
 
-def describe_index_period(requirement, context, targets, preceding, source_first, source_latest,
-                          *, path=None, row_groups=(), file_version=None):
+def describe_index_period(requirement, context, targets, preceding, source_first, source_latest):
     """Receive ascending date pairs, including at most one extra preceding pair."""
     physical, standard = index_period_projection(requirement)
     selection = PriceReadSelection(None, None, None, None, 0, 0, True, ())
@@ -108,12 +96,11 @@ def describe_index_period(requirement, context, targets, preceding, source_first
             raise SourceContractError("Index period positions are duplicated or out of order")
         selection = PriceReadSelection(
             positions[history_rows], positions[-1], positions[0], positions[-1],
-            len(targets), history_rows, reached_origin, (row_groups,) if path else (),
+            len(targets), history_rows, reached_origin, (),
         )
-        calendar_start = max(check_period_key(source_first, requirement.period),
-                             min(positions[0], period_request_start(requirement)))
-        calendar_end = min(requirement.end, source_latest[1])
-        context.source_state = IndexPeriodDates(keys, calendar_start, calendar_end, file_version)
+        calendar_start = max(check_period_key(source_first, requirement.period), positions[0])
+        calendar_end = min(targets[-1][1], source_latest[1])
+        context.source_state = IndexPeriodDates(keys, calendar_start, calendar_end)
     use_dg = requirement.target.backend == "dg"
     return SourceDescription(
         source_id=requirement.target.dataset_id, contract_version="1", input_adjustment="none",
@@ -122,7 +109,7 @@ def describe_index_period(requirement, context, targets, preceding, source_first
         timezone="Asia/Shanghai", period_label_rule="period_start", history_origin_rule="earliest_available_formal_row",
         available_through=source_latest[1] if source_latest else None, supports_partial_period=True,
         supported_adjustment_paths=(("none", "none"),), converted=False, selection=selection,
-        price_paths=(path,) if path and targets else (), source_projection=physical, standard_projection=standard,
+        source_projection=physical, standard_projection=standard,
     )
 
 

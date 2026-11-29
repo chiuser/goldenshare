@@ -57,13 +57,12 @@ def describe_stock_period(requirement, context, read_rows):
     period = requirement.period
     physical, standard = stock_period_projection(requirement)
     origin = FIRST_STOCK_WEEK if period == "week" else date.min
-    start = origin if requirement.start is None else max(origin, period_bounds(requirement.start, period)[0])
     cutoff_period, end = period_bounds(requirement.end, period)
     limit = requirement.output_limit(context.config)
     recent = requirement.latest_rows
     check_coverage = requirement.require_current_period_end_date
     candidate_limit = limit + 1 if recent is None else recent + int(check_coverage)
-    candidates = read_rows(start, end, candidate_limit, (*physical, *STOCK_PERIOD_PAGE_FIELDS)) if start <= end else []
+    candidates = read_rows(origin, end, candidate_limit, (*physical, *STOCK_PERIOD_PAGE_FIELDS)) if origin <= end else []
     context.record_locator_rows(len(candidates))
     exhausted = len(candidates) < candidate_limit
     if recent is None and len(candidates) > limit:
@@ -80,16 +79,16 @@ def describe_stock_period(requirement, context, read_rows):
     if targets:
         wanted, needs_origin = preceding_limit(context.config, requirement, len(targets))
         previous = [] if recent is None else candidates[recent:]
-        before = start
+        before = origin
         if recent is not None and not exhausted:
             before = period_bounds(candidates[-1]["trade_date"], period)[0]
-        cursor_needed = recent is not None and requirement.include_source_facts and not previous and before > start
+        cursor_needed = recent is not None and requirement.include_source_facts and not previous and before > origin
         remaining = max(wanted + int(needs_origin) - len(previous), int(cursor_needed))
         if before > origin and remaining:
             extra = read_rows(origin, before - timedelta(days=1), remaining, physical)
             context.record_locator_rows(len(extra))
             previous.extend(extra)
-        if previous and recent is not None and previous[0]["trade_date"] >= start:
+        if previous and recent is not None and previous[0]["trade_date"] >= origin:
             cursor = previous[0]["trade_date"]
         if len(previous) > wanted and needs_origin:
             raise ResourceLimitError("The required warmup cannot fit without reaching the source origin")

@@ -223,7 +223,6 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
         return await original_execute(*args, **kwargs)
 
     def calculate(service, request, **kwargs):
-        assert request.start is None
         calculated.append(request.latest_rows)
         return original_calculate(service, request, **kwargs)
 
@@ -268,7 +267,7 @@ def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, 
         return await execute(*args, **kwargs)
 
     def observe_calculate(service, request, **kwargs):
-        calculated.append((request.start, request.latest_rows))
+        calculated.append((request.end.date().isoformat(), request.latest_rows))
         return calculate(service, request, **kwargs)
 
     monkeypatch.setattr(dependency, "_execute", observe_execute)
@@ -304,7 +303,7 @@ def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, 
     if route != "minute-nine-turn":
         field = "bars" if route == "minutes" else "items"
         assert continued.json()[field][-1]["tradeTime"] < first.json()[field][0]["tradeTime"]
-    assert calculated == [(None, 2), (None, 2)]
+    assert calculated == [(DAY, 2), (DAY, 2)]
 
 
 def test_stock_minute_page_can_fill_from_before_the_former_three_year_boundary(minute_client, tmp_path):

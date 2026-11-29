@@ -3,10 +3,9 @@
 No data source or mathematical implementation is substituted by these tests.
 """
 
-from dataclasses import FrozenInstanceError, fields, replace
+from dataclasses import FrozenInstanceError, fields
 from datetime import date, datetime, timezone
 import importlib
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -23,26 +22,35 @@ from goldenshare_technical_indicators.errors import (
 def request(**kwargs):
     values = dict(security_type="stock", ts_code="600000.SH", period="day",
                   adjustment="none",
-                  start=datetime(2026, 10, 23, tzinfo=timezone.utc),
                   end=datetime(2026, 10, 24, tzinfo=timezone.utc),
+                  latest_rows=1,
                   calculations=({"calculation_id": "macd", "parameters": {}},))
     return CalculationRequest(**(values | kwargs))
 
 
-def test_each_adjustment_is_structurally_valid_and_request_fields_follow_the_range_mode():
+def test_each_adjustment_is_structurally_valid_and_request_has_no_start():
     for adjustment in ("none", "qfq", "hfq"):
         assert request(adjustment=adjustment).adjustment == adjustment
     original = request()
     values = {field.name: getattr(original, field.name) for field in fields(CalculationRequest)}
     required = {"security_type", "ts_code", "period", "adjustment", "end", "calculations"}
-    assert set(values) == required | {"start", "latest_rows"}
+    assert set(values) == required | {"latest_rows"}
     for field in required:
         with pytest.raises(TypeError):
             CalculationRequest(**{key: value for key, value in values.items() if key != field})
-    del values["start"]
-    with pytest.raises(RequestInvalidError, match="timezone-aware"):
+    del values["latest_rows"]
+    with pytest.raises(RequestInvalidError, match="latest_rows is required"):
         CalculationRequest(**values)
-    assert CalculationRequest(**(values | {"latest_rows": 2})).start is None
+    for start in (None, values["end"]):
+        with pytest.raises(TypeError, match="start"):
+            CalculationRequest(**values, start=start)
+    assert CalculationRequest(**(values | {"period": "month", "adjustment": "qfq"})).latest_rows is None
+
+
+@pytest.mark.parametrize("count", (0, -1, True, 1.5, "2"))
+def test_latest_rows_requires_positive_integer(count):
+    with pytest.raises(RequestInvalidError, match="positive integer"):
+        request(latest_rows=count)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -65,16 +73,12 @@ def test_unknown_request_options_and_budget_override_rejected():
 
 
 @pytest.mark.parametrize("period", ("day", "week", "month", "1m", "5m", "15m", "30m", "60m", "90m", "120m"))
-def test_time_contract_requires_aware_bounds_for_every_period(period):
+def test_time_contract_requires_aware_cutoff_for_every_period(period):
     instant = datetime(2026, 10, 22, 16, 0, tzinfo=timezone.utc)
-    assert request(period=period, start=instant).start.isoformat() == "2026-10-23T00:00:00+08:00"
-    assert request(period=period, start=instant, end=instant).start == instant
-    for field in ("start", "end"):
-        for value in (date(2026, 10, 23), datetime(2026, 10, 23), None):
-            with pytest.raises(RequestInvalidError, match="timezone-aware"):
-                request(period=period, **{field: value})
-    with pytest.raises(RequestInvalidError, match="start must not exceed end"):
-        request(period=period, end=instant)
+    assert request(period=period, end=instant).end.isoformat() == "2026-10-23T00:00:00+08:00"
+    for value in (date(2026, 10, 23), datetime(2026, 10, 23), None):
+        with pytest.raises(RequestInvalidError, match="timezone-aware"):
+            request(period=period, end=value)
 
 
 def test_calculation_records_are_independent_and_immutable():

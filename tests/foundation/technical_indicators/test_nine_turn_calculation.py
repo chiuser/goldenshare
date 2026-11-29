@@ -76,11 +76,11 @@ def _service(config, *, control=None):
     )
 
 
-def _request(first, last, *, kind="stock", period="day", adjustment="qfq", calculations=(NINE_TURN,)):
+def _request(last, *, count=1, kind="stock", period="day", adjustment="qfq", calculations=(NINE_TURN,)):
     return CalculationRequest(
         security_type=kind, ts_code=CODE if kind == "stock" else "000001.SH",
         period=period, adjustment=adjustment, calculations=calculations,
-        start=datetime.combine(first, time(9, 35), SHANGHAI),
+        latest_rows=count,
         end=datetime.combine(last, time(9, 35), SHANGHAI),
     )
 
@@ -114,7 +114,7 @@ def test_rejects_enabled_non_daily_sources(tmp_path, period):
     day = date(2026, 1, 5)
     service = _service(_config(tmp_path))
     with pytest.raises(CalculationUnsupportedError, match="requested period"):
-        service.calculate(_request(day, day, kind="index", period=period, adjustment="none"))
+        service.calculate(_request(day, kind="index", period=period, adjustment="none"))
 
 
 def test_index_minute_nine_turn_is_enabled_only_in_the_dg_runtime(tmp_path):
@@ -136,7 +136,7 @@ def test_index_minute_nine_turn_is_enabled_only_in_the_dg_runtime(tmp_path):
             prod_service = TechnicalIndicatorService(config=prod.config, source=prod.source, registry=prod.registry)
             day = date(2026, 11, 17)
             with pytest.raises(CalculationUnsupportedError, match="requested period"):
-                prod_service.calculate(_request(day, day, kind="index", period="5m", adjustment="none"))
+                prod_service.calculate(_request(day, kind="index", period="5m", adjustment="none"))
         finally:
             await dg.aclose()
             await prod.aclose()
@@ -148,7 +148,7 @@ def test_rejects_parameters(tmp_path):
     day = date(2026, 1, 5)
     service = _service(_config(tmp_path))
     with pytest.raises(CalculationUnsupportedError, match="Unknown calculation parameter"):
-        service.calculate(_request(day, day, calculations=(
+        service.calculate(_request(day, calculations=(
             {"calculation_id": "nineturn", "parameters": {"period": 4}},
         )))
 
@@ -164,7 +164,7 @@ def up_then_down_lake(tmp_path):
 def test_counts_across_batches_and_trims_the_warmup(tmp_path, up_then_down_lake, batch_rows):
     days = up_then_down_lake
     service = _service(_config(tmp_path, batch_rows=batch_rows))
-    full = service.calculate(_request(days[0], days[-1]))
+    full = service.calculate(_request(days[-1], count=len(days)))
     expected_up = (0,) * 4 + tuple(range(1, 13)) + (13,) * 4 + (0,) * 16 + (1,)
     expected_down = (0,) * 21 + tuple(range(1, 13)) + (13,) * 3 + (0,)
     assert full.times == days
@@ -172,7 +172,7 @@ def test_counts_across_batches_and_trims_the_warmup(tmp_path, up_then_down_lake,
     assert full.calculations[0].fields == (("up_count", expected_up), ("down_count", expected_down))
 
     start = 19
-    subset = service.calculate(_request(days[start], days[-1]))
+    subset = service.calculate(_request(days[-1], count=len(days) - start))
     assert subset.times == days[start:]
     assert subset.source.read_start == days[start - 16]
     assert subset.statistics.source_rows == len(subset.times) + 16
@@ -185,7 +185,7 @@ def test_counts_across_batches_and_trims_the_warmup(tmp_path, up_then_down_lake,
 def test_sixteenth_preceding_close_changes_the_first_output(tmp_path, first_close, count):
     # Prices at positions 1 through 16 are identical between these two cases.
     days = _write_daily_lake(tmp_path, (first_close, *range(1, 17)))
-    result = _service(_config(tmp_path, batch_rows=16)).calculate(_request(days[-1], days[-1]))
+    result = _service(_config(tmp_path, batch_rows=16)).calculate(_request(days[-1]))
     assert result.times == (days[-1],)
     assert result.statistics.source_rows == 17
     assert result.calculations[0].fields == (("up_count", (count,)), ("down_count", (0,)))
@@ -197,9 +197,9 @@ def test_adding_nine_turn_shares_the_existing_adjusted_prices(tmp_path, up_then_
     calculations = (PRICE, *(
         {"calculation_id": name, "parameters": {}} for name in ("ma", "boll", "macd", "kdj")
     ))
-    baseline = service.calculate(_request(days[18], days[-1], calculations=calculations))
-    combined = service.calculate(_request(days[18], days[-1], calculations=(*calculations, NINE_TURN)))
-    raw = service.calculate(_request(days[18], days[-1], adjustment="none"))
+    baseline = service.calculate(_request(days[-1], count=len(days) - 18, calculations=calculations))
+    combined = service.calculate(_request(days[-1], count=len(days) - 18, calculations=(*calculations, NINE_TURN)))
+    raw = service.calculate(_request(days[-1], count=len(days) - 18, adjustment="none"))
     assert combined.times == baseline.times == raw.times
     assert combined.calculations[:-1] == baseline.calculations
     assert combined.statistics.source_rows == baseline.statistics.source_rows == len(days)
@@ -214,7 +214,7 @@ def test_cancellation_releases_both_owned_tables_and_retry_starts_fresh(tmp_path
     days = up_then_down_lake
     config = _config(tmp_path, batch_rows=12)
     control = ExecutionControl(arrived_at=monotonic(), config=config)
-    request = _request(days[13], days[-1])
+    request = _request(days[-1], count=len(days) - 13)
     execute = DuckDBExecutor.execute
     cleanup_drop = DuckDBExecutor.cleanup_drop
     cleaned = []

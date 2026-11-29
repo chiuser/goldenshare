@@ -80,7 +80,7 @@ def test_single_work_and_existing_entries(monkeypatch, record_property):
             reference = _literal_stock_results()
             stamp = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Shanghai"))
             request = CalculationRequest(security_type="stock", ts_code="600000.SH", period="day", adjustment="qfq",
-                                         start=stamp, end=stamp, calculations=STOCK_DAILY_CALCULATIONS)
+                                         end=stamp, latest_rows=1, calculations=STOCK_DAILY_CALCULATIONS)
             calls, releases, weak_values, faults = [], [], [], []
             mode = "normal"
 
@@ -489,7 +489,7 @@ def test_fixed_stock_definitions_checked_once_at_startup(monkeypatch):
     stamp = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Shanghai"))
     prepared = service._prepare_calculation(CalculationRequest(
         security_type="stock", ts_code="600000.SH", period="day", adjustment="qfq",
-        start=stamp, end=stamp, calculations=STOCK_DAILY_CALCULATIONS,
+        end=stamp, latest_rows=1, calculations=STOCK_DAILY_CALCULATIONS,
     ))
     assert len(prepared.plan.instances) == 13
     assert validated == expected

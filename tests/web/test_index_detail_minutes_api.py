@@ -333,7 +333,6 @@ def test_index_minute_page_request_size(tmp_path, monkeypatch, route, limit):
         return await original_execute(*args, **kwargs)
 
     def calculate(service, request, **kwargs):
-        assert request.start is None
         calculated.append(request.latest_rows)
         return original_calculate(service, request, **kwargs)
 
@@ -377,7 +376,7 @@ def test_index_minute_retired_start_date_and_v1_cursor(tmp_path, monkeypatch, ro
         return await execute(*args, **kwargs)
 
     def observe_calculate(service, request, **kwargs):
-        calculated.append((request.start, request.latest_rows))
+        calculated.append((request.end.date().isoformat(), request.latest_rows))
         return calculate(service, request, **kwargs)
 
     monkeypatch.setattr(dependency, "_execute", observe_execute)
@@ -401,4 +400,4 @@ def test_index_minute_retired_start_date_and_v1_cursor(tmp_path, monkeypatch, ro
         continued = client.get(path, params=[*params, ("cursor", meta["nextCursor"])])
         assert continued.status_code == 200
         assert continued.json()["meta"]["nextCursor"] is None
-        assert calculated == [(None, 1), (None, 1)]
+        assert calculated == [("2026-11-09", 1), ("2026-11-09", 1)]

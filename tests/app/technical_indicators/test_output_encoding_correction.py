@@ -60,7 +60,7 @@ def _result():
     return CalculationResult(
         "4.0.0", SeriesDescription("stock", "600000.SH", "day", "none", "Asia/Shanghai",
                                    "CNY", "share", "CNY"),
-        RequestedRange(_stamp(), _stamp()),
+        RequestedRange(None, _stamp()),
         SourceResult("来源", "1", "none", None, day, day, None),
         PriceAdjustmentResult(None, None, None, None, False, "1.0.0"),
         (day,), None,
@@ -75,7 +75,7 @@ def _expected_bytes():
         "series": {"security_type": "stock", "ts_code": "600000.SH", "period": "day",
                    "adjustment": "none", "timezone": "Asia/Shanghai", "price_unit": "CNY",
                    "volume_unit": "share", "amount_unit": "CNY"},
-        "requested": {"start": "2026-01-02T00:00:00+08:00", "end": "2026-01-02T00:00:00+08:00"},
+        "requested": {"start": None, "end": "2026-01-02T00:00:00+08:00"},
         "source": {"id": "来源", "contract_version": "1", "input_adjustment": "none",
                    "history_start": None, "read_start": "2026-01-02", "read_end": "2026-01-02",
                    "available_through": None},
@@ -96,7 +96,7 @@ def _expected_bytes():
 def test_library_and_http_encode_only_their_final_output(monkeypatch):
     config = make_config()
     selected = CalculationRequest(security_type="stock", ts_code="600000.SH", period="day", adjustment="none",
-                                  start=_stamp(), end=_stamp(), calculations=(
+                                  end=_stamp(), latest_rows=1, calculations=(
                                       {"calculation_id": "ma", "parameters": {"period": 20}},
                                   ))
     literal, expected = _result(), _expected_bytes()
@@ -105,9 +105,9 @@ def test_library_and_http_encode_only_their_final_output(monkeypatch):
     prepare = TechnicalIndicatorService._prepare_calculation
     iter_utf8, encode = encoding._iter_utf8, encoding.encode_response_utf8
 
-    def prepare_once(self, request):
+    def prepare_once(self, request, *, include_source_facts=False):
         counts["prepare"] += 1
-        return prepare(self, request)
+        return prepare(self, request, include_source_facts=include_source_facts)
 
     def core(self, prepared, *, control, collect_target_ohlc=False):
         counts["core"] += 1

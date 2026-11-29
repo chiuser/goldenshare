@@ -32,14 +32,14 @@ def config(backend, locations=None):
 def stock(period="day", **kwargs):
     return CalculationRequest(**(dict(
         security_type="stock", ts_code="600519.SH", period=period, adjustment="none",
-        start=DAY, end=DAY, calculations=(MA3,),
+        end=DAY, latest_rows=1, calculations=(MA3,),
     ) | kwargs))
 
 
 def index(period="day", **kwargs):
     return CalculationRequest(**(dict(
         security_type="index", ts_code="000001.SH", period=period, adjustment="none",
-        start=MINUTE, end=MINUTE, calculations=(MA3,),
+        end=MINUTE, latest_rows=1, calculations=(MA3,),
     ) | kwargs))
 
 
@@ -75,13 +75,13 @@ def test_parser_and_discovery_share_backend_and_build_read_instruction(backend, 
         read_daily = _build_read_requirement(daily, history, batch_rows=cfg.batch_rows)
         read_index = _build_read_requirement(index_daily, history, batch_rows=cfg.batch_rows)
     assert {field.name for field in fields(read_daily)} == {
-        "target", "ts_code", "period", "start", "end", "history", "batch_rows", "target_adjustment", "max_output_rows",
+        "target", "ts_code", "period", "end", "history", "batch_rows", "target_adjustment", "max_output_rows",
         "latest_rows", "include_source_facts", "require_current_period_end_date",
     }
     assert read_daily.max_output_rows is read_index.max_output_rows is None
     assert not read_daily.require_current_period_end_date and not read_index.require_current_period_end_date
-    assert (read_daily.start, read_daily.end) == (date(2026, 11, 17), date(2026, 11, 17))
-    assert (read_index.start, read_index.end) == (read_daily.start, read_daily.end)
+    assert read_daily.end == date(2026, 11, 17)
+    assert read_index.end == read_daily.end and read_index.latest_rows == read_daily.latest_rows == 1
     assert read_daily.history is history
     assert read_daily.batch_rows == 8192
     assert read_daily.target_adjustment == "none"
@@ -106,7 +106,7 @@ def test_parser_and_discovery_share_backend_and_build_read_instruction(backend, 
 
 def test_registered_locations_are_not_enabled_and_do_not_fall_back():
     registry = create_builtin_registry()
-    locations = enable("stock_daily", "index_mins_90m", backend="dg")
+    locations = enable("stock_daily", "major_index_mins_90m", backend="dg")
     pg = config("prod_pg", locations)
     parser = CalculationRequestParser(pg, registry)
     assert not describe_calculation(registry, "ma", config=pg).source_supported
@@ -117,8 +117,9 @@ def test_registered_locations_are_not_enabled_and_do_not_fall_back():
         CalculationRequestParser(replace(pg, market_datasets={}), registry).parse(stock())
     dg = config("dg", locations)
     parser = CalculationRequestParser(dg, registry)
-    assert parser.parse(index("90m")).target.backend == "dg"
-    assert parser.parse(index("90m"), include_source_facts=True).target.dataset_id == "index_mins_90m"
+    with pytest.raises(SourceUnsupportedError):
+        parser.parse(index("90m"))
+    assert parser.parse(index("90m"), include_source_facts=True).target.dataset_id == "major_index_mins_90m"
     with pytest.raises(SourceUnsupportedError):
         CalculationRequestParser(dg, registry).parse(stock(adjustment="qfq"))
     assert all(not config_obj.enabled_adjustments(dataset_id)
@@ -191,21 +192,21 @@ def test_latest_rows_uses_enabled_market_datasets_and_the_configured_limit():
     locations = enable("stock_daily", "index_daily", "index_weekly", "index_monthly", backend="dg")
     cfg = replace(config("dg", locations), max_output_rows=2)
     parser = CalculationRequestParser(cfg, registry)
-    request = stock(start=None, latest_rows=2)
+    request = stock(latest_rows=2)
     history = HistoryRequirement(frozenset({"close"}), 2, 2, False, (), "MA3")
     read = _build_read_requirement(parser.parse(request), history, batch_rows=cfg.batch_rows)
-    assert (read.start, read.end, read.latest_rows, read.output_limit(cfg)) == (
-        None, date(2026, 11, 17), 2, 2,
+    assert (read.end, read.latest_rows, read.output_limit(cfg)) == (
+        date(2026, 11, 17), 2, 2,
     )
-    assert parser.parse(index(period="day", start=None, latest_rows=2)).target.dataset_id == "index_daily"
-    assert parser.parse(index(period="week", start=None, latest_rows=2)).target.dataset_id == "index_weekly"
-    assert parser.parse(index(period="month", start=None, latest_rows=2)).target.dataset_id == "index_monthly"
+    assert parser.parse(index(period="day", latest_rows=2)).target.dataset_id == "index_daily"
+    assert parser.parse(index(period="week", latest_rows=2)).target.dataset_id == "index_weekly"
+    assert parser.parse(index(period="month", latest_rows=2)).target.dataset_id == "index_monthly"
     with pytest.raises(ResourceLimitError, match="max_output_rows"):
         parser.parse(replace(request, latest_rows=3))
     prod_locations = enable("stock_daily", "index_daily", "index_weekly", "index_monthly", backend="prod_pg")
+    prod_locations["stock_monthly"]["prod_pg"]["enabled_adjustments"] = ("qfq",)
     prod = CalculationRequestParser(config("prod_pg", prod_locations), registry)
     assert prod.parse(request).target.dataset_id == "stock_daily"
     for period_name, dataset in (("day", "index_daily"), ("week", "index_weekly"), ("month", "index_monthly")):
-        assert prod.parse(index(period=period_name, start=None, latest_rows=2)).target.dataset_id == dataset
-    with pytest.raises(SourceUnsupportedError, match="selected market datasets"):
-        prod.parse(replace(request, start=datetime(2026, 11, 10, tzinfo=timezone.utc)))
+        assert prod.parse(index(period=period_name, latest_rows=2)).target.dataset_id == dataset
+    assert prod.parse(stock(period="month", adjustment="qfq", latest_rows=None)).target.dataset_id == "stock_monthly"

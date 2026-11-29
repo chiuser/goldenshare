@@ -52,7 +52,6 @@ class CalculationRequest:
     ts_code: str
     period: Period
     adjustment: Adjustment
-    start: datetime | None = None
     end: datetime
     calculations: Sequence[Mapping[str, object]]
     latest_rows: int | None = None
@@ -69,14 +68,11 @@ class CalculationRequest:
         if self.latest_rows is not None and (type(self.latest_rows) is not int or self.latest_rows <= 0):
             raise RequestInvalidError("latest_rows must be a positive integer")
         full_stock_months = (self.security_type, self.period, self.adjustment) == ("stock", "month", "qfq")
-        bounds = ("end",) if self.start is None and (self.latest_rows is not None or full_stock_months) else ("start", "end")
-        for name in bounds:
-            value = getattr(self, name)
-            if not isinstance(value, datetime) or value.utcoffset() is None:
-                raise RequestInvalidError("Calculation ranges require timezone-aware datetime")
-            object.__setattr__(self, name, value.astimezone(ZoneInfo(TIMEZONE)))
-        if self.start is not None and self.start > self.end:
-            raise RequestInvalidError("start must not exceed end")
+        if self.latest_rows is None and not full_stock_months:
+            raise RequestInvalidError("latest_rows is required for paged calculations")
+        if not isinstance(self.end, datetime) or self.end.utcoffset() is None:
+            raise RequestInvalidError("Calculation cutoff requires a timezone-aware datetime")
+        object.__setattr__(self, "end", self.end.astimezone(ZoneInfo(TIMEZONE)))
 
         if (not isinstance(self.calculations, Sequence)
                 or isinstance(self.calculations, (str, bytes)) or not self.calculations):

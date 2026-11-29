@@ -24,9 +24,7 @@ from goldenshare_technical_indicators.errors import (
 from goldenshare_technical_indicators.sources.contracts import SourceBatch
 
 from ..technical_indicator_index_period import INDEX_PERIOD_DATASETS, index_period_positions
-from ..technical_indicator_stock_daily import (
-    dg_index_daily_origin, full_day_suspension, scheduled_open_days, scheduled_stock_days,
-)
+from ..technical_indicator_stock_daily import dg_index_daily_origin, full_day_suspension
 from ..technical_indicator_stock_minutes import STOCK_MINUTE_HISTORY_START
 from ..technical_indicator_stock_period import STOCK_PERIOD_DATASETS, StockPeriodStream
 from .technical_indicator_contracts import (
@@ -114,7 +112,7 @@ class LakeTechnicalIndicatorPriceSource:
         start = None
         if dataset_id == "index_daily":
             start = dg_index_daily_origin(requirement.ts_code)
-            if requirement.latest_rows is not None and through < start:
+            if through < start:
                 return ()
         elif dataset_id in DG_RECENT_STOCK_MINUTE_DATASETS.values():
             start = STOCK_MINUTE_HISTORY_START
@@ -235,7 +233,7 @@ class LakeTechnicalIndicatorPriceSource:
     def open(self, executor, description, requirement, *, read_context):
         if requirement.target.dataset_id in STOCK_PERIOD_DATASETS.values():
             return StockPeriodStream(description, requirement, read_context, executor.control)
-        return _LakePriceStream(description, requirement, executor.control, read_context)
+        return _LakePriceStream(requirement, executor.control, read_context)
 
     def _fact_rows(self, root, identifier, columns, filters, control, read_context, *, day=None):
         target = self._config.resolve_dataset_location(identifier)
@@ -272,42 +270,19 @@ class LakeTechnicalIndicatorPriceSource:
             raise SourceReadError(f"Cannot read daily facts from {identifier}") from exc
 
     def expected_positions(self, requirement, selection, *, read_context, control):
-        if requirement.period == "day" and requirement.latest_rows is not None:
+        if requirement.period == "day":
             for batch in read_context.source_state:
                 yield from batch.column("trade_date").to_pylist()
             return
         if requirement.target.dataset_id in STOCK_PERIOD_DATASETS.values():
             yield from read_context.source_state.positions
             return
-        root = self._root()
-        if requirement.period in INDEX_PERIOD_DATASETS:
-            dates = read_context.source_state
-            calendar = self._fact_rows(root, "trade_calendar", ("exchange", "trade_date", "is_open"),
-                [("exchange", "=", "SSE"), ("trade_date", ">=", dates.calendar_start),
-                 ("trade_date", "<=", dates.calendar_end)], control, read_context)
-            yield from index_period_positions(sorted((day, flag) for _, day, flag in calendar), dates,
-                                              requirement.period)
-            return
-        start, end = min(requirement.start, selection.read_start), requirement.end
-        index = requirement.target.dataset_id == "index_daily"
-        if index:
-            origin = dg_index_daily_origin(requirement.ts_code)
-            start = origin if selection.reached_source_origin else max(start, origin)
-        calendar = self._fact_rows(root, "trade_calendar", ("trade_date", "is_open"),
-                                   [("exchange", "=", "SSE"), ("trade_date", ">=", start),
-                                    ("trade_date", "<=", end)], control, read_context)
-        if index:
-            yield from scheduled_open_days(sorted(calendar), start, end)
-            return
-        lifecycle = self._fact_rows(root, "stock_lifecycle", ("list_date", "delist_date"),
-                                    [("ts_code", "=", requirement.ts_code)], control, read_context)
-        for day in scheduled_stock_days(sorted(calendar), lifecycle, start, end):
-            records = self._fact_rows(root, "stock_suspend_daily", ("trade_date", "suspend_type", "suspend_timing"),
-                                      [("ts_code", "=", requirement.ts_code)], control, read_context, day=day)
-            if any(stamp != day for stamp, _, _ in records):
-                raise SourceContractError("Stock suspension facts do not match their partition date")
-            if not full_day_suspension((kind, timing) for _, kind, timing in records):
-                yield day
+        dates = read_context.source_state
+        calendar = self._fact_rows(self._root(), "trade_calendar", ("exchange", "trade_date", "is_open"),
+            [("exchange", "=", "SSE"), ("trade_date", ">=", dates.calendar_start),
+             ("trade_date", "<=", dates.calendar_end)], control, read_context)
+        yield from index_period_positions(sorted((day, flag) for _, day, flag in calendar), dates,
+                                          requirement.period)
 
     def stock_period_suspensions(self, ts_code, days, *, control, read_context):
         root = self._root()
@@ -386,64 +361,27 @@ def _file_version(path):
 
 
 class _LakePriceStream:
-    """Fill each delivery across files; retain only one already-read remainder."""
+    """Deliver the locator's retained rows in bounded Arrow batches."""
 
-    def __init__(self, description, requirement, control, read_context):
-        self._description, self._requirement = description, requirement
+    def __init__(self, requirement, control, read_context):
+        self._requirement = requirement
         self._control, self._context = control, read_context
         self._period_dates = read_context.source_state if requirement.period in INDEX_PERIOD_DATASETS else None
-        self._files = iter(description.price_paths)
-        self._row_groups = dict(zip(description.price_paths, description.selection.row_groups))
-        self._fragment = self._scanner = self._reader = self._current_batch = None
-        self._pending_batch = self._current_path = None
+        self._current_batch = self._pending_batch = None
         self._exhausted = self._closed = self._failed = False
         self._delivered = 0
         batches = read_context.retained_price_batches
         read_context.retained_price_batches = None
-        if requirement.period == "day" and (
-            requirement.target.dataset_id == "stock_daily" or requirement.latest_rows is not None
-        ):
+        if requirement.period == "day":
             batches = read_context.source_state
             read_context.source_state = None
-        if batches is not None:
-            pa, _, _, _ = _arrow()
-            self._reader = pa.RecordBatchReader.from_batches(batches[0].schema, batches)
-            self._files = iter(())
-
-    def _check_period_file(self):
-        if self._period_dates is not None and self._period_dates.file_version is not None and (
-                _file_version(self._description.price_paths[0]) != self._period_dates.file_version):
-            raise SourceReadError("The index period file changed during the request")
-
-    def _open_file(self, path):
-        pa, ds, fs, _ = _arrow()
-        self._check_period_file()
-        self._current_path = path
-        predicate = ds.field("ts_code") == self._requirement.ts_code
-        selection = self._description.selection
-        if self._period_dates is not None:
-            predicate &= ds.field("period_start_date") >= self._period_dates.keys[0][0]
-            predicate &= ds.field("period_start_date") <= self._period_dates.keys[-1][0]
-        elif self._requirement.period.endswith("m"):
-            predicate &= ds.field("trade_time") >= selection.read_start.replace(tzinfo=None)
-            predicate &= ds.field("trade_time") <= selection.read_end.replace(tzinfo=None)
-        else:
-            predicate &= ds.field("trade_date") >= selection.read_start
-            predicate &= ds.field("trade_date") <= selection.read_end
-        self._fragment = ds.ParquetFileFormat().make_fragment(
-            str(path), filesystem=fs.LocalFileSystem(), row_groups=list(self._row_groups[path]))
-        self._scanner = ds.Scanner.from_fragment(
-            self._fragment, columns=list(self._description.source_projection), filter=predicate,
-            batch_size=self._requirement.batch_rows, batch_readahead=0, fragment_readahead=0,
-            fragment_scan_options=ds.ParquetFragmentScanOptions(pre_buffer=False, use_buffered_stream=False),
-            use_threads=False, cache_metadata=False)
-        self._reader = self._scanner.to_reader()
+        pa, _, _, _ = _arrow()
+        self._reader = pa.RecordBatchReader.from_batches(batches[0].schema, batches)
 
     def _close_reader(self):
         if self._reader is not None:
             self._reader.close()
-        self._reader = self._scanner = self._fragment = None
-        self._current_path = None
+        self._reader = None
 
     def _copy_rows(self, batch, offset, length):
         """Copy selected columns so a small slice does not retain a file buffer."""
@@ -489,13 +427,6 @@ class _LakePriceStream:
                     assembled_rows += piece.num_rows
                     piece = None
                     continue
-                if self._reader is None:
-                    path = next(self._files, None)
-                    if path is None:
-                        self._exhausted = True
-                        break
-                    self._open_file(path)
-                    self._control.check_active()
                 try:
                     batch = self._reader.read_next_batch()
                 except StopIteration:
@@ -503,7 +434,8 @@ class _LakePriceStream:
                         self._close_reader()
                     except Exception as exc:
                         raise ResourceCleanupError("The completed source reader did not close") from exc
-                    continue
+                    self._exhausted = True
+                    break
                 self._control.check_active()
                 if not batch.num_rows:
                     batch = None
@@ -518,7 +450,6 @@ class _LakePriceStream:
                 pieces.append(piece)
                 assembled_rows += take
                 batch = piece = None
-            self._check_period_file()
             if not assembled_rows:
                 return None
             self._control.check_active()
@@ -549,7 +480,6 @@ class _LakePriceStream:
             self._current_batch = self._pending_batch = None
             pieces.clear()
             batch = piece = assembled = result = None
-            self._files = iter(())
             try:
                 self._close_reader()
             except BaseException as cleanup:
@@ -571,7 +501,6 @@ class _LakePriceStream:
             return
         self.release_current_batch()
         self._pending_batch = None
-        self._files = iter(())
         try:
             self._close_reader()
         except Exception as exc:

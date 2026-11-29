@@ -142,7 +142,7 @@ def build_calculation_result(
             request.security_type, request.ts_code, request.period, request.adjustment,
             description.timezone, description.price_unit, description.volume_unit, description.amount_unit,
         ),
-        requested=RequestedRange(request.start, request.end),
+        requested=RequestedRange(None, request.end),
         source=SourceResult(
             description.source_id, description.contract_version, description.input_adjustment,
             None, first_read, last_read, description.available_through,

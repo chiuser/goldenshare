@@ -15,7 +15,7 @@ from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.app.runtime.technical_indicators.composition import build_runtime_config
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.clients.local_lake.technical_indicator_price_source import (
-    LakeTechnicalIndicatorPriceSource, _LakePriceStream,
+    LakeTechnicalIndicatorPriceSource,
 )
 from src.foundation.config.settings import Settings
 
@@ -37,10 +37,10 @@ def _service(root, environment="local", *, enable_index_minute_nine_turn=False, 
     )
 
 
-def _request(freq, end, *, code="000001.SH", count=2, start=None):
+def _request(freq, end, *, code="000001.SH", count=2):
     return CalculationRequest(
         security_type="index", ts_code=code, period=f"{freq}m", adjustment="none",
-        start=start, end=end, latest_rows=count, calculations=(PRICE, MA2),
+        end=end, latest_rows=count, calculations=(PRICE, MA2),
     )
 
 
@@ -89,7 +89,7 @@ def test_recent_minute_warmup_keeps_stored_shares_across_dates(tmp_path, freq, h
         assert page.result.statistics.source_files == 2
 
 
-def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_start_for_targets_only(tmp_path, monkeypatch):
+def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_warmup_out_of_targets(tmp_path, monkeypatch):
     code = "000001.SH"
     session_times = ((10, 30), (11, 30), (14, 0), (15, 0))
     previous = _write_minutes(tmp_path, 60, 9, [
@@ -106,11 +106,7 @@ def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_start_for_targe
             reads.append(bindings[0])
         return read(locator, sql, bindings, **kwargs)
 
-    def fail_reopen(*args):
-        pytest.fail("The calculation must consume the retained minute rows")
-
     monkeypatch.setattr(LakePriceLocator, "_read_rows", record)
-    monkeypatch.setattr(_LakePriceStream, "_open_file", fail_reopen)
     service = _service(tmp_path)
     end = _minute(10, 15, 0)
     page = service.calculate_with_source(_request(60, end, count=5))
@@ -120,11 +116,11 @@ def test_recent_minute_reads_multiple_files_in_one_sql_and_keeps_start_for_targe
     assert page.source_facts.has_more
 
     page = service.calculate_with_source(
-        _request(60, end, count=5, start=_minute(10, 0, 0)),
+        _request(60, end, count=4),
     )
     assert len(page.result.times) == 4 and page.selection.read_start == _minute(9, 15, 0)
     assert dict(page.result.calculations[1].fields)["value"][0] == 103.5
-    assert not page.source_facts.has_more
+    assert page.source_facts.has_more
 
 
 def test_recent_minute_limit_and_dataset_are_scoped_to_dg(tmp_path):
@@ -142,18 +138,7 @@ def test_recent_minute_limit_and_dataset_are_scoped_to_dg(tmp_path):
     with pytest.raises(SourceUnsupportedError):
         _service(tmp_path, "prod").calculate_with_source(request)
     with pytest.raises(SourceUnsupportedError):
-        service.calculate_with_source(replace(request, start=end, latest_rows=None))
-    with pytest.raises(SourceUnsupportedError):
         service.calculate(replace(request, latest_rows=100))
-
-
-@pytest.mark.parametrize("environment", ("local", "prod"))
-def test_legacy_index_five_minute_interval_is_not_supported(tmp_path, environment):
-    service = _service(tmp_path, environment)
-    end = _minute(10, 15, 0)
-    request = _request(5, end, start=_minute(10, 9, 35), count=None)
-    with pytest.raises(SourceUnsupportedError, match="Market dataset is not registered"):
-        service.calculate(request)
 
 
 def test_recent_minute_nine_turn_uses_prewarm_and_shares_the_chart_read(tmp_path, monkeypatch):
@@ -173,7 +158,7 @@ def test_recent_minute_nine_turn_uses_prewarm_and_shares_the_chart_read(tmp_path
 
     monkeypatch.setattr(LakePriceLocator, "_read_rows", record)
     service = _service(tmp_path, enable_index_minute_nine_turn=True)
-    request = _request(5, times[-1], count=5, start=times[-5])
+    request = _request(5, times[-1], count=5)
     for calculations in ((NINE_TURN,), (*request.calculations, NINE_TURN)):
         reads.clear()
         page = service.calculate_with_source(

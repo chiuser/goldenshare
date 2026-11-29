@@ -64,7 +64,7 @@ class CalculationRequestParser:
                 raise ResourceLimitError("Target positions exceed max_output_rows")
             recent_page = target.dataset_id in (
                 "stock_daily", "index_daily", "index_weekly", "index_monthly",
-            ) and (target.backend == "dg" or target.backend == "prod_pg" and normalized.start is None)
+            ) and target.backend in ("dg", "prod_pg")
             stock_recent = target.dataset_id == "stock_weekly" and normalized.adjustment == "qfq"
             if not (recent_page or stock_recent):
                 raise SourceUnsupportedError("Reading by row count is only enabled for selected market datasets")
@@ -74,14 +74,13 @@ class CalculationRequestParser:
 def _build_read_requirement(
     prepared: _PreparedCalculation, history: HistoryRequirement, *, batch_rows: int,
 ) -> ReadRequirement:
-    """Convert normalized bounds to the source period's time representation."""
+    """Convert the normalized cutoff to the source period's time representation."""
     request = prepared.request
     minute = request.period.endswith("m")
     return ReadRequirement(
         target=prepared.target,
         ts_code=request.ts_code,
         period=request.period,
-        start=request.start if minute or request.start is None else request.start.date(),
         end=request.end if minute else request.end.date(),
         history=history,
         batch_rows=batch_rows,

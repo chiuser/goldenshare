@@ -194,7 +194,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
             assert "trendChannel" not in legacy.json()["bars"][0]["factors"]
             assert "nineTurnMarkers" not in legacy.json()
             assert len(calls) == 3
-            assert calls[0].start is None and calls[0].latest_rows == 2
+            assert calls[0].latest_rows == 2
             assert [item["calculation_id"] for item in calls[0].calculations] == [
                 *(["ma"] * 7),
                 "boll",

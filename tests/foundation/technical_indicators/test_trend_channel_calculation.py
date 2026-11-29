@@ -68,7 +68,7 @@ def _assert_accurate(actual, expected):
 def _engine_values(pairs, *, batch_rows=None, overlap=0):
     """Real engine/SQL/cleanup; only the source is replaced with typed Arrow rows."""
     request = CalculationRequest(security_type="index", ts_code="000001.SH", period="day", adjustment="none",
-        start=datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Shanghai")),
+        latest_rows=1,
         end=datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Shanghai")), calculations=(TREND,))
     values = []
     with opened() as (connection, executor, control):
@@ -199,9 +199,9 @@ def test_public_same_request_shares_adjustment_and_preserves_existing_indicators
     days = _write_daily_lake(tmp_path, closes)
     config = _config(tmp_path, batch_rows=7)
     calculations = tuple({"calculation_id": name, "parameters": {}} for name in ("price", "ma", "boll", "macd", "kdj"))
-    request = _request(days[13], days[-1], calculations=calculations)
+    request = _request(days[-1], count=len(days) - 13, calculations=calculations)
     baseline = _service(config).calculate(request)
-    combined = _service(config).calculate(_request(days[13], days[-1], calculations=(*calculations, TREND)))
+    combined = _service(config).calculate(_request(days[-1], count=len(days) - 13, calculations=(*calculations, TREND)))
     assert combined.times == baseline.times == days[13:]
     assert combined.calculations[:-1] == baseline.calculations
     assert combined.statistics.source_rows == baseline.statistics.source_rows == 20
@@ -214,16 +214,15 @@ def test_public_same_request_shares_adjustment_and_preserves_existing_indicators
 def test_parameters_are_rejected_before_source_reads(tmp_path):
     day = date(2026, 1, 5)
     with pytest.raises(CalculationUnsupportedError, match="Unknown calculation parameter"):
-        _service(_config(tmp_path)).calculate(_request(day, day, calculations=(
+        _service(_config(tmp_path)).calculate(_request(day, calculations=(
             {"calculation_id": "trend_channel", "parameters": {"period": 25}},)))
 
 
-def test_missing_prewarm_file_is_not_treated_as_legal_short_history(tmp_path):
+def test_unreadable_prewarm_file_is_not_treated_as_legal_short_history(tmp_path):
     days = _write_daily_lake(tmp_path, tuple(range(11, 31)))
-    # Only a synthetic input is removed; the calendar/lifecycle still require it.
-    (tmp_path / f"silver/quote/stock_daily/trade_date={days[1]}/part-000.parquet").unlink()
+    (tmp_path / f"silver/quote/stock_daily/trade_date={days[1]}/part-000.parquet").write_bytes(b"bad footer")
     with pytest.raises((SourceReadError, SourceContractError)):
-        _service(_config(tmp_path)).calculate(_request(days[17], days[-1], calculations=(TREND,)))
+        _service(_config(tmp_path)).calculate(_request(days[-1], count=len(days) - 17, calculations=(TREND,)))
 
 
 @pytest.mark.parametrize(("fault", "reason"), (
@@ -258,7 +257,7 @@ def test_invalid_four_rail_output_discards_the_request_and_cleans_resources(tmp_
     monkeypatch.setattr(service, "_open_execution", record_open)
     monkeypatch.setattr(CalculationEngine, "output_for", corrupt)
     with pytest.raises(OutputContractError) as error:
-        service.calculate(_request(days[0], days[-1], calculations=(TREND,)))
+        service.calculate(_request(days[-1], count=len(days), calculations=(TREND,)))
     # Shifting seq removes the required first position; the collector reports
     # missing_rows before extra positions. Nonfinite values are checked when
     # the complete result is built, so that case can consume the final batch.
@@ -274,7 +273,7 @@ def test_partial_segment_failure_cleans_all_resources_and_retry_starts_fresh(tmp
     days = _write_daily_lake(tmp_path, closes)
     config = _config(tmp_path, batch_rows=7)
     control = ExecutionControl(arrived_at=monotonic(), config=config)
-    request = _request(days[13], days[-1], calculations=(TREND,))
+    request = _request(days[-1], count=len(days) - 13, calculations=(TREND,))
     execute, cleanup_drop = DuckDBExecutor.execute, DuckDBExecutor.cleanup_drop
     cleaned = []
 

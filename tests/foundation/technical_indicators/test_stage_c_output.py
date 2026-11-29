@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time
 import json
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -16,7 +16,7 @@ from goldenshare_technical_indicators.calculation.indicators import create_built
 from goldenshare_technical_indicators.configuration.datasets import DATASET_LOCATIONS
 from goldenshare_technical_indicators.contracts import CalculationRequest, CalculationStatistics
 from goldenshare_technical_indicators.errors import (
-    CalculationCancelledError, OutputContractError, OutputEncodingError, SourceReadError,
+    CalculationCancelledError, OutputContractError, OutputEncodingError,
 )
 from goldenshare_technical_indicators.execution_control import ExecutionControl
 from goldenshare_technical_indicators.executor import DuckDBExecutor
@@ -27,7 +27,7 @@ from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from goldenshare_technical_indicators.sources.contracts import PriceReadSelection, SourceDescription
 from src.foundation.clients.local_lake.technical_indicator_price_source import LakeTechnicalIndicatorPriceSource
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
-from test_stage_b_index_minutes import SH, _setup, _write_gold
+from test_index_minutes_recent import _minute, _request as minute_request, _service as minute_service, _write_minutes
 from test_stage_b_stock_daily import CODE, FRI, MON, TUE, PRICE, MA2, _dg
 
 
@@ -43,7 +43,7 @@ def _service(config):
                                      registry=create_builtin_registry())
 
 
-def _stock(root, *, calculations=(PRICE, MA2), batch_rows=1, first=FRI):
+def _stock(root, *, calculations=(PRICE, MA2), batch_rows=1, count=3):
     locations = deepcopy(DATASET_LOCATIONS)
     locations["stock_daily"]["dg"]["enabled_adjustments"] = ("none",)
     config = technical_indicator_config_from_settings(Settings(
@@ -51,7 +51,7 @@ def _stock(root, *, calculations=(PRICE, MA2), batch_rows=1, first=FRI):
     ), data_location="dg", dataset_locations=locations)
     request = CalculationRequest(
         security_type="stock", ts_code=CODE, period="day", adjustment="none", calculations=calculations,
-        start=datetime.combine(first, time(12), SHANGHAI).astimezone(timezone.utc),
+        latest_rows=count,
         end=datetime.combine(TUE, time(12), SHANGHAI),
     )
     return config, request
@@ -124,7 +124,7 @@ def test_public_output_retains_formula_values_and_request_order(literal_lake, ba
     encoded = _json(result, config)
     assert result.kernel_version == encoded["kernel_version"] == "4.0.0"
     assert encoded["times"] == [str(FRI), str(MON), str(TUE)] and encoded["source_as_of"] is None
-    assert encoded["requested"] == {"start": "2026-11-13T12:00:00+08:00", "end": "2026-11-17T12:00:00+08:00"}
+    assert encoded["requested"] == {"start": None, "end": "2026-11-17T12:00:00+08:00"}
     assert all(row.keys() == {"calculation_id", "algorithm_version", "parameters", "fields"}
                for row in encoded["calculations"])
     assert encoded["calculations"][0]["fields"]["volume"][-1] is None
@@ -132,7 +132,7 @@ def test_public_output_retains_formula_values_and_request_order(literal_lake, ba
 
 
 def test_day_uses_selected_rows_even_with_noon_bounds_and_prewarm(literal_lake):
-    config, request = _stock(literal_lake, first=MON)
+    config, request = _stock(literal_lake, count=2)
     result = _service(config).calculate(request)
     assert result.times == (MON, TUE)
     assert result.range.actual_start == MON and result.range.actual_end == TUE
@@ -141,19 +141,20 @@ def test_day_uses_selected_rows_even_with_noon_bounds_and_prewarm(literal_lake):
 
 
 def test_minute_output_is_timezone_aware_and_skips_ordinary_gap(tmp_path):
-    _write_gold(tmp_path, SH, (35, 45))
-    config, request = _setup(tmp_path, "dg", 35, 45)
-    service = _service(config)
-    result = service.calculate(request)
-    encoded = _json(result, config)
+    times = (_minute(17, 9, 35), _minute(17, 9, 45))
+    _write_minutes(tmp_path, 5, 17, [("000001.SH", stamp, 10, 100) for stamp in times])
+    service = minute_service(tmp_path)
+    request = minute_request(5, times[-1])
+    result = service.calculate_with_source(request).result
+    encoded = _json(result, service.config)
     assert encoded["times"] == ["2026-11-17T09:35:00+08:00", "2026-11-17T09:45:00+08:00"]
+    assert encoded["requested"] == {"start": None, "end": times[-1].isoformat()}
     assert encoded["range"]["count"] == 2
     assert encoded["source"]["read_start"] == encoded["times"][0]
     assert encoded["range"]["actual_end"] == encoded["times"][-1]
     assert encoded["source_as_of"] is None
-    with pytest.raises(SourceReadError) as error:
-        service.calculate(replace(request, end=request.start.replace(minute=30), start=request.start.replace(minute=30)))
-    assert str(error.value) == "读取数据失败" and error.value.detail == "数据缺失"
+    empty = service.calculate_with_source(replace(request, end=_minute(17, 9, 30)))
+    assert empty.result is None and empty.selection.target_rows == 0
 
 
 @pytest.mark.parametrize(("period", "first", "last", "cutoffs"), (
@@ -162,7 +163,7 @@ def test_minute_output_is_timezone_aware_and_skips_ordinary_gap(tmp_path):
 ))
 def test_week_and_month_result_preserve_actual_cutoff_dates(tmp_path, period, first, last, cutoffs):
     config, request = _stock(tmp_path, calculations=(MA1,))
-    request = replace(request, period=period, start=datetime.combine(first, time(10), SHANGHAI),
+    request = replace(request, period=period, latest_rows=2,
                       end=datetime.combine(cutoffs[-1], time(10), SHANGHAI))
     registry = create_builtin_registry()
     instances = TechnicalIndicatorService._describe_output_instances(registry.expand_dependencies(request))

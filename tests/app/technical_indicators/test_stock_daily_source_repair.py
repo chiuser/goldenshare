@@ -92,8 +92,6 @@ def source_client(tmp_path, monkeypatch):
     calculations = []
 
     def calculate(service, request, **kwargs):
-        if request.period == "day":
-            assert request.start is None
         calculated = original_calculate(service, request, **kwargs)
         if calculated.result is not None:
             calculations.append(calculated.result)
@@ -525,7 +523,7 @@ def test_stock_daily_stops_at_available_dg_rows(source_client, monkeypatch, size
     facts = LakeTechnicalIndicatorPriceSource._fact_rows
 
     def observe_calculation(service, instruction, **kwargs):
-        requests.append((instruction.start, instruction.latest_rows))
+        requests.append((instruction.end.date(), instruction.latest_rows))
         return calculate(service, instruction, **kwargs)
 
     def observe_read(locator, paths, columns):
@@ -543,7 +541,7 @@ def test_stock_daily_stops_at_available_dg_rows(source_client, monkeypatch, size
         response = request(client, tradeDate=DAYS[-1].isoformat(), endDate=DAYS[-1].isoformat(), limit=500)
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert requests == [(None, 500)]
+    assert requests == [(DAYS[-1], 500)]
     assert len(reads) == len(set(reads)) == len(DAYS)
     assert [bar["tradeDate"] for bar in payload["bars"]] == [day.isoformat() for day in keep]
     assert payload["meta"]["nextEndDate"] is None

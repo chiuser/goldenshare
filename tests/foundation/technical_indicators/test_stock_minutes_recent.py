@@ -18,7 +18,7 @@ from goldenshare_technical_indicators.errors import (
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.clients.local_lake.technical_indicator_price_source import (
-    LakeTechnicalIndicatorPriceSource, _LakePriceStream,
+    LakeTechnicalIndicatorPriceSource,
 )
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
 
@@ -80,10 +80,10 @@ def _service(root, *, backend="dg", enabled=True, batch_rows=8192, max_output_ro
     )
 
 
-def _request(end, *, freq=30, count=2, start=None, calculations=(PRICE, MACD, KDJ, NINE)):
+def _request(end, *, freq=30, count=2, calculations=(PRICE, MACD, KDJ, NINE)):
     return CalculationRequest(
         security_type="stock", ts_code=CODE, period=f"{freq}m", adjustment="qfq",
-        end=end, start=start, latest_rows=count, calculations=calculations,
+        end=end, latest_rows=count, calculations=calculations,
     )
 
 
@@ -112,11 +112,7 @@ def test_stock_30m_shares_one_adjustment_across_price_and_all_indicators(tmp_pat
             reads.append(bindings[0])
         return read_rows(locator, sql, bindings, **kwargs)
 
-    def fail_reopen(*args):
-        pytest.fail("Already-selected stock minutes were read again")
-
     monkeypatch.setattr(LakePriceLocator, "_read_rows", track_reads)
-    monkeypatch.setattr(_LakePriceStream, "_open_file", fail_reopen)
     end = minute(17, 10, 15)
     page = _service(tmp_path).calculate_with_source(_request(end))
     assert page.result.times == (minute(16, 15, 0), minute(17, 10, 0))
@@ -143,7 +139,7 @@ def test_stock_30m_shares_one_adjustment_across_price_and_all_indicators(tmp_pat
     assert _results(page)["nineturn"] == {"up_count": (0, 0), "down_count": (0, 0)}
 
 
-def test_stock_30m_bounds_targets_only_and_ignores_factor_for_probe(tmp_path):
+def test_stock_30m_probe_and_short_page(tmp_path):
     _write_minutes(tmp_path, 30, 16, [
         (minute(16, 15, 0), 20, 22, 18, 20, 12, 120),
     ])
@@ -161,19 +157,17 @@ def test_stock_30m_bounds_targets_only_and_ignores_factor_for_probe(tmp_path):
     assert page.result.times == (minute(17, 10, 0),)
     assert page.source_facts.has_more
 
-    page = service.calculate_with_source(
-        _request(end, start=minute(17, 0, 0), count=500, calculations=(PRICE,)),
-    )
-    assert page.result.times == (minute(17, 10, 0),)
+    with pytest.raises(SourceContractError, match="2026-11-16"):
+        service.calculate_with_source(_request(end, count=500, calculations=(PRICE,)))
+
+    _write_factor(tmp_path, 16, 2)
+    page = service.calculate_with_source(_request(end, count=500, calculations=(PRICE,)))
+    assert page.result.times == (minute(16, 15, 0), minute(17, 10, 0))
     assert not page.source_facts.has_more
 
-    with pytest.raises(SourceContractError, match="2026-11-16"):
-        service.calculate_with_source(_request(end))
-
-    empty = service.calculate_with_source(
-        _request(minute(17, 9, 45), start=minute(17, 0, 0)),
-    )
+    empty = service.calculate_with_source(_request(minute(16, 9, 45)))
     assert empty.result is None and not empty.source_facts.has_more
+
 
 
 def test_stock_30m_nine_turn_continues_from_warmup_and_caps_at_thirteen(tmp_path):
@@ -209,8 +203,6 @@ def test_stock_recent_minute_limit_and_enablement_remain_scoped(tmp_path):
             _service(tmp_path, backend=backend, enabled=enabled).calculate_with_source(request)
     with pytest.raises(SourceUnsupportedError):
         service.calculate_with_source(replace(request, adjustment="none"))
-    with pytest.raises(SourceUnsupportedError):
-        service.calculate_with_source(replace(request, start=request.end, latest_rows=None))
     for period in ("30m", "90m", "120m"):
         with pytest.raises(SourceUnsupportedError):
             service.calculate(replace(request, period=period, latest_rows=100))
@@ -301,12 +293,13 @@ def test_stock_derived_minutes_use_dg_windows_and_share_adjusted_prices(
     assert not continuation.source_facts.has_more
 
 
-def test_stock_minute_large_limit_uses_target_date_range_before_reading_prices(tmp_path, monkeypatch):
-    for day in (14, 15, 16, 17):
+def test_stock_minute_large_limit_stops_at_available_history(tmp_path, monkeypatch):
+    for day in (16, 17):
         _write_minutes(tmp_path, 30, day, [
             (minute(day, 9, 30), 8, 8, 8, 8, 1, 8),
             *((minute(day, *clock), 8, 8, 8, 8, 2, 16) for clock in REGULAR_30),
         ])
+    _write_factor(tmp_path, 16, 4)
     _write_factor(tmp_path, 17, 4)
     opened = []
     original = LakePriceLocator._read_rows
@@ -318,11 +311,11 @@ def test_stock_minute_large_limit_uses_target_date_range_before_reading_prices(t
 
     monkeypatch.setattr(LakePriceLocator, "_read_rows", read)
     page = _service(tmp_path).calculate_with_source(
-        _request(minute(17, 15, 0), freq=90, start=minute(17, 0, 0), count=500, calculations=(PRICE,)),
+        _request(minute(17, 15, 0), freq=90, count=500, calculations=(PRICE,)),
     )
-    assert page.result.times == (minute(17, 11, 0), minute(17, 14, 0), minute(17, 15, 0))
+    assert page.result.times == tuple(minute(day, hour, 0) for day in (16, 17) for hour in (11, 14, 15))
     assert not page.source_facts.has_more
-    assert len(opened) <= 2
+    assert len(opened) == len(set(opened)) == 2
     assert all("trade_date=2026-11-16" in path or "trade_date=2026-11-17" in path for path in opened)
 
 
