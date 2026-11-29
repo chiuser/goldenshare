@@ -111,7 +111,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 | --- | --- |
 | 5. 日 K 回包覆盖所有在用分支 | 原范围已验收，保留基线和证据。发布前先做 [§7.1 后端补充](#prod-index-daily-source-alignment)，独立验收统一算子计算、盘口量额和全部主要指数的日线分页。 [原后端接入 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
 | 6. 切换指数页面 | 主要指数普通与调试页用同一日 K 合同，首批、续页、技术面摘要和同参重试先在隔离浏览器验收。Prod 前后端同批发布后，用普通页验上证与深证成指，再用调试 API 核对深证成指。旧独立日线九转 HTTP 路由留到阶段 7。 [页面切换和发布 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
-| 7. 单独删除旧支路 | 确认同批发布版本及受支持调用方已切换后，单独删除旧后端路由、专用查询、已退出的 HTTP 合同和只服务旧路径的测试。验收旧路由返回 404、OpenAPI 无该路由、分钟九转可用。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
+| 7. 单独删除旧支路 | 删除旧后端路由、专用查询、已退出的 HTTP 合同，以及只服务旧路径的测试夹具和审计脚本引用。隔离验收旧 URL 返回 404、OpenAPI 无该路径、指数和股票分钟九转照常。正式发布前复查线上调用日志，发布和回退各按阶段 7 的读取预算核对。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) · [发布与读取预算](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-release) |
 
 **阶段 5 原验收记录。** 以阶段 4 提交为基线，隔离环境和正式 Prod 已完成原范围对照。原预算 17 次和单独批准的 1 次补读已用完。 [原验收条件](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-acceptance) · [实测结果](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
 

@@ -656,11 +656,51 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 ### 13.3 阶段 7　旧后端支路退场
 
-| 位置 | 迁移和退场动作 |
+**目标与依据。** 阶段 6 已将普通指数页和调试入口切到同批日 K，正式验收版本为 `dcb79bad0`。阶段 7 从本地和 Prod 删除 `GET /api/v1/wealth/market/index-detail/nine-turn`，让旧 URL 返回 HTTP 404。继续用现行日 K、股票和指数分钟接口提供九转。开发及隔离验收、正式发布和线上核验分别授权。 [阶段 6 正式证据](#index-daily-nine-turn-stage-6-prod-acceptance)
+
+#### 13.3.1 清理和保留范围
+
+| 位置 | 改动及保留内容 |
 | --- | --- |
-| [路由装配](../../src/app/api/v1/router.py#L85) · [旧日线路由](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L47) | §13.5 同批发布验收通过，在用页面和受支持调用方的独立日线九转请求归零后，删除旧挂载、路由文件和 `/index-detail/nine-turn` 的参数合同。此步骤不再修改日 K 选页、行情来源或指标组装。 |
-| [旧查询服务](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L41) · [旧查询](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L22) · [日线专用游标](../../src/biz/services/wealth/market/nine_turn/daily_nine_turn_cursor.py) · [DG 旧日线日期读取方法](../../src/foundation/clients/local_lake/index_daily_reader.py#L119) | 退场两份专用查询、专用异常、`daily_nine_turn_cursor.py` 和 `ordinary_daily_page_dates()`。按改动后的真实引用复查，只有独立日线成品使用的版本验证和测试可一起清理。保留 `IndexDailyLakeReader` 的基础行情／交易日历方法，保留分钟依赖的 `nine_turn_query_params.py`、`build_nine_turn_response()`、共用 DTO 和分钟游标。日 K 同批组装继续用 `compose/nine_turn.py` 的状态函数。 |
-| [独立日线 API 测试](../../tests/web/test_wealth_index_nine_turn_api.py) · [本地来源混合测试](../../tests/web/test_wealth_index_detail_local_daily_sources.py) · [运营表卡](../../src/ops/queries/biz_table_card_query_service.py#L47) | 只删旧日线接口成功、专用查询和游标用例及仅为旧入口准备的夹具。增加旧路由 404、OpenAPI 无路径的退场断言，保留并回归日 K 和首屏、分钟、技术面。`IndexNineTurnDaily` 表模型仍为运营表卡使用，指数日线技术因子表仍有量化结构与波段核对消费者，保留两张表、数据模型、生产和同步。实现时同步[指数详情 API 合同](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md)。 |
+| [App 路由注册](../../src/app/api/v1/router.py#L95) · [旧日线路由](../../src/biz/api/wealth/market/index_detail_nine_turn.py#L44) | 从 `src/app/api/v1/router.py` 删除 `wealth_market_index_detail_nine_turn` 的导入和 `include_router()`。删除 `src/biz/api/wealth/market/index_detail_nine_turn.py`，包括旧路由、专用参数白名单和异常转换。保留普通和调试的日 K 路由、`_include_local_minute_router()` 与现有分钟挂载条件。 |
+| [专用查询服务](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L41) · [专用 SQL 查询](../../src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L22) | 删除 `src/biz/queries/wealth/market/index_nine_turn/` 下的查询服务、SQL 查询和只含包说明的 `__init__.py`。两个专用异常随查询服务一并删除。旧查询在 Prod 用指数日线技术因子表选日期，在本地用 DG 日线选日期，再匹配指数日线九转结果表，两条路径均随旧路由退场。 |
+| [日线专用游标](../../src/biz/services/wealth/market/nine_turn/daily_nine_turn_cursor.py) · [DG 日线读取器](../../src/foundation/clients/local_lake/index_daily_reader.py#L119) · [九转回包组装](../../src/biz/services/wealth/market/nine_turn/nine_turn_response_policy.py#L28) | 删除 `daily_nine_turn_cursor.py`、`IndexDailyLakeReader.ordinary_daily_page_dates()` 及 `validate_index_daily_nine_turn_version()`。保留日线读取器的行情、交易日历和分区共用函数。指数、股票分钟都调用 `build_nine_turn_response()`，保留该方法、共用参数解析 `nine_turn_query_params.py`、错误类型、DTO、分钟游标和回包大小限制。普通和调试日 K 继续用 `compose/nine_turn.py` 及原有算子组装。 |
+| [旧接口测试](../../tests/web/test_wealth_index_nine_turn_api.py) · [本地混合夹具](../../tests/web/test_wealth_index_detail_local_daily_sources.py#L46) | 删除旧接口的成功、参数校验、结果覆盖和分页用例及专用造数。混合夹具撤掉旧路由导入与挂载、旧九转表的建表和造数，以及仅调用旧接口的 `test_local_nine_turn_*`。保留普通和调试盘口测试、临时行情及交易日历、估值和权重夹具，以及拒绝读取旧技术因子文件的断言。实际 App 路由的退场测试按 §13.3.2 放到指数详情 Web 测试。 |
+| [Prod 日 K 混合夹具](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L156) · [上证四轨回归](../../tests/app/technical_indicators/test_index_daily_prod_trend_channel.py#L33) | 从 Prod 日 K 夹具删除 `build_legacy_router` 的导入和挂载。保留故意与基础行情不同的旧表记录及 SQL 断言，用来证明日 K 不查旧成品。保留上证四轨、首批、续页、数据起点、取消和同参重试回归。共用回包的大小限制测试仍有效，不按测试里的周期字符串清理。 |
+| [波段审计脚本](../../scripts/research/index_market/xxm_page_request_audit.py#L475) | 只删除 `isolated_app()` 中旧日线九转模块的导入项和 `target.include_router(index_detail_nine_turn.router)`。保留盘口、日 K、分钟、量化结构和波段的审计入口。脚本原有的 `run_sse_kline` 实参与部分模块 `.router` 写法已独立于本次退场过时，本阶段只核对旧引用清零和离线语法，不运行正式数据审计，也不顺带修补其他路径。 |
+| [在用 API 合同 §5.8](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api) · [运营表卡](../../src/ops/queries/biz_table_card_query_service.py#L47) | 实施时同步 API 合同，标明旧入口已退场，实际日 K 合同仍见 §5.7。保留历史记录，删除文件后把有关历史代码链接改为对应版本的链接。运营仍用 `IndexNineTurnDaily` 表模型，波段核对等仍使用指数日线技术因子。两张表、模型、DG 文件、生产和同步，均按现行合同运行。 |
+
+#### 13.3.2 隔离验收
+
+1. **确认旧地址真正退出。** 用实际 `src.app.web.app` 装配，在隔离本地和 Prod 配置下各对比一次删除前后。删除前用 OpenAPI 确认旧路径存在。候选对 `GET /api/v1/wealth/market/index-detail/nine-turn` 返回 404，且 `GET /api/openapi.json` 的 `paths` 精确查不到该路径。避免在手工漏挂路由的测试 App 上把本来就会返回的 404 当成验收结果。同时断言普通及调试日 K 仍在，两种配置下分钟端点各自保持原有可用性。本地隔离测试只替换正式 Lake 根路径的边界检查及测试用数据库，生产代码的目录和能力限制保持现行规则。 [真实 Web 测试入口](../../tests/web/conftest.py#L209) · [分钟挂载条件](../../src/app/api/v1/router.py#L167)
+2. **日 K 和盘口照常。** 跑已有隔离 PostgreSQL 的普通、调试日 K 和本地临时 Parquet 的盘口与日 K 测试。核对首批、续页、九转标记和状态、游标、盘口量额和上证四轨。保留旧成品查询零读数断言。隔离失败时保留证据，诊断或修改后重新验证受影响用例及实际装配，不用正式环境试错。 [Prod 日 K](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L195) · [本地日 K](../../tests/app/technical_indicators/test_index_daily_kline_integration.py) · [本地盘口](../../tests/web/test_wealth_index_detail_local_daily_sources.py#L94)
+3. **指数和股票分钟真实回归。** 以阶段 6 的 `dcb79bad0` 和候选分别运行相同的临时 Parquet、隔离数据库和路由。指数覆盖 5、15、30、60、90、120 分钟，核对独立分钟九转与分钟图回包中的标记、时间、状态及游标首批／续页一致。用已有可复算的非空标记序列核对方向和序号，连同正常空标记用例一起验。股票比较独立分钟九转和分钟图的同批结果、游标及原错误响应。保留 1 分钟无九转、覆盖不足返回空、错误请求不触发读取，以及 Prod 不挂股票及指数分钟九转的反例。 [指数分钟实链路测试](../../tests/web/test_index_detail_minutes_api.py#L99) · [指数非空标记与预热](../../tests/foundation/technical_indicators/test_index_minutes_recent.py#L144) · [股票分钟实链路测试](../../tests/web/test_stock_detail_minutes_api.py#L77)
+4. **技术面和触发次数。** 运行指数页和分钟九转前端回归，日线摘要只用同批日 K。确认已打开的分钟周期使用分钟图回包，技术面仅补取尚未加载且受支持的分钟周期，失败只重试该周期，1 分钟不请求九转，旧日线 URL 发出次数为 0。后端和前端用例使用同一合同，模拟响应仅用于页面交互和故障断言。 [指数页分钟摘要测试](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx#L444) · [分钟补查和重试测试](../../wealth/src/features/nine-turn/controller/useNineTurnSeriesRegistry.test.tsx)
+5. **引用和执行边界。** 在源码、测试及工具中复查旧模块、日线专用游标和版本校验的引用归零，允许在 404 回归和历史文档中保留旧 URL 字符串。检查波段审计脚本语法和文档链接。隔离验收使用仓库外临时目录，正式 DG、Prod 行情和 SQL 预算均为 0。复用已有用例和阶段 6 留存证据，完整波段审计与线上故障注入无需执行。
+
+<a id="index-daily-nine-turn-stage-7-release"></a>
+
+#### 13.3.3 发布前日志、正式读取预算和回退
+
+1. **停机前复查。** 用 Nginx 访问日志和 Web 访问日志，从阶段 6 首次同批切换至本次准备发布时统计旧路径，忽略查询串，分开记录状态码及来源类型。核对活跃 Web 版本及线上前端，区分验收、已知产品页、受支持调用方和无关探测。若发现受支持入口仍在请求，或成功请求来源无法解释，先完成迁移或查清来源，再发布。若只有验收流量，如实记录覆盖范围，不把零命中写成所有客户端都已刷新。日志只保留汇总及时间范围，不输出原始日志或账号信息。
+2. **发布和回退材料。** 隔离验收通过、发布前复查完成并获授权后，按 [Web 限定发布流程](../release/release-process-v1.md#3-发布动作与服务范围)切换候选，只停启 Web。登记候选 SHA 与可恢复的阶段 6 运行版本。技术指标包和财富静态产物沿用阶段 6，启动前后核对内容摘要、配置和 unit。保留旧版本供恢复，整套发布流程里的迁移、数据初始化和其他服务重启不在本步。失败时停止验收，恢复已验收的阶段 6 组合，核对版本和健康后只执行下表恢复项。
+
+| 阶段 7 正式只读核验 | 每项请求和通过条件 | 上限 |
+| --- | --- | ---: |
+| 退场合同 | 候选正式入口用已有有效会话请求一次无查询参数的 `GET /api/v1/wealth/market/index-detail/nine-turn`，须返回 404。旧路由即使误挂，缺少 `tsCode` 会在参数解析时返回 400，行情查询入口不会执行。再直接从同一运行中的 Web 进程取一次 `/api/openapi.json`，按路径键确认旧接口消失、日 K 仍在、Prod 指数和股票分钟九转仍未挂载。这两次不读取行情。 | 2 次 HTTP |
+| 候选日 K | 用已有有效会话直接 GET 上证 `/api/v1/wealth/market/index-detail/kline?tsCode=000001.SH&period=day&endDate=2026-11-17&limit=500` 一次，与 §13.5.4 留存的同参首批对照日期、根数、量额、四轨、九转和游标。计算指标沿用原对照精度。 | 1 次行情请求，最多返回 500 根 |
+| 按需回退核对 | 恢复阶段 6 后仅用同参上证日 K 核对恢复结果，以 §13.5.4 留存回包和阶段 6 应用身份确认。 | 1 次行情请求，最多返回 500 根 |
+| 健康探测 | 候选启动稳定后各取一次 `/api/health` 与 `/api/v1/health`，如回退则恢复稳定后各取一次。两入口调用同一个健康查询 `SELECT 1`。 | 正常 2 次，含回退最多 4 次 |
+
+三个候选核验请求对应退场地址、接口登记和保留的日 K。正常最多 3 次正式核验 GET，其中 1 次读行情。含按需回退最多 4 次，其中 2 次读行情。另计健康探测，正常和含回退的总探测请求上限分别为 5 次、8 次。阶段 6 的额度不转用。日志、服务身份和文件摘要直接核对。正式 DG、数据库直连、分钟接口、额外浏览器页面和自动重试的读取额度均为 0。两次可能的日 K 读取沿用 §13.10.3 的算子时限、预热及读取规则。正式执行按地址、次数和参数限制，失败、取消或结果不明的已发请求计入预算。任一项不通过就停下并保留证据，回退使用专属额度。中断后只补尚未发起且仍可对照的步骤，追加读取或再发布单独确认。
+
+<a id="index-daily-nine-turn-stage-7-readiness"></a>
+
+#### 13.3.4 开工复核（2026-11-29）
+
+阶段 6 的 `dcb79bad0` 已完成正式验收。已有线上证据覆盖北京时间 11 月 29 日 22:00:13 到 22:24:21。Nginx 和 Web 日志的旧路径命中均为 0，期间 11 条行情请求均为阶段 6 正式验收，未观察到普通用户流量。11 月 27 日 22:21:31 旧版上证页面曾在日 K 后调用该路径一次并返回 200。现行生产前端没有旧日线 URL，仓库静态核对未找到其他产品调用方，日志与页面证据在正式发布前按 §13.3.3 更新。
+
+用 `codegraph_explore` 和逐项源码核对旧路由、专用查询、游标、分钟共用函数、两类测试夹具及审计脚本。另以实际 App 隔离装配复核两种配置的 OpenAPI。修改前均有旧日线路径和现行日 K，指数和股票分钟路径在启用的本地配置存在，在 Prod 配置中缺席。现行版本已有 107 项本地隔离基线通过，其中 102 项覆盖指数及股票分钟路由、合并回包、游标和共用组装，另 5 项覆盖指数及股票分钟计算、预热和合成周期。基线来自改动前，候选必须重跑 §13.3.2。文档补齐后具备阶段 7 开发及隔离验收条件。正式发布仍需复查日志、核对恢复材料并确认本节读取预算。本轮只编写文档和核对基线。
 
 <a id="index-daily-nine-turn-stage-5-acceptance"></a>
 
@@ -716,7 +756,7 @@ Wealth执行 `npm --prefix wealth run typecheck` 通过；使用现有Vitest运�
 
 1. 故障出现时停止新业务探测，记录当前版本、已完成的发布步骤、失败和已用额度。候选已切入或安装中断已改动运行文件时，停止 Web，使用停机前准备的上一套已验收组合恢复。按登记的准确旧提交及依赖恢复后端源码与实际装载的技术指标包，恢复该提交配套的完整财富前端静态产物；配置和 unit 核对停机前记录，若有本轮获准修改，按恢复清单一并恢复。使用已定位的旧发布材料，现有自动拉取分支的脚本不用于固定旧 SHA 的恢复。
 2. 核对旧组合的代码、包、静态产物、配置、unit 和数据库兼容性后启动 Web。先核对运行身份及健康，再执行上表的两次恢复业务读取。用上一版的合同核对盘口和日 K，直接读取网页入口及资源确认来自上一版，避免再装载业务页触发额外行情请求。恢复失败时保留失败状态并停在维护流程，进一步读取或重试单独确认。
-3. 前后端同批发布和正式核验均通过，且在用页面和受支持调用方旧请求归零后，阶段 7 再单独发布 §13.3 的物理删除。阶段 6 仍可见旧后端路由。阶段 7 失败时恢复阶段 6 整套已验收组合，按阶段 7 自身的验证和预算执行。
+3. 前后端同批发布和正式核验均通过，且在用页面和受支持调用方旧请求归零后，阶段 7 再单独发布 §13.3 的物理删除。阶段 6 仍可见旧后端路由。阶段 7 失败时恢复阶段 6 整套已验收组合，按[阶段 7 的验证和预算](#index-daily-nine-turn-stage-7-release)执行。
 
 <a id="index-daily-nine-turn-stage-6-prod-acceptance"></a>
 
