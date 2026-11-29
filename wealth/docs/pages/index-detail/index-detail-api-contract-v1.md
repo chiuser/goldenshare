@@ -1,6 +1,8 @@
 # 指数详情页正式 API / DTO 合同 v1
 
-> 2026-11-29｜合同 `1.8.0` 已随 `dcb79bad0` 发布。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。Prod 普通页和调试 API 已通过正式只读验收。阶段 7 候选已移除旧独立日线九转，当前线上阶段 6 暂仍挂载旧路由。 [阶段 6 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+> 2026-11-30｜阶段 7 正式验收通过。Prod Web 版本 `252a0dc3f` 已移除旧独立日线九转，旧路径返回 404，OpenAPI 已移除该路径。日线九转继续随 §5.7 的日 K 返回。 [阶段 7 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
+
+> 2026-11-29｜合同 `1.8.0` 已随 `dcb79bad0` 发布。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。Prod 普通页和调试 API 已通过正式只读验收。 [阶段 6 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
 
 > 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
 
@@ -404,9 +406,9 @@ interface IndexDailyNineTurnFields {
 <a id="local-index-daily-nine-turn-api"></a>
 ### 5.8 指数日线九转独立查询退场
 
-阶段 7 候选在本地和 Prod 配置下都已移除 `GET /api/v1/wealth/market/index-detail/nine-turn`。旧地址返回 HTTP 404，OpenAPI 不再列出该路径。指数日线九转由 §5.7 的日 K 同批返回。分钟行为继续遵循[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
+阶段 7 已从本地和 Prod 配置移除 `GET /api/v1/wealth/market/index-detail/nine-turn`。Prod 已实测旧地址返回 HTTP 404，OpenAPI 无该路径。指数日线九转由 §5.7 的日 K 同批返回。分钟行为继续遵循[本地分钟 API 合同](index-detail-minutes-api-contract-v1.md#34-九转)。
 
-线上仍运行阶段 6。旧接口的鉴权、参数、分页和结果说明保留在[阶段 6 历史合同](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api)。发布前按 [阶段 7 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-release)复查调用日志。
+旧接口的鉴权、参数、分页和结果说明见[阶段 6 历史合同](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api)。线上版本、日志和请求结果见[阶段 7 正式验收记录](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)。
 
 <a id="index-trend-channel-operator-api"></a>
 ### 5.9 上证趋势通道随日 K 返回（第三阶段源码已实现，未部署）

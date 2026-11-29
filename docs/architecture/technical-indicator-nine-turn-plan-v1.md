@@ -4,7 +4,7 @@
 
 **2026-11-29｜阶段 6 前后端同批发布，正式只读验收通过。** 线上版本 `dcb79bad0` 的上证综指和深证成指普通页，以及深证成指调试 API，通过首批、续页、九转摘要和回包对照。正式业务请求 11 次，旧日线九转独立接口调用 0 次。 [正式发布验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 6 隔离审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit)
 
-**2026-11-29｜阶段 7 候选清理和隔离验收通过。** 本地和 Prod 配置的实际 Web 应用对旧指数日线九转地址均返回 HTTP 404。两种配置的 OpenAPI 均只移除了该地址，指数与股票分钟九转对照一致。正式发布前按本阶段要求复查线上请求记录。 [阶段 7 隔离审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-isolated-audit) · [发布与读取预算](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-release)
+**2026-11-30｜Prod 指数日线九转阶段 7 正式验收通过，专项收尾。** 线上 Web 已发布 `252a0dc3f`。旧独立地址返回 HTTP 404，OpenAPI 已移除该路径，上证 500 根日 K 与阶段 6 同参回包逐根一致。指数与股票分钟九转已通过隔离对照。 [阶段 7 正式验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance) · [隔离审计](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-isolated-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
@@ -113,7 +113,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 | --- | --- |
 | 5. 日 K 回包覆盖所有在用分支 | 原范围已验收，保留基线和证据。发布前先做 [§7.1 后端补充](#prod-index-daily-source-alignment)，独立验收统一算子计算、盘口量额和全部主要指数的日线分页。 [原后端接入 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5) |
 | 6. 切换指数页面 | 主要指数普通与调试页用同一日 K 合同，首批、续页、技术面摘要和同参重试先在隔离浏览器验收。Prod 前后端同批发布后，用普通页验上证与深证成指，再用调试 API 核对深证成指。旧独立日线九转 HTTP 路由留到阶段 7。 [页面切换和发布 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
-| 7. 单独删除旧支路 | 删除旧后端路由、专用查询、已退出的 HTTP 合同，以及只服务旧路径的测试夹具和审计脚本引用。隔离验收旧 URL 返回 404、OpenAPI 无该路径、指数和股票分钟九转照常。正式发布前复查线上调用日志，发布和回退各按阶段 7 的读取预算核对。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) · [发布与读取预算](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-release) |
+| 7. 单独删除旧支路 | 已完成。删除旧后端路由、专用查询及相关测试夹具和审计脚本引用，同步 HTTP 合同。指数和股票分钟九转通过隔离回归，旧 URL、OpenAPI 和上证日 K 通过正式核验。发布日志、读取次数及部署过程偏差已记录。 [路由退场 LLD](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) · [正式验收记录](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance) |
 
 **阶段 5 原验收记录。** 以阶段 4 提交为基线，隔离环境和正式 Prod 已完成原范围对照。原预算 17 次和单独批准的 1 次补读已用完。 [原验收条件](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-acceptance) · [实测结果](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit)
 
