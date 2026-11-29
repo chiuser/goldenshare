@@ -110,8 +110,8 @@ def dg_client(tmp_path, monkeypatch):
     install_exception_handlers(app)
     reader = ObservedReader(tmp_path)
     runner = partial(integration.run_index_daily_kline, daily_lake=reader)
-    app.include_router(build_router(daily_lake=reader, run_sse_kline=runner))
-    app.include_router(build_debug_router(daily_lake=reader, run_sse_kline=runner))
+    app.include_router(build_router(daily_lake=reader, run_daily_kline=runner))
+    app.include_router(build_debug_router(daily_lake=reader, run_daily_kline=runner))
     with TestClient(app) as client:
         yield client, partitions, reads, encoded, calculated
 
@@ -258,7 +258,7 @@ def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(t
         assert all(field["type"] == "number" for field in components["IndexTrendChannelFactorsDto"]["properties"].values())
         assert "trendChannel" in components["IndexSseDailyKlineFactorsDto"]["required"]
         assert "trendChannel" not in components["IndexKlineFactorsDto"]["properties"]
-        for endpoint, local_model in (
+        for endpoint, daily_model in (
             ("kline", "IndexDetailPagedDailyKlineResponseDto"),
             ("debug/kline", "IndexDetailPagedDailyKlineDebugResponseDto"),
         ):
@@ -267,10 +267,7 @@ def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(t
             params = {item["name"]: item for item in operation["parameters"]}
             output = operation["responses"]["200"]["content"]["application/json"]["schema"]
             assert "startDate" not in params
-            if lake is None:
-                assert local_model not in str(output)
-            else:
-                assert {"$ref": f"#/components/schemas/{local_model}"} in output["anyOf"]
+            assert {"$ref": f"#/components/schemas/{daily_model}"} in output["anyOf"]
             for reference in output["anyOf"]:
                 model_name = reference["$ref"].split("/")[-1]
                 model = components[model_name]
@@ -278,6 +275,8 @@ def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(t
                 fields = {"nineTurnMarkers", "nineTurnDataStatus"}
                 if period.get("const") == "day":
                     assert fields <= set(model["required"])
+                    meta_model = model["properties"]["meta"]["$ref"].split("/")[-1]
+                    assert "nextEndDate" in components[meta_model]["required"]
                 else:
                     assert period["enum"] == ["week", "month"]
                     assert not fields & set(model["properties"])

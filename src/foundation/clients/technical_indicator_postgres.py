@@ -23,7 +23,8 @@ from .technical_indicator_index_period import (
     require_index_period,
 )
 from .technical_indicator_stock_daily import (
-    PROD_INDEX_DAILY_ORIGIN, PROD_SSE_DAILY_PAGE_ORIGIN, daily_adjustment_paths, daily_price_projection, full_day_suspension,
+    PROD_SSE_DAILY_WARMUP_ORIGIN, daily_adjustment_paths, daily_price_projection, full_day_suspension,
+    prod_index_daily_origin,
     scheduled_open_days, scheduled_stock_days,
 )
 from .technical_indicator_stock_period import (
@@ -139,8 +140,10 @@ class PostgresTechnicalIndicatorPriceSource:
         else:
             start, end = selection.read_start, selection.target_end
         index = requirement.target.dataset_id == "index_daily"
-        if index:
-            start = max(start, PROD_INDEX_DAILY_ORIGIN)
+        if index and requirement.ts_code == "000001.SH":
+            start = max(start, PROD_SSE_DAILY_WARMUP_ORIGIN)
+        elif index and selection.reached_source_origin:
+            start = prod_index_daily_origin(requirement.ts_code)
         calendar_target = self._config.resolve_dataset_location("trade_calendar")
         calendar = _query(connection, control, f"""
             SELECT trade_date, is_open FROM {_relation(calendar_target)}
@@ -244,16 +247,19 @@ class _PostgresPriceLocator:
 
         return describe_stock_period(request, self._read_context, read_rows)
 
-    def _previous(self, connection, columns, position, targets, probe=()):
+    def _previous(self, connection, columns, position, targets, probe=(), *, origin=None):
         requirement = self._requirement
         wanted, needs_origin = preceding_limit(self._read_context.config, requirement, len(targets))
         relation, filters, identity = _price_scope(requirement)
         first = probe[-1] if probe else targets[0]
         missing = wanted + 1 - len(probe)
+        lower_bound = f"AND b.{position} >= %s" if origin is not None else ""
+        bounds = (origin,) if origin is not None else ()
         earlier = _query(connection, self._control, f"""
             SELECT {columns} FROM {relation} WHERE {filters} AND b.{position} < %s
+            {lower_bound}
             ORDER BY b.{position} DESC LIMIT %s
-        """, (*identity, first._mapping[position], missing)) if missing else []
+        """, (*identity, first._mapping[position], *bounds, missing)) if missing else []
         rows = [*reversed(earlier), *probe]
         if needs_origin and len(rows) > wanted:
             raise ResourceLimitError("The required warmup cannot fit without reaching the source origin")
@@ -269,14 +275,20 @@ class _PostgresPriceLocator:
         price_columns = ", ".join(map(_identifier, physical))
         target_columns = f"{price_columns}, pre_close, change_amount, pct_chg"
         previous_target = None
+        warmup_origin = None
         basics = {}
         if index:
+            origin = prod_index_daily_origin(requirement.ts_code)
+            if requirement.end < origin:
+                return self._daily_description(PriceReadSelection(None, None, None, None, 0, 0, True, ()), SourceReadFacts())
+            if requirement.ts_code != "000001.SH":
+                warmup_origin = origin
             calendar = self._source._config.resolve_dataset_location("trade_calendar")
             days = _query(connection, self._control, f"""
                 SELECT trade_date, pretrade_date FROM {_relation(calendar)}
                 WHERE exchange = %s AND is_open AND trade_date BETWEEN %s AND %s
                 ORDER BY trade_date DESC LIMIT %s
-            """, (calendar.location["filters"]["exchange"], PROD_SSE_DAILY_PAGE_ORIGIN,
+            """, (calendar.location["filters"]["exchange"], origin,
                   requirement.end, requirement.latest_rows))
             dates = [row.trade_date for row in reversed(days)]
             targets = _query(connection, self._control, f"""
@@ -286,7 +298,9 @@ class _PostgresPriceLocator:
             if [row.trade_date for row in targets] != dates:
                 raise SourceContractError("Missing scheduled market data in the selected index page")
             if len(days) == requirement.latest_rows:
-                previous_target = days[-1].pretrade_date
+                previous_day = days[-1].pretrade_date
+                if previous_day is not None and origin <= previous_day < dates[0]:
+                    previous_target = previous_day
         else:
             targets = _query(connection, self._control, f"""
                 SELECT {target_columns} FROM {relation} WHERE {filters} AND b.trade_date <= %s
@@ -296,7 +310,9 @@ class _PostgresPriceLocator:
         selection = PriceReadSelection(None, None, None, None, 0, 0, False, ())
         facts = SourceReadFacts()
         if targets:
-            preceding, wanted = self._previous(connection, price_columns, "trade_date", targets)
+            preceding, wanted = self._previous(connection, price_columns, "trade_date", targets, origin=warmup_origin)
+            if previous_target is not None and (not preceding or preceding[-1].trade_date != previous_target):
+                raise SourceContractError("Missing scheduled market data before the selected index page")
             history = preceding[-wanted:] if wanted else []
             target_start, target_end = targets[0].trade_date, targets[-1].trade_date
             selection = PriceReadSelection(target_start, target_end,

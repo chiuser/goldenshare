@@ -11,7 +11,6 @@ from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service 
 from src.biz.queries.wealth.market.index_detail.index_detail_weights_query_service import IndexDetailWeightsQueryService
 from src.biz.schemas.wealth.market.index_detail_daily_wave import DailyWaveEmptyDto, DailyWaveReadyDto
 from src.biz.schemas.wealth.market.index_detail_debug import (
-    IndexDetailDailyKlineDebugResponseDto,
     IndexDetailKlineDebugResponseDto,
     IndexDetailSseDailyKlineDebugResponseDto,
     IndexDetailPagedDailyKlineDebugResponseDto,
@@ -28,7 +27,7 @@ def _date_params(request, ts_code, trade_date):
     return {"ts_code": _normalize_ts_code(ts_code), "trade_date": _parse_date(trade_date, field_name="tradeDate")}
 
 
-def build_router(*, daily_lake=None, run_sse_kline=None, run_period_kline=None, period_enabled=None) -> APIRouter:
+def build_router(*, daily_lake=None, run_daily_kline=None, run_period_kline=None, period_enabled=None) -> APIRouter:
     router = APIRouter(prefix="/wealth/market/index-detail/debug", tags=["wealth-market"])
 
     @router.get("/page-init")
@@ -50,25 +49,19 @@ def build_router(*, daily_lake=None, run_sse_kline=None, run_period_kline=None, 
     @router.get(
         "/kline",
         response_model=(IndexDetailSseDailyKlineDebugResponseDto | IndexDetailPagedDailyKlineDebugResponseDto
-                        | IndexDetailKlineDebugResponseDto if daily_lake is not None else
-                        IndexDetailSseDailyKlineDebugResponseDto | IndexDetailDailyKlineDebugResponseDto
                         | IndexDetailKlineDebugResponseDto),
     )
     async def kline(request: Request, ts_code: str | None = Query(None, alias="tsCode"),
                     period: str | None = Query(None),
                     end_date: str | None = Query(None, alias="endDate"), limit: str | None = Query(None),
-                    _user=Depends(require_quote_access), session: Session = Depends(get_db_session)):
-        def project(*facts):
-            from src.biz.queries.wealth.market.index_detail.debug_response import kline_response
+                    _user=Depends(require_quote_access)):
+        from src.biz.queries.wealth.market.index_detail.debug_response import kline_response
 
-            return kline_response(*facts, dg_daily=daily_lake is not None and period in (None, "day"))
-
-        response = await query_kline_response(
-            request, session, ts_code=ts_code, period=period, end_date=end_date,
-            limit=limit, daily_lake=daily_lake, run_sse_kline=run_sse_kline,
-            run_period_kline=run_period_kline, period_enabled=period_enabled, project=project,
+        return await query_kline_response(
+            request, ts_code=ts_code, period=period, end_date=end_date,
+            limit=limit, run_daily_kline=run_daily_kline,
+            run_period_kline=run_period_kline, period_enabled=period_enabled, project=kline_response,
         )
-        return response if isinstance(response, Response) else _json(response)
 
     @router.get("/weights")
     def weights(request: Request, ts_code: str | None = Query(None, alias="tsCode"),
@@ -143,13 +136,13 @@ def build_xxm_router(*, daily_lake, lake_dependency, minute_enabled) -> APIRoute
 def add_openapi_responses(schema):
     """Keep debug validation imports off the request and application startup paths."""
     from src.biz.schemas.wealth.market.index_detail_debug import (
-        IndexDetailKlineDebugResponseDto, IndexDetailPageInitDebugResponseDto, IndexDetailWeightsDebugResponseDto,
+        IndexDetailPageInitDebugResponseDto, IndexDetailWeightsDebugResponseDto,
     )
     from src.biz.schemas.wealth.market.index_detail_xxm_debug import XxmDebugResponseDto
     from src.biz.schemas.wealth.market.index_detail_xxm_forecast_debug import ForecastDebugResponseDto
 
     models = {
-        "page-init": IndexDetailPageInitDebugResponseDto, "kline": IndexDetailKlineDebugResponseDto,
+        "page-init": IndexDetailPageInitDebugResponseDto,
         "weights": IndexDetailWeightsDebugResponseDto, "xxm-signals": XxmDebugResponseDto,
         "minute-xxm-signals": XxmDebugResponseDto, "xxm-key-point-forecast": ForecastDebugResponseDto,
     }
@@ -158,9 +151,6 @@ def add_openapi_responses(schema):
         path = f"/api/v1/wealth/market/index-detail/debug/{endpoint}"
         if path in schema["paths"]:
             content = schema["paths"][path]["get"]["responses"]["200"]["content"]
-            if endpoint == "kline" and content["application/json"].get("schema"):
-                # Local daily and period responses are already declared by the route.
-                continue
             response = model.model_json_schema(ref_template="#/components/schemas/{model}", mode="serialization")
             for name, definition in response.pop("$defs", {}).items():
                 components.setdefault(name, definition)

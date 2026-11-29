@@ -2,12 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import date
-from functools import partial
 import re
 from time import monotonic
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -15,9 +13,6 @@ from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
 from src.app.dependencies import get_db_session
 from src.app.exceptions import WebAppError
-from src.biz.queries.wealth.market.index_detail.index_detail_kline_query_service import (
-    IndexDetailKlineQueryService,
-)
 from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service import (
     IndexDetailPageQueryService,
 )
@@ -25,8 +20,6 @@ from src.biz.queries.wealth.market.index_detail.index_detail_weights_query_servi
     IndexDetailWeightsQueryService,
 )
 from src.biz.schemas.wealth.market.index_detail import (
-    IndexDetailDailyKlineResponse,
-    IndexDetailDailyKlineResponseDto,
     IndexDetailKlineResponseDto,
     IndexDetailPageInitResponseDto,
     IndexDetailSseDailyKlineResponseDto,
@@ -70,8 +63,8 @@ def _parse_limit(raw_value: str | None) -> int:
     if not value.isdigit():
         raise IndexDetailRequestError("limit 必须是整数")
     limit = int(value)
-    if limit < 1 or limit > 2000:
-        raise IndexDetailRequestError("limit 必须在 1 到 2000 之间")
+    if limit < 1 or limit > 500:
+        raise IndexDetailRequestError("limit 必须在 1 到 500 之间")
     return limit
 
 
@@ -110,7 +103,7 @@ def get_index_detail_weights(
 
 def build_router(
     *, daily_lake: IndexDailyLakeReader | None = None,
-    run_sse_kline: Callable[..., Awaitable[bytes]] | None = None,
+    run_daily_kline: Callable[..., Awaitable[bytes]] | None = None,
     run_period_kline: Callable[..., Awaitable[bytes]] | None = None,
     period_enabled: Callable[[Request], bool] | None = None,
 ) -> APIRouter:
@@ -139,10 +132,7 @@ def build_router(
 
     @router.get(
         "/kline",
-        response_model=(IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto
-                        | IndexDetailKlineResponseDto if daily_lake is not None else
-                        IndexDetailSseDailyKlineResponseDto | IndexDetailDailyKlineResponseDto
-                        | IndexDetailKlineResponseDto),
+        response_model=IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailKlineResponseDto,
     )
     async def get_index_detail_kline(
         request: Request,
@@ -151,11 +141,10 @@ def build_router(
         end_date: str | None = Query(default=None, alias="endDate"),
         limit: str | None = Query(default=None),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
-        session: Session = Depends(get_db_session),
-    ) -> IndexDetailDailyKlineResponse | IndexDetailKlineResponseDto | Response:
+    ) -> Response:
         return await query_kline_response(
-            request, session, ts_code=ts_code, period=period, end_date=end_date,
-            limit=limit, daily_lake=daily_lake, run_sse_kline=run_sse_kline,
+            request, ts_code=ts_code, period=period, end_date=end_date,
+            limit=limit, run_daily_kline=run_daily_kline,
             run_period_kline=run_period_kline, period_enabled=period_enabled,
         )
 
@@ -167,9 +156,9 @@ def build_router(
 
 
 async def query_kline_response(
-    request: Request, session: Session, *, ts_code: str | None, period: str | None,
+    request: Request, *, ts_code: str | None, period: str | None,
     end_date: str | None, limit: str | None,
-    daily_lake: IndexDailyLakeReader | None, run_sse_kline: Callable[..., Awaitable[bytes]] | None,
+    run_daily_kline: Callable[..., Awaitable[bytes]] | None,
     run_period_kline=None, period_enabled=None, project=None,
 ):
     arrived_at = monotonic()
@@ -181,26 +170,16 @@ async def query_kline_response(
             end_date=_parse_date(end_date, field_name="endDate"), limit=_parse_limit(limit),
         )
         if params["period"] in ("week", "month"):
-            if params["limit"] > 500:
-                raise IndexDetailRequestError("周月线 limit 必须在 1 到 500 之间")
             if run_period_kline is None or period_enabled is None or not period_enabled(request):
                 raise IndexDetailRequestError("当前环境未启用指数周月线")
             body = await run_period_kline(request, arrived_at=arrived_at, project=project, **params)
             return Response(content=body, media_type="application/json")
-        legacy_sse = params["ts_code"] == "000001.SH" and params["limit"] <= 500
-        if params["period"] == "day" and (daily_lake is not None or legacy_sse):
-            if run_sse_kline is None:
-                raise IndexDetailQueryError(f"{params['ts_code']} 日线指标运行环境未装配")
-            body = await run_sse_kline(request, arrived_at=arrived_at, project=project, **params)
-            return Response(content=body, media_type="application/json")
-        service = IndexDetailKlineQueryService(daily_lake=daily_lake)
-        params["arrived_at"] = arrived_at
-        if project is None:
-            return await run_in_threadpool(partial(service.build_kline, session, **params))
-        def build():
-            return project(*service.query_kline(session, **params))
-
-        return await run_in_threadpool(build)
+        if params["period"] != "day":
+            raise IndexDetailRequestError("指数详情只支持 period=day、week 或 month")
+        if run_daily_kline is None:
+            raise IndexDetailQueryError(f"{params['ts_code']} 日线指标运行环境未装配")
+        body = await run_daily_kline(request, arrived_at=arrived_at, project=project, **params)
+        return Response(content=body, media_type="application/json")
     except Exception as exc:  # noqa: BLE001
         _raise_http_error(exc)
         raise AssertionError("unreachable")

@@ -221,7 +221,7 @@ class IndexDetailKlineDataDto(BaseModel):
     indexRef: IndexDetailIndexRefDto
     period: Literal["day", "week", "month"]
     bars: list[IndexKlineBarDto]
-    meta: IndexDetailSseKlineMetaDto | IndexDetailKlineMetaDto
+    meta: IndexDetailSseKlineMetaDto
     dataStatus: IndexDetailDataStatusDto
 
 
@@ -243,11 +243,6 @@ class IndexDetailDailyKlineDataDto(IndexDetailKlineDataDto):
     period: Literal["day"]
     nineTurnMarkers: list[NineTurnMarkerDto]
     nineTurnDataStatus: IndexDailyNineTurnDataStatusDto
-
-
-class IndexDetailDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
-    meta: IndexDetailKlineMetaDto
-    debugInfo: None = None
 
 
 class IndexDetailPagedDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
@@ -276,9 +271,7 @@ class IndexDetailSseDailyKlineResponseDto(IndexDetailPagedDailyKlineResponseDto)
     bars: list[IndexSseDailyKlineBarDto]
 
 
-IndexDetailDailyKlineResponse = (
-    IndexDetailDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailSseDailyKlineResponseDto
-)
+IndexDetailDailyKlineResponse = IndexDetailPagedDailyKlineResponseDto | IndexDetailSseDailyKlineResponseDto
 
 
 class IndexDetailWeightRowDto(BaseModel):

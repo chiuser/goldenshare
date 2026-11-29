@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
+from statistics import mean, pstdev
 
 import pytest
 from fastapi import FastAPI
@@ -16,13 +17,15 @@ from src.app.dependencies import index_daily_technical_indicators as execution
 from src.app.dependencies.db import get_db_session
 from src.app.exceptions.web import install_exception_handlers
 from src.app.runtime.technical_indicators.composition import create_runtime
-from src.biz.api.wealth.market import index_detail as index_detail_api
 from src.biz.api.wealth.market.index_detail import build_router
 from src.biz.api.wealth.market.index_detail_debug import build_router as build_debug_router
 from src.biz.api.wealth.market.index_detail_nine_turn import build_router as build_legacy_router
-from src.biz.queries.wealth.market.index_detail import index_detail_kline_query_service
+from src.biz.queries.wealth.market.context import market_page_context_query
+from src.foundation.clients.technical_indicator_postgres import _PostgresPriceLocator
 from src.foundation.config.settings import Settings
 from src.foundation.models.core.index_basic import IndexBasic
+from src.foundation.models.core.index_daily_basic import IndexDailyBasic
+from src.foundation.models.core.index_weight import IndexWeight
 from src.foundation.models.core.index_factor_pro import IndexFactorPro
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
@@ -32,18 +35,30 @@ from tests.wealth_watchlist_postgres_support import isolated_postgres
 
 BASE = "/wealth/market/index-detail"
 SSE = "000001.SH"
-CSI300 = "000300.SH"
+SZ = "399001.SZ"
+# Literal dates from LLD §13.10.1 and the saved Prod start-of-history audit.
+ORIGINS = {
+    SSE: date(2010, 1, 4),
+    "000016.SH": date(2010, 1, 4),
+    "000300.SH": date(2010, 1, 4),
+    "000905.SH": date(2010, 1, 4),
+    "000852.SH": date(2010, 1, 4),
+    SZ: date(2010, 1, 4),
+    "399006.SZ": date(2010, 6, 1),
+    "000688.SH": date(2020, 1, 2),
+    "899050.BJ": date(2022, 12, 19),
+    "000510.SH": date(2024, 9, 23),
+}
+BEFORE = date(2009, 12, 31)
 
 
 def calendar_rows():
-    day = date(2010, 1, 4)
+    day = BEFORE
     previous = None
-    open_count = 0
-    while open_count < 2001:
-        is_open = day.weekday() < 5
+    while day <= date(2026, 11, 27):
+        is_open = day.weekday() < 5 and day != date(2010, 1, 1)
         yield dict(exchange="SSE", trade_date=day, is_open=is_open, pretrade_date=previous)
         if is_open:
-            open_count += 1
             previous = day
         day += timedelta(days=1)
 
@@ -75,34 +90,36 @@ def prod(tmp_path, monkeypatch):
     calendar = list(calendar_rows())
     days = [row["trade_date"] for row in calendar if row["is_open"]]
     closes = [100 + (index % 42 if index % 42 <= 21 else 42 - index % 42) for index in range(len(days))]
-    counts = reference_nine_turn(closes)
     timestamp = datetime(2020, 1, 2, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        market_page_context_query, "_now_cn", lambda: datetime.fromisoformat("2026-11-27T18:00:00+08:00"),
+    )
     with isolated_postgres(postgres) as engine:
         with engine.begin() as conn:
             conn.exec_driver_sql("CREATE SCHEMA core_serving")
-            for model in (IndexBasic, TradeCalendar, IndexDailyServing, IndexFactorPro, IndexNineTurnDaily):
+            for model in (IndexBasic, TradeCalendar, IndexDailyServing, IndexDailyBasic,
+                          IndexWeight, IndexFactorPro, IndexNineTurnDaily):
                 model.__table__.create(conn)
             conn.execute(IndexBasic.__table__.insert(), [
-                dict(ts_code=code, name=code, market="SSE") for code in (SSE, CSI300)
+                dict(ts_code=code, name=code, market=code.split(".")[1]) for code in ORIGINS
             ])
             conn.execute(TradeCalendar.__table__.insert(), calendar)
-            conn.execute(IndexDailyServing.__table__.insert(), [
-                dict(ts_code=SSE, trade_date=day, open=close, high=close + 2, low=close - 1,
-                     close=close, pre_close=close, change_amount=0, pct_chg=0, vol=1250, amount=3125)
-                for day, close in zip(days, closes, strict=True)
-            ])
-            # A real gap in the selected factor dates distinguishes exact-date matching from BETWEEN.
+            for code, origin in ORIGINS.items():
+                first = days.index(origin)
+                conn.execute(IndexDailyServing.__table__.insert(), [
+                    dict(ts_code=code, trade_date=day, open=close, high=close + 2, low=close - 1,
+                         close=close, pre_close=close, change_amount=0, pct_chg=0, vol=1250, amount=3125)
+                    for day, close in zip(days[first - 1:], closes[first - 1:], strict=True)
+                ])
+            # Distinct legacy prices, quantity, and markers expose any accidental dependency.
             conn.execute(IndexFactorPro.__table__.insert(), [
-                dict(ts_code=code, trade_date=day, open=close, high=close + 2, low=close - 1,
-                     close=close, pre_close=close, change=0, pct_change=0, vol=2520, amount=3030, source="tushare")
-                for code in (SSE, CSI300) for day, close in zip(days, closes, strict=True)
-                if code == SSE or day != days[-2]
+                dict(ts_code=code, trade_date=days[-1], open=999, high=1000, low=998, close=999,
+                     pre_close=998, change=1, pct_change=1, vol=2520, amount=3030, source="tushare")
+                for code in ORIGINS
             ])
             conn.execute(IndexNineTurnDaily.__table__.insert(), [
-                dict(ts_code=code, trade_date=day, close=close, up_count=up, down_count=down,
+                dict(ts_code=SZ, trade_date=days[-1], close=999, up_count=9, down_count=0,
                      formula_version=1, published_at=timestamp)
-                for code in (SSE, CSI300)
-                for day, close, (up, down) in zip(days, closes, counts, strict=True)
             ])
         sessions = sessionmaker(engine)
         monkeypatch.setattr(execution, "get_session_factory", lambda: sessions)
@@ -116,15 +133,15 @@ def prod(tmp_path, monkeypatch):
             return result
 
         monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_with_source", record_calculation)
-        restored_timeouts = []
+        statements = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def observe(_conn, _cursor, statement, parameters, *_):
+            statements.append((statement, parameters))
 
         def session():
             with sessions() as active:
-                connection = active.connection()
-                connection.exec_driver_sql("SET LOCAL statement_timeout = '200ms'")
                 yield active
-                if not connection.invalidated:
-                    restored_timeouts.append(connection.exec_driver_sql("SHOW statement_timeout").scalar_one())
 
         @asynccontextmanager
         async def lifespan(app):
@@ -140,11 +157,11 @@ def prod(tmp_path, monkeypatch):
         app.dependency_overrides[require_quote_access] = lambda: None
         install_exception_handlers(app)
         runner = partial(execution.run_index_daily_kline, daily_lake=None)
-        app.include_router(build_router(run_sse_kline=runner))
-        app.include_router(build_debug_router(run_sse_kline=runner))
+        app.include_router(build_router(run_daily_kline=runner))
+        app.include_router(build_debug_router(run_daily_kline=runner))
         app.include_router(build_legacy_router())
         with TestClient(app) as client:
-            yield client, engine, days, requests, restored_timeouts
+            yield client, engine, days, requests, statements
 
 
 def request_page(client, endpoint, *, code, end, limit):
@@ -155,19 +172,21 @@ def request_page(client, endpoint, *, code, end, limit):
 
 def assert_daily_schema(endpoint, page):
     from src.biz.schemas.wealth.market.index_detail import (
-        IndexDetailDailyKlineResponseDto, IndexDetailKlineResponseDto, IndexDetailSseDailyKlineResponseDto,
+        IndexDetailPagedDailyKlineResponseDto, IndexDetailKlineResponseDto, IndexDetailSseDailyKlineResponseDto,
     )
     from src.biz.schemas.wealth.market.index_detail_debug import (
-        IndexDetailDailyKlineDebugResponseDto, IndexDetailKlineDebugResponseDto, IndexDetailSseDailyKlineDebugResponseDto,
+        IndexDetailPagedDailyKlineDebugResponseDto, IndexDetailKlineDebugResponseDto, IndexDetailSseDailyKlineDebugResponseDto,
     )
 
     response_type = (
-        IndexDetailSseDailyKlineDebugResponseDto | IndexDetailDailyKlineDebugResponseDto
+        IndexDetailSseDailyKlineDebugResponseDto | IndexDetailPagedDailyKlineDebugResponseDto
         | IndexDetailKlineDebugResponseDto if endpoint == "/debug/kline" else
-        IndexDetailSseDailyKlineResponseDto | IndexDetailDailyKlineResponseDto | IndexDetailKlineResponseDto
+        IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailKlineResponseDto
     )
     validator = TypeAdapter(response_type)
     assert validator.validate_python(page).model_dump(mode="json") == page
+    with pytest.raises(ValidationError):
+        validator.validate_python({**page, "meta": {k: v for k, v in page["meta"].items() if k != "nextEndDate"}})
     for omitted in ("nineTurnMarkers", "nineTurnDataStatus"):
         with pytest.raises(ValidationError):
             validator.validate_python({key: value for key, value in page.items() if key != omitted})
@@ -204,162 +223,160 @@ def test_sse_first_and_history_pages_use_one_calculation_and_the_same_closes(pro
     assert len(requests) == 4 and engine.pool.checkedout() == 0
 
 
-def test_factor_pages_query_only_selected_dates_and_keep_legacy_markers(prod):
-    client, engine, days, requests, _restored_timeouts = prod
-    sql = []
-
-    def capture(_conn, _cursor, statement, parameters, *_):
-        if "index_nineturn_daily" in statement:
-            sql.append((statement, parameters))
-
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
+def test_all_supported_indices_page_from_base_and_never_query_legacy_tables(prod):
+    client, engine, days, requests, statements = prod
+    for code, origin in ORIGINS.items():
+        supported = [day for day in days if day >= origin]
+        ordinary = None
         for endpoint in ("/kline", "/debug/kline"):
-            first = request_page(client, endpoint, code=CSI300, end=days[-1], limit=3)
+            before = len(statements)
+            first = request_page(client, endpoint, code=code, end=days[-1], limit=500)
             assert_daily_schema(endpoint, first)
-            assert [bar["tradeDate"] for bar in first["bars"]] == list(map(str, (*days[-4:-2], days[-1])))
-            assert "nextEndDate" not in first["meta"]
-            statement, bindings = sql[-1]
-            assert "index_factor_pro" not in statement and ".close" not in statement
-            assert {value for value in bindings.values() if isinstance(value, date)} == {*days[-4:-2], days[-1]}
-            assert CSI300 in bindings.values()
-            assert first["nineTurnDataStatus"]["status"] == "READY"
-            sse = request_page(client, endpoint, code=SSE, end=days[-1], limit=501)
-            assert len(sse["bars"]) == 501 and "nextEndDate" not in sse["meta"]
-            assert "trendChannel" not in sse["bars"][-1]["factors"]
-            large = request_page(client, endpoint, code=CSI300, end=days[-1], limit=2000)
-            assert len(large["bars"]) == 2000 and "nextEndDate" not in large["meta"]
-            empty = request_page(client, endpoint, code=CSI300, end=days[0] - timedelta(days=1), limit=500)
-            assert empty["bars"] == empty["nineTurnMarkers"] == []
-            assert empty["nineTurnDataStatus"]["status"] == "EMPTY"
-            invalid = client.get(BASE + endpoint, params={"tsCode": CSI300, "endDate": str(days[-1]), "limit": 2001})
-            assert (invalid.status_code, invalid.json()["code"]) == (400, "ID_REQUEST_INVALID")
-        assert len(sql) == 6 and not requests
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
-    old = client.get(BASE + "/nine-turn", params={
-        "tsCode": CSI300, "startDate": str(days[-4]), "endDate": str(days[-1]), "limit": 3,
-    })
-    assert old.status_code == 200
-    assert old.json()["markers"] == first["nineTurnMarkers"]
-    assert old.json()["dataStatus"] == first["nineTurnDataStatus"]
-    assert old.json()["meta"]["matchedRowCount"] == 3
-
-
-def test_factor_status_and_savepoint_recover_after_real_timeout(prod, monkeypatch):
-    client, engine, days, _requests, restored_timeouts = prod
-    table = IndexNineTurnDaily.__table__
-    target = table.c.ts_code == CSI300
-    end = days[-1]
-    selected = [days[-4], days[-3], end]
-    params = dict(code=CSI300, end=end, limit=3)
-    with engine.begin() as conn:
-        for day, (up, down) in zip(selected, [(0, 0), (0, 13), (0, 0)], strict=True):
-            conn.execute(table.update().where(target, table.c.trade_date == day).values(up_count=up, down_count=down))
-    ready = request_page(client, "/kline", **params)
-    assert ready["nineTurnMarkers"] == []
-    assert ready["nineTurnDataStatus"]["status"] == "READY"
-    assert ready["nineTurnDataStatus"]["observedEndDate"] == str(end)
-    delayed = request_page(client, "/kline", code=CSI300, end=days[-2], limit=1)
-    assert delayed["nineTurnDataStatus"]["status"] == "DELAYED"
-    assert delayed["nineTurnDataStatus"]["observedEndDate"] == str(days[-3])
-
-    def slow_query(_connection, cursor, statement, bindings, *_):
-        if "FROM core_serving.index_nineturn_daily" in statement:
-            cursor.execute("SHOW statement_timeout")
-            assert cursor.fetchone()[0] == "200ms"
-            return "SELECT pg_sleep(0.5)", ()
-        return statement, bindings
-
-    event.listen(engine, "before_cursor_execute", slow_query, retval=True)
-    try:
-        failed = request_page(client, "/debug/kline", **params)
-        assert failed["bars"] == ready["bars"] and failed["dataStatus"] == ready["dataStatus"]
-        assert failed["nineTurnMarkers"] == []
-        assert failed["nineTurnDataStatus"]["status"] == "ERROR"
-        assert failed["nineTurnDataStatus"]["code"] == "NT_QUERY_FAILED"
-        assert failed["nineTurnDataStatus"]["observedEndDate"] is None
-        assert restored_timeouts[-1] == "200ms" and engine.pool.checkedout() == 0
-    finally:
-        event.remove(engine, "before_cursor_execute", slow_query)
-    retried = request_page(client, "/debug/kline", **params)
-    assert retried["bars"] == ready["bars"] and retried["nineTurnDataStatus"] == ready["nineTurnDataStatus"]
-
-    effective_timeouts = []
-
-    def observe_timeout(_connection, cursor, statement, _params, *_):
-        if "FROM core_serving.index_nineturn_daily" in statement:
-            cursor.execute("SHOW statement_timeout")
-            effective_timeouts.append(cursor.fetchone()[0])
-
-    event.listen(engine, "before_cursor_execute", observe_timeout)
-    try:
-        with monkeypatch.context() as clock:
-            clock.setattr(index_detail_kline_query_service, "get_settings", lambda: Settings(
-                _env_file=None, TECHNICAL_INDICATOR_TOTAL_TARGET_MS=8000,
-                TECHNICAL_INDICATOR_CLEANUP_RESERVE_MS=2000,
-            ))
-            clock.setattr(index_detail_api, "monotonic", lambda: 100.0)
-            clock.setattr(index_detail_kline_query_service, "monotonic", lambda: 105.875)
-            capped = request_page(client, "/kline", **params)
-            assert capped["nineTurnDataStatus"] == ready["nineTurnDataStatus"]
-            assert effective_timeouts == ["125ms"] and restored_timeouts[-1] == "200ms"
-
-            clock.setattr(index_detail_kline_query_service, "monotonic", lambda: 106.0)
-            expired = request_page(client, "/kline", **params)
-            assert expired["bars"] == ready["bars"]
-            assert expired["nineTurnDataStatus"]["code"] == "NT_QUERY_FAILED"
-            assert effective_timeouts == ["125ms"] and restored_timeouts[-1] == "200ms"
-    finally:
-        event.remove(engine, "before_cursor_execute", observe_timeout)
-
-    with engine.begin() as conn:
-        conn.exec_driver_sql("ALTER TABLE core_serving.index_nineturn_daily "
-                             "DROP CONSTRAINT ck_index_nineturn_daily_formula_version, "
-                             "DROP CONSTRAINT ck_index_nineturn_daily_counts_non_negative")
-        conn.execute(table.update().where(target, table.c.trade_date == end).values(formula_version=2))
-    for fix in (dict(formula_version=1, up_count=-1), dict(up_count=0)):
-        malformed = request_page(client, "/kline", **params)
-        assert malformed["nineTurnDataStatus"]["code"] == "NT_SOURCE_CONTRACT_INVALID"
-        assert malformed["bars"] == ready["bars"] and malformed["nineTurnMarkers"] == []
-        assert restored_timeouts[-1] == "200ms"
-        with engine.begin() as conn:
-            conn.execute(table.update().where(target, table.c.trade_date == end).values(**fix))
-
-    with engine.begin() as conn:
-        conn.execute(table.delete().where(target, table.c.trade_date == end))
-        conn.execute(table.update().where(target, table.c.trade_date == selected[0]).values(up_count=9))
-    partial_page = request_page(client, "/debug/kline", **params)
-    assert partial_page["nineTurnDataStatus"]["status"] == "PARTIAL"
-    assert partial_page["nineTurnDataStatus"]["code"] == "NT_ALIGNMENT_PARTIAL"
-    assert partial_page["nineTurnDataStatus"]["observedEndDate"] == str(selected[1])
-    assert partial_page["nineTurnMarkers"] == expected_markers(selected[:1], [(9, 0)])
-    with engine.begin() as conn:
-        conn.execute(table.delete().where(target, table.c.trade_date.in_(selected)))
-    missing = request_page(client, "/kline", **params)
-    assert missing["bars"] == ready["bars"] and missing["nineTurnMarkers"] == []
-    assert missing["nineTurnDataStatus"]["status"] == "EMPTY"
+            assert [bar["tradeDate"] for bar in first["bars"]] == list(map(str, supported[-500:]))
+            assert first["meta"]["nextEndDate"] == str(supported[-501])
+            assert first["bars"][-1]["vol"] == 1250 and first["bars"][-1]["amount"] == 3125
+            assert first["bars"][-1]["close"] != 999
+            assert ("trendChannel" in first["bars"][-1]["factors"]) == (code == SSE)
+            prior = request_page(client, endpoint, code=code, end=first["meta"]["nextEndDate"], limit=500)
+            assert [bar["tradeDate"] for bar in prior["bars"]] == list(map(str, supported[-1000:-500]))
+            assert prior["meta"]["nextEndDate"] == (str(supported[-1001]) if len(supported) > 1000 else None)
+            assert sum("index_daily_serving" in sql for sql, _ in statements[before:]) == 4
+            pages = [{key: value for key, value in page.items() if key != "debugInfo"}
+                     for page in (first, prior)]
+            if ordinary is None:
+                ordinary = pages
+            else:
+                assert pages == ordinary
+    assert len(requests) == 40
+    assert all(req.latest_rows == 500 and not hasattr(req, "start") for req, _ in requests)
+    assert not any("index_factor_pro" in sql or "index_nineturn_daily" in sql for sql, _ in statements)
     assert engine.pool.checkedout() == 0
 
 
-def test_factor_nine_turn_connection_loss_does_not_discard_the_page(prod):
-    client, engine, days, _requests, _restored_timeouts = prod
-    params = dict(code=CSI300, end=days[-1], limit=3)
-    ready = request_page(client, "/kline", **params)
+def reference_factors(closes):
+    """Independent calculation from the known earliest bar. No production helpers."""
+    fast = slow = closes[0]
+    dea = 0.0
+    k = d = 50.0
+    for i, close in enumerate(closes):
+        fast += (close - fast) * (2 / 13)
+        slow += (close - slow) * (2 / 27)
+        dif = fast - slow
+        dea += (dif - dea) * (2 / 10)
+        window = closes[max(0, i - 8):i + 1]
+        high, low = max(window) + 2, min(window) - 1
+        rsv = (close - low) / (high - low) * 100
+        k = (2 * k + rsv) / 3
+        d = (2 * d + k) / 3
+    middle = mean(closes[-20:])
+    spread = 2 * pstdev(closes[-20:])
+    return {
+        "ma": {f"ma{n}": mean(closes[-n:]) for n in (5, 10, 20, 30, 60, 90, 250)},
+        "boll": {"upper": middle + spread, "middle": middle, "lower": middle - spread},
+        "macd": {"dif": dif, "dea": dea, "macd": 2 * (dif - dea)},
+        "kdj": {"k": k, "d": d, "j": 3 * k - 2 * d},
+    }
 
-    def disconnect(_connection, _cursor, statement, bindings, *_):
-        if "FROM core_serving.index_nineturn_daily" in statement:
-            return "SELECT pg_terminate_backend(pg_backend_pid())", ()
-        return statement, bindings
 
-    event.listen(engine, "before_cursor_execute", disconnect, retval=True)
-    try:
-        failed = request_page(client, "/kline", **params)
-        assert failed["bars"] == ready["bars"]
-        assert failed["nineTurnDataStatus"]["code"] == "NT_QUERY_FAILED"
+def test_full_terminal_page_and_quote_share_one_origin(prod):
+    client, _, days, requests, statements = prod
+    start = days.index(ORIGINS[SZ])
+    end = days[start + 499]
+    for prefix in ("", "/debug"):
+        page = request_page(client, prefix + "/kline", code=SZ, end=end, limit=500)
+        assert_daily_schema(prefix + "/kline", page)
+        assert len(page["bars"]) == 500 and page["meta"]["nextEndDate"] is None
+        assert page["bars"][0]["tradeDate"] == str(ORIGINS[SZ])
+        assert requests[-1][1].selection.preceding_rows == 0
+        prices = [100 + min(i % 42, 42 - i % 42) for i in range(start, start + 500)]
+        assert [bar["close"] for bar in page["bars"]] == prices
+        for factor, expected in reference_factors(prices).items():
+            assert page["bars"][-1]["factors"][factor] == pytest.approx(expected, abs=1e-9)
+        assert page["nineTurnMarkers"] == expected_markers(days[start:start + 500], reference_nine_turn(prices))
+        assert page["nineTurnDataStatus"]["status"] == "READY"
+        quote = client.get(BASE + prefix + "/page-init", params={"tsCode": SZ, "tradeDate": str(ORIGINS[SZ])})
+        assert quote.status_code == 200, quote.text
+        assert quote.json()["asOfTradeDate"] == page["bars"][0]["tradeDate"]
+        assert quote.json()["quote"]["point"] == page["bars"][0]["close"]
+        assert quote.json()["quote"]["vol"] == page["bars"][0]["vol"] == 1250
+        assert quote.json()["quote"]["amount"] == page["bars"][0]["amount"] == 3125
+        short = request_page(client, prefix + "/kline", code=SZ, end=days[start + 6], limit=500)
+        assert len(short["bars"]) == 7 and short["meta"]["nextEndDate"] is None
+        before = len(statements)
+        empty = request_page(client, prefix + "/kline", code=SZ, end=BEFORE, limit=500)
+        assert empty["bars"] == empty["nineTurnMarkers"] == []
+        assert empty["dataStatus"]["status"] == empty["nineTurnDataStatus"]["status"] == "EMPTY"
+        assert empty["meta"]["nextEndDate"] is None
+        quote = client.get(BASE + prefix + "/page-init", params={"tsCode": SZ, "tradeDate": str(BEFORE)})
+        assert quote.status_code == 200, quote.text
+        assert quote.json()["quote"] is quote.json()["asOfTradeDate"] is None
+        assert quote.json()["dataStatus"]["status"] == "EMPTY"
+        assert not any("index_daily_serving" in sql for sql, _ in statements[before:])
+    assert not any("index_factor_pro" in sql or "index_nineturn_daily" in sql for sql, _ in statements)
+
+
+def test_sse_retains_prewarm_before_origin_without_exposing_an_earlier_cursor(prod):
+    client, _, days, requests, _ = prod
+    day = ORIGINS[SSE]
+    page = request_page(client, "/kline", code=SSE, end=day, limit=1)
+    assert page["bars"][0]["tradeDate"] == str(day)
+    assert page["meta"]["nextEndDate"] is None
+    assert requests[-1][1].selection.preceding_rows == 1
+    assert requests[-1][1].selection.read_start == days[0] == BEFORE
+
+
+def test_limit_and_start_date_validation_precede_price_reads(prod):
+    client, _, days, requests, statements = prod
+    for prefix in ("", "/debug"):
+        endpoint = BASE + prefix + "/kline"
+        params = {"tsCode": SZ, "endDate": str(days[-1])}
+        for invalid in ({"limit": 501}, {"limit": 2000}, {"limit": 2001}, {"startDate": str(ORIGINS[SZ])}):
+            response = client.get(endpoint, params={**params, **invalid})
+            assert (response.status_code, response.json()["code"]) == (400, "ID_REQUEST_INVALID")
+        assert not statements
+    response = client.get(BASE + "/kline", params={"tsCode": SZ, "endDate": str(days[-1])})
+    assert response.status_code == 200, response.text
+    assert len(response.json()["bars"]) == response.json()["meta"]["limit"] == requests[-1][0].latest_rows == 300
+    openapi = client.get("/openapi.json").json()
+    for endpoint, dto in (("/kline", "IndexDetailPagedDailyKlineResponseDto"),
+                          ("/debug/kline", "IndexDetailPagedDailyKlineDebugResponseDto")):
+        schema = openapi["paths"][BASE + endpoint]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert f"#/components/schemas/{dto}" in {option["$ref"] for option in schema["anyOf"]}
+
+
+def test_missing_target_or_warmup_rejects_instead_of_shortening(prod):
+    client, engine, days, _, _ = prod
+    start = days.index(ORIGINS[SZ])
+    endpoint = BASE + "/kline"
+    for missing in (days[start], days[start + 2]):
+        row = IndexDailyServing.__table__
+        with engine.begin() as conn:
+            stored = conn.execute(row.delete().where(row.c.ts_code == SZ, row.c.trade_date == missing).returning(row)).mappings().one()
+        response = client.get(endpoint, params={"tsCode": SZ, "endDate": str(days[start + 2]), "limit": 1})
+        assert (response.status_code, response.json()["code"]) == (500, "ID_QUERY_FAILED")
         assert engine.pool.checkedout() == 0
-    finally:
-        event.remove(engine, "before_cursor_execute", disconnect)
-    retried = request_page(client, "/kline", **params)
-    assert retried["nineTurnDataStatus"] == ready["nineTurnDataStatus"]
-    assert retried["nineTurnMarkers"] == ready["nineTurnMarkers"]
+        with engine.begin() as conn:
+            conn.execute(row.insert(), dict(stored))
+    assert request_page(client, "/kline", code=SZ, end=days[start + 2], limit=1)["meta"]["count"] == 1
+
+
+def test_cancel_after_price_selection_releases_resources_and_same_page_retries(prod, monkeypatch):
+    client, engine, days, requests, _ = prod
+    expected = request_page(client, "/kline", code=SZ, end=days[-1], limit=500)
+    original = _PostgresPriceLocator._describe_recent_daily
+
+    def select_then_cancel(locator, connection):
+        page = original(locator, connection)
+        locator._control.request_stop("cancel")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_PostgresPriceLocator, "_describe_recent_daily", select_then_cancel)
+        response = client.get(BASE + "/kline", params={"tsCode": SZ, "endDate": str(days[-1]), "limit": 500})
+        assert (response.status_code, response.json()["code"]) == (500, "ID_QUERY_FAILED")
+    assert len(requests) == 1 and engine.pool.checkedout() == 0
+    assert not client.app.state.technical_indicator_runtime.admission.active_leases
+    retry = request_page(client, "/kline", code=SZ, end=days[-1], limit=500)
+    for field in ("bars", "meta", "dataStatus", "nineTurnMarkers", "nineTurnDataStatus"):
+        assert retry[field] == expected[field]
+    assert len(requests) == 2 and engine.pool.checkedout() == 0

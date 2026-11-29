@@ -5,16 +5,10 @@ from typing import Any, Mapping, Protocol
 
 from src.biz.services.wealth.market.detail_volume_display import format_daily_volume_display
 from src.biz.schemas.wealth.market.index_detail import (
-    IndexBollDto,
     IndexDetailDailyBasicDto,
     IndexDetailIdentityDto,
     IndexDetailPageContextDto,
     IndexDetailQuoteDto,
-    IndexKdjDto,
-    IndexKlineBarDto,
-    IndexKlineFactorsDto,
-    IndexMacdDto,
-    IndexMovingAverageDto,
 )
 
 from .index_detail_universe import IndexDetailNotFoundError
@@ -118,32 +112,6 @@ def build_daily_basic(row: Mapping[str, Any]) -> IndexDetailDailyBasicDto:
     )
 
 
-
-def build_index_ma_factors(row):
-    return IndexMovingAverageDto(**{f"ma{n}": to_float(row.get(f"ma_bfq_{n}"))
-                                    for n in (5, 10, 20, 30, 60, 90, 250)})
-
-
-def build_index_boll_factors(row):
-    return IndexBollDto(upper=to_float(row.get("boll_upper_bfq")),
-                        middle=to_float(row.get("boll_mid_bfq")), lower=to_float(row.get("boll_lower_bfq")))
-
-
-def build_index_macd_factors(row):
-    return IndexMacdDto(dif=to_float(row.get("macd_dif_bfq")), dea=to_float(row.get("macd_dea_bfq")),
-                        macd=to_float(row.get("macd_bfq")))
-
-
-def build_index_kdj_factors(row):
-    return IndexKdjDto(k=to_float(row.get("kdj_k_bfq")), d=to_float(row.get("kdj_d_bfq")),
-                       j=to_float(row.get("kdj_bfq")))
-
-
-def build_index_common_factors(row):
-    return dict(ma=build_index_ma_factors(row), boll=build_index_boll_factors(row),
-                macd=build_index_macd_factors(row), kdj=build_index_kdj_factors(row))
-
-
 def build_index_kline_bar_fields(row):
     high, low, pre_close, vol = (to_float(row.get(name)) for name in ("high", "low", "pre_close", "vol"))
     return dict(
@@ -153,7 +121,3 @@ def build_index_kline_bar_fields(row):
         amplitude=calculate_amplitude(high=high, low=low, pre_close=pre_close),
         vol=vol, volDisplay=format_daily_volume_display(vol), amount=to_float(row.get("amount")),
     )
-
-
-def build_kline_bar(row: Mapping[str, Any]) -> IndexKlineBarDto:
-    return IndexKlineBarDto(**build_index_kline_bar_fields(row), factors=IndexKlineFactorsDto(**build_index_common_factors(row)))

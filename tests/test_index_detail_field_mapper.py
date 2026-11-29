@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from src.biz.schemas.wealth.market.index_detail import IndexDetailDataStatusDto
 from src.biz.services.wealth.market.index_detail.index_detail_field_mapper import (
     build_quote,
-    build_kline_bar,
+    build_index_kline_bar_fields,
     calculate_amplitude,
     resolve_direction,
 )
@@ -26,40 +26,16 @@ def _row() -> dict:
         "pct_change": 5.0,
         "vol": 1234.0,
         "amount": 5678.0,
-        "ma_bfq_5": 101.0,
-        "ma_bfq_10": 102.0,
-        "ma_bfq_20": 103.0,
-        "ma_bfq_30": 104.0,
-        "ma_bfq_60": 105.0,
-        "ma_bfq_90": 106.0,
-        "ma_bfq_250": None,
-        "boll_upper_bfq": 112.0,
-        "boll_mid_bfq": 102.0,
-        "boll_lower_bfq": 92.0,
-        "macd_dif_bfq": 1.1,
-        "macd_dea_bfq": 1.2,
-        "macd_bfq": 1.3,
-        "kdj_k_bfq": 44.0,
-        "kdj_d_bfq": 55.0,
-        "kdj_bfq": 66.0,
     }
 
 
-def test_index_kline_mapper_uses_frozen_factor_field_names() -> None:
-    bar = build_kline_bar(_row())
+def test_index_kline_mapper_uses_frozen_price_and_volume_fields() -> None:
+    fields = build_index_kline_bar_fields(_row())
 
-    assert bar.vol == 1234.0
-    assert bar.volDisplay == "0.12万"
-    assert bar.changePct == 5.0
-    assert bar.amplitude == 20.0
-    assert bar.factors.ma.ma250 is None
-    assert bar.factors.boll.middle == 102.0
-    assert bar.factors.macd.dif == 1.1
-    assert bar.factors.kdj.k == 44.0
-    assert bar.factors.kdj.d == 55.0
-    assert bar.factors.kdj.j == 66.0
-    assert "ma15" not in bar.factors.ma.model_dump()
-    assert "ma120" not in bar.factors.ma.model_dump()
+    assert fields["vol"] == 1234.0
+    assert fields["volDisplay"] == "0.12万"
+    assert fields["changePct"] == 5.0
+    assert fields["amplitude"] == 20.0
 
 
 def test_index_quote_mapper_uses_supplied_volume_for_raw_and_display_contract() -> None:

@@ -103,13 +103,8 @@ class IndexDetailPageQueryService:
             ), 0, 0
 
         as_of_trade_date = quote_row["trade_date"]
-        if self._daily_lake is None:
-            vol, amount = quote_row["factor_vol"], quote_row["factor_amount"]
-            quote_missing_count = (2 if quote_row["factor_trade_date"] is None
-                                   else sum(value is None for value in (vol, amount)))
-        else:
-            vol, amount = quote_row["vol"], quote_row["amount"]
-            quote_missing_count = sum(value is None for value in (vol, amount))
+        vol, amount = quote_row["vol"], quote_row["amount"]
+        quote_missing_count = sum(value is None for value in (vol, amount))
 
         daily_basic_row = self._query.load_daily_basic(
             session,

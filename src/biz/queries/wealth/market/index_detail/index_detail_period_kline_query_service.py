@@ -61,10 +61,9 @@ class IndexDetailPeriodKlineQueryService:
         end = end_date
         if end is None:
             control.check_active()
-            quote = self._query.load_latest_quote(session, ts_code=ts_code, expected_trade_date=context.trade_date)
-            if quote is None:
+            end = self._query.load_latest_daily_date(session, ts_code=ts_code, end_date=context.trade_date)
+            if end is None:
                 raise IndexDetailQueryError(f"{ts_code} 无可用指数日行情截止日")
-            end = quote["trade_date"]
         expected = end if end_date is None or context.is_trading_day else context.prev_trade_date
         return context, identity, end, expected
 

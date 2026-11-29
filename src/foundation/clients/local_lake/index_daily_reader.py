@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date, timedelta
+from datetime import date
 import os
 from pathlib import Path
 import stat
@@ -144,24 +144,6 @@ class IndexDailyLakeReader:
         if observed != list(zip(paths, dates, strict=True)):
             raise IndexDailyLakeSourceError(f"{ts_code} 的 DG 普通日线缺失、重复或与分区日期不一致。")
         return dates
-
-    def has_daily_after(self, *, ts_code: str, after: date, end: date) -> bool:
-        directory = self._path(_DAILY_DIR)
-        if after >= end:
-            return False
-        dates = _partition_dates(directory, start=after + timedelta(days=1), end=end)
-        if not dates:
-            return False
-        rows = _read(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM read_parquet(?, hive_partitioning=false)
-                WHERE ts_code = ? AND trade_date > ? AND trade_date <= ?
-            ) AS has_daily
-            """,
-            [_part_paths(directory, dates), ts_code, after, end], (("has_daily", "BOOLEAN"),),
-        )
-        return rows[0][0]
 
     def _path(self, relative: Path) -> Path:
         if self.root is None:

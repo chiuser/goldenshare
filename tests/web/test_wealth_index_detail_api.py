@@ -37,65 +37,6 @@ _INDEX_CODES = (
 )
 
 
-def test_kline_1000_limit_returns_latest_ordered_rows_preserves_overlap(app_client, db_session) -> None:
-    """Synthetic fixture, not real trading history: 1001 eligible weekday bars.
-
-    IndexFactorPro's DATE/Float columns and the current API's factor-only query
-    are the producer contract. The one extra later bar checks the end boundary;
-    literal close/MACD values independently expose truncation or reseeding.
-    """
-    _ensure_index_detail_tables(db_session)
-    days = []
-    cursor = _TRADE_DATE
-    while len(days) < 1001:
-        if cursor.weekday() < 5:
-            days.append(cursor)
-        cursor -= timedelta(days=1)
-    days.reverse()
-    db_session.add_all([
-        TradeCalendar(exchange="SSE", trade_date=_TRADE_DATE, is_open=True,
-                      pretrade_date=days[-2]),
-        IndexBasic(ts_code=_INDEX_CODE, name="上证指数", market="SSE"),
-    ])
-    for index, day in enumerate(days):
-        factor = _factor_row(ts_code=_INDEX_CODE, trade_date=day, close=float(100 + index))
-        factor.macd_dif_bfq = -0.873123
-        factor.macd_dea_bfq = -1.110111
-        factor.macd_bfq = 0.473976
-        db_session.add(factor)
-    db_session.add(_factor_row(ts_code=_INDEX_CODE, trade_date=_TRADE_DATE + timedelta(days=1), close=99999.0))
-    db_session.commit()
-    url = "/api/v1/wealth/market/index-detail/kline"
-    params = {"tsCode": _INDEX_CODE, "period": "day", "endDate": _TRADE_DATE.isoformat()}
-
-    response = app_client.get(url, params={**params, "limit": "1000"})
-    assert response.status_code == 200, response.text
-    payload = response.json()
-    bars = payload["bars"]
-    assert payload["meta"]["limit"] == 1000
-    assert payload["meta"]["count"] == len(bars) == 1000
-    assert [bar["tradeDate"] for bar in bars] == [day.isoformat() for day in days[1:]]
-    assert bars[0]["close"] == 101.0
-    assert bars[-1]["close"] == 1100.0
-    assert all(bar["factors"]["macd"] == {"dif": -0.873123, "dea": -1.110111, "macd": 0.473976}
-               for bar in bars)
-
-    previous = app_client.get(url, params={**params, "limit": 501}).json()
-    assert previous["meta"]["limit"] == previous["meta"]["count"] == 501
-    assert previous["bars"] == bars[-501:]
-
-    max_page = app_client.get(url, params={**params, "limit": 2000}).json()
-    assert max_page["meta"]["limit"] == 2000 and max_page["meta"]["count"] == len(days)
-    assert max_page["bars"][1:] == bars
-
-    short_response = app_client.get(url, params={**params, "endDate": days[1].isoformat(), "limit": "1000"})
-    assert short_response.status_code == 200
-    short = short_response.json()
-    assert short["meta"]["limit"] == 1000
-    assert short["meta"]["count"] == 2
-    assert [bar["tradeDate"] for bar in short["bars"]] == [day.isoformat() for day in days[:2]]
-
-
 def _ensure_index_detail_tables(db_session) -> None:
     bind = db_session.get_bind()
     for table in [
@@ -288,7 +229,7 @@ def _seed_full_data(db_session) -> None:
     db_session.commit()
 
 
-def test_page_init_uses_daily_prices_factor_volume_and_complete_basic_contract(app_client, db_session) -> None:
+def test_page_init_uses_daily_prices_volume_and_complete_basic_contract(app_client, db_session) -> None:
     _seed_full_data(db_session)
 
     response = app_client.get(
@@ -309,10 +250,9 @@ def test_page_init_uses_daily_prices_factor_volume_and_complete_basic_contract(a
         "tags": ["综合指数", "SSE"],
     }
     assert payload["quote"]["point"] == 1000.0
-    assert payload["quote"]["vol"] == 123456.0
-    assert payload["quote"]["volDisplay"] == "12.35万"
-    assert payload["quote"]["amount"] == 654321.0
-    assert payload["quote"]["vol"] != 999999999.0
+    assert payload["quote"]["vol"] == 999999999.0
+    assert payload["quote"]["volDisplay"] == "100000.00万"
+    assert payload["quote"]["amount"] == 888888888.0
     assert payload["dailyBasic"]["peTtm"] == 16.88
     assert payload["constituentBreadth"]["upCount"] == 1
     assert payload["constituentBreadth"]["flatCount"] == 1
@@ -394,10 +334,10 @@ def test_page_init_uses_the_same_capability_for_index_minutes_and_nine_turn(monk
     )
 
 
-def test_page_init_keeps_factor_amount_null_and_never_falls_back_to_daily(app_client, db_session) -> None:
+def test_page_init_keeps_missing_daily_amount_without_using_factor_amount(app_client, db_session) -> None:
     _seed_full_data(db_session)
-    factor = db_session.get(IndexFactorPro, (_INDEX_CODE, _TRADE_DATE))
-    factor.amount = None
+    daily = db_session.get(IndexDailyServing, (_INDEX_CODE, _TRADE_DATE))
+    daily.amount = None
     db_session.commit()
 
     response = app_client.get(
@@ -408,7 +348,7 @@ def test_page_init_keeps_factor_amount_null_and_never_falls_back_to_daily(app_cl
     assert response.status_code == 200
     payload = response.json()
     assert payload["quote"]["amount"] is None
-    assert payload["quote"]["vol"] == 123456.0
+    assert payload["quote"]["vol"] == 999999999.0
     assert payload["dataStatus"]["status"] == "PARTIAL"
     assert "ID_FACTOR_PARTIAL" in {item["code"] for item in payload["debugInfo"]["exceptions"]}
 
@@ -496,106 +436,6 @@ def test_page_init_without_daily_source_returns_empty_with_stable_identity(app_c
     assert payload["constituentBreadth"] is None
     assert payload["dataStatus"]["status"] == "EMPTY"
     assert payload["debugInfo"]["exceptions"][0]["code"] == "ID_SOURCE_EMPTY"
-
-
-def test_kline_is_factor_only_ascending_and_has_no_adjustment_contract(app_client, db_session) -> None:
-    _seed_full_data(db_session)
-
-    response = app_client.get(
-        "/api/v1/wealth/market/index-detail/kline",
-        params={"tsCode": _INDEX_CODE, "endDate": "2026-08-10", "limit": "501"},
-    )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert [bar["tradeDate"] for bar in payload["bars"]] == ["2026-08-07", "2026-08-10"]
-    assert payload["bars"][-1]["close"] == 105.0
-    assert payload["bars"][-1]["vol"] == 123456.0
-    assert payload["bars"][-1]["volDisplay"] == "12.35万"
-    assert payload["bars"][-1]["amount"] == 654321.0
-    assert payload["bars"][-1]["factors"]["kdj"]["j"] == 66.0
-    assert "ma15" not in payload["bars"][-1]["factors"]["ma"]
-    assert "ma120" not in payload["bars"][-1]["factors"]["ma"]
-    assert payload["meta"] == {
-        "count": 2,
-        "limit": 501,
-        "startDate": None,
-        "endDate": "2026-08-10",
-    }
-    assert "adjustment" not in payload
-    assert "sourceAdjustment" not in payload
-    assert payload["debugInfo"] is None
-
-    rejected = app_client.get(
-        "/api/v1/wealth/market/index-detail/kline",
-        params={"tsCode": _INDEX_CODE, "adjustment": "forward"},
-    )
-    assert rejected.status_code == 400
-    assert rejected.json()["code"] == "ID_REQUEST_INVALID"
-
-
-def test_ma250_null_reclassifies_after_earlier_history_arrives(app_client, db_session) -> None:
-    _ensure_index_detail_tables(db_session)
-    db_session.add_all(
-        [
-            TradeCalendar(
-                exchange="SSE",
-                trade_date=_TRADE_DATE,
-                is_open=True,
-                pretrade_date=date(2026, 8, 7),
-            ),
-            IndexBasic(ts_code=_INDEX_CODE, name="上证指数", market="SSE"),
-            _daily_row(trade_date=_TRADE_DATE),
-            _factor_row(ts_code=_INDEX_CODE, trade_date=_TRADE_DATE, close=105.0, ma250=None),
-        ]
-    )
-    history_start = date(2024, 1, 1)
-    for offset in range(248):
-        db_session.add(_factor_row(ts_code=_INDEX_CODE, trade_date=history_start + timedelta(days=offset), close=90.0))
-    db_session.commit()
-
-    params = {"tsCode": _INDEX_CODE, "endDate": "2026-08-10", "limit": 501}
-    before_backfill = app_client.get("/api/v1/wealth/market/index-detail/debug/kline", params=params)
-    assert before_backfill.status_code == 200
-    assert before_backfill.json()["bars"][-1]["factors"]["ma"]["ma250"] is None
-    assert before_backfill.json()["dataStatus"]["status"] == "READY"
-
-    db_session.add(_factor_row(ts_code=_INDEX_CODE, trade_date=date(2023, 12, 31), close=89.0))
-    db_session.commit()
-
-    after_backfill = app_client.get("/api/v1/wealth/market/index-detail/debug/kline", params=params)
-    assert after_backfill.status_code == 200
-    payload = after_backfill.json()
-    assert payload["bars"][-1]["factors"]["ma"]["ma250"] is None
-    assert payload["dataStatus"]["status"] == "PARTIAL"
-    assert "ID_FACTOR_PARTIAL" in {item["code"] for item in payload["debugInfo"]["exceptions"]}
-
-
-def test_kline_distinguishes_source_delay_from_factor_lag(app_client, db_session) -> None:
-    _seed_full_data(db_session)
-
-    delayed = app_client.get(
-        "/api/v1/wealth/market/index-detail/debug/kline",
-        params={"tsCode": _INDEX_CODE, "endDate": "2026-08-11", "limit": 501},
-    )
-    assert delayed.status_code == 200
-    assert delayed.json()["dataStatus"]["status"] == "DELAYED"
-
-    latest_factor = db_session.get(IndexFactorPro, (_INDEX_CODE, _TRADE_DATE))
-    db_session.delete(latest_factor)
-    db_session.commit()
-
-    partial = app_client.get(
-        "/api/v1/wealth/market/index-detail/debug/kline",
-        params={"tsCode": _INDEX_CODE, "endDate": "2026-08-10", "limit": 501},
-    )
-    assert partial.status_code == 200
-    payload = partial.json()
-    assert payload["dataStatus"]["status"] == "PARTIAL"
-    assert {item["code"] for item in payload["debugInfo"]["exceptions"]} == {
-        "ID_FACTOR_PARTIAL",
-        "ID_SOURCE_DELAYED",
-    }
 
 
 def test_page_and_weights_use_a_shares_with_daily_first_and_suspension_fallback(
@@ -925,7 +765,7 @@ def test_complete_and_all_missing_quotes_keep_truthful_counts_without_partial(ap
 
 
 @pytest.mark.parametrize("problem, page_status, weights_status, code", [
-    ("factor", "PARTIAL", "READY", "ID_FACTOR_PARTIAL"),
+    ("amount", "PARTIAL", "READY", "ID_FACTOR_PARTIAL"),
     ("basic", "PARTIAL", "READY", "ID_BASIC_DAILY_PARTIAL"),
     ("pre_close", "READY", "PARTIAL", "ID_WEIGHT_CONTRIBUTION_PARTIAL"),
     ("delayed", "DELAYED", "DELAYED", "ID_SOURCE_DELAYED"),
@@ -933,8 +773,8 @@ def test_complete_and_all_missing_quotes_keep_truthful_counts_without_partial(ap
 def test_missing_constituent_quote_does_not_hide_other_problems(app_client, db_session, problem, page_status, weights_status, code) -> None:
     _seed_full_data(db_session)  # Four monthly members, one lacks both quote and S evidence.
     target_date = "2026-08-10"
-    if problem == "factor":
-        db_session.get(IndexFactorPro, (_INDEX_CODE, _TRADE_DATE)).amount = None
+    if problem == "amount":
+        db_session.get(IndexDailyServing, (_INDEX_CODE, _TRADE_DATE)).amount = None
     elif problem == "basic":
         db_session.get(IndexDailyBasic, (_INDEX_CODE, _TRADE_DATE)).pb = None
     elif problem == "pre_close":

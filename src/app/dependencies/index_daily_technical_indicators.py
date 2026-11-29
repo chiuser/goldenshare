@@ -36,8 +36,7 @@ async def run_index_daily_kline(
         daily_lake = IndexDailyLakeReader(Path(runtime.config.goldenshare_lake_root))
     if not use_dg:
         daily_lake = None
-    query_params = dict(ts_code=ts_code, period=period, end_date=end_date,
-                        limit=limit)
+    query_params = dict(ts_code=ts_code, end_date=end_date, limit=limit)
 
     def work(params, control) -> bytes:
         timezone = ZoneInfo("Asia/Shanghai")
@@ -63,7 +62,7 @@ async def run_index_daily_kline(
         query = IndexDetailKlineQueryService(daily_lake=daily_lake)
         try:
             if use_dg:
-                facts = query.query_kline(None, **params, calculate_recent=calculate, check_active=control.check_active)
+                facts = query.query_kline(**params, calculate_recent=calculate, check_active=control.check_active)
             else:
                 with open_technical_indicator_read_session(get_session_factory(), control) as session:
                     context, identity = query.resolve_prod_context(session, ts_code=ts_code, end_date=end_date)

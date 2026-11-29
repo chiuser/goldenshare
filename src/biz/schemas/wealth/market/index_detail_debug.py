@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict
 from .index_detail import (
     IndexDetailDailyKlineDataDto,
     IndexDetailDataStatusValue,
-    IndexDetailKlineMetaDto,
     IndexDetailPageInitDataDto,
     IndexDetailPeriodKlineDataDto,
     IndexDetailSseKlineMetaDto,
@@ -71,11 +70,6 @@ class IndexDetailPageInitDebugResponseDto(IndexDetailPageInitDataDto):
 
 
 class IndexDetailKlineDebugResponseDto(IndexDetailPeriodKlineDataDto):
-    debugInfo: IndexDetailDebugInfoDto
-
-
-class IndexDetailDailyKlineDebugResponseDto(IndexDetailDailyKlineDataDto):
-    meta: IndexDetailKlineMetaDto
     debugInfo: IndexDetailDebugInfoDto
 
 

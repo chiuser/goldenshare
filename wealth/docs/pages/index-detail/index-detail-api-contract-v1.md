@@ -1,5 +1,7 @@
 # 指数详情页正式 API / DTO 合同 v1
 
+> 2026-11-29｜合同 `1.8.0`，阶段 5 补充候选。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。候选后端与阶段 6 页面同批发布，独立日线九转继续按 §5.8 提供。 [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
+
 > 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
 
 > 2026-11-29。合同 `1.7.0` 定义本地和 Prod 普通、核验日 K 的九转回包，见 §5.7。后端阶段 5 与页面阶段 6 同批发布。独立日线查询在阶段 7 退场前继续适用 §5.8。 [九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)
@@ -38,7 +40,7 @@
 2. 所有日期为 `YYYY-MM-DD`，时间为带时区 ISO-8601。
 3. 数值使用 JSON number；缺失值使用 `null`，禁止 `NaN/Infinity/"--"/0` 代替缺失。
 4. 数组字段永远存在；没有元素时返回 `[]`，不返回 `null`。
-5. 本文列出的响应字段在各自响应形状内均为 required；nullable 不等于 optional。日K的两种 `meta` 形状见 §5.5。
+5. 本文列出的响应字段在各自响应形状内均为 required；nullable 不等于 optional。日 K 的 `meta` 必有 `nextEndDate`，周月线见 §5.6。
 6. 页面初始化、日线和权重的普通响应固定返回 `debugInfo: null`，各自的 `/debug/` 地址返回完整对象。
 7. Pydantic DTO 使用 `ConfigDict(extra="forbid")`；TypeScript 不使用 index signature 或 `unknown` 扩展响应。
 8. 数据库字段名只允许出现在 query/mapper，不进入 HTTP DTO。
@@ -226,14 +228,14 @@ interface IndexDetailPageInitResponseDto {
 
 1. `pageContext.tradeDate` 是期望完成交易日。
 2. `asOfTradeDate` 是该指数不晚于 `pageContext.tradeDate` 的最新行情日期，与 `quote.tradeDate` 一致，用作首批日 K 的 `endDate`。
-3. 本地 `local/dev` 的普通及调试盘口从同一根 DG 普通指数日线读取日期、价格、成交量和成交额。身份和交易日历读 DG。Prod 的日期与价格继续取 `core_serving.index_daily_serving`，成交量和成交额继续取 `core_serving.index_factor_pro` 的同指数同日记录。两端均映射 `close -> point`、`change_amount -> change`、`pct_chg -> changePct`，成交量单位为手，成交额为千元。direction 按 changePct 正、负、零及空值分别映射为 UP、DOWN、FLAT、UNKNOWN。
+3. 普通及核验盘口从同一根基础指数日线读取日期、四价、成交量和成交额。本地读 DG 普通指数日线，Prod 读 `core_serving.index_daily_serving`。盘口及日 K 共用该指数在当前环境核实的可服务起点。两端均映射 `close -> point`、`change_amount -> change`、`pct_chg -> changePct`，成交量单位为手，成交额为千元。direction 按涨跌幅的正、负、零及空值分别映射为 UP、DOWN、FLAT、UNKNOWN。
 4. 无 quote：`asOfTradeDate=null`、quote/dailyBasic/breadth 为 null、页面 `EMPTY`。
 5. `dailyBasic` 只查 `tradeDate=asOfTradeDate` 的 `pe/pe_ttm/pb/turnover_rate/float_mv/total_mv`；无同日行时为 null，不向前取旧值。
 6. breadth 先取 `max(weight.trade_date) <= asOfTradeDate` 的源权重批次，再只保留能在 `security_serving` 识别为 A 股的成分：`security_type=EQUITY`、`exchange in (SSE,SZSE,BSE)`、`curr_type=CNY`。源批次中的 B 股不属于页面成分范围，不进入 `totalConstituentCount/missingCount`，也不触发 PARTIAL。
 7. A 股成分的涨跌分类按以下优先级解析：同日 `equity_daily_bar.pct_chg` 非空时按 `> 0 / = 0 / < 0` 分类；同日行情为空但 `equity_suspend_d` 存在 `suspend_type=S` 时按 `pct_chg=0` 计入 FLAT；两者都不存在时才计入 missing。日线有值时不得被停牌记录覆盖。
 8. `matchedCount` 表示已完成涨跌分类的 A 股成分数，包括有同日涨跌幅的成员和已确认停牌并按 FLAT 处理的成员。`upCount + flatCount + downCount = matchedCount`；`matchedCount + missingCount = totalConstituentCount`。
 9. 无权重批次时 breadth 为 null；不是三项 0。
-10. 本地同根 DG 普通指数日线的 `vol/amount` 缺失时，对应字段为 null，调试信息沿用 `ID_FACTOR_PARTIAL` 并注明缺失的行情字段。Prod 沿用同日指数日线技术因子行或量额缺失的判断。量额有缺项、dailyBasic 缺行或缺字段、breadth 为 null 均使 page-init 为 PARTIAL，对应调试码为 `ID_FACTOR_PARTIAL`、`ID_BASIC_DAILY_PARTIAL` 或 `ID_WEIGHT_EMPTY`。有效批次中的 A 股 `missingCount>0` 只记录覆盖事实，不单独令 breadth 或 page-init 为 PARTIAL。缺失成分不计入 flat，数量恒等式不变。
+10. 同根基础指数日线的 `vol/amount` 缺失时，对应字段为 null，调试信息沿用 `ID_FACTOR_PARTIAL` 并注明缺失的行情字段。量额有缺项、dailyBasic 缺行或缺字段、breadth 为 null 均使 page-init 为 PARTIAL，对应调试码为 `ID_FACTOR_PARTIAL`、`ID_BASIC_DAILY_PARTIAL` 或 `ID_WEIGHT_EMPTY`。有效批次中的 A 股 `missingCount>0` 只记录覆盖事实，不单独令 breadth 或 page-init 为 PARTIAL。缺失成分不计入 flat，数量恒等式不变。
 11. 无 partial 原因且 observed 早于 expected 时为 DELAYED。
 12. `supportsTrendChannel=true` 只允许 `000001.SH`；其余 9 个 code 为 false 且 overlays 不含 `TREND_CHANNEL`。
 13. 分钟能力关闭时，`availablePeriods` 不含分钟周期，`minuteFrequencies` 为空。两种指数周月线算子位置和对应接口同时就绪、运行配置支持每页 500 根时，`availablePeriods` 在 `day` 后列出 `week`、`month`，`supportsWeeklyMonthly=true`。否则两项均不开放。普通、核验接口使用同一能力判断，默认仍为 `day`。
@@ -241,7 +243,7 @@ interface IndexDetailPageInitResponseDto {
 15. `supportsNineTurn=true` 表示指数详情支持日线九转。当前窗口没有 1–9 标记时仍可返回空列表。本地和 Prod 按 §5.7、§5.8 取得标记。
 16. 指数分钟行情能力启用时，`nineTurnPeriods` 返回 `day,5,15,30,60,90,120`，其余环境为 `["day"]`。
 17. page-init 与 App 的两条分钟行情及独立分钟九转路由使用同一个指数分钟行情能力判断。页面按 `nineTurnPeriods` 判断九转能力。
-18. 本地请求早于该指数首根完整日 K，或该日期及之前无已发布行情，返回空盘。DG 读取失败仍返回 HTTP 500 / `ID_QUERY_FAILED`。已发布行情落后于期望日期时，保留其实际日期及现有状态优先级。
+18. 两端请求早于该指数核实的历史起点，或该日期及之前无可服务行情，返回成功空盘，`quote` 和 `asOfTradeDate` 为 null。源读取失败仍返回 HTTP 500 / `ID_QUERY_FAILED`。已发布行情落后于期望日期时，保留实际日期及现有状态优先级。
 
 ## 5. `GET /kline`
 
@@ -251,8 +253,8 @@ interface IndexDetailPageInitResponseDto {
 |---|---|---:|---|
 | `tsCode` | string | 是 | 同 page-init |
 | `period` | `day` / `week` / `month` | 否 | 默认 `day`，周月线仅在 §4.3 所述能力就绪时开放。其它值拒绝。 |
-| `endDate` | ISO date | 否 | 首批传 `page-init.asOfTradeDate`。上证日线及周月线续页传上一成功页的 `meta.nextEndDate`。包含此日，省略时日线沿用行情上下文，周月线取该指数最近实际日行情日期。 |
-| `limit` | integer | 否 | 默认 300。日线范围 1–2,000，周月线范围 1–500。 |
+| `endDate` | ISO date | 否 | 首批传 `page-init.asOfTradeDate`。日线及周月线续页传上一成功页的 `meta.nextEndDate`。包含此日，省略时日线沿用行情上下文，周月线取该指数最近实际日行情日期。 |
+| `limit` | integer | 否 | 默认 300。日线和周月线范围均为 1–500。 |
 
 日、周、月线的普通和调试请求传入 `startDate` 或 `adjustment` 均返回 HTTP 400 / `ID_REQUEST_INVALID`。本地和 Prod 使用同一参数规则。 [起始日退场设计](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-start-date-retirement)
 
@@ -325,55 +327,37 @@ interface IndexDetailSseKlineMetaDto extends IndexDetailKlineMetaDto {
 }
 ```
 
-§5.5 所列日线请求和 §5.6 的周月线请求使用带 `nextEndDate` 的 `IndexDetailSseKlineMetaDto`。其余日线请求使用原四字段的 `IndexDetailKlineMetaDto`。
+普通及核验的全部日线和周月线使用带 `nextEndDate` 的响应。
 
 ### 5.3 唯一字段来源
 
-以下是既有日线来源。周月线使用 §5.6 所列口径。生产审计发现两种日线来源的深市量额从 2026-07-06 起分叉，产品方完成外部数据源核对后确认指数日线技术因子的量额准确。
+本地读取 DG 普通指数日线，Prod 读取 `core_serving.index_daily_serving`。一次算子请求使用同一批基础行情计算指标及九转。周月线按 §5.6。
 
 | DTO | 来源 |
 |---|---|
-| 日期、OHLC、昨收、涨跌、涨跌幅 | `IndexFactorPro` 同名字段；`pct_change -> changePct` |
-| `vol/amount` | `IndexFactorPro.vol/amount` |
-| `volDisplay` | 现有日线成交量 formatter 处理同一行 `vol` |
-| MA | `ma_bfq_5/10/20/30/60/90/250` |
-| BOLL | `boll_upper_bfq/boll_mid_bfq/boll_lower_bfq` |
-| MACD | `macd_dif_bfq/macd_dea_bfq/macd_bfq` |
-| KDJ | `kdj_k_bfq/kdj_d_bfq/kdj_bfq` |
-| amplitude | `(high-low)/preClose*100`；缺输入或昨收为 0 时 null |
-
-Kline 的日期、价格、量额和派生行情字段沿用同一日线因子行。上证本地读 DG 日线因子，生产读 Prod PostgreSQL `core_serving.index_factor_pro`。旧分支的技术指标也来自该行；§5.5 的上证新分支以计算内核结果填入同名指标字段。禁止倍率修正，禁止从 `IndexDailyServing.vol/amount` 读取或 fallback。factor 行存在但 `vol/amount` 缺失时，对应字段为 null 且 K 线 PARTIAL。
+| 日期、四价、昨收、涨跌、涨跌幅 | 本批基础指数日线，`pct_chg -> changePct` |
+| `vol/amount` | 同一根基础指数日线的量额，单位为手、千元 |
+| `volDisplay` | 现有日线成交量格式化方法处理同一行成交量 |
+| MA、BOLL、MACD、KDJ | 同批算子结果，MA 周期为 5、10、20、30、60、90、250 |
+| amplitude | `(high-low)/preClose*100`，缺输入或昨收为 0 时为 null |
+| 上证四轨、九转 | §5.9、§5.7 所列同批算子结果 |
 
 ### 5.4 排序、null 与状态
 
-1. 查询按 `trade_date DESC LIMIT`，返回前反转为 ASC。
-2. `meta.count=bars.length`，`meta.limit` 是归一化后的请求上限。
-3. `meta.startDate` 保留为 `null`。`meta.endDate` 是查询上界，末根 bar 日期以本批实际行情为准。
-4. 不返回 MA15/MA120。第 5–9 条为原日线分支的来源和状态规则。上证日线算子分支按 §5.5，周月线按 §5.6。
-5. `maN` 的源值非 null 时原样返回；为 null 时保持 null，图表断点，不补 0、不向前填充。
-6. 只有同一 code 截至该 bar 的实际有效历史 K 线根数小于 N 时，`maN=null` 才属于合理的历史不足；判断不得使用当前请求 `limit`、前端可见窗口、固定 code、固定日期或当前表起点代替真实历史。
-7. 实际有效历史已达到 N 根但 `maN` 仍为 null，或其它预期技术因子缺失时，返回 PARTIAL 并登记 `ID_FACTOR_PARTIAL`。接口仍返回 null，不制造推算值。
-8. factor 最新日落后，或可绘制 bar 的 factor `vol/amount` 缺失，同样返回 PARTIAL 并登记 `ID_FACTOR_PARTIAL`。
-9. factor 完全无行返回 EMPTY；SQL/映射失败返回 HTTP error，不返回成功态 ERROR。
+1. 日期按升序返回，`meta.count=bars.length`，`meta.limit` 是请求根数。
+2. `meta.startDate=null`。显式休市日的 `meta.endDate` 仍是请求日期，日 K 最后一根以已选行情为准。
+3. 正常历史不足按实际历史计算，MA、BOLL 未满窗口留空。起点以内有应到的行情却缺根，或指标结果日期、字段与目标不一致时，返回 HTTP 500 / `ID_QUERY_FAILED`。
+4. 有行情但辅助量额等字段缺失，或窗口已满而原可用指标为空时，保留 K 线并按 `PARTIAL` 及原调试码呈现。
 
 <a id="sse-daily-kline-api"></a>
-### 5.5 上证日K指标及历史分页（1.4.0）
+### 5.5 指数日 K 历史分页
 
-**适用请求**为标准化后的 `tsCode=000001.SH`、`period=day`、`1≤limit≤500`，省略 `limit` 时按默认300进入同一分支。上证501～2000和其它指数保留原路径及原 `meta` 字段集合。请求参数、URL 和鉴权沿用 §5.1。
+普通及核验接口、全部已支持指数适用。业务给算子提供截止日和期望根数，起点由数据源确定。Prod 的起点见[各指数已核实起点](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-history-origins)，首屏盘口使用同一规则。
 
-| 字段或动作 | 冻结规则 |
-|---|---|
-| `bars`、`factors` | 日期正序。原行情字段按原行组包，只把七条MA、BOLL、MACD、KDJ合计16个数值字段换成内核结果。结构、命名、输出精度及合法 null 沿用原协议。 |
-| `meta.endDate` | 本次查询上界。显式传休市日时仍返回该日期。 |
-| `meta.nextEndDate` | 成功响应必有，值为交易日字符串或 `null`。Prod 满页时从本页最早 K 线的交易日历记录取得上一开市日。短页、空页或无上一开市日时为 `null`。本地游标按已有 DG 读取规则。 |
-| 下一次日K请求 | 将上一成功页的非空 `meta.nextEndDate` 原样作为 `endDate`。例如本页最早是周一且上周五开市，下一次传周五。失败后重试原截止日。 |
-| `dataStatus` | `expectedTradeDate` 用本次有效上界对应的最近开市日，`observedTradeDate` 用实际末根日期；空页的观测日为 `null`。日历中确无截止日及以前的开市日时，成功空页的 `expectedTradeDate` 使用本次查询上界。日期核对和调试信息用同一预期日期。 |
-| `debugInfo` | 按 §2 始终返回该字段。普通地址为 `null`，核验地址为完整对象。 |
-
-- **正常空页。** 按上交所日历、请求截止日与本环境已核实的上证行情起点，确认请求内本来没有应返回的交易日，返回 HTTP 200、`bars=[]`、`meta.count=0`、`meta.nextEndDate=null`、`dataStatus.status="EMPTY"`。有部分应有交易日且全部读到时按实际根数返回。预热不足且确实到历史起点时允许按实际有效历史初始化，MA、BOLL 未满窗口的 null 合法。
-- **行情缺失。** 请求范围内应有交易日缺整根、日期与应有序列不符、或当页开高低收缺失或无效，返回 HTTP 500、`ID_QUERY_FAILED`。当页有数据或达到 `limit` 都不能掩盖缺口。预热数据缺失、读取或计算失败、内核结果日期或字段不完整，同样整页失败。
-- **已有部分缺项规则。** 日期和四价校验通过后，量额等原行情缺项、以及 MA 或 BOLL 窗口已满但指标值仍为空，沿用 `PARTIAL` 和原有调试信息。缺少指标字段或对应日期属于整页错误。分页继续与否由本页K线根数和 `meta.nextEndDate` 决定。
-- **九转接入。** 阶段 5 与阶段 6 同批发布后，Prod 首屏和历史页使用 §5.7 随日 K 返回的九转标记和状态。此前旧页面使用 §5.8 补查。历史空页结束翻页。趋势通道见 §5.9。
+- `meta.nextEndDate` 必有。本页满额、起点内仍有更早行情时，取本页前一根的交易日。短页、空页和恰好满页到头时均返回 null。
+- 将非空游标原样传为下一页 `endDate`。失败后用同指数、同截止日和根数重试。请求早于起点时返回 HTTP 200、`bars=[]`、`meta.nextEndDate=null` 和 `EMPTY`。
+- 本次预期日期按截止日对应的最近开市日确定，实际末根日期作为观测日期。无可用开市日期时，空页的期望日期用本次查询上界。
+- 普通接口的 `debugInfo` 为 null，核验接口给出相同业务回包和诊断对象。
 
 ### 5.6 指数周线和月线（1.5.0）
 
@@ -388,14 +372,7 @@ Kline 的日期、价格、量额和派生行情字段沿用同一日线因子�
 <a id="local-index-daily-kline-api"></a>
 ### 5.7 本地与 Prod 指数日 K 九转
 
-沿用 `GET /api/v1/wealth/market/index-detail/kline`、对应的 `/debug/kline` 及现有鉴权。两端的 `period=day`（含省略周期）适用本节。§5.1 和 §5.5 保留原日线范围。已验收的本地日线分页见 [LLD §28.9](index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)。以下分页要求适用于本地，Prod 游标按 §5.5。
-
-- `limit` 缺省为 300，算子库单次上限为 500，沿用现有部署限制。超过生效上限时，取数前返回 HTTP 400 / `ID_REQUEST_INVALID`。
-- 全部支持指数页面的首屏以 `page-init.asOfTradeDate` 为 `endDate`，显式传 `limit=500`。向左翻页时，续页沿用同一 `tsCode` 和日线周期，将上一成功页的 `meta.nextEndDate` 原样作为 `endDate`，同样显式传 `limit=500`。续页失败按原指数和原截止日重试。
-- 结果日期正序。所有支持指数的本地成功页都提供 `meta.nextEndDate`。先于本批最早日 K 的上一开市日仍在有效范围内时，满页返回该日期。短页、空页或没有更早日 K 时返回 `null`，调用方结束翻页。前端收到其他指数的旧 Prod 回包时，沿用缺少该字段时的页面行为。
-- 日 K 从 DG 普通指数日线取得四价和辅助行情，同批算子计算 MA、BOLL、MACD、KDJ。字段、正常空值和读取失败的对外行为沿用 §5.5，历史起点按指数核定。`meta.nextEndDate` 是全部支持指数本地日 K 的响应字段；字段为 `null` 时表示历史结束。Prod 仍按 §5.5 的适用范围返回此字段。
-
-两端日 K 的 `nineTurnMarkers` 和 `nineTurnDataStatus` 均为必有字段。本地日线和 Prod 上证 1–500 根的首批和续页使用同一算子请求的收盘价计算九转。Prod 其余成品日线按指数代码和本页实际交易日匹配 `core_serving.index_nineturn_daily`，非空页最多查询一次，空页跳过查询。两条路径沿用对应的日 K 行情来源和 `meta` 形状。
+两端的日线首屏和续页均按 §5.5 取得实际行情与前置历史，同一次算子请求从收盘价计算九转。每页必有 `nineTurnMarkers` 和 `nineTurnDataStatus`，其日期均对应本页行情。鉴权、请求 URL 和字段命名沿用原合同。独立九转查询见 §5.8。
 
 ```ts
 interface IndexDailyNineTurnMarkerDto {
@@ -421,7 +398,7 @@ interface IndexDailyNineTurnFields {
 
 - 标记按交易日升序，每日最多一枚。预热日期不返回。零计数及超过 9 的计数仍计入覆盖。普通地址返回 `debugInfo: null`，核验地址返回原诊断对象，两端九转字段相同。
 - 九转期望日期取日 K 的 `dataStatus.expectedTradeDate`，观测日期取本页最后一个有合法九转结果的交易日。无行情或全未匹配为 `EMPTY / NT_SOURCE_NOT_READY`。部分日期未匹配为 `PARTIAL / NT_ALIGNMENT_PARTIAL`。全覆盖但观测日期早于期望日期为 `DELAYED / NT_SOURCE_NOT_READY`。全覆盖且达到期望日期为 `READY`，没有 1–9 标记时返回 `[]`。
-- 成品附加查询失败或超时为 HTTP 200，保留 K 线和其他指标，九转为 `ERROR / NT_QUERY_FAILED`。成品九转版本或计数不合约为 `ERROR / NT_SOURCE_CONTRACT_INVALID`。两类错误均返回空标记和空观测日期。行情或联合算子失败沿用原日 K 错误。
+- 行情读取、计算或日期字段验证失败沿用日 K 整页错误。统一算子路径的成功回包只填写按本页计算得出的九转状态。
 - 现有本地页面首屏及续页读取同批标记。阶段 6 的页面接入与状态、同页重试要求见[九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)。指数周月线沿用 §5.6。
 
 <a id="local-index-daily-nine-turn-api"></a>
@@ -435,7 +412,7 @@ interface IndexDailyNineTurnFields {
 <a id="index-trend-channel-operator-api"></a>
 ### 5.9 上证趋势通道随日 K 返回（第三阶段源码已实现，未部署）
 
-适用 `000001.SH + day`、每批 1–500 根的现有日 K 算子路径，包括省略周期/根数后按原默认进入该路径的请求。普通 `GET /api/v1/wealth/market/index-detail/kline` 与对应 `/debug/kline` 沿原鉴权和日期参数。页面首批和续页均显式传 500，使用原 `meta.nextEndDate`；DG、Prod 各自已有的游标和历史下界保持。Prod 大于 500 根的旧分支、本次之外的指数及周期、旧独立通道端点均保持原合同，不添加空通道字段。
+适用 `000001.SH + day`、每批 1–500 根的现有日 K 算子路径，包括省略周期/根数后按原默认进入该路径的请求。普通 `GET /api/v1/wealth/market/index-detail/kline` 与对应 `/debug/kline` 沿原鉴权和日期参数。页面首批和续页均显式传 500，使用原 `meta.nextEndDate`；DG、Prod 各自的游标和历史下界按 §5.5。其他指数及周期的回包没有上证四轨。
 
 目标成功页每根 `bars[].factors` 在原 MA/BOLL/MACD/KDJ 外增加必有对象：
 
@@ -562,6 +539,7 @@ interface IndexDetailErrorResponseDto {
 
 | 版本 | 日期 | 变更摘要 |
 |---|---|---|
+| `1.8.0` | 2026-11-29 | 阶段 5 补充候选。Prod 主要指数日 K 统一算子计算，盘口与日 K 共用历史起点，单页最多 500 根。 |
 | `1.7.0` | 2026-11-29 | 两端普通和核验日 K 必有九转标记及独立状态。阶段 5 后端与阶段 6 页面同批发布。 |
 | `1.6.0` | 2026-11-25 | 本地指数普通和核验日 K 随首屏及续页返回九转标记，技术面摘要复用首屏 |
 | `1.5.0` | 2026-11-22 | 指数详情周月线接口及能力声明，复用原行情和指标字段 |

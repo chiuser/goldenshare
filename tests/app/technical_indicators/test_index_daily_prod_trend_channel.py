@@ -134,8 +134,8 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
         app.dependency_overrides[require_quote_access] = lambda: None
         install_exception_handlers(app)
         runner = partial(execution.run_index_daily_kline, daily_lake=None)
-        app.include_router(build_router(run_sse_kline=runner))
-        app.include_router(build_debug_router(run_sse_kline=runner))
+        app.include_router(build_router(run_daily_kline=runner))
+        app.include_router(build_debug_router(run_daily_kline=runner))
         with TestClient(app) as client:
             params = {
                 "tsCode": "000001.SH",
@@ -191,12 +191,8 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                 },
                 abs=0.01,
             )
-            legacy = client.get(base + "/kline", params={**params, "limit": 501})
-            assert legacy.status_code == 200, legacy.text
-            assert legacy.json()["bars"][0]["close"] == 78
-            assert "trendChannel" not in legacy.json()["bars"][0]["factors"]
-            assert legacy.json()["nineTurnMarkers"] == []
-            assert legacy.json()["nineTurnDataStatus"]["status"] == "EMPTY"
+            oversized = client.get(base + "/kline", params={**params, "limit": 501})
+            assert (oversized.status_code, oversized.json()["code"]) == (400, "ID_REQUEST_INVALID")
             assert len(calls) == 3
             assert calls[0].latest_rows == 2
             assert [item["calculation_id"] for item in calls[0].calculations] == [
@@ -222,7 +218,7 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
 
             at_origin = client.get(base + "/kline", params={**params, "endDate": str(days[0]), "limit": 1}).json()
             assert [bar["tradeDate"] for bar in at_origin["bars"]] == [str(days[0])]
-            assert at_origin["meta"]["nextEndDate"] == str(before_origin)
+            assert at_origin["meta"]["nextEndDate"] is None
             empty = client.get(base + "/kline", params={**params, "endDate": str(before_origin), "limit": 1}).json()
             assert empty["bars"] == [] and empty["dataStatus"]["status"] == "EMPTY"
             assert empty["nineTurnMarkers"] == [] and empty["nineTurnDataStatus"]["status"] == "EMPTY"

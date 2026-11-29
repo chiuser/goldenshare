@@ -1,10 +1,8 @@
 from src.biz.schemas.wealth.market.index_detail import (
-    IndexDetailDailyKlineResponseDto,
     IndexDetailSseDailyKlineResponseDto,
     IndexDetailPagedDailyKlineResponseDto,
 )
 from src.biz.schemas.wealth.market.index_detail_debug import (
-    IndexDetailDailyKlineDebugResponseDto,
     IndexDetailDebugInfoDto,
     IndexDetailKlineDebugResponseDto,
     IndexDetailModuleDebugDto,
@@ -35,11 +33,10 @@ def page_init_response(response, quote_missing_count, daily_basic_missing_count,
         modules = [_module(name, status, 0, None) for name in ("pageInit", "quote", "dailyBasic", "breadth")]
     else:
         if quote_missing_count:
-            message = "指数同日因子量额缺失"
-            if dg_daily:
-                quote = response.quote
-                missing = [name for name, value in (("成交量", quote.vol), ("成交额", quote.amount)) if value is None]
-                message = f"DG 普通指数日线缺失{'、'.join(missing)}"
+            quote = response.quote
+            missing = [name for name, value in (("成交量", quote.vol), ("成交额", quote.amount)) if value is None]
+            source = "DG" if dg_daily else "Prod"
+            message = f"{source} 普通指数日线缺失{'、'.join(missing)}"
             exceptions.append(builder.factor_partial(module="indexDetailPageInit", message=message))
         if daily_basic_missing_count:
             exceptions.append(builder.daily_basic_partial(message="指数同日基本指标缺失"))
@@ -70,28 +67,25 @@ def page_init_response(response, quote_missing_count, daily_basic_missing_count,
     )
 
 
-def kline_response(response, missing_count, *, dg_daily=False):
+def kline_response(response, missing_count):
     builder = IndexDetailExceptionBuilder()
     status = response.dataStatus
     exceptions = []
-    period_name = {"week": "周线", "month": "月线"}.get(response.period)
-    market_period_name = "日线" if dg_daily else period_name
+    period_name = {"day": "日线", "week": "周线", "month": "月线"}[response.period]
     if not response.bars:
-        message = f"指数{market_period_name}无可用数据" if market_period_name else "指数因子日线无可用数据"
+        message = f"指数{period_name}无可用数据"
         exceptions.append(builder.source_empty(module="indexDetailKline", message=message))
     else:
         if missing_count:
-            message = f"指数{market_period_name}行情或指标存在缺项" if market_period_name else "指数日线因子存在缺失或落后"
+            message = f"指数{period_name}行情或指标存在缺项"
             exceptions.append(builder.factor_partial(module="indexDetailKline", message=message))
-        if ((period_name or not hasattr(response.meta, "nextEndDate"))
-                and status.observedTradeDate < status.expectedTradeDate):
-            message = f"指数{period_name}行情尚未更新到预期交易日" if period_name else "指数因子观测日期落后于查询上界"
+        if response.period != "day" and status.observedTradeDate < status.expectedTradeDate:
+            message = f"指数{period_name}行情尚未更新到预期交易日"
             exceptions.append(builder.source_delayed(module="indexDetailKline", message=message))
     response_type = (
         IndexDetailSseDailyKlineDebugResponseDto if isinstance(response, IndexDetailSseDailyKlineResponseDto)
         else IndexDetailPagedDailyKlineDebugResponseDto
         if isinstance(response, IndexDetailPagedDailyKlineResponseDto)
-        else IndexDetailDailyKlineDebugResponseDto if isinstance(response, IndexDetailDailyKlineResponseDto)
         else IndexDetailKlineDebugResponseDto
     )
     return response_type(

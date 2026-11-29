@@ -84,12 +84,12 @@ router.include_router(biz_realtime.router)
 router.include_router(wealth_market_context.router)
 router.include_router(wealth_market_index_detail.build_router(
     daily_lake=_index_daily_lake,
-    run_sse_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
+    run_daily_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
     run_period_kline=run_index_period_kline, period_enabled=supports_index_period_kline,
 ))
 router.include_router(index_detail_debug.build_router(
     daily_lake=_index_daily_lake,
-    run_sse_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
+    run_daily_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
     run_period_kline=run_index_period_kline, period_enabled=supports_index_period_kline,
 ))
 router.include_router(wealth_market_index_detail_nine_turn.build_router(daily_lake=_index_daily_lake))

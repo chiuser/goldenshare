@@ -79,29 +79,6 @@ def test_sse_calendar_selects_recent_open_days_with_intervening_closed_days(tmp_
     assert reader.calendar_rows(end=sunday, recent_open_days=1) == expected[:3]
 
 
-def test_chart_reads_identity_and_checks_for_newer_daily_prices_of_that_index(tmp_path):
-    # Identity and freshness only consume the specified fields of DG index_basic/index_daily Silver.
-    _write_parquet(
-        tmp_path, "silver/index_basic/full/part-000.parquet",
-        "SELECT '000001.SH' AS ts_code, '上证指数' AS name, 'SSE' AS market, "
-        "'上交所' AS publisher, '综合指数' AS category",
-    )
-    _write_parquet(
-        tmp_path, "silver/index_daily/trade_date=2026-11-06/part-000.parquet",
-        "SELECT '000001.SH' AS ts_code, DATE '2026-11-06' AS trade_date",
-    )
-    reader = IndexDailyLakeReader(tmp_path)
-    assert reader.index_identity("000001.SH") == {
-        "ts_code": "000001.SH", "name": "上证指数", "market": "SSE",
-        "publisher": "上交所", "category": "综合指数",
-    }
-    assert reader.index_identity("399001.SZ") is None
-    observed, newer = date(2026, 11, 5), date(2026, 11, 6)
-    assert reader.has_daily_after(ts_code="000001.SH", after=observed, end=newer)
-    assert not reader.has_daily_after(ts_code="399001.SZ", after=observed, end=newer)
-    assert not reader.has_daily_after(ts_code="000001.SH", after=newer, end=date(2026, 11, 9))
-
-
 def test_missing_reader_configuration_and_unreadable_source_are_errors(tmp_path):
     with pytest.raises(IndexDailyLakeSourceError, match="未配置"):
         IndexDailyLakeReader(None).calendar_rows(end=date(2026, 11, 6))

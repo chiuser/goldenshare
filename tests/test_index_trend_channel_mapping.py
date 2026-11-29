@@ -12,9 +12,6 @@ from pydantic import ValidationError
 from src.biz.queries.wealth.market.index_detail.index_detail_kline_query_service import (
     IndexDetailKlineQueryService,
 )
-from src.biz.services.wealth.market.index_detail import (
-    index_detail_field_mapper as mapper,
-)
 from src.biz.services.wealth.market.index_detail.compose import common as compose_common
 from src.biz.services.wealth.market.index_detail.compose.trend_channel import build_index_trend_channel_factors
 from src.biz.services.wealth.market.index_detail.index_daily_kline_service import (
@@ -194,24 +191,6 @@ def price_row(day):
 
 def test_per_indicator_mapping_and_typed_sse_serialization():
     row = price_row(DAYS[-1])
-    precomputed_row = {
-        **row,
-        **{
-            f"ma_bfq_{period}": value
-            for period, value in zip(
-                (5, 10, 20, 30, 60, 90, 250), (1, 2, 3, 4, 5, 6, None)
-            )
-        },
-        "boll_upper_bfq": 18,
-        "boll_mid_bfq": 12,
-        "boll_lower_bfq": 6,
-        "macd_dif_bfq": 1.2,
-        "macd_dea_bfq": 0.7,
-        "macd_bfq": 1,
-        "kdj_k_bfq": 40,
-        "kdj_d_bfq": 50,
-        "kdj_bfq": 20,
-    }
     values = calculation_values(
         ma={period: {"value": (-1.0, value)} for period, value in zip((5, 10, 20, 30, 60, 90, 250),
                                                                    (1, 2, 3, 4, 5, 6, None), strict=True)},
@@ -249,7 +228,6 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
     )
     assert missing_count == 0
     assert row == price_row(DAYS[-1])
-    common = mapper.build_kline_bar(precomputed_row).model_dump(mode="json")
     sse = response.model_dump(mode="json")["bars"][1]
     assert sse.pop("factors") == {
         "ma": {
@@ -271,8 +249,11 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
             "longLower": 7.5,
         },
     }
-    common.pop("factors")
-    assert sse == common
+    assert sse == {
+        "tradeDate": str(DAYS[-1]), "open": 12.0, "high": 17.0, "low": 7.0,
+        "close": 14.0, "preClose": 10.0, "change": 4.0, "changePct": 40.0,
+        "amplitude": 100.0, "vol": 1234.0, "volDisplay": "0.12万", "amount": 2345.0,
+    }
     assert sse["amplitude"] == 100 and sse["volDisplay"] == "0.12万"
     channel = build_index_trend_channel_factors(dict(RAILS), 1)
     with pytest.raises(ValidationError):
@@ -358,6 +339,6 @@ def test_local_daily_checks_nine_turn_before_resolving_later_context(monkeypatch
     )
     with pytest.raises(IndexDetailQueryError, match="九转计数无效"):
         query.query_kline(
-            None, ts_code="000001.SH", period="day", end_date=DAYS[-1], limit=2,
+            ts_code="000001.SH", end_date=DAYS[-1], limit=2,
             calculate_recent=lambda _end, _limit: calculated, check_active=lambda: None,
         )

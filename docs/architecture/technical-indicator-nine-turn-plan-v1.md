@@ -2,7 +2,7 @@
 
 **2026-11-27，Prod 股票日线九转三个阶段已完成，候选版本验收通过。** 股票页面从日 K 回包获取同批九转标记，候选代码已删除旧 `/api/v1/wealth/market/stock-detail/nine-turn` 及专用查询。管理员完成页面人工验收，本机隔离应用连接真实 Prod PostgreSQL 完成数值、读取和中断重试验收。实施顺序见[§6](#prod-stock-nine-turn-plan)，结果见[LLD 阶段 3](technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit)。本地与指数的既有实施记录保留历史范围。
 
-**2026-11-29｜阶段 5 原范围已验收，主要指数 Prod 日线统一计算具备开发条件。** 原验收覆盖上证和沪深 300 的九转随日 K 回包，共 18 次正式只读请求。本次 Prod 深市量额修复及主要指数起点已核实，[§7.1 后端补充](#prod-index-daily-source-alignment)待实施。阶段 6 暂停，后端补充与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [阶段 5 原验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit) · [现行开工审计](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-readiness)
+**2026-11-29｜阶段 5 补充已完成后端开发和隔离验收。** Prod 主要指数日 K 候选版用基础行情统一计算，盘口共用历史起点。原阶段 5 的 18 次正式只读对照保留为基线。补充版正式只读对照待授权，阶段 6 暂停。补充后的后端与阶段 6 页面同批发布，阶段 7 单独删除指数日线独立九转接口。 [原阶段 5 验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5-final-audit) · [阶段 5 补充隔离验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-isolated-audit)
 
 2026-11-22｜本地股票日线九转已切换，首屏与续页均从算子库取得九转标记。[本机切换后复验](technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验)
 
@@ -105,7 +105,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 
 **管理员已确认的顺序。** 阶段 5 先独立完成后端验收。阶段 6 的页面能读取本批九转状态并完成同页重试后，与阶段 5 后端同批发布。随后确认在用页面和受支持客户端已切换，再由阶段 7 单独删除 `GET /api/v1/wealth/market/index-detail/nine-turn` 及专用后端查询。现有页面收到标记数组就会跳过旧查询，并把空数组显示为暂无标记。前后端同批发布可让正常无标记、缺数和失败保持可辨。 [页面首批识别](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79) · [页面状态处理](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L119)
 
-**阶段 5 候选现状。** 本地指数日线与 Prod 上证 1–500 根，同批计算并返回九转，支持游标续页。其余 Prod 指数及上证 501–2,000 根从指数日线技术因子表选本页，再按本页交易日查九转结果表，合在一个日 K 回包中，成品回包没有日 K 游标。独立日线九转接口仍挂载。 [路由分流](../../src/biz/api/wealth/market/index_detail.py#L190) · [算子清单](../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py#L19) · [成品日 K 与九转](../../src/biz/queries/wealth/market/index_detail/index_detail_kline_query_service.py#L184)
+**阶段 5 原验收范围。** 当时本地指数日线与 Prod 上证 1–500 根同批计算并返回九转，支持游标续页。其余 Prod 指数及上证 501–2,000 根从指数日线技术因子表选本页，再按本页交易日查九转结果表。当前补充版的普通和调试日 K 已统一见 §7.1，独立日线九转接口继续挂载至阶段 7。 [原后端设计和验收记录](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-5)
 
 | 顺序 | 方案和通过标准 |
 | --- | --- |
@@ -121,7 +121,7 @@ DG生成、同步、sensor、数据文件、Prod表 `core_serving.equity_qfq_nin
 
 1. **日 K 与指标共用一批基础行情。** 范围为指数详情现有 `majorIndices` 名单的 Prod 普通和调试日线。业务把截止日和期望根数交给算子库，算子从 `core_serving.index_daily_serving` 读取本页及所需前置历史。一次计算生成原有价格、MA、BOLL、MACD、KDJ、九转及上证现有四轨，按本页交易日组包。移除日 K 对指数日线技术因子表与指数日线九转结果表的查询。其他主要指数扩展趋势通道按其单独需求执行。 [主要指数配置](../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json) · [现行算子入口](../../src/app/dependencies/index_daily_technical_indicators.py#L48)
 2. **Prod 按本地 DG 的规则取历史。** 读取器按指数代码取已核实的 Prod 起点，盘口与日 K 共用。深证成指沿用 `2010-01-04`，因此这次保留的更早历史不会进入回包。业务后端仍只向算子库传截止日和期望根数。日 K 单页 1–500 根，首批和续页均由页面请求 500 根，省略 HTTP `limit` 时沿用 300。普通及调试入口在读取前拒绝超过 500 根的请求。续页按 `meta.nextEndDate` 往前取，短页或满页恰好到起点时游标为 `null`。截止日早于起点时，盘口和日 K 按本地空结果规则返回。 [各指数 Prod 起点](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-history-origins) · [本地分区读取](../../src/foundation/clients/local_lake/technical_indicator_price_source.py#L109)
-3. **首屏和日 K 使用经核实的基础行情量额。** Prod 深证成指、创业板指已分别修复 1,574 个交易日并逐键验收。普通和调试的首屏盘口查找从该指数起点开始，和日 K 同指数同日使用同一基础行情及单位。已支持日期内应有的行情缺失仍走读数错误。 [首屏代码](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L96) · [Prod 量额修复记录](../datasets/index-volume-normalization-plan-v1.md#prod-shenzhen-index-daily-volume-repair)
+3. **首屏和日 K 使用经核实的基础行情量额。** Prod 深证成指、创业板指已分别修复 1,574 个交易日并逐键验收。普通和调试的首屏盘口查找从该指数起点开始，和日 K 同指数同日使用同一基础行情及单位。已支持日期内应有的行情缺失仍走读数错误。 [首屏代码](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L61) · [Prod 量额修复记录](../datasets/index-volume-normalization-plan-v1.md#prod-shenzhen-index-daily-volume-repair)
 
 **通过标准。** 所有名单内指数首批和续页连续、无重复，短页与到头行为和本地一致。普通与调试的字段、单位和业务日期对齐，同一页的价格和指标日期逐根一致，九转以同批收盘价独立复算。用隔离测试及另行批准的正式只读对照核实旧表读数为零、资源预算与取消重试。具体实现、数据前置核验与验收见 [LLD §13.10](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)。
 
