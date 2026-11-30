@@ -224,6 +224,11 @@ docs/
 - [基金复权因子维护说明（Prod Raw/Core 双写、可选代码过滤）](/Users/congming/github/goldenshare/docs/datasets/fund-adj-dataset-development.md)
 - [融资融券汇总维护与源端探测说明（Raw-only/view、时间规则与运行限制）](/Users/congming/github/goldenshare/docs/datasets/margin-dataset-development.md)
 - [融资融券明细维护与低层设计（direct-serving、独立 probe；正式响应缺字段校验仍有缺口；生产记录截至 2026-08-03）](/Users/congming/github/goldenshare/docs/datasets/margin-detail-low-level-design-v1.md)
+- [DG 两融与市场交易统计接入方案 v1（四项独立 Raw、共享下载器、五项指标口径，方案已确认）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-market-margin-raw-onboarding-plan-v1.md)
+- [DG 融资融券交易汇总 Raw LLD v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-margin-raw-low-level-design-v1.md)
+- [DG 融资融券交易明细 Raw LLD v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-margin-detail-raw-low-level-design-v1.md)
+- [DG 沪深市场每日交易统计 Raw LLD v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-info-raw-low-level-design-v1.md)
+- [DG 深圳市场每日交易概况 Raw LLD v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-sz-daily-info-raw-low-level-design-v1.md)
 - [每日涨跌停价格维护说明（Raw-only/view、业务消费者与完整性审计）](/Users/congming/github/goldenshare/docs/datasets/stk-limit-dataset-development.md)
 - [股票开盘与收盘集合竞价维护说明（已合并两份接入文档；Raw-only/view、独立迁移与历史验收）](/Users/congming/github/goldenshare/docs/datasets/stk-auction-dataset-development.md)
 - 原开盘、收盘说明已并入以上文档；[合并去向与保留边界](/Users/congming/github/goldenshare/docs/governance/docs-information-architecture-v1.md#stk-auction-docs-consolidation-20260910)见治理记录。
