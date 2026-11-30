@@ -13,6 +13,12 @@ from orchestrator.defs.daily_basic_contract import (
     DAILY_BASIC_ASSET,
     DAILY_BASIC_CHECKS,
 )
+from orchestrator.defs.index_weight_contract import (
+    INDEX_WEIGHT_ASSET,
+    INDEX_WEIGHT_CHECKS,
+    INDEX_WEIGHT_DATA_CONTRACT,
+    RAW_INDEX_WEIGHT_SCHEMA,
+)
 from orchestrator.defs.margin_contract import (
     MARGIN_ASSET,
     MARGIN_CHECKS,
@@ -57,8 +63,6 @@ from orchestrator.defs.paths import (
     raw_adj_factor_path,
     raw_anns_d_path,
     raw_daily_basic_path,
-    raw_margin_path,
-    raw_margin_detail_path,
     raw_dc_daily_path,
     raw_dc_index_path,
     raw_dc_member_path,
@@ -73,7 +77,10 @@ from orchestrator.defs.paths import (
     raw_index_mins_path,
     raw_index_monthly_path,
     raw_index_weekly_path,
+    raw_index_weight_path,
     raw_major_index_mins_path,
+    raw_margin_detail_path,
+    raw_margin_path,
     raw_moneyflow_path,
     raw_namechange_path,
     raw_stk_factor_pro_path,
@@ -323,6 +330,7 @@ from orchestrator.defs.run_contracts.top10_floatholders_silver import (
     SILVER_TOP10_FLOATHOLDERS_CONTRACT,
     SILVER_TOP10_FLOATHOLDERS_DATASET,
 )
+from orchestrator.tushare_download.contracts.index_weight import INDEX_WEIGHT_SOURCE_DOC
 from orchestrator.tushare_download.contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_DATASET,
     TOP10_FLOAT_HOLDERS_SOURCE_DOC,
@@ -370,6 +378,7 @@ class PartitionModel(str, Enum):
     MONTH_PARTITION_SILVER_INDEX_MONTHLY_FULL_FILE = "month_partition_silver_index_monthly_full_file"
     WEEK_END_PARTITION_RAW_INDEX_WEEKLY_FULL_FILE = "week_end_partition_raw_index_weekly_full_file"
     MONTH_PARTITION_RAW_INDEX_MONTHLY_FULL_FILE = "month_partition_raw_index_monthly_full_file"
+    INDEX_CODE_MONTH_PARTITION_RAW_INDEX_WEIGHT = "index_code_month_partition_raw_index_weight"
     WEEK_END_PARTITION_SILVER_STOCK_WEEKLY = "week_end_partition_silver_stock_weekly"
     MONTH_PARTITION_SILVER_STOCK_MONTHLY = "month_partition_silver_stock_monthly"
     TRADE_DATE_PARTITION_RAW_MONEYFLOW = "trade_date_partition_raw_moneyflow"
@@ -838,6 +847,14 @@ def _model(
 
 
 PARTITION_MODEL_DEFINITIONS = (
+    _model(
+        PartitionModel.INDEX_CODE_MONTH_PARTITION_RAW_INDEX_WEIGHT,
+        PartitionModelFamily.NATURAL_MONTH_PARTITION,
+        AssetLayer.RAW,
+        "index_weight",
+        "index_code__month",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
     _model(PartitionModel.WEEK_END_PARTITION_SILVER_INDEX_WEEKLY_FULL_FILE,
         PartitionModelFamily.NATURAL_WEEK_PARTITION,AssetLayer.SILVER,"index_weekly","week_end_date",PartitionPhysicalLayout.SINGLE_FILE),
     _model(PartitionModel.MONTH_PARTITION_SILVER_INDEX_MONTHLY_FULL_FILE,
@@ -2073,6 +2090,25 @@ LAKE_ASSET_CATALOG = (
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="只读 Raw 季末文件；按股票核验变化；写单期有效名单。",
+    ),
+    _tushare_raw_entry(
+        asset_key=INDEX_WEIGHT_ASSET,
+        dataset_id="index_weight",
+        group_name="quote",
+        data_domain=DataDomain.QUOTE_DATA,
+        data_contract=INDEX_WEIGHT_DATA_CONTRACT,
+        column_schema=RAW_INDEX_WEIGHT_SCHEMA,
+        path_template=lake_path_template(
+            raw_index_weight_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+        ),
+        partition_model=PartitionModel.INDEX_CODE_MONTH_PARTITION_RAW_INDEX_WEIGHT,
+        source_api="index_weight",
+        source_doc=INDEX_WEIGHT_SOURCE_DOC,
+        blocking_check_names=INDEX_WEIGHT_CHECKS,
+        batch_grain="one index and calendar month per publication",
+        bootstrap_sources=(IngestionSource.TUSHARE_API,),
+        source_request_policy="one index and up to twelve months, 7,000 rows/page",
+        performance_notes="历史与单月使用同一下载契约。历史区间取齐后分月准备候选，发布时复用。",
     ),
     _tushare_raw_entry(
         asset_key=MARGIN_DETAIL_ASSET,

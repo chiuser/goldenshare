@@ -25,8 +25,6 @@ from orchestrator.defs.assets.clickhouse_serving import (
     prod_ch_share_fact_market_breadth_daily,
 )
 from orchestrator.defs.assets.daily_basic import raw_tushare_daily_basic
-from orchestrator.defs.assets.margin import raw_tushare_margin
-from orchestrator.defs.assets.margin_detail import raw_tushare_margin_detail
 from orchestrator.defs.assets.dc_daily_technical_serving import (
     ch_dc_daily_technical,
     prod_ch_dc_daily_technical,
@@ -65,6 +63,7 @@ from orchestrator.defs.assets.index_period import (
     silver_index_monthly,
     silver_index_weekly,
 )
+from orchestrator.defs.assets.index_weight import raw_tushare_index_weight
 from orchestrator.defs.assets.lake_root_health import lake_root_health
 from orchestrator.defs.assets.major_index_mins_gold import GOLD_MAJOR_INDEX_MINS_ASSETS
 from orchestrator.defs.assets.major_index_mins_raw import RAW_MAJOR_INDEX_MINS_ASSETS
@@ -77,6 +76,8 @@ from orchestrator.defs.assets.major_index_nineturn import (
 from orchestrator.defs.assets.major_index_quantitative_structure import (
     gold_major_index_quantitative_structure,
 )
+from orchestrator.defs.assets.margin import raw_tushare_margin
+from orchestrator.defs.assets.margin_detail import raw_tushare_margin_detail
 from orchestrator.defs.assets.market_breadth import (
     MARKET_BREADTH_DAILY_COLUMNS,
     gold_market_breadth_daily,
@@ -378,6 +379,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     *GOLD_STK_MINS_QFQ_NINETURN_ASSETS,
     *GOLD_STK_MINS_QFQ_MACD_KDJ_ASSETS,
     raw_tushare_index_basic,
+    raw_tushare_index_weight,
     silver_index_basic,
     raw_index_daily,
     raw_index_weekly,

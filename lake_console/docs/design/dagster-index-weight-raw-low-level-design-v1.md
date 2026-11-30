@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 详细设计 v1
 
-更新日期 2026-11-30。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。本文的代码为拟新增或拟登记项。源端月份与分页证据已经核验，正式实现、文件与 Dagster 事件待分阶段验收。
+更新日期 2026-11-30。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 已通过隔离验收。真实源端区间分页此前已核验，正式 Lake 文件和 Dagster 事件待阶段 2 验收。
 
 ## 1. 分区、清单和代码落点
 
@@ -25,7 +25,8 @@
 | `src/orchestrator/defs/io/index_weight_raw.py`、`assets/index_weight.py` | 独立实现 `download_index_weight_month()`、`audit_index_weight_file()` 和 `publish_index_weight_month()`，资产 `raw_tushare_index_weight` 每次只处理一个合法的指数月份。 |
 | `src/orchestrator/defs/bootstrap/index_weight_history.py` | 新增手动历史入口 `prepare_index_weight_history()`。为同一指数合并连续待补月份，复用现有下载器和本数据集校验，按真实批次日期分月，生成供正式作业发布的候选及 checkpoint。 |
 | `src/orchestrator/defs/checks/index_weight_checks.py`、`jobs/index_weight_update.py` | 定义下文两项同分区 blocking check。`raw_tushare_index_weight_update_job` 只选择本 Raw 资产及其两项检查。 |
-| `src/orchestrator/defs/catalog/lake_assets.py`、`catalog/name_mapping.py`、`run_contracts/asset_column_schemas.py` | 登记 `index_code_month_partition_raw_index_weight`，中文名「指数成分权重」。登记 Raw、行情分组、Tushare、字段、源契约、路径和检查项。写入策略为 `PARTITION_FILE_ATOMIC_REPLACE`，事件策略为 `DAGSTER_RUN_ONLY`。 |
+| `src/orchestrator/defs/catalog/lake_assets.py`、`catalog/name_mapping.py`、`index_weight_contract.py` | 登记 `index_code_month_partition_raw_index_weight`，中文名「指数成分权重」。资产和 Catalog 共用本数据集合同中的四列定义。写入策略为 `PARTITION_FILE_ATOMIC_REPLACE`，事件策略为 `DAGSTER_RUN_ONLY`。 |
+| `pyproject.toml` | 将独立指数清单加入构建包。 |
 | `tests/test_index_weight_raw.py` | 覆盖分区和清单、月份展开、下载、物理 schema、独立 job 及失败恢复。另补本数据集下载注册和 Catalog 静态断言。 |
 
 作业只依赖 Tushare、自己的清单和共享 Lake／DuckDB 资源。自然月由公历生成，源端 `trade_date` 原样保留。生产写入不需要查询指数日线、股票行情、Prod 或其他新增资产。CodeGraph 和源码对照确认可复用现有下载器、候选 writer 及单分区作业选择。公共注册仅新增本数据集条目。 [下载器 API](../../orchestrator/src/orchestrator/tushare_download/download_api.py#L16) · [候选 writer](../../orchestrator/src/orchestrator/defs/tushare_api_io.py#L632)
@@ -66,6 +67,8 @@
 
 候选校验和正式检查共用判断函数。Catalog 登记稳定 schema，物化和检查记录指数月、源端实际批次日、分批行数、列、指纹、逻辑页数和实际发送数。运维按「下载 → 候选校验 → 提升 → 检查」定位，失败显示代码、月份及错误阶段。
 
+历史命令为 `.venv/bin/python3 -B -m orchestrator.defs.bootstrap.index_weight_history`，从 orchestrator 目录传入 `--lake-root`、每行一个分区键的 `--partition-file` 和已确认的 `--through`。默认只输出清单及其批次号，取数时再附 `--prepare --batch-id <批次号> --max-requests <获批发送次数>`。计数包含重试。命令在下一页或下次重试发送前检查预算，并在已完成月份候选中保留 checkpoint。发布时在单月作业的 `ops.raw_tushare_index_weight.config.history_batch_id` 填批次号。共享同一源区间的月份记录相同 `source_download_id` 和页账，核算时按该标识去重，同一批准备命令按序执行。
+
 ## 4. 历史批次与预算
 
 以已逐代码核验的 2026 年 10 月为测算截点。首七只从 2019-12 至 2026-10 各 83 个自然月，科创 50 有 76 个，北证 50 有 48 个，中证 A500 有 26 个。合计 **731 个待核验的指数月份分区**。未扣除已完成分区时，按每次最多 12 个连续月份计算，共 `7×ceil(83/12)+ceil(76/12)+ceil(48/12)+ceil(26/12)=63` 个源区间。正式区间按获批截止月和候选／发布状态重算，间隔已完成月份时拆成新的连续区间。每个指数月份由唯一正式作业发布。2019 年 12 月的前置分区仅包括表中首七只。
@@ -90,3 +93,10 @@
 | 失败恢复 | 隔离运行覆盖分页中断、部分月份候选已保存、提升后缺事件及目标冲突，记录是否触发重新取数 | 批次失败时以已准备和已发布的月份为依据接续，透过原生运行和检查确认全部有效月份 |
 
 阶段 1 在现有虚拟环境使用临时 instance 和 Lake 验收定义与作业，跑数据集和下载器注册相关 pytest、Catalog／运行合同、Ruff 和隔离定义检查。阶段 2 经批准做方案中的五个单月样本。每个样本按既有实测行数预计一页，共 **5 个逻辑页**，现有重试上限内最多发送 20 次，以实际发送及读回为准。满页续取使用隔离用例和已完成的真实年度分页证据验收。阶段 3 先验含 2019-12 前置月份的区间，在首批对账后继续后续区间。已通过的月份和已合格的候选均可续用。各阶段登记、正式写入和回补分别按审批执行。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
+
+### 阶段 1 验收结果
+
+- 成分权重专项和下载器回归共 187 项通过，包含本机模拟 HTTP 和临时 Dagster 作业。资产目录、定义字段和检查契约通过受保护启动器的 12 项回归。Ruff、文档校验及临时 instance 的 `dg check defs` 通过。
+- 隔离跨年样本一次区间返回 7,000 行满页及 2 行短页，另一用例验证满页后的空尾页。含实际日期的两个候选月份各自发布，两项数据检查通过。缺数据的月份留作待核。同一候选多次发布的额外源请求为零。
+- 隔离回归覆盖源请求预算到达后停发、区间下载失败和重取、部分月份候选续用、目标在下载期间改变、原子提升后缺事件的恢复。四个字段按独立样本读回，保留八位小数和合法空值。命令预演只输出冻结清单和批次号。
+- 本阶段没有访问正式 Lake 资料、登记正式分区、执行正式 Dagster 作业或开始历史补录。

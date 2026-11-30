@@ -133,6 +133,39 @@ def lake_path_template(path: Path) -> str:
     return path.as_posix()
 
 
+def raw_index_weight_path(root: Path, partition_key: str) -> Path:
+    from orchestrator.defs.index_weight_contract import split_index_weight_partition
+
+    if partition_key == PATH_TEMPLATE_PARTITION_KEY:
+        code, month = "{index_code}", "{month}"
+    else:
+        code, month = split_index_weight_partition(partition_key)
+    return lake_path(
+        root, RAW, "tushare", "index_weight", f"month={month}",
+        f"index_code={code}", "part-000.parquet",
+    )
+
+
+def index_weight_history_staging_path(staging_root: Path, batch_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{64}", batch_id):
+        raise ValueError("指数成分权重历史批次号无效")
+    return staging_root / "index_weight" / f"history_batch_id={batch_id}"
+
+
+def raw_index_weight_staging_path(
+    staging_root: Path, partition_key: str, *, run_id: str
+) -> Path:
+    from orchestrator.defs.index_weight_contract import split_index_weight_partition
+
+    code, month = split_index_weight_partition(partition_key)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        raise ValueError("指数成分权重运行号无效")
+    return (
+        staging_root / "index_weight" / f"run_id={run_id}" / f"month={month}"
+        / f"index_code={code}" / "part-000.parquet"
+    )
+
+
 def raw_moneyflow_path(root: Path, dataset: str, partition_key: str) -> Path:
     if dataset not in MONEYFLOW_HISTORY_DATASETS:
         raise ValueError("moneyflow_dataset")

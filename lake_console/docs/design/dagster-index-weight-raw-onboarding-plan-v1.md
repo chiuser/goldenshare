@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 接入方案 v1
 
-更新日期 2026-11-30。首期指数范围、起点和整月取数依据按已讨论口径落档。本文及配套 [LLD](dagster-index-weight-raw-low-level-design-v1.md) 供评审。已核验指定历史月份、下载器分页及 Prod 历史起点。
+更新日期 2026-11-30。阶段 1 已完成代码和隔离验收。此前已核验指定历史月份、下载器分页及 Prod 历史起点。正式样本和历史回补尚未执行，证据见配套 [LLD](dagster-index-weight-raw-low-level-design-v1.md)。
 
 ## 1. 目标和范围
 

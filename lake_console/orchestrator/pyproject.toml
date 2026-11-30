@@ -30,6 +30,7 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel.force-include]
 "pyproject.toml" = "pyproject.toml"
 "src/orchestrator/seeds/market/major_indices.cn_a.csv" = "src/orchestrator/seeds/market/major_indices.cn_a.csv"
+"src/orchestrator/seeds/market/index_weight_indices.csv" = "src/orchestrator/seeds/market/index_weight_indices.csv"
 "src/orchestrator/seeds/quote/stk_mins_price_corrections.cn_a.csv" = "src/orchestrator/seeds/quote/stk_mins_price_corrections.cn_a.csv"
 
 [tool.dg]

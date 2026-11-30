@@ -6,6 +6,7 @@ No existing dataset is migrated or declared verified by the component's tests.
 from .dc_board_review import DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT
 from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
+from .index_weight import INDEX_WEIGHT_CONTRACT
 from .margin import MARGIN_CONTRACT
 from .margin_detail import MARGIN_DETAIL_CONTRACT
 from .moneyflow_ths import MONEYFLOW_THS_CONTRACT
@@ -17,6 +18,7 @@ CONTRACTS = (
     INDEX_WEEKLY_CONTRACT, INDEX_MONTHLY_CONTRACT,
     DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT,
     TOP10_FLOAT_HOLDERS_CONTRACT,
+    INDEX_WEIGHT_CONTRACT,
     MARGIN_CONTRACT,
     MARGIN_DETAIL_CONTRACT,
 )

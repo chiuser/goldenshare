@@ -35,6 +35,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "suspend_d": "每日停复牌信息",
         "stock_suspend_confirmed": "股票历史确认全日停牌事实",
         "index_basic": "指数基本信息",
+        "index_weight": "指数成分权重",
         "index_daily": "指数日线行情",
         "index_weekly": "指数周线行情",
         "index_monthly": "指数月线行情",
