@@ -7993,3 +7993,39 @@ cd /Users/congming/github/goldenshare/lake_console/orchestrator
 | Silver | `8768a60e-8dd4-4411-aefa-59b57ea5b3fd` | 22:22:15 | 8433346 | DATE `2026-11-26`，5,217行 |
 
 22:22:35再次查得两层各一条SUCCESS，原检查通过且对应同日物化。两份文件各有5,217个唯一代码，各自文件摘要与物化一致，Silver记录的输入摘要与Raw一致。两层实际共661,562压缩字节。Raw物化记录缺码为 `002570.SZ`、`300602.SZ`、`600301.SH`、`601515.SH`，字段空值代码为0只。两层更新sensor均仍为运行状态。验收证据保存于 `/private/tmp/dg-moneyflow-ths-20261126-run.ahz58A/acceptance.json`。
+
+<a id="moneyflow-nov30-import-recovery"></a>
+
+## 86. 2026年11月30日四项资金流向失败恢复
+
+### 86.1 执行前检查
+
+四条失败日志指向 `defs/io/index_weight_raw.py` 的 `read_parquet` 导入。当前代码从 `duckdb_sql` 导入，隔离环境已通过全定义加载。正式 DG 代码位置 `orchestrator/__repository__` 已加载，四个专属分区已登记，七个拟用选择均已通过正式 `executionPlanOrError`，每项仅包括预期资产与原检查，个股资金流向只检查的计划仅含原 Raw 检查。正式 Lake 和 staging 同设备且可写，目标分区无活动运行。行业 Raw 已验收，有90行。个股 Raw 有5,581行，文件摘要与原物化8470704一致，缺关联的正式检查。同花顺概念板块和东方财富大盘 Raw、四项 Silver 文件均缺。
+
+### 86.2 正式步骤和执行边界
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。沿第82.27.6节的 HTTP 客户端，`curl --fail-with-body -sS --max-time 300 http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @<请求文件> -o <响应文件>`。请求存本次独立的 `/private/tmp` 目录。使用 `launchPipelineExecution`，空运行配置、原任务和原分区集合标签，`dagster/partition=2026-11-30`。加入本次恢复标签，提交回执和运行号逐步记录。
+
+| 数据集 | Raw | Silver |
+| --- | --- | --- |
+| 东方财富大盘资金流向 | `raw_tushare_moneyflow_mkt_dc_update_job` | `silver_moneyflow_mkt_dc_update_job` |
+| 同花顺概念板块资金流向 | `raw_tushare_moneyflow_cnt_ths_update_job` | `silver_moneyflow_cnt_ths_update_job` |
+| 同花顺行业资金流向 | 沿用已验收的当日 Raw | `silver_moneyflow_ind_ths_update_job` |
+| 个股资金流向 | `raw_tushare_moneyflow_update_job`，`assetSelection=[]`，仅选择 `raw_tushare_moneyflow_file_contract_check` | `silver_moneyflow_update_job` |
+
+同一数据集 Raw 文件及关联检查就绪后再接 Silver。每次提交前复查原任务和分区，有活动运行就跟踪，有合格结果就复用。提交回执不明，按原任务、日期和恢复标签核对再继续。某层失败保留正式文件、原运行、检查和候选，停止该数据集的后续提交，其余独立数据集按原范围继续。后续续跑从未完成的一层开始。本次保持原队列、原阻断检查、sensor状态和游标，只使用现有单日任务，不改代码、分区或源覆盖规则。
+
+两项缺失 Raw 各执行原单日两轮下载，沿代码的60秒稳定性间隔、每任务64次请求与300秒采集边界。概念资金流分页每页2,000行、每轮上限20,000行。已存在的两个 Raw 使用现有文件，个股只检查不重新下载。每个 Silver 读取同日一个 Raw 文件，生成一个候选并逐文件原子发布。恢复共最多新增六个正式文件，个股 Raw 的只检查运行只新增 Dagster 状态与检查记录。中断后已完成层通过原有文件和事件核对复用，尚未完成的 Raw 或 Silver 保持相同的单日边界。最终只读八个目标文件和对应的最近物化、检查、任务证据，核对日期、行数、原检查的目标，以及 Silver 记录的 Raw 摘要。个股 Raw 须保留原摘要和原物化。
+
+### 86.3 正式执行及验收
+
+北京时间2026年11月30日22:49:00验收通过。七条新运行均为SUCCESS，八项原阻断检查均通过并指向对应物化。独立只读核验八份文件的结构、日期、行数和文件摘要，四项 Silver 的输入摘要与实际 Raw 一致。
+
+| 数据集 | Raw物化和检查 | Silver运行和物化 | Raw、Silver各自的行数 |
+| --- | --- | --- | ---: |
+| 同花顺概念板块资金流向 | `16afff53-9569-4995-b5bf-321046dd5a9a`，8484353 | `e1e39a40-75e8-4c1c-aa25-aea8acf999ee`，8484431 | 386 |
+| 同花顺行业资金流向 | 复用 `ad368326-6244-449c-b7de-8ea6fc3d0b7f`，8470583 | `644dc718-ef52-4250-a21d-c0f6c489e3a9`，8484297 | 90 |
+| 东方财富大盘资金流向 | `42f29d58-4e38-4a37-b70b-ff430cf74a0d`，8484325 | `e363171c-889e-4051-95e1-157275055aed`，8484406 | 1 |
+| 个股资金流向 | 保留原物化8470704，补检查 `10d2eb08-d37b-4a5a-8083-193d3f09c21d` | `69da2630-0a12-49c7-8410-e3afff5d9e19`，8484381 | 5,581 |
+
+本轮两个 Raw 各请求2次，共4次，实际两轮间隔分别为60.03秒（同花顺概念板块）和61.14秒（东方财富大盘）。个股只运行原检查，文件摘要和物化编号与执行前相同。八份文件共1,184,686压缩字节，验收明细保存于 `/private/tmp/dg-four-moneyflows-recovery-20261130.mLlMMU/acceptance.json`。
