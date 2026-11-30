@@ -203,10 +203,10 @@ def _summarize_groups(connection):
         SELECT ts_code, coalesce(raw_rows, 0) AS raw_rows,
                coalesce(duplicate_rows, 0) AS duplicate_rows,
                selected_rows, raw_group_sha, old_group_sha, source_announcement_dates,
-               CASE WHEN error IS NULL THEN canonical_rows - selected_rows
+               CASE WHEN error IS NULL THEN canonical_rows - formatted_duplicates - selected_rows
                     ELSE 0 END AS discarded_disclosure_rows,
                CASE WHEN error IS NULL THEN selected_rows ELSE 0 END AS accepted_source_rows,
-               CASE WHEN error IS NOT NULL THEN coalesce(canonical_rows, 0)
+               CASE WHEN error IS NOT NULL THEN coalesce(canonical_rows, 0) - formatted_duplicates
                     ELSE 0 END AS unresolved_source_rows,
                error, warning, publish, old_group_sha IS NOT NULL AS had_published
         FROM holder_results ORDER BY ts_code

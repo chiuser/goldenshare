@@ -119,6 +119,72 @@
       "disclosure_scope": "季报九个经确认的不同无限售股东账户",
       "reviewer": "管理员（确认）",
       "reason": "管理员确认富荣福耀采用911737股、增持287135股的记录，舍弃同名851969股记录。"
+    },
+    {
+      "ts_code": "688018.SH",
+      "raw_group_sha": "d9f013431bc55a7d3b7596a454a3565d3df2f90f68cef8544d6cb4fd36302029",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "0979a7ef9e73e510962eaf8c54b5113703efb480fb901ff88a1a8daaf3806faa",
+        "140f61a65a563263eb495228a73231a05f3654a1f7951a5334465c5ec394cf45",
+        "4674cdf22baa5e997265fe5e4023fd308db5cf589787a80c218297757ea1f8c4",
+        "4b8f58b8830455458f01eb80786f391503fd7687747cddc0a148780504f82b56",
+        "5c16717daadf9a64cfa9e7b31a0cc897e0b639ec1c329f3e665447507cb323fb",
+        "631bf15fa53c1d1093834341b4542d2b9a99daec2212f048b664f9cf5420446f",
+        "841a9ae6dfd745cedd3705e0fa1055852bdb13fd19bb1a618541be580597bcb0",
+        "a75f3af78789d59dc95c8c5b0ccbbff4d9d2e04019810bef3c07e1dfdceb0e4c",
+        "caf670f088acc833a24bf7653b25d47e950e8708e2da5d2946ee1b16a2679ea0",
+        "e26463d716366e6148743880fb131ff7985b88dd3dfee8394ac704c3abe5af43"
+      ],
+      "disclosure_date": "2026-10-24",
+      "disclosure_url": "https://star.sse.com.cn/disclosure/listedinfo/announcement/c/new/2026-10-24/688018_20261024_MYMV.pdf",
+      "disclosure_scope": "三季报十名无限售条件股东",
+      "reviewer": "Codex（公告逐行核对）",
+      "reason": "同一账户繁简重复，按公告保留樂鑫(香港)投資有限公司 85,694,801 股。"
+    },
+    {
+      "ts_code": "001298.SZ",
+      "raw_group_sha": "fb4d5846b5abf1aa540e7bc0c82dc6baae033dd274601e7027cbc8dc812176c6",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "18038c173853ece7d5b37edeba8b28666e2cd8e3337a53cee94ce44df49d8c06",
+        "18cf12d4272d5b34af3ea3e8b8c8c10aeac3b1c150051f9142ebc7a93860be3a",
+        "1f3cc77fdabc6e273c9ba3156f740d397ad8016326d36edbb37d2ed44022cbf7",
+        "254e874879c6907f105ccfbc2cc73ee031dfefb47b2b5dc62a9b45e126912083",
+        "60b978f467e5116f7701474cab038472002efc3a79d503e2c814d8bacdf1655f",
+        "66b6d6eb4ad48305df14a30f7f3118e0edde90c2087971f495b552564ed9b78b",
+        "76188bc8ea4864625ffdd9544f0d392170b461405a498432c8f72268ed2c7651",
+        "77c02275cac58ee3a9ac04266a2ec0d5eb4999632d5fb8702af400783ec706a5",
+        "95cb5a25e1be9f26688c997fe3e13654a4351a18e42ef2cc9df39e37a66a7345",
+        "d34e3d82a9e0d798591eb73ba62e0d7fe670d67878dfaef8ac58f5d9903e5b81"
+      ],
+      "disclosure_date": "2026-10-30",
+      "disclosure_url": "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?id=12675562&stockid=001298",
+      "disclosure_scope": "三季报十名无限售条件股东",
+      "reviewer": "Codex（公告逐行核对）",
+      "reason": "同一账户繁简重复，按公告保留熱點投資有限公司 143,224,403 股。"
+    },
+    {
+      "ts_code": "301234.SZ",
+      "raw_group_sha": "bb40e4ee4ba1d65f02d889ac5dc10bcacd5ded971f46d32c5ede01edc0c6e606",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "114cf22130110e2c2919d16a8bf4fba65640092d5dfcffa61a0e361cf5925086",
+        "348a37ffbad2357c15d2d69b14f7f3e870b4d77c703cb1f3f4e57884afab315d",
+        "3e3db4e2f40bd95e1f62ed298fe69d4a7366f7886cabf43664287ef62a03f36d",
+        "447a042918c3ded61c05f5f5e8b7a5bb8eb839e0dcf9f749c58aec52775bca8b",
+        "447cc6f22d390fd2b316e3eaa1124068d3de697b894f3e310e38e6ff6ebce90d",
+        "457aff8d0b93dbbff4ab60ec1a9237193861e74403203a6e34e16bb061bee609",
+        "634567707e86805e726ab8dd2965abc8a813a7c233e3862eeae8c66840f87c29",
+        "953a32554a76fb6b0c8ef06df8e261dc23a760ede58fc1d5734a0146b06dc1a9",
+        "d20ae12ea795572ab77ac2eadb1582b585351db3288687cf2817e750cbb9277e",
+        "f8cdfb2ea83adda396d0c8d15e78a60222aa83b2cbbb23dd5d4bdd5b919ac0c1"
+      ],
+      "disclosure_date": "2026-10-23",
+      "disclosure_url": "https://money.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?id=12653878&stockid=301234",
+      "disclosure_scope": "三季报十名无限售条件股东",
+      "reviewer": "Codex（公告逐行核对）",
+      "reason": "无限售股东表仅列张樑 1,785,000 股，半年报同表为 2,550,000 股，保留变动 -765,000 股的行。半年报：https://disc.static.szse.cn/disc/disk03/finalpage/2026-08-24/91a70c7b-25fd-4b8d-ada8-ebad60a07224.PDF"
     }
   ]
 }

@@ -1,0 +1,27 @@
+{
+  "report_period": "2026-06-30",
+  "reviews": [
+    {
+      "ts_code": "002130.SZ",
+      "raw_group_sha": "73a58624802475599f5a0aac00a015399c53074ad1c672d3a2cb40f1611eaed6",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "11d1f1195f8d65127b3f5d6583beaedd6098613a1b625fcb2ce54776818cfccf",
+        "14b600300cea283944edf52ecb87c3d10752fed5bcc51bf80d88da3019734d88",
+        "337f1a84ef21acaf30c764ac57779d3b2f7c70f134793e8136c10d49dfcc4847",
+        "56503805ca9e5ab990825d0cdd25854b34bdc20b0b35f394b9e9ed621a6e66bc",
+        "6c9d8e302caa4ffb27413c2f682bc16ac4c75987a45df7b44f931019743f2b22",
+        "7376b573252bea46db86ce42f3d90b07fdb9c8d1baf5358867d434d1f9773618",
+        "7de6d36598ae09b6715d3ab1f3c5d48ad0689185eb1dfa16cfd9bca2f2e6cf0a",
+        "d24e31cc09767832e8324e16a10680079bf90840f920054b12e20cd96fe317fb",
+        "d2f3a43a5f3c63da3f2aea6a0ddeffdce5e5cac9b437365681af7f19ab6f1f70",
+        "e9e0d08c69e028739d3b5b2ce321394276a7e5f68a055244b8a3eee89cc6c278"
+      ],
+      "disclosure_date": "2026-08-25",
+      "disclosure_url": "https://disc.static.szse.cn/disc/disk03/finalpage/2026-08-25/91e9b5c6-de7c-41ed-975a-335707d6c141.PDF",
+      "disclosure_scope": "半年报十名无限售条件股东",
+      "reviewer": "Codex（公告逐行核对）",
+      "reason": "八个重复账户选用以期末无限售人民币普通股 1,154,501,909 股计算的占比。H 股账户的源空值原样保留。"
+    }
+  ]
+}

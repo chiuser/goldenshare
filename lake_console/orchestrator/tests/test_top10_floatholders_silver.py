@@ -405,8 +405,8 @@ def test_initial_generation_selects_latest_disclosure_with_changed_amounts(
     assert {row[2]: row[3] for row in _read_silver(root)} == expected
 
 
-def test_true_ties_and_confirmed_extended_disclosure_can_exceed_ten(isolated):
-    root, reviews, run = isolated
+def test_true_ties_and_extended_disclosure_can_exceed_ten(isolated):
+    root, _, run = isolated
     tied_names = [f"并列股东 {i:02}" for i in range(24)]
     tied = _rows(
         ann=OTHER_DATE,
@@ -419,18 +419,58 @@ def test_true_ties_and_confirmed_extended_disclosure_can_exceed_ten(isolated):
     )
     _write_raw(root, _rows() + tied + extended)
     initial = _result(root, run())
-    assert _case(initial, OTHER_CODE)["error"] == "扩展名单的披露范围待核实"
-    assert len(_read_silver(root)) == 24
-    _review(
-        reviews,
-        initial,
-        OTHER_CODE,
-        dict(zip(extended_names, range(100, 80, -1), strict=True)),
+    assert initial["error_stocks"] == 0
+    observed = _read_silver(root)
+    assert {row[2] for row in observed if row[0] == CODE} == set(tied_names)
+    assert {row[2]: row[3] for row in observed if row[0] == OTHER_CODE} == dict(
+        zip(extended_names, range(100, 80, -1), strict=True)
     )
-    resolved = run(ts_codes=[OTHER_CODE])
-    assert resolved.success
-    assert sum(row[0] == CODE for row in _read_silver(root)) == 24
-    assert sum(row[0] == OTHER_CODE for row in _read_silver(root)) == 20
+
+
+def test_layout_duplicates_merge_without_merging_different_products(isolated):
+    root, _, run = isolated
+    # §27: only formatting differences may be merged, and only when values match.
+    rows = _rows(
+        names=[
+            "资管(深圳)-基金12号",
+            "资管(深圳)-基金13号",
+            *[f"股东{i}" for i in range(8)],
+        ],
+        amounts=[12500000, 12500000, *range(8, 0, -1)],
+    )
+    spelling = "资管（深圳）——基金１２号"
+    conflict = [(*row[:1], OTHER_DATE, *row[2:]) for row in _rows(OTHER_CODE)]
+    conflict += [_add_variant(conflict[0], name="股东００", ratio="1.1999")]
+    _write_raw(root, rows + [_add_variant(rows[0], name=spelling)] + conflict)
+
+    result = run()
+    assert result.success
+    report = _result(root, result)
+    assert _case(report)["duplicate_rows"] == 1
+    assert _case(report)["discarded_disclosure_rows"] == 0
+    assert _case(report, OTHER_CODE)["error"] == "同一名单存在有冲突的账户记录"
+    assert {row[2]: row[3] for row in _read_silver(root)} == {
+        "资管(深圳)-基金12号": 12500000,
+        "资管(深圳)-基金13号": 12500000,
+        **{f"股东{i}": 8 - i for i in range(8)},
+    }
+
+    latest = [
+        _add_variant(row, ann=OTHER_DATE, name=spelling if i == 0 else None)
+        for i, row in enumerate(rows)
+    ]
+    _write_raw(root, rows + latest)
+    result = run(ts_codes=[CODE])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    assert _case(_result(root, result))["discarded_disclosure_rows"] == 10
+    assert {row[4] for row in _read_silver(root)} == {date(2026, 10, 28)}
+
+    _write_raw(root, latest)
+    result = run(ts_codes=[CODE])
+    assert result.success
+    assert not result.get_asset_materialization_events()
+    assert _case(_result(root, result))["error"] is None
 
 
 def test_refresh_preserves_old_group_until_decision_and_keeps_other_stocks(isolated):
