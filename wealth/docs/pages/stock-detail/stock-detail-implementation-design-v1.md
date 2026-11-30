@@ -1,5 +1,7 @@
 # 股票详情页｜真实 API 接入技术实施方案 v1
 
+**2026-11-30，股票首屏盘口对齐已发布。** 本地和 Prod 均从首批日 K 末根组装盘口，初始化只提供页面日期、股票身份和图表选项。接口合同见 §3.1 和 [§3.2](#stock-daily-kline-contract)，[正式 Prod 验收](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance)已通过。
+
 **2026-11-27阶段1更新。** 后端各环境日线已在同次算子计算中返回必有 `nineTurnMarkers`，Python/TypeScript及OpenAPI已同步；后端106项、前端52项限定测试、类型检查及隔离生产构建通过。阶段2的页面切换和旧接口删除、阶段3的真实Prod来源与浏览器验收尚未开展，未部署。执行及另一次自审见[九转LLD §12.8](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage1)。
 
 > 2026-11-27设计冻结记录：Prod股票日线九转并入现有日K算子请求，`nineTurnMarkers`在各环境日线回包中必有；管理员批准删除旧 `/stock-detail/nine-turn` 及专用查询代码。普通本地日线也采用同一输出合同，Prod不新增本地式分页。具体口径见[本页日线补充合同](#prod-stock-nine-turn-contract)及[九转专项LLD §12](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-lld)。以下原阶段“Prod合同不变、独立九转请求”的限制不再适用于本次已批准变更，现有实现及历史验收不改写为本次已完成。
@@ -126,27 +128,11 @@ wealth/src/
 | `tradeDate` | 否 | date | 页面期望交易日；不传时复用 `MarketPageContextQuery` 默认规则。 |
 | `debug` | 否 | boolean | 返回调试信息，默认 false。 |
 
-查询：
+后端解析页面交易日，并按股票代码取证券身份。本地读取 DG 股票基础信息和上交所交易日历，Prod 使用 `core_serving.security_serving` 和 `core_serving.trade_calendar`。初始化的职责限于这两类查询及图表选项组装。
 
-1. `MarketPageContextQuery.resolve_context(...)`
-2. `security_serving` 按 `ts_code` 查 1 行。
-3. `equity_factor_pro` 按 `ts_code` + `trade_date <= pageContext.tradeDate` 查最近 1 行。
+回包为 `pageContext`、`stock`、`chartDefaults`、`capabilities` 及调试信息 `debugInfo`。盘口和行情状态由首批日 K 回包提供。 [初始化组装](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L54)
 
-返回：
-
-1. `pageContext`
-2. `stock`
-3. `quote`
-4. `chartDefaults`
-5. `capabilities`
-6. `dataStatus`
-7. `debugInfo?`
-
-性能要求：
-
-1. 不加载 K 线数组。
-2. 不 `select *`。
-3. 查询必须命中 `ts_code, trade_date` 索引。
+<a id="stock-daily-kline-contract"></a>
 
 ### 3.2 `GET /api/v1/wealth/market/stock-detail/kline` 日线
 
@@ -157,19 +143,14 @@ wealth/src/
 | `tsCode` | 是 | string | 股票代码。 |
 | `period` | 否 | string | 日线使用 `day`，省略时默认 `day`。 |
 | `adjustment` | 否 | string | 首期只允许 `forward`。 |
+| `tradeDate` | 否 | date | 页面交易日。首批同时将此日期用作 `endDate`。 |
 | `endDate` | 否 | date | 截止日期。 |
 | `limit` | 否 | int | 默认 500，合法范围 1～500。 |
 | `debug` | 否 | boolean | 返回调试信息。 |
 
 本地和 Prod 的股票日、周、月 K 线请求传入 `startDate` 均返回 HTTP 400 / `400001`。回包 `meta.startDate` 保留为 `null`。Prod 日线可用更早的 `endDate` 单独取一批历史。 [起始日退场设计](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-start-date-retirement)
 
-原阶段查询记录（现有环境选源和算子计算以股票日线专项LLD为准，本次九转增量以本节后续合同为准）：
-
-1. 校验 `period == "day"`。
-2. 校验 `adjustment == "forward"`。
-3. 读取 `equity_factor_pro` 中 qfq 价格字段和 qfq 技术因子。
-4. 如果传日期区间，则按区间升序返回。
-5. 如果不传日期区间，则取最近 `limit` 根后按日期升序返回。
+按截止日取最近 `limit` 根并按日期升序返回。Prod 日线从 `core_serving.equity_daily_bar` 读取不复权行情，与 `core.equity_adj_factor` 的股票复权因子一并交给算子库。股票每日指标表 `core_serving.equity_daily_basic` 按同批日 K 的交易日提供换手率和量比。本地沿用 DG 同类数据源。前复权行情和指标随该批返回。
 
 返回：
 
@@ -181,7 +162,10 @@ wealth/src/
 6. `bars[]`
 7. `meta`
 8. `dataStatus`
-9. `nineTurnMarkers[]`（阶段1后端已实现，页面消费待阶段2，见下文）
+9. `nineTurnMarkers[]`
+10. `quote`（仅当显式的 `tradeDate` 与 `endDate` 相同，空批次返回 `null`）
+
+页面先取得 `pageContext.tradeDate`，再把它同时传为日 K 首批的两个日期。末根早于页面日期时，盘口显示末根日期，行情状态为 `DELAYED`，页面锚点保持为初始化给出的日期。本地由 `meta.nextEndDate` 驱动续页，Prod 首批回包省略该游标。
 
 性能要求：
 
@@ -196,7 +180,7 @@ wealth/src/
 
 各环境股票日线统一从同次算子计算取得九转，`GET /api/v1/wealth/market/stock-detail/kline`返回必有 `nineTurnMarkers`。每项沿用 `tradeDate`、`tradeTime`、`direction`、`sequenceNumber`、`completed`，按该批日K日期升序，日线 `tradeTime=null`；图上只显示1—9，第9根保留完成样式。正常无标记及合法空日K返回 `[]`，缺失字段或错误结果不能按空数组处理。
 
-Prod继续读取自己的股票普通日线和股票复权因子，九转与价格、原指标和趋势通道共用已准备的前复权输入，不另取行情或重复复权。股票日线的计算和结果校验与本地分页标志分开；普通本地日线也返回该数组。`/page-init`的盘口及各环境原参数、日线上限500根和本地日期游标保持；Prod不新增本地式翻页。周月线原本已有同名数组，保留其合同与数值。
+Prod继续读取自己的股票普通日线和股票复权因子，九转与价格、原指标和趋势通道共用已准备的前复权输入。股票日线的计算和结果校验与本地分页标志分开，普通本地日线也返回该数组。日线上限仍为 500 根，本地通过日期游标翻页，Prod 页面加载首批。盘口合同见 §3.2。周月线沿用原有同名数组。
 
 页面首屏直接校验、保存同批标记，本地续页仍与该批K线一起提交；开关只控制绘制。九转失败、取消、错误结果及重试跟随日K，不再保留独立加载和专用重试。前后端类型、OpenAPI及全部测试输入同时迁移，股票页原独立九转请求清零。
 
@@ -327,19 +311,15 @@ DG 和 Prod 使用同一套接口字段。`/page-init` 按当前环境的算子�
 
 ### 5.3 盘口摘要字段
 
-| DTO 字段 | 来源字段 |
+| DTO 字段 | 同一回包的末根日 K |
 |---|---|
-| `quote.open` | `open_qfq` |
-| `quote.high` | `high_qfq` |
-| `quote.low` | `low_qfq` |
-| `quote.close` | `close_qfq` |
-| `quote.preClose` | `pre_close` |
-| `quote.turnoverRate` | `turnover_rate` |
-| `quote.volumeRatio` | `volume_ratio` |
-| `quote.vol` | `vol` |
-| `quote.amount` | `amount` |
+| `quote.tradeDate`、`open`、`high`、`low`、`close`、`preClose` | 逐项复制同名字段 |
+| `quote.change`、`changePct` | 逐项复制同名字段 |
+| `quote.vol`、`volDisplay`、`amount`、`turnoverRate`、`volumeRatio` | 逐项复制同名字段 |
+| `quote.price` | 末根 `close` |
+| `quote.direction` | 按末根 `changePct` 计算 |
 
-说明：盘口摘要展示日频静态事实，不是实时盘口。
+盘口摘要展示首批实际日 K 末根的日频行情。 [字段组装](../../../../src/biz/services/wealth/market/stock_detail/stock_detail_field_mapper.py#L72)
 
 ---
 

@@ -1,6 +1,6 @@
 # 股票详情首屏与本地 DG 取数迁移方案 v1
 
-**2026-11-30，Prod 股票日线盘口对齐方案。** 管理员确认 Prod 盘口也由首批日 K 末根组装。目标、回包和实施范围见 [§7](#prod-stock-daily-quote-alignment-plan)，代码、测试及发布步骤见 [LLD §8](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-alignment-lld)。下文所述保留 Prod 初始化盘口的决定适用于原阶段。本次设计待实施。
+**2026-11-30，Prod 股票日线盘口对齐。** 已随 `1ef833185` 发布并通过正式验收。Prod 和本地均由首批日 K 末根组装盘口。目标和合同见 [§7](#prod-stock-daily-quote-alignment-plan)，结果见 [LLD §8.10](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance)。下文所述保留 Prod 初始化盘口的决定适用于原阶段。
 
 **2026-11-27阶段1更新。** 后端各环境日线已在同次算子计算中返回必有 `nineTurnMarkers`，Python/TypeScript及OpenAPI已同步；后端106项、前端52项限定测试、类型检查及隔离生产构建通过。阶段2的页面切换和旧接口删除、阶段3的真实Prod来源与浏览器验收尚未开展，未部署。执行及另一次自审见[九转LLD §12.8](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage1)。
 
@@ -149,7 +149,7 @@ Prod 证券主数据有 5,926 条 `EQUITY / tushare`，DG 股票基础信息 Raw
 
 ### 7.1 目标和范围
 
-Prod 股票详情的右侧盘口与首批日 K 共用同一根实际行情。当前 Prod 的 `/stock-detail/page-init` 从股票日线技术因子表 `core_serving.equity_factor_pro` 取四价、涨跌和量额，再从 `core_serving.equity_daily_basic` 取换手率、量比。日 K 则独立使用股票不复权日线、股票复权因子和每日指标。若两条链的末根日期不同，图表与盘口会显示不同的行情；旧盘口缺失也会阻止页面展示已有日 K。沿用本地的首批分工即可将盘口与图表对齐。 [现行 Prod 首屏查询](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L77) · [现行前端消费](../../../src/features/stock-detail/api/stockDetailViewModelAdapter.ts#L101)
+Prod 股票详情的右侧盘口与首批日 K 共用同一根实际行情。改造前，Prod 的 `/stock-detail/page-init` 从股票日线技术因子表 `core_serving.equity_factor_pro` 取四价、涨跌和量额，再从 `core_serving.equity_daily_basic` 取换手率、量比。日 K 使用股票不复权日线、股票复权因子和每日指标。两条链的末根日期不同时，图表和旧盘口会显示不同日期的行情。改造后沿用本地的首批分工，两者使用同一批日 K。 [旧版对照及结果](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance) · [现行前端消费](../../../src/features/stock-detail/api/stockDetailViewModelAdapter.ts#L101)
 
 此次范围是股票详情首屏的两个回包和页面消费。Prod 日 K 原有算子、行情来源、复权口径、日线根数和仅首批加载规则继续生效。本地继续按日 K 游标翻页。周月线、分钟线、其他股票页面、通用行情接口以及 DG 和 Prod 数据集沿用各自合同。股票日线技术因子表仍有其他消费者，本次清理限于股票详情初始化的查询代码。 [通用行情的股票技术因子消费者](../../../../src/biz/queries/quote_query_service.py#L354)
 
@@ -188,3 +188,5 @@ Prod 日 K 已按选出的交易日批量取得换手率和量比，来源为 `c
 | 3. 同批发布与正式只读验收 | 前端与后端同批发布，按固定股票和日期核对首屏回包。记录实际版本、旧版对照、读取数量和明确的恢复方式。通过后更新页面实施方案、字段来源总览及本小节的状态。 |
 
 阶段 1 和 2 均使用隔离资源。正式对照的请求范围、用量、失败中断和恢复规则由 [LLD §8.5](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-release) 统一规定。
+
+2026-11-30，三个阶段均已完成。新版正式验收用 4 次 Prod 业务 GET，对照贵州茅台 11 月 27 日和 28 日的旧版回包。两组新版盘口均与同批日 K 末根逐字段一致，原日 K、指标、九转、趋势通道四轨和 Prod 首批加载合同通过对照。 [正式验收](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance) · [页面 API 合同](stock-detail-implementation-design-v1.md#stock-daily-kline-contract) · [Prod 字段来源](stock-detail-field-source-audit-v1.html#prod-code-differences)

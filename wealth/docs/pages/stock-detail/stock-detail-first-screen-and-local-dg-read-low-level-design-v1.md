@@ -1,6 +1,6 @@
 # 股票详情首屏与本地 DG 取数迁移 LLD v1
 
-**2026-11-30，Prod 股票日线盘口对齐 LLD。** 管理员确认盘口和首批日 K 共用末根行情，实施范围见 [§8](#prod-stock-daily-quote-alignment-lld) 和 [原方案 §7](stock-detail-first-screen-and-local-dg-read-plan-v1.md#prod-stock-daily-quote-alignment-plan)。保留 Prod 初始化盘口是原阶段的验收边界。此次设计待实施，原阶段代码和验收记录用于历史追溯。
+**2026-11-30，Prod 股票日线盘口对齐 LLD。** 前后端已同批切换至 `1ef833185`，正式只读验收通过。盘口和首批日 K 共用末根行情。实施范围见 [§8](#prod-stock-daily-quote-alignment-lld) 和 [原方案 §7](stock-detail-first-screen-and-local-dg-read-plan-v1.md#prod-stock-daily-quote-alignment-plan)，生产样本见 [§8.10](#prod-stock-daily-quote-prod-acceptance)。保留 Prod 初始化盘口的各段落记录原阶段口径。
 
 **2026-11-27阶段1更新。** 后端各环境日线已在同次算子计算中返回必有 `nineTurnMarkers`，Python/TypeScript及OpenAPI已同步；后端106项、前端52项限定测试、类型检查及隔离生产构建通过。阶段2的页面切换和旧接口删除、阶段3的真实Prod来源与浏览器验收尚未开展，未部署。执行及另一次自审见[九转LLD §12.8](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage1)。
 
@@ -598,7 +598,7 @@ def build_quote_from_kline_bar(bar: StockKlineBarDto) -> StockQuoteSnapshotDto:
 1. 旧版基线通过后，管理员按已核准 SHA 准备候选源码和该提交构建出的完整 `wealth/dist`。将候选静态产物先准备在服务目录之外；检查入口及其资源、技术指标包和运行配置，避免覆盖正在服务的旧静态目录。
 2. 维护窗口内先停 `goldenshare-web.service` 并确认已停止，再在其工作目录切换到核准源码，替换对应的整套财富静态目录。核对源码 SHA、静态摘要及当前运行环境后才启动同一个 Web unit。本需求没有 migration、seed、unit 变更、其他服务重启或 DG 动作。全量脚本会先覆盖财富静态产物、后重启 Web，并执行附带检查，按本节的 Web 限定步骤切换。 [现有脚本顺序](../../../../scripts/deploy-layered-systemd.sh#L385) · [发布流程](../../../../docs/release/release-process-v1.md#3-发布动作与服务范围)
 3. Web 启动稳定后核对活动进程、运行工作目录和实际 SHA，从公网入口核对 Wealth HTML 和引用资源。两个健康地址 `/api/health` 与 `/api/v1/health` 各一次。均通过后再发业务 GET。候选沿用旧版样本及根数，日 K 增加与 `endDate` 相同的 `tradeDate`。确认初始化省略 `quote/dataStatus`，盘口逐字段来自同批日 K 末根，开市、休市日期与状态正确。两版日 K 对照日期、行情、量额、原指标、九转和四轨，生成时间和随时段变化的会话状态单列。发现版本不匹配、健康失败或无法解释的业务差异时停止该轮验收，转恢复流程。
-4. 正常对照最多 8 次业务 GET，旧版及候选各 4 次，健康探测及会话登录单列。直连 Prod 数据库、直读 DG 文件及正式业务自动重试均为零。本次只授权旧版 4 次，候选对照待管理员部署后另行执行。
+4. 正常对照最多 8 次业务 GET，旧版及候选各 4 次，健康探测及会话登录单列。直连 Prod 数据库、直读 DG 文件及正式业务自动重试均为零。切换前采集旧版，管理员确认部署后执行候选对照。实际用量分别见 §8.9 和 §8.10。
 
 #### 8.5.3 按固定版本回退
 
@@ -686,4 +686,30 @@ def build_quote_from_kline_bar(bar: StockKlineBarDto) -> StockQuoteSnapshotDto:
 | `2026-11-28-page-init.json` | 1437 | `52253a61cb3a4ef25abe5c2551cbc412af516abc06606eefc41539254ba5ed31` |
 | `2026-11-28-kline.json` | 460046 | `502b2c7ce90a409ef5950910ba5e8291e7c5c90d8cb5d28222f04e8edc2f7652` |
 
-完整回包和请求台账保存在仓库外的 `/private/tmp/gs-prod-stock-quote-stage3.eC3U6BQt`，供同批发布后的候选逐字段对照。已独立按请求顺序、路径、参数、状态、版本和文件摘要核对，旧版基线通过。后续由管理员按 §8.5.2 发布，候选的 4 次业务 GET 尚未开始。
+完整回包和请求台账保存在仓库外的 `/private/tmp/gs-prod-stock-quote-stage3.eC3U6BQt`。已独立按请求顺序、路径、参数、状态、版本和文件摘要核对，旧版基线通过。管理员发布后的候选对照见 §8.10。
+
+<a id="prod-stock-daily-quote-prod-acceptance"></a>
+
+### 8.10 步骤 3 正式只读验收
+
+2026-11-30，管理员完成前后端发布后，按 §8.5.2 核对线上 Web 工作目录、正在运行的进程和完整提交 `1ef833185868fecb9d04fb1de897e5d9818ccabf`。该提交的发布文件与隔离验收提交 `a4a1f1fad` 一致。由实际发布提交重新构建的 12 个 Wealth 文件逐个与服务器产物的 SHA-256 一致。公网财富入口及其 4 个直接引用的静态资源也逐个一致，主脚本为 `assets/index-Dwh44UEZ.js`。两个健康接口各返回一次 HTTP 200，均报告 `status=ok`、`env=prod`。业务对照前后 Web 提交、进程、启动时间和静态入口摘要一致。
+
+北京时间 20:34:57–20:34:59，使用隔离 Chrome 的已登录会话发出 4 次业务 GET，均返回 HTTP 200。两组请求均先取初始化，再用同一页面日期填写日 K 的 `tradeDate` 和 `endDate`，请求贵州茅台 `600519.SH` 的 500 根前复权日 K。
+
+| 页面锚点 | 旧初始化盘口日期及价格 | 新日 K 末根及新盘口 | 新日 K 状态 | 初始化／日 K 耗时（毫秒） |
+| --- | --- | --- | --- | ---: |
+| 2026-11-27，交易日 | 2026-11-23，1439.00 元 | 2026-11-27，1472.36 元 | `READY` | 45／1284 |
+| 2026-11-28，休市日 | 2026-11-23，1439.00 元 | 2026-11-27，1472.36 元 | `DELAYED` | 26／579 |
+
+- 两个新版初始化回包均省略 `quote` 和 `dataStatus`。忽略生成时间和随验收时段变化的会话状态后，其余初始化字段与旧版一致。休市样本仍保留 11 月 28 日页面锚点。
+- 两组盘口的 13 项同名字段与各自日 K 末根逐项相等。`price` 等于末根收盘价，`direction` 与末根涨跌幅方向一致。两组末根的成交量为 39,808.35 手，成交额为 5,849,112.431 千元，换手率为 0.3184%，量比为 0.81。旧盘口落后于这两批日 K 的实际末根，切换后的盘口日期和价格随末根更新。
+- 每组均返回 2024-11-07 至 2026-11-27 的 500 根日 K。去掉新增盘口及上述时段相关字段后，两版日 K 的 JSON 内容逐项一致，包括日期、行情、量额、MA、BOLL、MACD、KDJ、趋势通道四轨及 452 枚九转标记，其中 14 枚为完成标记。两版的日 K 行情状态一致，均省略日线续页游标。
+
+| 新版完整回包文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `2026-11-27-page-init.json` | 1015 | `6a745f0fcef398b6dff4ad50c83119584c2127902d6883ce2e7fcb607c668b26` |
+| `2026-11-27-kline.json` | 460316 | `9f92e48b35fb63c1926c9371a48d4714be4c31ae0536630b8fce3564b71baf91` |
+| `2026-11-28-page-init.json` | 1016 | `72401c4b6f76b5333ab8e1e22c8dc66b39c389c1d2bdfa7f02cfb47f9d306045` |
+| `2026-11-28-kline.json` | 460325 | `6368ef7f049f63dee2f06bc5a05a402c24a0704bcb51f42f97dd584ebb94cf63` |
+
+独立复核以保存的两版原始 JSON、请求台账和线上版本记录为依据，逐个检查请求顺序、参数、状态、字节数与摘要，再用十进制数独立对照业务字段。步骤 3 通过。全阶段共使用旧版 4 次和新版 4 次业务 GET，新版另计 2 次健康探测和 1 次登录。隔离会话拦截的 2 次页面自动请求未发往业务接口。业务重试、Prod 数据库直连、DG 文件直读及回退均为零。新版回包及版本记录保存在仓库外的 `/private/tmp/gs-prod-stock-quote-stage3.eC3U6BQt/candidate`。正式验收以线上静态产物和这 4 个业务回包为证据，页面绘制与交互采用步骤 2 的隔离浏览器记录。

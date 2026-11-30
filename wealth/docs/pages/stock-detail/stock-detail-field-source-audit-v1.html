@@ -76,9 +76,9 @@
 <body>
 <main>
   <header>
-    <p class="meta">财势乾坤 · 股票详情 · 2026-11-22</p>
+    <p class="meta">财势乾坤 · 股票详情 · 2026-11-30</p>
     <h1>股票详情页数据字段来源表</h1>
-    <p>本地表对应 <code>127.0.0.1:8000</code> 的实际运行版本。Prod 表对应 2026-11-20 核对的线上 Web 和部署源码 <code>c945fc269</code>。开发分支里尚未部署的 Prod 取数逻辑另列差异。</p>
+    <p>本地表记录 <code>127.0.0.1:8000</code> 的样本和来源。Prod 首屏当前口径按 2026-11-30 核实的 <code>1ef833185</code> 展示。2026-11-20 的 Prod 逐字段表保留为当日记录。</p>
   </header>
 
   <nav aria-label="后端与验收">
@@ -86,14 +86,14 @@
     <a href="#first-screen-flow">首屏流程</a>
     <a href="#daily-history">日 K 翻页</a>
     <a href="#local">本地后端 · DG 与 PostgreSQL</a>
-    <a href="#prod">Prod 线上 · PostgreSQL</a>
-    <a href="#prod-code-differences">Prod 待部署差异</a>
+    <a href="#prod-code-differences">Prod 现行首屏</a>
+    <a href="#prod">Prod 历史字段表</a>
     <a href="#local-daily-nine-turn">本地日线九转</a>
     <a href="#verification">样本与验收</a>
   </nav>
 
-  <p>本地盘口由首屏 <code>/kline</code> 的最后一根日 K 组装。Prod 线上盘口随 <code>/page-init</code> 返回。两边日线指标都在请求时计算，本地用不复权日线和股票复权因子，Prod 线上用股票日线技术因子表中的已前复权价格。</p>
-  <p>「版本差异」表示相应读取逻辑已在开发分支变更，线上仍使用表中列出的来源。「待确认」表示候选来源或展示差异尚待决策。「否」表示本次核对的范围可沿用当前实现。来源「—」表示由配置、请求或用户输入生成，或该环境无对应入口。</p>
+  <p>本地和 Prod 均从首批 <code>/kline</code> 的最后一根日 K 组装盘口。两端都以股票不复权日线和股票复权因子为输入，请求时计算前复权行情和日线指标。只有本地股票日 K 提供页面续页游标。<a href="#prod-code-differences">Prod 现行字段来源</a></p>
+  <p>历史表的「版本差异」「待确认」「否」均按表中记录日期理解。来源「—」表示由配置、请求或用户输入生成，或该环境当时无对应入口。</p>
 
   <section id="first-screen-sequence" aria-labelledby="first-screen-sequence-title">
     <h2 id="first-screen-sequence-title">本地股票详情首屏接口调用时序</h2>
@@ -1031,10 +1031,10 @@
   </section>
 
   <section id="prod" aria-labelledby="prod-title">
-    <h2 id="prod-title">Prod 线上 · PostgreSQL</h2>
+    <h2 id="prod-title">Prod PostgreSQL 历史字段表 · 2026-11-20</h2>
     <p>2026-11-20 核对线上 Web 正在运行，部署工作目录为 <code>c945fc269</code>。实际接口结构确认 <code>/page-init</code> 返回盘口，日 K 回包未提供 <code>nextEndDate</code>。线上股票详情对外提供首屏、日 K、新闻和日线九转四个读取接口。</p>
-    <p>按部署源码，盘口、日 K 四价、换手率和量比，以及日线九转的选页日期都取股票日线技术因子（专业版）<code>core_serving.equity_factor_pro</code>。日线 MA、BOLL、MACD、KDJ 以同表已有的前复权价格现场计算。 <a href="https://github.com/chiuser/goldenshare/blob/c945fc269aedb854124beab3c53db0dc7b79e869/src/biz/queries/wealth/market/stock_detail/stock_detail_query.py">线上部署版本的取数代码</a></p>
-    <nav aria-label="Prod 线上 · PostgreSQL 字段索引">
+    <p>按当时的部署源码，盘口、日 K 四价、换手率和量比，以及日线九转的选页日期都取股票日线技术因子（专业版）<code>core_serving.equity_factor_pro</code>。日线 MA、BOLL、MACD、KDJ 以同表已有的前复权价格现场计算。<a href="#prod-code-differences">2026-11-30 已上线的首屏取数</a> · <a href="https://github.com/chiuser/goldenshare/blob/c945fc269aedb854124beab3c53db0dc7b79e869/src/biz/queries/wealth/market/stock_detail/stock_detail_query.py">2026-11-20 版本的取数代码</a></p>
+    <nav aria-label="Prod 历史字段索引">
       <a href="#prod-identity">证券与日期</a>
       <a href="#prod-daily">盘口与日 K</a>
       <a href="#prod-indicators">日线指标</a>
@@ -1044,17 +1044,17 @@
       <a href="#prod-actions">新闻与用户操作</a>
       <a href="#prod-top">顶部指数</a>
     </nav>
-    <div class="scroll" role="region" aria-label="Prod 线上 · PostgreSQL 字段表，可横向滚动" tabindex="0">
+    <div class="scroll" role="region" aria-label="Prod 历史字段表，可横向滚动" tabindex="0">
       <table>
-        <caption>Prod 线上 · PostgreSQL · 字段对照</caption>
+        <caption>2026-11-20 Prod PostgreSQL 字段对照</caption>
         <colgroup><col class="field"><col class="dataset"><col class="source-field"><col class="method-col"><col class="current"><col class="adjustment-col"></colgroup>
         <thead><tr>
           <th scope="col">页面字段与接口字段</th>
-          <th scope="col">当前读取来源</th>
+          <th scope="col">当时读取来源</th>
           <th scope="col">源字段名</th>
           <th scope="col">计算方式</th>
-          <th scope="col">现行用法与依据</th>
-          <th scope="col" class="adjustment">后续是否需调整</th>
+          <th scope="col">当时用法与依据</th>
+          <th scope="col" class="adjustment">当时的调整建议</th>
         </tr></thead>
         <tbody id="prod-identity">
           <tr class="section"><th colspan="6" scope="rowgroup">证券身份与页面日期</th></tr>
@@ -1861,18 +1861,19 @@
   </section>
 
   <section id="prod-code-differences" aria-labelledby="prod-code-differences-title">
-    <h2 id="prod-code-differences-title">待部署的 Prod 取数差异</h2>
-    <p>以下是 <code>dev-interface</code> 的 Prod 配置。2026-11-20 检查时，线上 Web 仍运行上表所列版本。</p>
+    <h2 id="prod-code-differences-title">Prod 现行首屏字段来源</h2>
+    <p>2026-11-30 在 <code>1ef833185</code> 正式验收。前端先从 <code>/page-init</code> 取得页面交易日，再把该日期同时作为 <code>tradeDate</code> 和 <code>endDate</code> 请求首批 500 根前复权日 K。</p>
     <ul class="checks">
-      <li><strong>日 K 和指标。</strong> 用 <code>core_serving.equity_daily_bar</code> 的不复权行情及 <code>core.equity_adj_factor</code> 的股票复权因子，现场计算前复权四价及日线指标。内核另用交易日历、股票存续和停复牌数据核对行情覆盖。 <a href="../../../../src/app/dependencies/stock_daily_technical_indicators.py">开发分支日 K 入口</a> · <a href="../../../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py">内核数据来源</a></li>
-      <li><strong>盘口、换手率和量比。</strong> Prod 配置仍由 <code>/page-init</code> 返回盘口，盘口四价、昨收和涨跌继续取 <code>core_serving.equity_factor_pro</code>。盘口和各根日 K 的换手率、量比改从 <code>core_serving.equity_daily_basic</code> 按各自的实际行情日匹配。 <a href="../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py">开发分支盘口组装</a> · <a href="../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query.py">开发分支日 K 每日指标查询</a></li>
-      <li><strong>九转及页面日期。</strong> 股票日 K 的九转与其他指标共用 <code>core_serving.equity_daily_bar</code> 和 <code>core.equity_adj_factor</code> 计算出的同批前复权收盘价。页面从 <code>/stock-detail/kline</code> 的 <code>nineTurnMarkers</code> 取标记，候选版本已删除旧独立日线九转接口及专用读表代码。顶部指数、股票新闻沿用首屏日期。股票日 K 向左翻页和首屏日 K 组装盘口仅在本地启用。 <a href="../../../../wealth/src/pages/stock-detail/StockDetailPage.tsx">开发分支页面请求</a> · <a href="../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">真实 Prod 数据验收</a></li>
+      <li><strong>初始化。</strong> 股票身份取自 <code>core_serving.security_serving</code>，页面日期按 <code>core_serving.trade_calendar</code> 解析。初始化返回页面日期、股票身份、图表默认项和能力。<a href="../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py">初始化组装</a></li>
+      <li><strong>日 K 和指标。</strong> 算子库读取 <code>core_serving.equity_daily_bar</code> 的不复权行情及 <code>core.equity_adj_factor</code> 的股票复权因子，计算该批前复权行情、MA、BOLL、MACD、KDJ、九转及趋势通道四轨。每根日 K 的换手率、量比按自身交易日批量从 <code>core_serving.equity_daily_basic</code> 取得。<a href="../../../../src/app/dependencies/stock_daily_technical_indicators.py">日 K 读取及计算入口</a></li>
+      <li><strong>盘口及行情状态。</strong> <code>/kline</code> 按该批最后一根组装日期、价格、量额、换手率和量比，盘口价格取末根收盘价。末根到达页面日期时状态为 <code>READY</code>，早于页面日期时为 <code>DELAYED</code>。空首批的盘口为 <code>null</code>，状态为 <code>EMPTY</code>。Prod 首批回包省略日线续页游标。<a href="../../../../src/biz/services/wealth/market/stock_detail/stock_detail_field_mapper.py">盘口及状态映射</a> · <a href="stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance">正式验收</a></li>
     </ul>
   </section>
 
   <section id="verification" aria-labelledby="verification-title">
     <h2 id="verification-title">样本与验收</h2>
     <ul class="checks">
+      <li><strong>2026-11-30 Prod 首屏盘口验收。</strong> 用 4 次业务 GET 对照贵州茅台 <code>600519.SH</code> 的 11 月 27 日与 28 日旧版回包。两组盘口均等于实际末根 11 月 27 日，收盘和盘口价格为 1472.36 元。11 月 28 日保留页面日期及 <code>DELAYED</code> 状态。两版的每组 500 根日 K、指标、九转和四轨逐项一致。<a href="stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance">正式对照记录</a></li>
       <li><strong>2026-11-27 Prod 日线九转候选验收。</strong> 本机隔离应用使用真实 Prod 只读行情，核对贵州茅台 <code>600519.SH</code> 截至当日的 500 根日 K。上下计数和 452 个标记与独立复算一致，改造前后日线行情及股票复权因子查询次数一致，客户端断开后资源释放和同参重试通过。页面人工通过由管理员确认。验收对应候选提交 <code>b4e66780f</code>，线上运行版本待另行核对。<a href="../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">验收与对照审计</a></li>
       <li><strong>2026-11-22 日线九转本机复验。</strong> 贵州茅台 <code>600519.SH</code> 首批和续页各 500 根，分别带 452 和 453 个算子库九转标记。实际前端向左翻页及开关九转共发出两次 <code>/kline</code>，独立日线九转请求为零，页面盘口保持 1460.21 元。<a href="../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验">接口与浏览器复验记录</a></li>
       <li><strong>2026-11-20 字段来源复核。</strong> 用本地实际接口取贵州茅台 <code>600519.SH</code> 的 2 根首批和 2 根续页。首批结束于 2026-11-19，带盘口和下一批截止日 2026-11-17。续页回包的日期为 2026-11-17，省略盘口。日线九转 2 个日期均匹配，趋势通道返回 2 条。另查 2026-11-18 的 30 分钟行情、MACD／KDJ 和九转，各返回 2 条，行情和指标的时间均带北京时间偏移。对应 DG 正式文件路径已核对。</li>
