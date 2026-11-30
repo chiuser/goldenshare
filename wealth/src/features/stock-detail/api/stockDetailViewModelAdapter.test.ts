@@ -1,16 +1,32 @@
 import { describe, expect, it } from "vitest";
 
-import type { StockDetailDailyKlineResponseDto, StockDetailProdPageInitResponseDto } from "./stockDetailApiTypes";
+import type { StockDetailFirstKlineResponseDto, StockDetailPageInitResponseDto, StockQuoteSnapshotDto } from "./stockDetailApiTypes";
 import { getStockDetailViewModel } from "./stockDetailMockAdapter";
 import { buildStockDailyTrendChannelPoints, buildStockDetailViewModel } from "./stockDetailViewModelAdapter";
 
 describe("buildStockDetailViewModel", () => {
   it("keeps missing quote metrics distinct from zero", () => {
     const pageInit = makePageInit();
-    const quote = { ...pageInit.quote!, turnoverRate: null, volumeRatio: 0 };
-    const view = buildStockDetailViewModel({ ...pageInit, quote }, makeKline());
+    const quote = { ...makeQuote(), turnoverRate: null, volumeRatio: 0 };
+    const view = buildStockDetailViewModel(pageInit, { ...makeKline(), quote });
     expect(view.quote.turnoverRate).toBeNull();
     expect(view.quote.volumeRatio).toBe(0);
+  });
+
+  it.each([
+    [0, "0.00万"],
+    [1_000, "100.00万"],
+    [100_000, "1.00亿"],
+  ])("displays %s thousand yuan in the quote as %s", (amount, expected) => {
+    const kline = makeKline();
+    kline.quote = { ...makeQuote(), amount };
+    kline.bars[0].amount = amount;
+    expect(buildStockDetailViewModel(makePageInit(), kline).quote.amountText).toBe(expected);
+  });
+
+  it("does not build a ready view without a first-page quote", () => {
+    expect(() => buildStockDetailViewModel(makePageInit(), { ...makeKline(), quote: null }))
+      .toThrow("股票日 K 首屏缺少盘口数据");
   });
 
   it("preserves unavailable moving averages as null instead of synthesizing zero", () => {
@@ -61,7 +77,7 @@ describe("buildStockDetailViewModel", () => {
   });
 });
 
-function makePageInit(): StockDetailProdPageInitResponseDto {
+function makePageInit(): StockDetailPageInitResponseDto {
   return {
     pageContext: {
       market: "CN_A",
@@ -80,23 +96,6 @@ function makePageInit(): StockDetailProdPageInitResponseDto {
       exchange: "SSE",
       industry: "通信设备",
       tags: ["通信设备"],
-    },
-    quote: {
-      tradeDate: "2026-08-14",
-      price: 300,
-      change: 10,
-      changePct: 3.45,
-      direction: "UP",
-      open: 292,
-      high: 310,
-      low: 288,
-      close: 300,
-      preClose: 290,
-      turnoverRate: 5,
-      volumeRatio: 1.2,
-      vol: 100_000,
-      volDisplay: "10.00万",
-      amount: 30_000_000,
     },
     chartDefaults: {
       defaultPeriod: "day",
@@ -117,15 +116,30 @@ function makePageInit(): StockDetailProdPageInitResponseDto {
       supportsWeeklyMonthly: false,
       userActions: { watchlist: true, alert: false, tradePlan: false, diagnosis: false },
     },
-    dataStatus: {
-      status: "READY",
-      expectedTradeDate: "2026-08-14",
-      observedTradeDate: "2026-08-14",
-    },
   };
 }
 
-function makeKline(): StockDetailDailyKlineResponseDto {
+function makeQuote(): StockQuoteSnapshotDto {
+  return {
+    tradeDate: "2026-08-14",
+    price: 300,
+    change: 10,
+    changePct: 3.45,
+    direction: "UP",
+    open: 292,
+    high: 310,
+    low: 288,
+    close: 300,
+    preClose: 290,
+    turnoverRate: 5,
+    volumeRatio: 1.2,
+    vol: 100_000,
+    volDisplay: "10.00万",
+    amount: 30_000_000,
+  };
+}
+
+function makeKline(): StockDetailFirstKlineResponseDto {
   const pageContext = makePageInit().pageContext;
   return {
     pageContext,
@@ -134,6 +148,7 @@ function makeKline(): StockDetailDailyKlineResponseDto {
     adjustment: "forward",
     sourceAdjustment: "qfq",
     nineTurnMarkers: [],
+    quote: makeQuote(),
     bars: [{
       tradeDate: "2026-08-14",
       open: 292,

@@ -5,7 +5,7 @@ import type { NineTurnLayerViewModel } from "../../nine-turn/model/nineTurnTypes
 import { STOCK_INDICATOR_TABS, STOCK_PERIOD_OPTIONS } from "../model/stockDetailConstants";
 import type { StockCandlePoint, StockDetailViewModel, StockPeriodKey } from "../model/stockDetailTypes";
 import { getStockDetailViewModel } from "./stockDetailMockAdapter";
-import type { StockDailyKlineBarDto, StockDetailKlineResponseDto, StockDetailPageInitResponseDto, StockQuoteSnapshotDto } from "./stockDetailApiTypes";
+import type { StockDailyKlineBarDto, StockDetailFirstKlineResponseDto, StockDetailKlineResponseDto, StockDetailPageInitResponseDto, StockQuoteSnapshotDto } from "./stockDetailApiTypes";
 import { minuteFrequencyFromPeriodKey } from "./stockMinuteViewModelAdapter";
 
 export function buildStockDailyNineTurnLayer(
@@ -95,17 +95,16 @@ function mapCandlePoint(bar: StockDetailKlineResponseDto["bars"][number], period
 function formatAmountText(amount: number | null | undefined): string {
   const value = valueOrZero(amount);
   if (value >= 100000) return `${(value / 100000).toFixed(2)}亿`;
-  return `${value.toFixed(2)}万`;
+  return `${(value / 10).toFixed(2)}万`;
 }
 
 export function buildStockDetailViewModel(
   pageInit: StockDetailPageInitResponseDto,
-  kline: StockDetailKlineResponseDto,
+  kline: StockDetailFirstKlineResponseDto,
 ): StockDetailViewModel {
-  const usesInitQuote = "quote" in pageInit;
-  const quote = usesInitQuote ? pageInit.quote : kline.quote;
+  const quote = kline.quote;
   if (!quote) {
-    throw new Error(usesInitQuote ? "暂无股票行情数据" : "股票日 K 首屏缺少盘口数据");
+    throw new Error("股票日 K 首屏缺少盘口数据");
   }
   if (kline.bars.length === 0) {
     throw new Error("暂无股票K线数据");

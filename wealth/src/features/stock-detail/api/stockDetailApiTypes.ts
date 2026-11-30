@@ -73,21 +73,13 @@ export interface StockDetailDataStatusDto {
   note?: string | null;
 }
 
-interface StockDetailPageInitFields {
+export interface StockDetailPageInitResponseDto {
   pageContext: StockDetailPageContextDto;
   stock: StockDetailStockIdentityDto;
   chartDefaults: StockChartDefaultsDto;
   capabilities: StockDetailCapabilitiesDto;
   debugInfo?: unknown;
 }
-
-export interface StockDetailProdPageInitResponseDto extends StockDetailPageInitFields {
-  quote: StockQuoteSnapshotDto | null;
-  dataStatus: StockDetailDataStatusDto;
-}
-
-export type StockDetailPageInitResponseDto = StockDetailProdPageInitResponseDto
-  | (StockDetailPageInitFields & { quote?: never; dataStatus?: never });
 
 export interface StockKlineBarDto {
   tradeDate: string;
@@ -152,7 +144,6 @@ interface StockDetailKlineFields {
   };
   adjustment: "forward";
   sourceAdjustment: "qfq";
-  quote?: StockQuoteSnapshotDto | null;
   meta: {
     count: number;
     limit: number;
@@ -167,6 +158,11 @@ interface StockDetailKlineFields {
 export interface StockDetailDailyKlineResponseDto extends StockDetailKlineFields {
   period: "day";
   bars: StockDailyKlineBarDto[];
+  quote?: StockQuoteSnapshotDto | null;
+}
+
+export interface StockDetailFirstKlineResponseDto extends StockDetailDailyKlineResponseDto {
+  quote: StockQuoteSnapshotDto | null;
 }
 
 export interface StockDetailPeriodKlineResponseDto extends StockDetailKlineFields {

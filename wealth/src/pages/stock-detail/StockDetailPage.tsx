@@ -115,13 +115,12 @@ export function StockDetailPage({ tsCode, tradeDate, debug }: StockDetailPagePro
         if (!isCurrent()) return;
         setLoad({ requestKey, state: "loading", pageInit });
         const anchor = pageInit.pageContext.tradeDate;
-        const local = !("quote" in pageInit);
         const kline = await fetchStockDetailKline(
           {
             tsCode,
             period: "day",
             adjustment: "forward",
-            tradeDate: local ? anchor : undefined,
+            tradeDate: anchor,
             endDate: anchor,
             limit: DAILY_CHART_PAGE_SIZE,
             debug,
@@ -130,14 +129,16 @@ export function StockDetailPage({ tsCode, tradeDate, debug }: StockDetailPagePro
         );
         if (!isCurrent()) return;
         if (!Array.isArray(kline.nineTurnMarkers)) throw new Error("股票日线回包缺少九转标记");
-        const dailyNineTurnLayer = buildStockDailyNineTurnLayer(kline.nineTurnMarkers);
-        if (kline.bars.length === 0 || (local && kline.dataStatus.status === "EMPTY")) {
+        const { quote } = kline;
+        if (quote === undefined) throw new Error("股票日 K 首屏缺少盘口数据");
+        if (kline.bars.length === 0 || kline.dataStatus.status === "EMPTY") {
           setLoad({ requestKey, state: "empty", pageInit });
           return;
         }
+        const dailyNineTurnLayer = buildStockDailyNineTurnLayer(kline.nineTurnMarkers);
         const dailyTrendPoints = buildStockDailyTrendChannelPoints(kline.bars);
-        const nextViewModel = buildStockDetailViewModel(pageInit, kline);
-        const historySeed = local && kline.meta.nextEndDate ? {
+        const nextViewModel = buildStockDetailViewModel(pageInit, { ...kline, quote });
+        const historySeed = kline.meta.nextEndDate ? {
           tsCode, tradeDate: anchor, nextEndDate: kline.meta.nextEndDate,
           candles: nextViewModel.chart.candles, debug,
         } : undefined;

@@ -49,9 +49,8 @@ describe("StockDetailPage", () => {
     isAdded = false,
     failWatchlist = false,
     empty = false,
-    emptyQuote = false,
     local = false,
-    missingLocalQuote = false,
+    missingQuote = false,
     missingNineTurn = false,
     noDailyNineTurn = false,
     supportsWeeklyMonthly = false,
@@ -62,9 +61,8 @@ describe("StockDetailPage", () => {
     isAdded?: boolean;
     failWatchlist?: boolean;
     empty?: boolean;
-    emptyQuote?: boolean;
     local?: boolean;
-    missingLocalQuote?: boolean;
+    missingQuote?: boolean;
     missingNineTurn?: boolean;
     noDailyNineTurn?: boolean;
     supportsWeeklyMonthly?: boolean;
@@ -91,22 +89,6 @@ describe("StockDetailPage", () => {
         listStatus: "L",
         tags: ["光伏设备", "浙江"],
       },
-      quote: {
-        tradeDate: "2026-05-29",
-        price: 19.1,
-        change: 0.2,
-        changePct: 1.25,
-        direction: "UP",
-        open: 18.7,
-        high: 19.4,
-        low: 18.2,
-        close: 19.1,
-        preClose: 18.9,
-        turnoverRate: 1.23,
-        volumeRatio: 1.11,
-        vol: 123456,
-        amount: 2345678,
-      },
       chartDefaults: {
         defaultPeriod: "day",
         defaultAdjustment: "forward",
@@ -126,12 +108,6 @@ describe("StockDetailPage", () => {
           ...(supportsMinute ? ["30", "60", "90", "120"] : [])],
         supportsWeeklyMonthly,
         userActions: { watchlist: true, alert: false, tradePlan: false, diagnosis: false },
-      },
-      dataStatus: {
-        status: "READY",
-        expectedTradeDate: "2026-05-29",
-        observedTradeDate: "2026-05-29",
-        note: "ready",
       },
     };
     const kline = {
@@ -185,8 +161,15 @@ describe("StockDetailPage", () => {
         },
       ],
       meta: { count: 2, limit: 300, endDate: "2026-05-29" },
-      dataStatus: pageInit.dataStatus,
+      dataStatus: {
+        status: "READY",
+        expectedTradeDate: "2026-05-29",
+        observedTradeDate: "2026-05-29",
+        note: "ready",
+      },
     };
+    const { factors: _, ...latest } = kline.bars.at(-1)!;
+    const quote = { ...latest, price: latest.close, direction: "UP", volDisplay: "12.35万" };
     const stockNews = {
       stockRef: { tsCode: "603806.SH", name: "福斯特" },
       items: [
@@ -319,7 +302,7 @@ describe("StockDetailPage", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
       const url = String(input);
       const requestedCode = new URL(url).searchParams.get("tsCode");
-      const requestedDay = new URL(url).searchParams.get("tradeDate") ?? "2026-05-31";
+      const requestedDay = new URL(url).searchParams.get("tradeDate") ?? (local ? "2026-05-31" : "2026-05-29");
       const otherStock = requestedCode === "601878.SH"
         ? { tsCode: "601878.SH", symbol: "601878", name: "浙商证券" }
         : null;
@@ -331,13 +314,11 @@ describe("StockDetailPage", () => {
           : { tsCode: "603806.SH", isAdded, groups: [{ groupId: 1, name: "我的自选", isDefault: true, color: null, selected: isAdded }, { groupId: 2, name: "观察", isDefault: false, color: "#F7C76B", selected: false }] }));
       }
       if (url.includes("/page-init")) {
-        if (local) {
-          const { quote, dataStatus, ...localInit } = pageInit;
-          return Response.json({ ...localInit, pageContext: { ...pageInit.pageContext, tradeDate: requestedDay } });
-        }
-        if (emptyQuote) return Response.json({ ...pageInit, quote: null,
-          dataStatus: { ...pageInit.dataStatus, status: "EMPTY", observedTradeDate: null } });
-        return Response.json(otherStock ? { ...pageInit, stock: { ...pageInit.stock, ...otherStock } } : pageInit);
+        return Response.json({
+          ...pageInit,
+          stock: otherStock ? { ...pageInit.stock, ...otherStock } : pageInit.stock,
+          pageContext: { ...pageInit.pageContext, tradeDate: requestedDay },
+        });
       }
       if (url.includes("/kline")) {
         const period = new URL(url).searchParams.get("period");
@@ -349,15 +330,16 @@ describe("StockDetailPage", () => {
           return Response.json({ ...kline, period, bars, nineTurnMarkers });
         }
         if (empty) return Response.json({ ...kline, bars: [], meta: { ...kline.meta, count: 0 },
-          ...(missingNineTurn ? {} : { nineTurnMarkers: [] }), ...(local ? { quote: null } : {}),
+          ...(missingNineTurn ? {} : { nineTurnMarkers: [] }), ...(!missingQuote ? { quote: null } : {}),
           dataStatus: { ...kline.dataStatus, status: "EMPTY", observedTradeDate: null } });
-        if (local && !missingLocalQuote) {
+        if (local && !missingQuote) {
           const latest = { ...kline.bars.at(-1)!, close: 21.34 };
           return Response.json({
             ...kline,
             pageContext: { ...pageInit.pageContext, tradeDate: requestedDay },
             bars: [...kline.bars.slice(0, -1), latest],
-            quote: { ...pageInit.quote, price: latest.close, close: latest.close },
+            quote: { ...quote, price: latest.close, close: latest.close },
+            meta: { ...kline.meta, nextEndDate: null },
             ...(!missingNineTurn ? { nineTurnMarkers: [{
               tradeDate: latest.tradeDate, tradeTime: null, direction: "UP", sequenceNumber: 9, completed: true,
             }] } : {}),
@@ -366,6 +348,7 @@ describe("StockDetailPage", () => {
         }
         return Response.json({
           ...kline,
+          ...(!missingQuote ? { quote } : {}),
           ...(missingNineTurn ? {} : { nineTurnMarkers: noDailyNineTurn ? [] : dailyNineTurn.markers }),
           ...(otherStock ? { stockRef: { tsCode: otherStock.tsCode, name: otherStock.name } } : {}),
         });
@@ -402,8 +385,8 @@ describe("StockDetailPage", () => {
     window.history.replaceState({}, "", "/wealth/market/overview");
   });
 
-  it.each([false, true])("shows a successful empty page without charts or layers (empty quote: %s)", async (emptyQuote) => {
-    const fetchMock = mockStockDetailFetch({ empty: true, emptyQuote, supportsTrendChannel: true });
+  it.each([false, true])("shows an empty page when the daily quote is null (local: %s)", async (local) => {
+    const fetchMock = mockStockDetailFetch({ empty: true, local, supportsTrendChannel: true });
     render(<StockDetailPage tsCode="603806.SH" />);
     expect(await screen.findByLabelText("暂无行情信息")).toBeInTheDocument();
     expect(screen.getByText("暂无行情信息")).toBeInTheDocument();
@@ -448,7 +431,7 @@ describe("StockDetailPage", () => {
     expect(matching("/news")[0].searchParams.get("endAt")).toBe("2026-06-01T00:00:00+08:00");
   });
 
-  it("ignores a delayed daily response after changing the same stock's explicit date", async () => {
+  it.each(["success", "error"])("ignores a late daily %s after changing the same stock's explicit date", async (outcome) => {
     const detailFetch = mockStockDetailFetch({ local: true });
     const oldKline = deferred<Response>();
     let oldSignal: AbortSignal | null | undefined;
@@ -466,17 +449,20 @@ describe("StockDetailPage", () => {
     view.rerender(<StockDetailPage tsCode="603806.SH" tradeDate="2026-05-31" />);
     await screen.findByText("21.34", { selector: ".price" });
     expect(oldSignal?.aborted).toBe(true);
-    await act(async () => oldKline.resolve(Response.json({ message: "上一日期不能覆盖当前页面" }, { status: 500 })));
+    const stale = await detailFetch(new URL(
+      "/api/v1/wealth/market/stock-detail/kline?tradeDate=2026-05-30&endDate=2026-05-30", window.location.origin,
+    ));
+    const payload = await stale.json();
+    await act(async () => oldKline.resolve(outcome === "success"
+      ? Response.json({ ...payload, quote: { ...payload.quote, price: 99.90 } })
+      : Response.json({ message: "上一日期不能覆盖当前页面" }, { status: 500 })));
     expect(screen.queryByText("上一日期不能覆盖当前页面")).not.toBeInTheDocument();
+    expect(screen.queryByText("99.90", { selector: ".price" })).not.toBeInTheDocument();
     expect(screen.getByText("21.34", { selector: ".price" })).toBeInTheDocument();
   });
 
-  it("separates a local empty response from a nonempty response missing its quote", async () => {
-    mockStockDetailFetch({ local: true, empty: true });
-    const emptyView = render(<StockDetailPage tsCode="603806.SH" />);
-    expect(await screen.findByLabelText("暂无行情信息")).toBeInTheDocument();
-    emptyView.unmount();
-    mockStockDetailFetch({ local: true, missingLocalQuote: true });
+  it.each([false, true])("treats a missing first-page quote as an error (empty bars: %s)", async (empty) => {
+    mockStockDetailFetch({ empty, missingQuote: true });
     render(<StockDetailPage tsCode="603806.SH" />);
     expect(await screen.findByText("股票日 K 首屏缺少盘口数据")).toBeInTheDocument();
   });
@@ -497,6 +483,12 @@ describe("StockDetailPage", () => {
     render(<StockDetailPage tsCode="603806.SH" />);
     expect(await screen.findByText("当前窗口暂无九转标记")).toBeInTheDocument();
     expect(screen.getByLabelText("K线主图")).toBeInTheDocument();
+    expect(screen.getByText("19.10", { selector: ".price" })).toBeInTheDocument();
+    const daily = requests.mock.calls.map(([url]) => new URL(String(url))).filter(url => url.pathname.endsWith("/kline"));
+    expect(daily).toHaveLength(1);
+    expect(Object.fromEntries(daily[0].searchParams)).toEqual({
+      tsCode: "603806.SH", period: "day", adjustment: "forward", tradeDate: "2026-05-29", endDate: "2026-05-29", limit: "500",
+    });
     expect(requests.mock.calls.some(([input]) => String(input).includes("/stock-detail/nine-turn"))).toBe(false);
   });
 
