@@ -20,6 +20,13 @@ from orchestrator.defs.margin_contract import (
     MARGIN_SOURCE_DOC,
     RAW_MARGIN_SCHEMA,
 )
+from orchestrator.defs.margin_detail_contract import (
+    MARGIN_DETAIL_ASSET,
+    MARGIN_DETAIL_CHECKS,
+    MARGIN_DETAIL_DATA_CONTRACT,
+    MARGIN_DETAIL_SOURCE_DOC,
+    RAW_MARGIN_DETAIL_SCHEMA,
+)
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
     PATH_TEMPLATE_PARTITION_KEY,
@@ -51,6 +58,7 @@ from orchestrator.defs.paths import (
     raw_anns_d_path,
     raw_daily_basic_path,
     raw_margin_path,
+    raw_margin_detail_path,
     raw_dc_daily_path,
     raw_dc_index_path,
     raw_dc_member_path,
@@ -405,6 +413,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_RAW_STOCK_DAILY = "trade_date_partition_raw_stock_daily"
     TRADE_DATE_PARTITION_RAW_DAILY_BASIC = "trade_date_partition_raw_daily_basic"
     TRADE_DATE_PARTITION_RAW_MARGIN = "trade_date_partition_raw_margin"
+    TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL = "trade_date_partition_raw_margin_detail"
     TRADE_DATE_PARTITION_SILVER_STOCK_DAILY = "trade_date_partition_silver_stock_daily"
     TRADE_DATE_PARTITION_RAW_STK_NINETURN = "trade_date_partition_raw_stk_nineturn"
     TRADE_DATE_PARTITION_SILVER_STOCK_NINETURN_DAILY = (
@@ -1037,6 +1046,14 @@ PARTITION_MODEL_DEFINITIONS = (
         None,
         PartitionPhysicalLayout.SINGLE_FILE,
         notes="每次 materialization 指向与 Raw snapshot_id 对齐的不可变单文件版本。",
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.RAW,
+        "margin_detail",
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_RAW_MARGIN,
@@ -2056,6 +2073,22 @@ LAKE_ASSET_CATALOG = (
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="只读 Raw 季末文件；按股票核验变化；写单期有效名单。",
+    ),
+    _tushare_raw_entry(
+        asset_key=MARGIN_DETAIL_ASSET,
+        dataset_id="margin_detail",
+        group_name="quote",
+        data_domain=DataDomain.QUOTE_DATA,
+        data_contract=MARGIN_DETAIL_DATA_CONTRACT,
+        column_schema=RAW_MARGIN_DETAIL_SCHEMA,
+        path_template=lake_path_template(raw_margin_detail_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL,
+        source_api="margin_detail",
+        source_doc=MARGIN_DETAIL_SOURCE_DOC,
+        blocking_check_names=MARGIN_DETAIL_CHECKS,
+        batch_grain="trade_date",
+        source_request_policy="shared downloader, 1,000 rows/page, one complete unit per trade date",
+        performance_notes="全日分页后用 DuckDB 对账，外置候选同设备提升并保留逐文件 checkpoint。",
     ),
     _tushare_raw_entry(
         asset_key=MARGIN_ASSET,

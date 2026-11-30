@@ -570,6 +570,12 @@
       只提交沪深北已齐的一个交易日，run key 由资产与交易日生成。两个 sensor 默认 <code>STOPPED</code>。
       <a href="dagster-margin-raw-low-level-design-v1.md">融资融券交易汇总 Raw LLD</a>。
     </p>
+    <p>
+      融资融券交易明细 <code>margin_detail_trade_day_sensor</code> 使用 <code>quote_data / partition / partition_registration</code>，
+      只登记 <code>cn_a_margin_detail_trade_days</code>。<code>raw_tushare_margin_detail_update_job_sensor</code>
+      使用 <code>quote_data / raw / asset_update</code>，每轮最多探测沪深北各一个证券并提交一个交易日。两个 sensor 默认 <code>STOPPED</code>。
+      <a href="dagster-margin-detail-raw-low-level-design-v1.md">融资融券交易明细 Raw LLD</a>。
+    </p>
     <p id="period-native-delivery-planned">
       <strong>股票周月线原生交付（开发和隔离验收完成，未正式切换）。</strong>
       当期Raw/Silver、独立复权因子历史回刷和单频退市清理已使用下述原生交付。人工维护复用独立历史修复job；旧日常待办及交接已清退，独立首次建库自身恢复保留。完整串联、闭合周期及失败重跑验收与待切换清单见<a href="dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#stock-period-stage-six-results">周月线LLD第13.19节</a>。

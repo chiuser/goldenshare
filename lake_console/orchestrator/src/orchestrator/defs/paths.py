@@ -328,6 +328,23 @@ def raw_margin_staging_path(staging_root: Path, run_id: str, partition_key: str)
     return staging_root / "margin" / f"run_id={run_id}" / f"trade_date={partition_key}" / "part-000.parquet"
 
 
+def raw_margin_detail_path(root: Path, partition_key: str) -> Path:
+    from orchestrator.defs.margin_detail_contract import margin_detail_source_day
+
+    if partition_key != PATH_TEMPLATE_PARTITION_KEY:
+        margin_detail_source_day(partition_key)
+    return lake_path(root, RAW, "tushare", "margin_detail", f"trade_date={partition_key}", "part-000.parquet")
+
+
+def raw_margin_detail_staging_path(staging_root: Path, run_id: str, partition_key: str) -> Path:
+    from orchestrator.defs.margin_detail_contract import margin_detail_source_day
+
+    margin_detail_source_day(partition_key)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        raise ValueError("Invalid margin_detail run_id")
+    return staging_root / "margin_detail" / f"run_id={run_id}" / f"trade_date={partition_key}" / "part-000.parquet"
+
+
 def raw_stk_nineturn_path(root: Path, partition_key: str) -> Path:
     return lake_path(
         root,

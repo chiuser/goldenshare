@@ -55,6 +55,7 @@ BINDINGS = (
     TransportBinding(dataset_id="dc_member", source_api_name="dc_member"),
     TransportBinding(dataset_id="daily_basic", source_api_name="daily_basic"),
     TransportBinding(dataset_id="margin", source_api_name="margin"),
+    TransportBinding(dataset_id="margin_detail", source_api_name="margin_detail"),
     TransportBinding(dataset_id="top10_floatholders", source_api_name="top10_floatholders"),
     TransportBinding(
         dataset_id="stk_factor_pro",

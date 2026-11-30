@@ -7,6 +7,7 @@ from .dc_board_review import DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT
 from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
 from .margin import MARGIN_CONTRACT
+from .margin_detail import MARGIN_DETAIL_CONTRACT
 from .moneyflow_ths import MONEYFLOW_THS_CONTRACT
 from .stk_factor_pro import STK_FACTOR_PRO_CONTRACT
 from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
@@ -17,4 +18,5 @@ CONTRACTS = (
     DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT,
     TOP10_FLOAT_HOLDERS_CONTRACT,
     MARGIN_CONTRACT,
+    MARGIN_DETAIL_CONTRACT,
 )

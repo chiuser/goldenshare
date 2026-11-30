@@ -1,6 +1,6 @@
 # DG 融资融券交易明细 Raw 详细设计 v1
 
-状态：2026-11-30，按已确认方案细化，待评审。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。本项维护逐证券原始明细，独立运行和验收。
+状态：2026-11-30，融资融券交易明细 DG Raw 已完成真实下载、开发和隔离验收。正式 DG 待管理员重载，正式单分区仍待验收。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -16,15 +16,16 @@
 
 使用共享 `TushareDownloader`，登记 `margin_detail` v1 和独立 `http_pro` 绑定。正式单元为 `BY_POINT` + 一个 `YYYY-MM-DD`，实际 `trade_date=YYYYMMDD`。正式更新不按 `ts_code` 筛选，保留现行源端返回的沪深京股票和 ETF 等证券。`ts_code` 只供私有发布样本及获批验证使用，不进入运营补录入口。长日期区间仅可经获批历史方案拆成单日，未确定回补起始日。 [Tushare 本地说明 59](../../../docs/sources/tushare/股票数据/两融及转融通/0059_融资融券交易明细.md) · [线上说明](https://tushare.pro/document/2?doc_id=59)
 
-- 字段严格按 `trade_date, ts_code, name, rzye, rqye, rzmre, rqyl, rzche, rqchl, rqmcl, rzrqye` 显式请求。`trade_date` 和 `ts_code` 是非空 `VARCHAR`，`name` 可空 `VARCHAR`。八个数值字段采用与源文档浮点类型相符的 `DOUBLE` 草案，保留原单位、合法空值和小数。`rzye`、`rqye`、`rzmre`、`rzche`、`rzrqye` 用元，`rqyl`、`rqchl`、`rqmcl` 保存源数量。`name` 列缺失、`name=NULL` 两种情况分别验收。
-- 分页拟用 `limit=1000`、`offset` 从 0 递增 1000。该页长已有 [2026-07-30 真实分页对账](../../../docs/datasets/margin-detail-low-level-design-v1.md#7-2026-08-0203-历史证据)。DG 共享下载器验证用 11-27 同日的键集重新对账。缺列或未完整分页的单元不能进入候选。完整分页检查依赖 `UnitResult.termination.all_scopes_complete` 及实际接收行数，短页／整页后空页结束行为另用真实 HTTP 验证。
+- 字段严格按 `trade_date, ts_code, name, rzye, rqye, rzmre, rqyl, rzche, rqchl, rqmcl, rzrqye` 显式请求。`trade_date` 和 `ts_code` 是非空 `VARCHAR`，`name` 可空 `VARCHAR`。八个可空数值字段采用 `DOUBLE`，保留原单位、合法空值和小数。`rzye`、`rqye`、`rzmre`、`rzche`、`rzrqye` 用元，`rqyl`、`rqchl`、`rqmcl` 保存源数量。`name` 列缺失、`name=NULL` 两种情况分别验收。
+- 分页用 `limit=1000`、`offset` 从 0 递增 1000。该页长已有 [2026-07-30 真实分页对账](../../../docs/datasets/margin-detail-low-level-design-v1.md#7-2026-08-0203-历史证据)。检查 `UnitResult.termination.all_scopes_complete`、已接收页数、末页 offset 和行数。各页必须包含同一组 11 个字段，通过列名映射到固定物理顺序。任何缺列、额外字段或未完成分页的单元均不可发布。真实 11-27 样本覆盖短页，整页后的空页终止由隔离测试验证。
 - 2026-11-27 已获批全日请求返回 4,492 行、4,492 个唯一业务键，沪 2,019、深 2,119、北 354，日期一致、11 列齐全。MCP 文本约 1.01 MB，数值不是 Parquet 字节数或 DG 稳态内存。未分批的一次 MCP 结果不能证明同一日 `limit/offset` 无漏页，当期分页须用该获批样本作为键对账目标。
+- DG 共享下载器对 11-27 实际请求 5 页，offset 为 0、1000、2000、3000、4000，各页为 1000、1000、1000、1000、492 行，同日另一次两列键查询与分页键集完全一致。每页均为同顺序的 11 列，`name` 在该日无空值，`rqye` 和 `rzrqye` 各有 548 个小数，全部源数值的 `DOUBLE` 往返对账无差异。带 Python 分配跟踪的单日下载耗时 2.678 秒，Python 跟踪峰值 20,208,462 字节，以此记录样本，进程总内存及正式时长另测。
 
 ## 3. 日更与覆盖判断
 
 本资产的独立更新 sensor 从北京时间 08:30 起检查开市日。日期来自已有 `silver_trade_calendar` 的 `SSE pretrade_date`，先登记本资产目标分区，再按批准范围取最早未就绪日期。正常开市日只更新上一交易日。已匹配当前分区成功证据、存在活动本 job、尚未到窗口均结束当轮，无外部 API 请求。自动提交使用 `build_asset_update_run_key(subject="raw_tushare_margin_detail", unit_id=D)`，每 tick 最多发一个本 job。cursor 保留该日期最近的探测时间与市场状态。两 sensor 初始 `STOPPED`。
 
-以 2026-11-27 已核实的沪、深、北代表证券 `600000.SH`、`000001.SZ`、`920992.BJ` 作为首批探测候选。探测通过同一下载器的私有 `ts_code` 过滤，核对日期、证券代码与字段。启用前复核样本仍可用于该市场发布观察；样本资格变化交由本任务单独核实，样本缺失不直接等于市场缺失或可发布零行。实测尚未给出明细 09:05 完成的保证，轮询与截止由自然发布时间及开销决定。
+以 2026-11-27 已核实的沪、深、北代表证券 `600000.SH`、`000001.SZ`、`920992.BJ` 作为首批探测候选。探测使用同一下载器的 `BY_OBJECT_POINT`，每次只查一个 `ts_code`，核对日期、证券代码与字段。启用前复核样本资格，缺样本只阻止当轮自动提交。初次仅登记上一开市日，此后按已登记起点与最近 10 个开市日的交集处理最早缺口。初始探测窗口 08:30 至 09:30，间隔 300 秒，开始时间为管理员要求，间隔及收尾参照同一明细接口[已有生产规则](../../../docs/datasets/margin-detail-low-level-design-v1.md)。窗口之外可人工补取，实际自然到齐时间待启用后观察。三样本共享同一 tick 时限，按 Dagster sensor 超时为最后一次 HTTP 调用预留现有单请求超时，没有剩余预算时暂停下一请求。
 
 市场探测只判断各市场是否开始返回。正式资产独立完成所有分页，核对目标日、唯一键、应发布市场和源端交付数。若全日仍缺应有市场，本日文件不发布。4,492 行只用于预算及验收样本。交易所汇总可能包含已调出标的余额，不能要求本明细加总与汇总相等。若以后出现市场内部晚补数据，须取得同日完整源证据再制定扩大覆盖规则。
 
@@ -35,11 +36,23 @@
 | `raw_tushare_margin_detail_source_contract_check` | 检查 11 个物理列、顺序、类型及可空规则。利用 `UnitResult.observed_field_sets` 写候选前检查每页字段。`rqchl` 或 `name` 缺列失败，历史 `name=NULL` 保留。`rqye`、`rzrqye` 的小数按源浮点类型逐值对账。 |
 | `raw_tushare_margin_detail_partition_coverage_check` | 核对 `trade_date, ts_code` 非空且唯一、日期等于分区、同次下载的分页结束证明和交付行数、应发布市场是否出现，并与正式文件行数对账。应用业务 A 股过滤不进入 Raw。 |
 
-正式文件 `/Volumes/datasource/data_lake/raw/tushare/margin_detail/trade_date=<D>/part-000.parquet`，候选和 checkpoint 位于 `/Volumes/datasource/data_lake_staging/margin_detail/run_id=<run_id>/trade_date=<D>/`。一日结果交付后通过现有连接写一份候选，用 DuckDB 集合操作检查字段、日期、重复键和行数，同设备原子提升。checkpoint 保存该文件的候选指纹、发布前意图、实际读回指纹和行数。下载或候选中断从本日第 0 页重新取数；提升后中断先读回并核对匹配的 checkpoint 后复用，指纹冲突停止。独立 job 允许重跑一个已登记交易日。正式元数据记录页、行、市场、路径和指纹，同分区的 checks 对应本次 materialization。
+正式文件 `/Volumes/datasource/data_lake/raw/tushare/margin_detail/trade_date=<D>/part-000.parquet`，候选和 checkpoint 位于 `/Volumes/datasource/data_lake_staging/margin_detail/run_id=<run_id>/trade_date=<D>/`。先核对候选与正式目录在同一设备且有可用空间。下载结果交由 Pandas 列式登记及现有 DuckDB 连接处理，用 DuckDB 集合操作检查字段、日期、重复键、市场、全部字段值和行数，再同设备原子提升。checkpoint 保存所属运行、文件指纹、发布前意图及读回完成状态。checkpoint 前中断从第 0 页重新取数。已记录的候选或已提升文件按同分区 checkpoint 校验后复用，指纹冲突停止。独立 job 允许人工重试一个已登记交易日。正式元数据记录请求数、页、末页 offset、行数、市场、路径和指纹，同分区的 checks 对应本次 materialization。
 
 ## 5. 预算和验收
 
 - 4,492 行 × 11 列，1,000 行页长的预算为 `1000×4+492`，即 5 页。每轮发布探测最多 3 个精确证券样本，三样本都到时日更路径为 `3+5=8` 个逻辑请求。每个逻辑页默认最多 4 次发送，样本负载下 5 页最多 20 次正式下载发送，另计有界探测。超过 5 页属于可测的数据增长并继续按合同分页；每个运行的请求预算、峰值内存、Parquet 字节和 deadline 用获准实际 HTTP 样本冻结。仅在单日 `UnitResult` 与该日候选内占用内存。当前留存的 MCP 文本大小不充当 spill 或磁盘上限。
-- 每个 tick 只读已有日历文件和本资产目标分区、最近活动运行、同分区最新 materialization 和 2 项 checks；缺上游或日历不明时无源请求。以单个待行动日期计算，每次最多 3 个样本任务的上限，测量每 tick 用时及各轮发送后再冻结间隔。中断前没有正式文件时，重来约 5 个逻辑页和一份候选；已提升匹配时恢复只读 1 个 checkpoint 和 1 个文件。正常验收再核对源记录和正式文件的全列值。
+- 每个 tick 只读一份已有日历文件，最多核对 10 个分区的最近 materialization、同分区 2 项 checks 与文件指纹。只查最早待处理日最近一次运行，并最多探测其 3 个证券。按窗口和间隔，完整一小时最多 13 轮、39 个逻辑样本查询，实际受就绪和 tick 超时约束。中断前没有可核验 checkpoint 时，重来约 5 个逻辑页和一份候选；已提升匹配时恢复只读 1 个 checkpoint 和 1 个文件。正常验收再核对源记录和正式文件的全列值。
 - 隔离测试覆盖满页续取、正常短页、整页终止空页、页字段漂移、少 `name` 或 `rqchl`、2018 年 `name=NULL`、ETF 带小数、交易所单边提前发布、重键、错日、零结果、取消与同日续跑。明确检查 4,492 行样本全部列能按键读回，市场分布和键值与独立样本对账。
-- 开发前以获准 DG HTTP 小页样本与已有单日 4,492 键对账，确认价格和金额小数的浮点读回语义，测量探测时间、完整性核验和恢复预算。已获批的 MCP 全日只读核验和首次正式写入分别记证。
+- 已使用获准的同日 HTTP 分页与独立单次键请求对账，记录样本下载时长。MCP 的已核实结果用于对照，首次正式写入在另行批准后验收。
+
+## 6. 开发审计
+
+| 验收项 | 结果 |
+| --- | --- |
+| 源请求与分页 | 2026-11-27 的 5 个分页请求得到 4,492 个唯一业务键，沪 2,019、深 2,119、北 354。独立的同日两列查询没有多出或漏掉一个键。每页包含 `name` 等全部 11 列。 |
+| 隔离写入 | 将本次真实下载样本经实际共享下载器登记和隔离 Dagster job 写入临时 Parquet，逐键核对 49,412 个字段值，全部一致。两项 blocking check 对应同一日期并通过。文件 232,177 字节，隔离 job 耗时 0.418 秒，单文件独立读回和逐值复核耗时 0.023 秒。 |
+| 日更与隔离 | 全项目定义加载校验通过，明细 job 仅选择本 Raw 与两项检查。测试覆盖周一取周五、08:30 前不探测、三样本分阶段到达、单 tick 超时、错误日期、重复键、后页缺列、空页终止和下载中途失败。 |
+| 恢复 | checkpoint 提交前中断重取全日，提交后同设备提升前后均可恢复。隔离实样按已完成运行重跑耗时 0.184 秒，保留原文件且无额外下载。 |
+| 正式边界 | 两条明细 sensor 的定义默认 `STOPPED`。本轮未重载正式 DG，未登记正式分区或写入正式 Lake。自然到齐时间、正式实例内存与耗时待验收。 |
+
+明细、汇总和共享下载器回归共 64 项通过，资产目录 12 项、运行合同 113 项均经仓库隔离入口通过。CodeGraph 核对共享下载器、源合同与 Dagster 入口之间的调用及消费边界，本次只增加明细专属合同和实现。
