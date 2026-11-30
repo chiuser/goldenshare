@@ -1,6 +1,6 @@
 # DG 融资融券交易明细 Raw 详细设计 v1
 
-状态：2026-11-30，融资融券交易明细 DG Raw 已完成真实下载、开发和隔离验收。正式 DG 待管理员重载，正式单分区仍待验收。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-11-30，融资融券交易明细 DG Raw 已完成隔离验收和 2026-11-27 正式单分区验收。两条明细 sensor 保持停止。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -53,6 +53,24 @@
 | 隔离写入 | 将本次真实下载样本经实际共享下载器登记和隔离 Dagster job 写入临时 Parquet，逐键核对 49,412 个字段值，全部一致。两项 blocking check 对应同一日期并通过。文件 232,177 字节，隔离 job 耗时 0.418 秒，单文件独立读回和逐值复核耗时 0.023 秒。 |
 | 日更与隔离 | 全项目定义加载校验通过，明细 job 仅选择本 Raw 与两项检查。测试覆盖周一取周五、08:30 前不探测、三样本分阶段到达、单 tick 超时、错误日期、重复键、后页缺列、空页终止和下载中途失败。 |
 | 恢复 | checkpoint 提交前中断重取全日，提交后同设备提升前后均可恢复。隔离实样按已完成运行重跑耗时 0.184 秒，保留原文件且无额外下载。 |
-| 正式边界 | 两条明细 sensor 的定义默认 `STOPPED`。本轮未重载正式 DG，未登记正式分区或写入正式 Lake。自然到齐时间、正式实例内存与耗时待验收。 |
+| 正式边界 | 开发阶段仅在隔离环境验收。两条明细 sensor 的定义默认 `STOPPED`，正式单分区结果见第 7 节。 |
 
 明细、汇总和共享下载器回归共 64 项通过，资产目录 12 项、运行合同 113 项均经仓库隔离入口通过。CodeGraph 核对共享下载器、源合同与 Dagster 入口之间的调用及消费边界，本次只增加明细专属合同和实现。
+
+## 7. 2026-11-27 正式单分区验收
+
+管理员已重载并批准只登记和运行 2026-11-27 一次。正式 DG 的 `orchestrator/__repository__` 已加载本资产、单日 job 和两项阻断检查。汇总与明细共四条 sensor 均为 `STOPPED`。SSE 正式日历确认该日开市。预检时未登记该分区，未发现同日运行或正式文件，候选与目标在同一设备且有可用空间。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，使用 `http://127.0.0.1:3000/graphql` 和 job 返回的原生单分区配置与标签。执行和复核命令如下，临时文件在验收后移除。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-detail-accept.nuTxiFP9/control.py register
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-detail-accept.nuTxiFP9/control.py launch
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-detail-accept.nuTxiFP9/control.py verify <run_id>
+```
+
+只新增 `cn_a_margin_detail_trade_days` 的这个 key，提交一次原 job，按既有预算预计 5 页及一份正式文件。验收核对物理 11 列、目标日、沪深北分布、唯一键及与前期源样本的完整键集一致性，以及同一物化的两项检查。发生提交响应不明时先读回运行记录，失败时保留现场并使用第 4 节的恢复依据。
+
+正式验收通过。同日仅一次运行，状态 `SUCCESS`，从运行开始至结束 7.656 秒。共享下载器实际发送 5 次并完成 5 页，末页 offset 4000。正式 Parquet 为 232,177 字节，含全部 11 个物理列，`name` 无空值。4,492 个业务键均唯一且属于 2026-11-27，沪 2,019、深 2,119、北 354。按排序键计算的摘要与前期同日源样本一致，文件指纹与本次物化一致，两项 check 均对应物化记录 `8464515` 并通过。汇总和明细的四条 sensor 复核均为 `STOPPED`。 [正式运行](http://127.0.0.1:3000/runs/04873033-afbe-4270-995a-6cb0c2847894)
+
+2026-11-30 晚分别只读查询 `600000.SH`、`000001.SZ`、`920992.BJ` 的当日明细，三个请求均为空。正式日历记载 12 月 1 日为 11 月 30 日之后的首个开市日，按源说明次晨约 08:30 开始观察。此次验收期间未登记或运行 11 月 30 日分区。 [Tushare 发布时间](https://tushare.pro/document/2?doc_id=59)
