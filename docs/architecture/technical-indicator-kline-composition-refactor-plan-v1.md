@@ -2,7 +2,7 @@
 
 **状态**　2026-11-27，三个阶段均已通过验收。本次架构改造完成。
 
-2026-11-30，主要指数日线趋势通道扩展已上线。阶段 1 后端、阶段 2 页面通过隔离验收，阶段 3 的本地和 Prod 正式业务核验通过。发布时还有八个其他服务在同一时段重启，超出原定仅更新 Web 的范围，实际情况见正式验收记录。 [实施设计](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld) · [阶段 1 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage1-audit) · [阶段 2 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2-audit) · [阶段 3 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
+2026-11-30，主要指数日线趋势通道扩展已上线并收尾。阶段 1 后端、阶段 2 页面通过隔离验收，阶段 3 的本地和 Prod 正式业务核验通过。发布时额外重启的八个服务已复核，管理员确认本次收尾。 [实施设计](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld) · [阶段 1 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage1-audit) · [阶段 2 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2-audit) · [阶段 3 验收及收尾](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
 
 逐行审计、文件和函数迁移对照及验收见[架构改进 LLD](technical-indicator-kline-composition-refactor-low-level-design-v1.md)。
 
@@ -138,7 +138,7 @@ flowchart TD
 
 **阶段 3 本地基线。** 管理员确认在切换前补齐本地三例的普通盘口、日 K 首批和实际游标续页。用扩展前的后端和本地 DG 正式行情，最多 9 次旧版业务请求。Prod 复用已有对照。此处补采与切换后验收分别记账。 [本地基线步骤及发布边界](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-local-baseline)
 
-**阶段 3 正式验收。** 已核对线上后端及财富前端均为 `43e72c650`。本地和 Prod 各完成 9 次同参只读业务请求。三例的盘口和日 K 量额、逐根四轨、原指标、九转、游标及历史起点对照通过。 [正式验收及发布记录](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
+**阶段 3 正式验收与收尾。** 已核对线上后端及财富前端均为 `43e72c650`。本地和 Prod 各完成 9 次同参只读业务请求。三例的盘口和日 K 量额、逐根四轨、原指标、九转、游标及历史起点对照通过。本次扩展没有剩余开发或验收项。 [正式验收及发布记录](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
 
 ## 6. 推进与验收
 
