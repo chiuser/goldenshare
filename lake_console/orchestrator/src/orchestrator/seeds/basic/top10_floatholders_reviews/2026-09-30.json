@@ -76,6 +76,49 @@
       "disclosure_scope": "三季报的十个无限售条件账户",
       "reviewer": "Codex（步骤 2 隔离验收）",
       "reason": "孙陶然的 77,353,920 股为总持股，扣除 58,015,440 股限售股后取流通股 19,338,480 股。"
+    },
+    {
+      "ts_code": "688070.SH",
+      "raw_group_sha": "1198e116f18307cf73557198d16ac4220c2e742d24a0740dede8683f1db7b1a6",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "132b21377c9c830853d723f1078935e1cc7cc2bd70aca68ab522f77be8ccb27b",
+        "41b2df25461606c68a17656a7965eeee2f3b6f8c945054b3ee2e840f2a10d0db",
+        "59a90c6ec3fa21486729e6193547ffec89b7d5dd59f31995af774ab4eceddb85",
+        "715c84ea467e4c0d0689e7c07b13472c6e4f1bf6a3f0a123a0c6d16898ee770f",
+        "8b02edbef06d382b41c20b6f2d4ca7fde1593b21f70d4f10b67ec241e961bc63",
+        "93c6870bdbfdebf46ee25b148defdb2d1d63ded695e955139717d59362239019",
+        "c98d18b77ae1f8e467855c8a8a8501c14e58ca233e7468f954a0064a11bb5bc0",
+        "e1624076a4629c9ef57620fe967792e0f8e3037e52dff9e19b109aaba2894b30",
+        "e65a0fe8b40c74206589d2e72c94deafa0898d3023c10f7f3cef1766d376aca2",
+        "ec58fd3295934fea849090ea66c96e93244ca75fa5cdb3d8e91c72e6619288d5"
+      ],
+      "disclosure_date": "2026-10-31",
+      "disclosure_url": "https://money.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?id=12684430&stockid=688070",
+      "disclosure_scope": "季报十个无限售股东账户，按股计",
+      "reviewer": "管理员（确认）",
+      "reason": "管理员确认四对保留股数，以季报万股换算复核。"
+    },
+    {
+      "ts_code": "688528.SH",
+      "raw_group_sha": "db70e1b22bfc696d1858e765468ef96497f5c1c30cc9bb75f24bd7ae1964c8e9",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "1bbce866af12bb5f9d6832d1386d8aa9b195b8a47d806f9a862ffdf0b4c481a9",
+        "2607737589ea3a26c9b4fbd3048f60a06709274f3154410833ebf3897d65c49c",
+        "26f85e3dbe4f8e555be8de9677029afedee08f9fc71a339d4ab138874e0ab68b",
+        "7be2cf71193190f8508478e2c187f75cbdfe6ed5a9d7e9b0fb1274d5054b123d",
+        "8a8d2bb77adaab0f3f1d61e82b64cef2ca267e339388f008b8016e2ddeb98893",
+        "a16e4f38fa146dbc449af109aa829a2640d467733208a70162195f8ee79d7eec",
+        "b2bdf3bbf08bc6e509487e16aa3a4ad24cba70903f9cf01189a87406dfed2cb8",
+        "dfe8f6f0c43be48588574de80dc778e7b9e18ae3e417a01af0fbb30a155f3f2c",
+        "f80d82770c4a9a95655e4d09689e2e32140e8a57f3681b2de33538dbee226f0a"
+      ],
+      "disclosure_date": "2026-10-30",
+      "disclosure_url": "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?id=12676159&stockid=688528",
+      "disclosure_scope": "季报九个经确认的不同无限售股东账户",
+      "reviewer": "管理员（确认）",
+      "reason": "管理员确认富荣福耀采用911737股、增持287135股的记录，舍弃同名851969股记录。"
     }
   ]
 }

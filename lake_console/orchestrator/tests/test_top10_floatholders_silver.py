@@ -175,7 +175,7 @@ def isolated(tmp_path, monkeypatch):
     instance.dispose()
 
 
-def test_deduplication_and_shortage_publish_other_stocks(isolated):
+def test_deduplication_and_short_lists_publish_with_warning_only_for_shenzhen(isolated):
     root, _, run = isolated
     names = [
         "平安人寿－传统－普通保险产品",
@@ -187,23 +187,28 @@ def test_deduplication_and_shortage_publish_other_stocks(isolated):
     # §15 浦发银行 has four spelling-only pairs and two distinct life-insurance accounts.
     rows = _rows(names=names)
     variants = [_add_variant(row, name=row[3].replace("－", "-")) for row in rows[:4]]
-    raw = _write_raw(root, rows + variants + _rows(OTHER_CODE)[:9])
+    short_sz = "000100.SZ"
+    short_bj = "920136.BJ"
+    raw = _write_raw(root, rows + variants + _rows(short_sz)[:9] + _rows(short_bj)[:2])
     before = raw.read_bytes()
     result = run()
     assert result.success
     assert raw.read_bytes() == before
     detail = _result(root, result)
-    assert detail["publishable_stocks"] == 1
-    assert detail["error_stocks"] == 1
+    assert detail["publishable_stocks"] == 3
+    assert detail["error_stocks"] == 0
+    assert detail["warning_stocks"] == 1
     assert _case(detail)["duplicate_rows"] == 4
-    assert _case(detail, OTHER_CODE)["selected_rows"] == 9
-    assert "少于十条" in _case(detail, OTHER_CODE)["error"]
+    assert _case(detail, short_sz)["selected_rows"] == 9
+    assert "少于十条" in _case(detail, short_sz)["warning"]
+    assert _case(detail, short_bj)["selected_rows"] == 2
+    assert _case(detail, short_bj)["warning"] is None
     observed = _read_silver(root)
-    assert {row[2] for row in observed} == {name.replace("－", "-") for name in names}
-    assert len(observed) == 10
-    assert all(
-        row[0] == CODE and row[5:] == (Decimal("1.2500"), None, 0) for row in observed
-    )
+    assert len(observed) == 21
+    assert {row[2] for row in observed if row[0] == CODE} == {
+        name.replace("－", "-") for name in names
+    }
+    assert all(row[5:] == (Decimal("1.2500"), None, 0) for row in observed)
     checks = result.get_asset_check_evaluations()
     assert [check.check_name for check in checks] == [SILVER_TOP10_FLOATHOLDERS_CHECK]
     assert (
@@ -220,6 +225,26 @@ def test_deduplication_and_shortage_publish_other_stocks(isolated):
         silver_stock_top10_floatholders_path(root, PERIOD).stat().st_ino
         == version.st_ino
     )
+
+
+def test_reviewed_short_list_publish_only_after_same_day_conflict_is_resolved(isolated):
+    root, reviews, run = isolated
+    # §26 秦川物联: the second row for the same account is discarded by operator decision.
+    shared_names = [f"股东 {i:02}" for i in range(8)]
+    holders = {
+        "富荣福耀": 911737,
+        **dict(zip(shared_names, range(1000, 992, -1), strict=True)),
+    }
+    valid_rows = _rows(names=list(holders), amounts=list(holders.values()))
+    _write_raw(root, [*valid_rows, _add_variant(valid_rows[0], amount="851969")])
+    initial = _result(root, run())
+    assert "冲突" in _case(initial)["error"]
+    assert initial["warning_stocks"] == 0
+    _review(reviews, initial, CODE, holders)
+    resolved = _result(root, run())
+    assert resolved["error_stocks"] == 0
+    assert resolved["warning_stocks"] == 1
+    assert {row[2]: row[3] for row in _read_silver(root)} == holders
 
 
 def test_equal_disclosures_use_earliest_but_changed_fields_use_latest(isolated):
@@ -721,8 +746,9 @@ def test_maximum_observed_quarter_shape_in_isolation(isolated, monkeypatch):
     assert first.success
     summary = _result(root, first)
     assert summary["source_file_rows"] == 55959
-    assert summary["published"]["row_count"] == 55950
-    assert summary["error_stocks"] == 1
+    assert summary["published"]["row_count"] == 55959
+    assert summary["error_stocks"] == 0
+    assert summary["warning_stocks"] == 1
     second = run()
     assert second.success and not second.get_asset_materialization_events()
     tail = _result(root, second)
@@ -767,7 +793,7 @@ def test_maximum_observed_quarter_shape_in_isolation(isolated, monkeypatch):
         restored = run_recovery(rebuilt.run_id)
         assert restored.success and restored.get_asset_check_evaluations()[0].passed
         recovery = _result(recovery_root, restored)
-        assert recovery["published"]["row_count"] == 55950
+        assert recovery["published"]["row_count"] == 55959
         assert recovery["recovered_from_run_id"] == rebuilt.run_id
 
     workspace = silver_stock_top10_floatholders_workdir(root, first.run_id)

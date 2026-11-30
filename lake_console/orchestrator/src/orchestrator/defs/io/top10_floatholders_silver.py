@@ -208,7 +208,7 @@ def _summarize_groups(connection):
                CASE WHEN error IS NULL THEN selected_rows ELSE 0 END AS accepted_source_rows,
                CASE WHEN error IS NOT NULL THEN coalesce(canonical_rows, 0)
                     ELSE 0 END AS unresolved_source_rows,
-               error, publish, old_group_sha IS NOT NULL AS had_published
+               error, warning, publish, old_group_sha IS NOT NULL AS had_published
         FROM holder_results ORDER BY ts_code
     """)
     fields = [column[0] for column in cursor.description]
@@ -329,12 +329,18 @@ def execute_silver_holders(context, config, root):
         select_holder_rows(connection)
         groups = _summarize_groups(connection)
         errors = [group for group in groups if group["error"] is not None]
+        warnings = [group for group in groups if group["warning"] is not None]
         publish_count = sum(group["publish"] for group in groups)
         evidence = work / "exceptions.parquet"
         if errors:
             connection.execute(copy_query_to_parquet(holder_exceptions_sql(), evidence))
             context.log.error(
                 f"{period} 有 {len(errors)} 只股票待人工处理，见 {work / 'result.json'}"
+            )
+        if warnings:
+            context.log.warning(
+                f"{period} 有 {len(warnings)} 只沪深股票的有效名单少于十条，"
+                f"按实际条数处理，见 {work / 'result.json'}"
             )
         result = {
             "report_period": period,
@@ -345,6 +351,7 @@ def execute_silver_holders(context, config, root):
                 group["had_published"] and not group["publish"] for group in groups
             ),
             "error_stocks": len(errors),
+            "warning_stocks": len(warnings),
             "exceptions_path": str(evidence) if errors else None,
             "groups": groups,
             "published": None,

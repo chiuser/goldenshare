@@ -185,7 +185,10 @@ def select_holder_rows(connection):
                      WHEN selected.invalid_values > 0 THEN '所选记录存在缺失或无法无损转换的字段'
                      WHEN selected.distinct_accounts < selected.selected_rows
                        THEN '同一名单存在有冲突的账户记录'
-                     WHEN coalesce(selected.selected_rows, 0) < 10 THEN '有效名单少于十条'
+                     WHEN coalesce(selected.selected_rows, 0) = 0 THEN '有效名单为空'
+                     WHEN review.ts_code IS NULL AND groups.distinct_disclosures > 1
+                          AND selected.selected_rows < 10
+                       THEN '不同公告日的较晚名单少于十条，待核实有效版本'
                      WHEN review.ts_code IS NULL AND selected.last_rank > 10
                        THEN '扩展名单的披露范围待核实'
                      WHEN review.ts_code IS NULL AND old.old_group_sha IS NOT NULL
@@ -197,7 +200,10 @@ def select_holder_rows(connection):
             LEFT JOIN old_groups old USING (ts_code)
             LEFT JOIN holder_reviews review USING (ts_code)
         )
-        SELECT *, error IS NULL
+        SELECT *, CASE WHEN error IS NULL AND selected_rows < 10
+                             AND right(ts_code, 3) IN ('.SH', '.SZ')
+                        THEN '有效名单少于十条' END AS warning,
+                   error IS NULL
                    AND old_group_sha IS DISTINCT FROM selected_group_sha AS publish
         FROM compared
     """)
