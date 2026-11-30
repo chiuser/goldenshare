@@ -155,6 +155,8 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 融资融券交易汇总改为一个区间一次下载、一个 DG 作业处理该区间多个待补日期。按自然年分批，区间内逐日校验交易所、写入同一 Raw 资产并记录原有两项检查。先选两个尚未完成的交易日做正式样本，再提交各年剩余缺口。按当前清单合计 15 个批次和 15 次正常源请求，最大单批预计 729 行，已完成日期直接保留。先测样本和第一个自然年批次的实际用时，再确认后续执行窗口。 [汇总区间回补 LLD](dagster-margin-raw-low-level-design-v1.md#margin-range-history-backfill)
 
+2026-11-30 22:45 北京时间，融资融券交易汇总历史回补终验通过。15 个区间作业共发出 15 次源请求，补齐 3,323 个交易日。2013-01-04 至 2026-11-26 的 3,374 个开市日均已登记、落盘和物化，各有两项检查通过。 [正式回补验收](dagster-margin-raw-low-level-design-v1.md#margin-range-history-accepted)
+
 
 ## 第二部分　产品业务指标口径
 
