@@ -92,6 +92,11 @@ def prepare_holder_rows(connection, raw, previous, codes):
             FROM raw_holder_rows GROUP BY ts_code, ann_date
         ), versions AS (
             SELECT ts_code, min(ann_date) AS first_ann_date,
+                   max(ann_date) AS last_ann_date,
+                   count(*) FILTER (
+                       WHERE regexp_full_match(ann_date, '[0-9]{{8}}')
+                         AND try_strptime(ann_date, '%Y%m%d') IS NOT NULL
+                   ) = count(*) AS dates_orderable,
                    list(ann_date ORDER BY ann_date NULLS LAST) AS source_announcement_dates,
                    count(DISTINCT fingerprint) AS distinct_disclosures
             FROM disclosures GROUP BY ts_code
@@ -117,6 +122,8 @@ def select_holder_rows(connection):
             LEFT JOIN holder_review_rows approved USING (ts_code, raw_row_sha)
             WHERE CASE WHEN review.raw_group_sha = groups.raw_group_sha
                        THEN approved.raw_row_sha IS NOT NULL
+                       WHEN groups.distinct_disclosures > 1 AND groups.dates_orderable
+                       THEN raw.ann_date = groups.last_ann_date
                        ELSE raw.ann_date IS NOT DISTINCT FROM groups.first_ann_date END
         ), typed AS (
             SELECT ts_code, try_strptime(end_date, '%Y%m%d')::DATE AS end_date,
@@ -173,6 +180,7 @@ def select_holder_rows(connection):
                           AND review.selected_rows IS DISTINCT FROM selected.selected_rows
                        THEN '人工核验所选行与 Raw 不符'
                      WHEN review.ts_code IS NULL AND groups.distinct_disclosures > 1
+                          AND NOT groups.dates_orderable
                        THEN '公告名单有差异，待核实有效版本'
                      WHEN selected.invalid_values > 0 THEN '所选记录存在缺失或无法无损转换的字段'
                      WHEN selected.distinct_accounts < selected.selected_rows

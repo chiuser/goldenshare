@@ -222,7 +222,7 @@ def test_deduplication_and_shortage_publish_other_stocks(isolated):
     )
 
 
-def test_equal_disclosures_collapse_but_one_field_difference_requires_review(isolated):
+def test_equal_disclosures_use_earliest_but_changed_fields_use_latest(isolated):
     root, _, run = isolated
     first = _rows()
     other = _rows(OTHER_CODE)
@@ -242,23 +242,73 @@ def test_equal_disclosures_collapse_but_one_field_difference_requires_review(iso
     detail = _result(root, result)
     assert _case(detail)["duplicate_rows"] == 1
     assert _case(detail)["source_announcement_dates"] == [ANNOUNCED, OTHER_DATE]
-    assert _case(detail, OTHER_CODE)["error"].startswith("公告名单有差异")
+    assert _case(detail, OTHER_CODE)["discarded_disclosure_rows"] == 10
+    assert detail["error_stocks"] == 0
     actual = _read_silver(root)
-    assert len(actual) == 10 and all(row[4] == date(2026, 10, 28) for row in actual)
+    assert len(actual) == 20
+    assert {row[4] for row in actual if row[0] == CODE} == {date(2026, 10, 28)}
+    assert {row[4] for row in actual if row[0] == OTHER_CODE} == {date(2026, 11, 7)}
+    assert (
+        next(row[5] for row in actual if (row[0], row[2]) == (OTHER_CODE, "股东 00"))
+        == 0
+    )
 
 
-def test_partial_disclosures_are_not_combined_into_an_effective_list(isolated):
+@pytest.mark.parametrize("first_count", [6, 10])
+def test_short_latest_disclosure_does_not_mix_or_fall_back(isolated, first_count):
     root, _, run = isolated
-    first = _rows(names=[f"首份股东 {i:02}" for i in range(6)])
+    first = _rows(names=[f"首份股东 {i:02}" for i in range(first_count)])
     second = _rows(ann=OTHER_DATE, names=[f"次份股东 {i:02}" for i in range(6)])
     _write_raw(root, first + second)
     result = run()
     detail = _case(_result(root, result))
     assert result.success
-    assert detail["raw_rows"] == detail["unresolved_source_rows"] == 12
+    assert detail["raw_rows"] == detail["unresolved_source_rows"] == first_count + 6
+    assert detail["selected_rows"] == 6
+    assert detail["accepted_source_rows"] == 0
+    assert "少于十条" in detail["error"]
+    assert not result.get_asset_materialization_events()
+
+
+@pytest.mark.parametrize("unknown_date", [None, "20261131", "2026-11-07"])
+def test_conflicting_disclosures_without_definite_date_order_require_review(
+    isolated, unknown_date
+):
+    root, _, run = isolated
+    first = _rows()
+    second = _rows(ann=unknown_date, amounts=[20000, *range(9999, 9990, -1)])
+    _write_raw(root, first + second)
+    result = run()
+    assert result.success
+    detail = _case(_result(root, result))
     assert detail["accepted_source_rows"] == 0
     assert "公告名单有差异" in detail["error"]
     assert not result.get_asset_materialization_events()
+
+
+@pytest.mark.parametrize("first_has_replaced_holder", [False, True])
+def test_latest_disclosure_can_add_or_replace_a_holder(
+    isolated, first_has_replaced_holder
+):
+    root, _, run = isolated
+    # §25 阿科力 replaced 姜东 (861,500) with 张文泉 (860,064) in the later filing.
+    shared = [f"股东 {i:02}" for i in range(9)]
+    early_names = [*shared, "姜东"] if first_has_replaced_holder else shared
+    early_amounts = [*range(900_000, 899_991, -1), 861_500][: len(early_names)]
+    late_amounts = [*range(900_000, 899_991, -1), 860_064]
+    first = _rows(names=early_names, amounts=early_amounts)
+    second = _rows(ann=OTHER_DATE, names=[*shared, "张文泉"], amounts=late_amounts)
+    _write_raw(root, second + first)
+    result = run()
+    assert result.success
+    detail = _case(_result(root, result))
+    assert detail["discarded_disclosure_rows"] == len(early_names)
+    actual = _read_silver(root)
+    assert {row[2]: row[3] for row in actual} == {
+        **dict(zip(shared, range(900_000, 899_991, -1), strict=True)),
+        "张文泉": 860_064,
+    }
+    assert {row[4] for row in actual} == {date(2026, 11, 7)}
 
 
 def test_same_day_mixed_versions_require_review_then_select_disclosed_amount(isolated):
@@ -305,13 +355,13 @@ def test_same_day_mixed_versions_require_review_then_select_disclosed_amount(iso
     ],
     ids=["filed-correction", "total-versus-float"],
 )
-def test_different_disclosures_accept_only_evidenced_list(
+def test_initial_generation_selects_latest_disclosure_with_changed_amounts(
     isolated,
     names,
     old_amounts,
     new_amounts,
 ):
-    root, reviews, run = isolated
+    root, _, run = isolated
     # §15 气派科技 had three corrected amounts. For 拉卡拉 only the unrestricted amount
     # belongs to this dataset, even though the restructuring filing gave a valid total.
     remaining = list(range(100, 100 - (10 - len(names)), -1))
@@ -322,24 +372,27 @@ def test_different_disclosures_accept_only_evidenced_list(
     )
     _write_raw(root, original + corrected)
     trial = run()
+    assert trial.success
     detail = _result(root, trial)
-    assert "公告名单有差异" in _case(detail)["error"]
-    assert not trial.get_asset_materialization_events()
+    assert _case(detail)["error"] is None
+    assert _case(detail)["discarded_disclosure_rows"] == 10
     expected = dict(zip(accounts, [*new_amounts, *remaining], strict=True))
-    _review(reviews, detail, CODE, expected, selected_date=OTHER_DATE)
-    assert run().success
     assert {row[2]: row[3] for row in _read_silver(root)} == expected
 
 
 def test_true_ties_and_confirmed_extended_disclosure_can_exceed_ten(isolated):
     root, reviews, run = isolated
     tied_names = [f"并列股东 {i:02}" for i in range(24)]
-    tied = _rows(names=tied_names, amounts=[100 - i for i in range(9)] + [90] * 15)
+    tied = _rows(
+        ann=OTHER_DATE,
+        names=tied_names,
+        amounts=[100 - i for i in range(9)] + [90] * 15,
+    )
     extended_names = [f"扩展股东 {i:02}" for i in range(20)]
     extended = _rows(
         OTHER_CODE, names=extended_names, amounts=[100 - i for i in range(20)]
     )
-    _write_raw(root, tied + extended)
+    _write_raw(root, _rows() + tied + extended)
     initial = _result(root, run())
     assert _case(initial, OTHER_CODE)["error"] == "扩展名单的披露范围待核实"
     assert len(_read_silver(root)) == 24
@@ -361,8 +414,11 @@ def test_refresh_preserves_old_group_until_decision_and_keeps_other_stocks(isola
     _write_raw(root, original)
     assert run().success
     old = _read_silver(root)
-    incoming = [_add_variant(original[0], amount="20000"), *original[1:]]
-    _write_raw(root, incoming + _rows(OTHER_CODE))
+    incoming = [
+        _add_variant(row, ann=OTHER_DATE, amount="20000" if i == 0 else None)
+        for i, row in enumerate(original)
+    ]
+    _write_raw(root, original + incoming + _rows(OTHER_CODE))
     refreshed = run()
     detail = _result(root, refreshed)
     assert refreshed.success
@@ -387,7 +443,7 @@ def test_refresh_preserves_old_group_until_decision_and_keeps_other_stocks(isola
 
     expected = {f"股东 {i:02}": 10000 - i for i in range(10)}
     expected["股东 00"] = 20000
-    _review(reviews, detail, CODE, expected)
+    _review(reviews, detail, CODE, expected, selected_date=OTHER_DATE)
     decision = reviews / f"{PERIOD}.json"
     approved = decision.read_text()
     outdated = json.loads(approved)
