@@ -1,6 +1,6 @@
 # DG 融资融券交易汇总 Raw 详细设计 v1
 
-状态：2026-11-30，融资融券交易汇总 DG Raw 已实现，隔离验收和 2026-11-27 正式单分区验收均通过。两个 sensor 已启用，首次自动日更待观察。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-11-30，融资融券交易汇总 DG Raw 已实现，2026-11-27 正式单分区和首批三个历史样本均已通过验收。两个 sensor 已启用，首次自动日更待观察。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -99,4 +99,30 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 全范围 3,374 日预期 3,374 个成功单日运行、3,374 份正式文件、3,374 条物化及 6,748 条检查通过记录。用日历、物理文件、登记和物化日期集合对账，检查结果按批量统计及异常日期抽查。当前正式队列并发上限为 1。仅以 11 月 27 日单次运行 5.551 秒机械外推，3,374 次运行的执行时间合计约 5 小时 12 分钟，排队、重试、故障续跑和验收额外计入。正式样本测量这几项开销后再确定每批规模和时间段，并在日更窗口及在途任务约束下推进。正式批次本轮尚未启动。
 
-隔离验收通过。三个历史样本都写出 9 列并通过两项检查，错日、重复市场、缺市场和北交所上线前出现北交所记录均被拦截。登记 2013-01-04 后，两个日更 sensor 的测试仍选择 11 月 27 日、11 月 30 日。汇总、明细和共享下载器回归 73 项通过，资产目录 12 项及运行合同 113 项通过。新校验器只读核对既有正式 11 月 27 日文件，仍为沪深北三行，字段和文件指纹一致。正式 DG 当前仍加载旧定义，两条汇总 sensor 为 `RUNNING`，三个试验日期尚无分区登记和正式文件，待管理员重载后验收。
+隔离验收通过。三个历史样本都写出 9 列并通过两项检查，错日、重复市场、缺市场和北交所上线前出现北交所记录均被拦截。登记 2013-01-04 后，两个日更 sensor 的测试仍选择 11 月 27 日、11 月 30 日。汇总、明细和共享下载器回归 73 项通过，资产目录 12 项及运行合同 113 项通过。新校验器只读核对既有正式 11 月 27 日文件，仍为沪深北三行，字段和文件指纹一致。正式样本验收见第 11 节。
+
+## 11. 历史三个样本的正式验收
+
+管理员已重载并批准验收。加载结果包含按日期校验交易所的汇总资产和检查，原独立 job 只选择汇总 Raw，两项检查均属同一动态分区。三天均开市，均无已登记分区、同日运行和正式文件。11 月 27 日原文件指纹一致。四条 sensor 均为 `RUNNING`，保留现有状态和日更日期范围。
+
+在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 工作目录通过正式 `http://127.0.0.1:3000/graphql` 的 `orchestrator/__repository__` 执行。逐日确认目标仍为空、登记该日、取原生分区配置和标签、只提交一次，再按返回的运行 ID 验证。当前日通过后才执行下一日。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py preflight
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py submit 2013-01-04
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py verify 2013-01-04 <run_id>
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py submit 2023-02-10
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py verify 2023-02-10 <run_id>
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py submit 2023-02-13
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-history-accept.h3dZGeIm/control.py verify 2023-02-13 <run_id>
+```
+
+预算为 3 个分区、3 个成功运行、3 次正常源请求和 3 份正式 Parquet，重试依共享下载器配置。终验读取同日运行、物化、两项检查、正式 Parquet 日期和交易所键及文件指纹。若提交结果不明，先查询该日运行，按已创建的运行继续读回。失败按第 4 节保留现场，本次不重复提交。结束后复核四条 sensor 状态、11 月 27 日文件和三个日期的单次运行，并清理临时控制文件。
+
+| 交易日 | 正式文件覆盖 | 行数 | 物理列数 | 运行用时 | 正式运行 |
+| --- | --- | ---: | ---: | ---: | --- |
+| 2013-01-04 | SSE、SZSE | 2 | 9 | 6.101 秒 | [53aa8bd0](http://127.0.0.1:3000/runs/53aa8bd0-44a0-4dfc-a763-383c7d15e2bd) |
+| 2023-02-10 | SSE、SZSE | 2 | 9 | 5.619 秒 | [f383a24f](http://127.0.0.1:3000/runs/f383a24f-29c4-4bfe-87c8-e79dffec4137) |
+| 2023-02-13 | BSE、SSE、SZSE | 3 | 9 | 5.878 秒 | [637c461e](http://127.0.0.1:3000/runs/637c461e-e94e-4c32-afea-9d1537d1cdd0) |
+
+三个分区各成功运行一次、各用 1 次源请求并完成 1 页，3 份文件共 7 行。6 条检查均通过，每日两项关联当天同一次物化。独立读回核对交易日期、交易所唯一键、全部物理列和文件指纹。收尾复核四条 sensor 仍为 `RUNNING`，2026-11-27 原文件指纹一致。汇总在既定历史范围内剩余 3,371 个日期待补，正式批次仍需按共用队列安排。
