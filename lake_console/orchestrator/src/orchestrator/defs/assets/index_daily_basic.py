@@ -1,6 +1,7 @@
 """Source-preserving daily index indicators, one Raw file per trading day."""
 
 import dagster as dg
+from pydantic import Field
 
 from orchestrator.defs.index_daily_basic_contract import INDEX_DAILY_BASIC_DATA_CONTRACT
 from orchestrator.defs.io.index_daily_basic_raw import (
@@ -34,6 +35,7 @@ from orchestrator.tushare_download.contracts.index_daily_basic import (
 
 class IndexDailyBasicConfig(dg.Config):
     history_batch_id: str | None = None
+    max_source_requests: int | None = Field(default=None, gt=0)
 
 
 @dg.asset(
@@ -77,6 +79,7 @@ def raw_tushare_index_daily_basic(
         log=context.log,
         previous_run_id=context.run.get_parent_run_id(),
         history_batch_id=config.history_batch_id,
+        max_source_requests=config.max_source_requests,
     )
     return dg.MaterializeResult(
         metadata=index_daily_basic_delivery_metadata(target, facts)

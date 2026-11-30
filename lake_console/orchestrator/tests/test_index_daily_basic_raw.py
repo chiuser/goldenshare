@@ -252,15 +252,18 @@ def prepare(options, plan, max_requests=15, **kwargs):
     )
 
 
-def run_day(isolated, day, batch=None):
+def run_day(isolated, day, batch=None, *, max_source_requests=None):
     _, _, job, instance = isolated
-    config = (
-        {"ops": {INDEX_DAILY_BASIC_ASSET: {"config": {"history_batch_id": batch}}}}
-        if batch
-        else None
-    )
+    asset_config = {}
+    if batch is not None:
+        asset_config["history_batch_id"] = batch
+    if max_source_requests is not None:
+        asset_config["max_source_requests"] = max_source_requests
     return job.execute_in_process(
-        partition_key=day, instance=instance, run_config=config, raise_on_error=False
+        partition_key=day,
+        instance=instance,
+        run_config={"ops": {INDEX_DAILY_BASIC_ASSET: {"config": asset_config}}},
+        raise_on_error=False,
     )
 
 
@@ -368,6 +371,36 @@ def test_full_page_and_empty_tail(isolated, install_source):
     assert (
         receipt["pages"] == [[0, 3000], [3000, 0]] and receipt["termination"] == "empty"
     )
+
+
+@pytest.mark.parametrize("short_page", [True, False])
+def test_daily_sample_budget_counts_retries_and_stops_before_next_page(
+    isolated, install_source, short_page
+):
+    day = "20200722"
+    rows = (
+        daily_rows(day)
+        if short_page
+        else tuple(row_for(f"{index:06}.SH", day) for index in range(3000))
+    )
+    failure = AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+    calls = install_source(lambda _, attempt: failure if attempt < 4 else rows)
+
+    result = run_day(isolated, BEFORE, max_source_requests=4)
+
+    assert [dict(call.params)["offset"] for call in calls] == [0, 0, 0, 0]
+    assert result.success == short_page
+    target = raw_index_daily_basic_path(isolated[0], BEFORE)
+    assert target.exists() == short_page
+    if short_page:
+        (event,) = result.get_asset_materialization_events()
+        receipt = event.event_specific_data.materialization.metadata[
+            "goldenshare/source"
+        ].value
+        assert receipt["request_count"] == 4
+        assert published_rows(isolated, BEFORE) == list(rows)
+    else:
+        assert not result.get_asset_materialization_events()
 
 
 @pytest.mark.parametrize(

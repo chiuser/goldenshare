@@ -395,6 +395,7 @@ def publish_index_daily_basic_day(
     log,
     previous_run_id: str | None = None,
     history_batch_id: str | None = None,
+    max_source_requests: int | None = None,
 ):
     target = raw_index_daily_basic_path(lake_root, day)
     staging = index_daily_basic_staging_root(lake_root)
@@ -423,7 +424,9 @@ def publish_index_daily_basic_day(
                 facts = read_index_daily_basic_checkpoint(candidate, target, day, None)
             else:
                 original_sha = index_daily_basic_file_sha(target)
-                rows, receipt = download_index_daily_basic_day(day)
+                rows, receipt = download_index_daily_basic_day(
+                    day, max_requests=max_source_requests
+                )
                 log.info(
                     "指数每日指标 %s 源返回 %d 行，接受 %d 页，发送 %d 次",
                     day,

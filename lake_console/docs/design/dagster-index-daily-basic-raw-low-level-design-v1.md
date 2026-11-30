@@ -136,7 +136,23 @@
 | 历史速度与取全 | 断言单日和年度实发参数逐项正确。覆盖跨年拒绝、末年截止、科创 50 生效前后、沪深代码同日存储和满页续取。一个代码缺一天时该日待核，其他齐备日可组装 | 对照 2020 年度取数实测和两个边界日的单日回包。正式首批核对该年有效日期，发布候选时源请求为零 |
 | 独立发布与恢复 | 作业仅选本资产及两检查。覆盖预算到达、分页中断后只重下未完成的代码、日候选中断后复用年度结果、批次不匹配、提升后缺事件和目标冲突 | 物化、检查、文件绑定同一个分区。核对恢复实际发送次数及候选或目标复用 |
 
-阶段 1 在现有虚拟环境使用临时 DG 与 Lake 跑数据集测试、下载器注册、Catalog／运行合同回归，并做既有 Ruff 和隔离定义检查。阶段 2 经批准运行三个单日样本，预计 3 个逻辑页，现有重试上限下最多 12 次发送，恢复重取另计。阶段 3 先处理 2020 年未通过的交易日，经完整对账后按年推进。正式写入前核对 Dagster 版本、队列配置和正式执行授权。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
+阶段 1 在现有虚拟环境使用临时 DG 与 Lake 跑数据集测试、下载器注册、Catalog／运行合同回归，并做既有 Ruff 和隔离定义检查。阶段 2 按下文约束执行三个单日样本。阶段 3 先处理 2020 年未通过的交易日，经完整对账后按年推进。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
+
+### 阶段 2 正式样本执行
+
+1. 只登记并逐个执行 `2020-01-02`、`2020-12-31`、`2026-11-27`。使用 `raw_tushare_index_daily_basic_update_job` 的单日源入口，普通作业配置增加可选的 `max_source_requests`，本次显式设为 `4`。`assets/index_daily_basic.py` 将其传到 `io/index_daily_basic_raw.py` 的单日下载分支，复用已有发送预算。未指定该配置的日常作业使用原行为。历史发布由准备好的日候选供数，发送次数为零。
+2. 每个样本预期一页。4 次来自首次发送及最多 3 次失败重试，三个样本总预算为 12 次。成功接受第 4 次发送的短页可以交付。预算用尽且仍需下一页或重试时停止，未取齐的日期不发布。源权限在首个获批样本内验证。比较源数据采用本次响应和候选的 12 列双向差集，提升后核对文件指纹及正式文件字段，无额外源请求。
+3. 正式控制入口为工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator` 对应的 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，通过 `/usr/bin/curl -fsS --max-time 30 -H 'Content-Type: application/json' --data-binary @<本次操作JSON> http://127.0.0.1:3000/graphql` 提交。核对正式 SSE 日历、目标路径、同设备及空间、已有运行、代码位置和队列。加载预算配置时只刷新 `orchestrator` 代码位置，确认无在途运行以及没有本任务以外的待加载代码改动。
+
+| 操作 | GraphQL 入口及范围 |
+| --- | --- |
+| 加载预算配置并读回 | `reloadRepositoryLocation(repositoryLocationName: "orchestrator")`，再用 `isPipelineConfigValid` 核对下面的作业配置。 |
+| 登记分区 | `addDynamicPartition`，代码位置 `orchestrator`，仓库 `__repository__`，分区定义 `cn_a_index_daily_basic_trade_days`。逐个登记上述三个日期。 |
+| 单日执行 | `launchPipelineExecution`，代码位置及仓库同上，作业 `raw_tushare_index_daily_basic_update_job`，`mode=default`，tag `dagster/partition=<样本日>`，配置 `{"ops":{"raw_tushare_index_daily_basic":{"config":{"max_source_requests":4}}}}`。保存 run ID 后等该日成功、文件和检查核对通过，再提交下一日。 |
+
+每次正式作业读取一个日历日期和对应源行情，期望总共写入 44 条记录、3 份正式文件，记录 3 条物化及 6 项检查。文件先写同设备候选，逐文件校验并原子提升。遇到请求超时、运行失败、文件或检查异常时停止后续提交。先按 run ID 检查运行状态和候选记录，保留已通过分区。已经提升但未登记物化的日期可使用原运行记录接续。需要重新发源请求时另行核对预算，经批准后处理。只核验这三个分区。
+
+2026-11-30 开工核对。管理员重载后，正式 Dagster 已显示阶段 1 作业和两项检查，队列并发为 1。本次核对的三个日期均开市，独立分区尚未登记，正式文件尚未生成。预算配置已在隔离环境验证，下载器及数据集回归共 205 项通过。第 4 次收到短页可交付，第 4 次收到满页而仍需下一页时停止，无物化或正式文件。本轮发现工程中有本任务之外的融资融券明细定义改动，保留当前正式代码位置，等待可单独加载本次预算配置或该批并行改动已明确可加载。正式样本暂未启动。
 
 ### 阶段 1 隔离验收记录
 
