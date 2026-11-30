@@ -5,25 +5,27 @@ are real. Expected values are independent original-price HUGEINT recursion.
 """
 
 from d3_support import (
-    assert_closed, assert_templates_once, close_enough, d3_data,
-    request, template_io, values,
+    d3_files as d3_files,
+    assert_closed, assert_templates_once, close_enough, d3_data as d3_data,
+    request, template_io,
 )
-from goldenshare_technical_indicators import CalculationInstance
 
 
 def test_three_video_macd_parameter_sets_share_input_not_state(d3_data, monkeypatch):
     state = d3_data
     with state.case("three_video_macd_parameter_sets"):
-        calculations = tuple(CalculationInstance(identity, "macd", parameters) for identity, parameters in (
+        calculations = tuple({"calculation_id": "macd", "parameters": parameters} for identity, parameters in (
             ("default",{}),("macd9",{"fast":9,"slow":65,"signal":9}),
             ("macd10",{"fast":10,"slow":69,"signal":10}),
         ))
         with template_io(state, monkeypatch):
-            result, service, source = state.run(request(calculations, end=state.times[499], limit=500))
+            result, service, source = state.run(request(calculations, period="1m", end=state.times[499], latest_rows=500))
         assert source.batches == [500] and source.open_calls == 1
         assert result.times == state.times[:500] and result.statistics.source_rows == 500
         assert result.source.read_start == state.times[0] and result.source.read_end == state.times[499]
-        actual = values(result)
+        actual = {label: dict(item.fields) for label, item in zip(
+            ("default", "macd9", "macd10"), result.calculations, strict=True,
+        )}
         for identity, reference_key in (("default","macd"),("macd9","macd9"),("macd10","macd10")):
             reference = state.references[reference_key][:500]
             for column, name in enumerate(("dif","dea","hist"),1):

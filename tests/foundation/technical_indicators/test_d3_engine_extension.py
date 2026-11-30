@@ -6,15 +6,16 @@ failure are substituted. Expected KDJ values below are independent literals.
 """
 
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
 from d3_support import (
-    D3Control, ObservedService, assert_closed, close_enough, d3_data, request,
+    d3_files as d3_files,
+    D3Control, ObservedService, assert_closed, close_enough, d3_data as d3_data, request,
 )
-from goldenshare_technical_indicators import CalculationInstance
 from goldenshare_technical_indicators.calculation.calculation import (
     CalculationDefinition, CalculationOutput, Dependency, OutputField, SqlStep,
 )
@@ -30,7 +31,7 @@ from goldenshare_technical_indicators.errors import (
 from goldenshare_technical_indicators.executor import DuckDBExecutor
 from goldenshare_technical_indicators.output.collector import OutputCollector
 from goldenshare_technical_indicators.service import raise_primary_or_cleanup_error_if_any
-from goldenshare_technical_indicators.sources.contracts import PriceBatch
+from goldenshare_technical_indicators.sources.contracts import PriceBatch, PriceReadSelection
 
 
 _PACKAGE = "goldenshare_technical_indicators.calculation"
@@ -111,7 +112,6 @@ def _record_executor(state, executor, call):
                    for item in executor.statistics],
             live_tables=sorted(executor._live_tables), live_arrow=sorted(executor._live_arrow),
         )
-    state.save()
 
 
 def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
@@ -120,10 +120,10 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
         events = []
         registry = _registry(events, include_kdj=True)
         normalized = normalize_request_and_validate_all_instances(request((
-            CalculationInstance("borrowed", "d3_borrowed_close", {}),
-            CalculationInstance("default", "kdj", {}),
-            CalculationInstance("k1", "kdj", {"k_period": 1}),
-            CalculationInstance("d1", "kdj", {"d_period": 1}),
+            {"calculation_id": "d3_borrowed_close", "parameters": {}},
+            {"calculation_id": "kdj", "parameters": {}},
+            {"calculation_id": "kdj", "parameters": {"k_period": 1}},
+            {"calculation_id": "kdj", "parameters": {"d_period": 1}},
         ), period="day", adjustment="none"), state.config)
         plan = registry.expand_dependencies(normalized)
         control = D3Control(state.config)
@@ -135,7 +135,6 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
                     source_rows=0, input_rows=3, source_files=0, source_open_calls=0,
                     batches=[3], status="running")
         state.calls.append(call)
-        state.save()
         try:
             connection, executor = service._open_execution(control)
             table = "ti_d3_extension_prices"
@@ -144,7 +143,6 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
             executor.declare_table(table)
             inputs = SimpleNamespace(close=lambda: executor.cleanup_drop(table))
             state.input_rows += 3
-            state.save()
             executor.execute(SqlStep("d3_extension_fixture", """
                 CREATE TEMP TABLE ti_d3_extension_prices AS
                 SELECT seq::BIGINT AS seq, trade_date::DATE AS trade_date,
@@ -165,7 +163,7 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
             engine.prepare()
             engine.consume(batch)
             outputs = engine.output_for(batch)
-            assert tuple(identity for identity, _ in outputs.instances) == ("borrowed", "default", "k1", "d1")
+            assert tuple(index for index, _ in outputs.instances) == (0, 1, 2, 3)
             assert events == ["prepare", "consume"]
             assert len([item for item in executor.statistics if item.step_name == "kdj_window"]) == 1
 
@@ -188,7 +186,7 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
                     (53.33333333333333, 65.55555555555556, 53.70370370370370),
                 ),
             }
-            for identity, output in outputs.instances:
+            for (_, output), identity in zip(outputs.instances, ("borrowed", "default", "k1", "d1"), strict=True):
                 projection = "seq,close" if identity == "borrowed" else "seq,k,d,j"
                 columns = (("seq", "BIGINT"), ("close", "DOUBLE")) if identity == "borrowed" else (
                     ("seq", "BIGINT"), ("k", "DOUBLE"), ("d", "DOUBLE"), ("j", "DOUBLE"),
@@ -213,7 +211,8 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
             assert engine.output_for(batch) == outputs
             collector = OutputCollector(
                 executor=executor, request=normalized, instances=service._describe_output_instances(plan),
-                target_first_seq=1, target_rows=3,
+                selection=PriceReadSelection(date(2026, 1, 5), date(2026, 1, 7),
+                                             date(2026, 1, 5), date(2026, 1, 7), 3, 0, True, ()),
             )
             identity, first = outputs.instances[0]
             stale = replace(first, new_first_seq=0, new_last_seq=2)
@@ -277,7 +276,7 @@ def test_template_cache_readonly_cancellation_and_repeat_cleanup(d3_data, monkey
         events = []
         registry = _registry(events, TwoTemplateCalculation, include_kdj=False)
         normalized = normalize_request_and_validate_all_instances(request((
-            CalculationInstance("borrowed", "d3_borrowed_close", {}),
+            {"calculation_id": "d3_borrowed_close", "parameters": {}},
         ), period="day", adjustment="none"), state.config)
         executor = DuckDBExecutor(None, control)
         engine = CalculationEngine(executor, registry.expand_dependencies(normalized))
@@ -298,7 +297,6 @@ def test_template_cache_readonly_cancellation_and_repeat_cleanup(d3_data, monkey
         call = dict(real_control=False, source_kind="no_source", source_rows=0, input_rows=0,
                     source_files=0, source_open_calls=0, status="running")
         state.calls.append(call)
-        state.save()
         primary_error = None
         cleanup_errors = []
         try:

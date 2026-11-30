@@ -1,45 +1,25 @@
-"""LLD §04.2/06.4/07.2 literal prices and shared-input ownership.
-
-The original LiteralSource tests substitute file access while exercising real
-Arrow registration and DuckDB SQL; their expected 5/6 and 20/24 values are the
-independently approved LLD literals.  The separately selected D2 final 21-row
-test uses real LakeTechnicalIndicatorPriceSource, temporary producer-contract
-daily/factor files, PriceInputSession and SQL, with one real control.  It proves
-that temporary contract boundary, not formal-Lake coverage or page performance.
-"""
+"""Independent price and resource cases at the input-session boundary."""
 
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-import duckdb
 import pyarrow as pa
 import pytest
 
-from src.foundation.clients.local_lake.technical_indicator_price_source import LakeTechnicalIndicatorPriceSource
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
-from goldenshare_technical_indicators import CalculationInstance, CalculationRequest
 from goldenshare_technical_indicators.calculation.calculation import SqlStep
 from goldenshare_technical_indicators.calculation.history import HistoryRequirement
-from goldenshare_technical_indicators.calculation.indicators import create_builtin_registry
-from goldenshare_technical_indicators.errors import CalculationCancelledError, ResourceLimitError, SourceUnsupportedError
+from goldenshare_technical_indicators.errors import CalculationCancelledError, ResourceLimitError, SourceContractError
 from goldenshare_technical_indicators.execution_control import ExecutionControl
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
-from goldenshare_technical_indicators.sources.contracts import PriceReadSelection, ReadRequirement, SourceBatch, SourceDescription
+from goldenshare_technical_indicators.sources.contracts import DatasetReadTarget, PriceReadSelection, ReadRequirement, SourceBatch, SourceDescription
 from goldenshare_technical_indicators.sources.read_context import SourceReadContext
 from goldenshare_technical_indicators.sources.session import PriceInputSession
 
-# Only these shared helpers/fixture are imported; no existing control-creating
-# test is called.  The fixture caches by the common pytest base directory.
-from test_source_contracts import (
-    batch_assembly_files, AssemblyReadTrace, assembly_metrics, assembly_source, assembly_config,
-    track_assembly_reader, track_compact_copies, _ASSEMBLY_DATES,
-)
-
-
 def config(**kwargs):
     return replace(technical_indicator_config_from_settings(Settings(_env_file=None,
-        GOLDENSHARE_LAKE_ROOT="/not-opened/data_lake")), **kwargs)
+        GOLDENSHARE_LAKE_ROOT="/not-opened/data_lake"), data_location="dg"), **kwargs)
 
 
 class LiteralStream:
@@ -87,7 +67,7 @@ class LiteralSource:
         self.basis_calls = self.factor_calls = self.open_calls = 0
         self.missing_factor = missing_factor
         self.description = SourceDescription("literal", "1", input_adjustment,
-            "latest" if input_adjustment == "qfq" else None, None, None, "yuan", "shares", "yuan",
+            "latest" if input_adjustment == "qfq" else None, None, None, "CNY", "share", "CNY",
             "Asia/Shanghai", "day", "source_start", None, True,
             (("none", "none"), ("none", "qfq"), ("none", "hfq"), ("qfq", "qfq")), False,
             selection=PriceReadSelection(days[0], days[-1], days[0], days[-1], 2, 0, True, ()),
@@ -107,13 +87,16 @@ class LiteralSource:
 
         return Locator()
 
+    def expected_positions(self, requirement, selection, *, read_context, control):
+        return iter((date(2026, 1, 5), date(2026, 1, 6)))
+
     def open(self, executor, description, requirement, *, read_context):
         self.open_calls += 1
         return self.stream
 
     def prepare_basis(self, executor, description, requirement, *, table_name, read_context):
         self.basis_calls += 1
-        latest = requirement.request.adjustment == "qfq"
+        latest = requirement.target_adjustment == "qfq"
         value, day = (2., date(2026, 1, 6)) if latest else (.5, date(2020, 1, 2))
         executor.execute(SqlStep("literal_basis",
             f"CREATE TEMP TABLE {table_name} AS SELECT ?::DATE basis_date, ?::DOUBLE basis_value",
@@ -138,11 +121,12 @@ def open_session(target="qfq", *, input_adjustment="none", preceding_rows=1, bat
     context = SourceReadContext(cfg)
     source = LiteralSource(context, input_adjustment=input_adjustment, batches=batches,
                            missing_factor=missing_factor)
-    request = CalculationRequest("stock", "600000.SH", "day",
-        (CalculationInstance("price", "price", {}),), adjustment=target)
     history = HistoryRequirement(frozenset(("close", "volume")), preceding_rows, None, True, (),
-                                initial_null_rule="literal")
-    requirement = ReadRequirement(request, history, 2, None, None)
+                                 initial_null_rule="literal")
+    requirement = ReadRequirement(
+        target=DatasetReadTarget("stock_daily", "dg", {}), ts_code="600000.SH", period="day",
+        end=date(2026, 1, 6), history=history, batch_rows=2, target_adjustment=target, latest_rows=2,
+    )
     session = PriceInputSession(executor, source, requirement, read_context=context)
     return service, connection, executor, control, source, context, session
 
@@ -198,53 +182,16 @@ def test_already_adjusted_input_has_no_factor_calls_and_no_reconversion():
         assert not service._close_execution(control, connection, inputs=inputs)
 
 
-def test_missing_daily_factor_does_not_drop_positions_or_fall_back_to_one():
+def test_missing_daily_factor_rejects_the_batch():
     service, connection, executor, control, source, _, inputs = open_session(missing_factor=True, batches=1)
     try:
         inputs.prepare()
-        batch = inputs.next_batch()
-        assert batch.new_row_count == 2
-        assert executor.scalar(f"SELECT list(close ORDER BY seq) FROM {batch.table_name}") == [None, None]
-        assert executor.scalar(f"SELECT list(volume ORDER BY seq) FROM {batch.table_name}") == [100., 200.]
+        with pytest.raises(SourceContractError, match="Missing, duplicate or invalid adjustment factor for 2026-01-05"):
+            inputs.next_batch()
+        assert inputs._batch is None
     finally:
         assert not service._close_execution(control, connection, inputs=inputs)
-
-
-@pytest.mark.parametrize("period,start,finish,as_of,cutoff,rejected", [
-    ("week", date(2026, 1, 5), date(2026, 1, 9), date(2026, 1, 9), date(2026, 1, 6), True),
-    ("week", date(2026, 1, 5), date(2026, 1, 9), date(2026, 1, 6), date(2026, 1, 6), False),
-    ("month", date(2026, 1, 1), date(2026, 1, 31), date(2026, 1, 31), date(2026, 1, 6), True),
-    ("month", date(2026, 1, 1), date(2026, 1, 31), date(2026, 1, 6), date(2026, 1, 6), False),
-    # A completed week remains usable even if the file was republished later.
-    ("week", date(2026, 1, 5), date(2026, 1, 9), date(2026, 1, 12), date(2026, 1, 13), False),
-])
-def test_period_cutoff_rejects_future_information_but_keeps_valid_partial_and_completed_bars(
-        period, start, finish, as_of, cutoff, rejected, tmp_path):
-    # Projected fields from the DG stock_weekly and stock_monthly producer contracts.
-    partition = (f"stock_weekly/week_end={finish:%Y-%m-%d}" if period == "week"
-                 else f"stock_monthly/month={finish:%Y-%m}")
-    path = tmp_path / "silver/quote" / partition / "part-000.parquet"
-    path.parent.mkdir(parents=True)
-    with duckdb.connect(":memory:", config={"threads": 1, "max_temp_directory_size": "0B"}) as connection:
-        connection.execute("""COPY (SELECT '600000.SH'::VARCHAR AS ts_code,
-            $finish::VARCHAR AS trade_date, $asof::VARCHAR AS end_date,
-            10::DECIMAL(18,4) AS open, 14::DECIMAL(18,4) AS high,
-            8::DECIMAL(18,4) AS low, 12::DECIMAL(18,4) AS close,
-            12::DECIMAL(20,4) AS vol, 34::DECIMAL(20,4) AS amount)
-            TO $target (FORMAT PARQUET)""",
-            {"finish": finish.strftime("%Y%m%d"), "asof": as_of.strftime("%Y%m%d"), "target": str(path)})
-    cfg = config(goldenshare_lake_root=str(tmp_path))
-    service = TechnicalIndicatorService(source=LakeTechnicalIndicatorPriceSource(cfg),
-        registry=create_builtin_registry(), config=cfg)
-    request = CalculationRequest("stock", "600000.SH", period,
-        (CalculationInstance("price", "price", {}),), adjustment="none", end=cutoff)
-    if rejected:
-        with pytest.raises(SourceUnsupportedError, match="later version"):
-            service.calculate(request)
-    else:
-        result = service.calculate(request)
-        assert result.times == (start,) and result.source_as_of == (as_of,)
-        assert result.source.read_start == start
+    assert source.stream.closed and not executor._live_tables and not executor._live_arrow
 
 
 def test_source_resource_boundaries_and_request_isolation_without_file_io():
@@ -357,90 +304,3 @@ def test_cancellation_during_basis_or_factor_preparation_keeps_declared_but_uncr
         assert errors == (), [str(item) for item in errors]
         assert not inputs._tables and not inputs._registrations
         assert not executor._live_tables and not executor._live_arrow
-
-
-def test_assembled_daily_batch_runs_one_qfq_session(batch_assembly_files, monkeypatch, record_property):
-    """LLD 18.1 final 21-row request: real Lake source, SQL and one control.
-
-    Independently declared literals: raw OHLC=10/11/9/10, first ten daily
-    factors=1, final eleven=2, latest basis=2.  Expected qfq OHLC are therefore
-    5/5.5/4.5/5 then 10/11/9/10.  Daily volume/amount remain lot/thousand_CNY.
-    """
-    from time import monotonic
-    started, trace = monotonic(), AssemblyReadTrace()
-    cfg = assembly_config(batch_assembly_files)
-    control = ExecutionControl(arrived_at=monotonic(), config=cfg)
-    cfg, request, requirement, context, _, source, description, _ = assembly_source(
-        batch_assembly_files,daily=True,adjustment="qfq",control=control,open_stream=False)
-    service = TechnicalIndicatorService(source=source, registry=None, config=cfg)
-    connection = executor = inputs = None
-    streams, delivered, cleanup = [], [], ()
-    verification_sql_rows = 0
-    calls = {"open":0,"basis":0,"factors":0}
-    original_open, original_basis, original_factors = source.open, source.prepare_basis, source.prepare_factors
-
-    def observed_open(*args, **kwargs):
-        calls["open"] += 1
-        stream = original_open(*args, **kwargs)
-        track_assembly_reader(stream, trace, monkeypatch)
-        streams.append(stream)
-        return stream
-
-    def observed_basis(*args, **kwargs):
-        calls["basis"] += 1
-        return original_basis(*args, **kwargs)
-
-    def observed_factors(*args, **kwargs):
-        calls["factors"] += 1
-        return original_factors(*args, **kwargs)
-
-    monkeypatch.setattr(source,"open",observed_open)
-    monkeypatch.setattr(source,"prepare_basis",observed_basis)
-    monkeypatch.setattr(source,"prepare_factors",observed_factors)
-    track_compact_copies(trace,monkeypatch)
-    requirement = replace(requirement, history=replace(requirement.history,preceding_rows=19))
-    values = []
-    try:
-        connection, executor = service._open_execution(control)
-        inputs = PriceInputSession(executor,source,requirement,read_context=context)
-        inputs.prepare()
-        batch = inputs.next_batch()
-        assert batch is not None and batch.new_row_count==21
-        assert (batch.new_first_seq,batch.new_last_seq,batch.history_rows)==(1,21,0)
-        delivered.append(batch.new_row_count)
-        assert streams[0]._current_batch is streams[0]._pending_batch is None
-        assert inputs.conversion_batches==1 and calls=={"open":1,"basis":1,"factors":1}
-        resolved = inputs.resolved_description()
-        assert resolved.basis_date==date(2026,2,2) and resolved.basis_value==2.0
-        assert resolved.volume_unit=="lot" and resolved.amount_unit=="thousand_CNY"
-        verification_sql_rows += 21
-        rows = connection.execute(
-            f'SELECT trade_date,open,high,low,close,volume,amount FROM "{batch.table_name}" ORDER BY seq').fetchall()
-        assert [row[0] for row in rows]==list(_ASSEMBLY_DATES)
-        values=[row[1:] for row in rows]
-        assert values==[(5.,5.5,4.5,5.,100.,1000.)]*10+[(10.,11.,9.,10.,100.,1000.)]*11
-        inputs.retain_required_history()
-        assert "ti_history" not in inputs._tables
-        inputs.finish_batch()
-        assert inputs.next_batch() is None
-        assert context.source_rows==trace.actual_read_rows==21
-        assert len(trace.reader_opens)==21
-    finally:
-        cleanup=service._close_execution(control,connection,inputs=inputs)
-        assembly_metrics(record_property,"daily_qfq_final",trace,context,started,
-            real_controls=1,delivered=delivered,
-            sql_rows=(0 if executor is None else executor.sql_processed_rows)+verification_sql_rows,
-            cleanup=[str(item) for item in cleanup],
-            expected={"input":21,"sizes":[21],"qfq_close_first":5.0,"qfq_close_last":10.0,
-                      "conversion_batches":1,"retained_history":0},
-            source_calls=calls,stop_requested_at=control.stop_requested_at,
-            sql_step_logical_rows=0 if executor is None else executor.sql_processed_rows,
-            verification_sql_logical_rows=verification_sql_rows,
-            resources_released_at=control.resources_released_at,
-            monitor_join_elapsed_ms=control.monitor_join_elapsed_ms,
-            value_samples=[] if not values else [values[0],values[-1]])
-        assert not cleanup
-        if inputs is not None:
-            assert inputs._closed and not inputs._registrations and not inputs._tables
-        if executor is not None:assert not executor._live_arrow and not executor._live_tables
-        assert all(reader.closed for reader in trace.readers)

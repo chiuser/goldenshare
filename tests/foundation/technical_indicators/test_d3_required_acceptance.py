@@ -11,8 +11,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from d3_support import d3_data, request
-from goldenshare_technical_indicators import CalculationInstance
+from d3_support import d3_data as d3_data, request, d3_files as d3_files
 from goldenshare_technical_indicators.contracts import CalculationStatistics
 from goldenshare_technical_indicators.errors import OutputContractError, RequestInvalidError
 from goldenshare_technical_indicators.output.contracts import (
@@ -29,9 +28,9 @@ def test_one_unrepresentable_macd_component_rejects_before_price_rows(d3_data):
     with state.case("one_unrepresentable_macd_component_rejects_before_price_rows"):
         before = (state.input_rows, state.sql_rows, state.real_controls, state.fixture_rows)
         config = replace(state.config, goldenshare_lake_root=str(state.literal_root))
-        selected = request((CalculationInstance("macd", "macd", {
+        selected = request(({"calculation_id": "macd", "parameters": {
             "fast": 12, "slow": 1152921504606846976, "signal": 9,
-        }),), period="day", adjustment="none")
+        }},), period="day", adjustment="none")
         with pytest.raises(RequestInvalidError) as caught:
             state.run(selected, real=False, config=config)
         call = state.calls[-1]
@@ -57,7 +56,7 @@ def test_output_description_copies_external_containers(d3_data):
         parameters = [["period", 20]]
         field = OutputFieldDescription("value", "DOUBLE", True, "前N−1位置NULL")
         fields = [field]
-        description = OutputInstanceDescription("ma20", "ma", "1.0.0", parameters, fields)
+        description = OutputInstanceDescription(0, "ma", "1.0.0", parameters, fields)
         parameters[0][1] = 99
         parameters.append(["other", 1])
         fields.clear()
@@ -67,7 +66,7 @@ def test_output_description_copies_external_containers(d3_data):
         assert isinstance(description.parameters[0], tuple)
         assert isinstance(description.fields, tuple)
         with pytest.raises(FrozenInstanceError):
-            description.instance_id = "changed"
+            description.calculation_index = 1
         with pytest.raises(FrozenInstanceError):
             field.name = "changed"
 
@@ -116,11 +115,11 @@ def test_read_range_rejects_internal_handoff_errors(d3_data):
 def test_unknown_global_dates_are_not_inferred_from_read_range(d3_data):
     state = d3_data
     with state.case("unknown_global_dates_are_not_inferred_from_read_range"):
-        selected = request((CalculationInstance("ma20", "ma", {}),),
-                           period="day", adjustment="none", start=date(2026, 2, 3))
+        selected = request(({"calculation_id": "ma", "parameters": {}},),
+                           period="day", adjustment="none", end=date(2026, 2, 3), latest_rows=1)
         field = OutputFieldDescription("value", "DOUBLE", True, "前N−1位置NULL")
         instances = (OutputInstanceDescription(
-            "ma20", "ma", "1.0.0", (("period", 20),), (field,),
+            0, "ma", "1.0.0", (("period", 20),), (field,),
         ),)
         # A pure source-description literal, not a source implementation or a
         # claim that another set of Lake files has been read.
@@ -132,12 +131,13 @@ def test_unknown_global_dates_are_not_inferred_from_read_range(d3_data):
             history_origin_rule="source_start", available_through=None,
             supports_partial_period=True, supported_adjustment_paths=(("none", "none"),),
             converted=False,
-            selection=PriceReadSelection(None, None, None, None, 0, 0, False, ()),
+            selection=PriceReadSelection(date(2026, 2, 2), date(2026, 2, 2),
+                                         date(2026, 1, 5), date(2026, 2, 2), 1, 20, False, ()),
         )
         statistics = CalculationStatistics(21, 0, 21, 0, 0, 0, 0.0)
         arguments = dict(
-            request=selected, instances=instances, statistics=statistics, rows=(),
-            columns=("period_start", "value_0_0"),
+            request=selected, instances=instances, statistics=statistics, rows=((21, date(2026, 2, 2), 7.5),),
+            columns=("seq", "period_start", "value_0_0"),
             value_columns=(("value_0_0",),),
             read_start=date(2026, 1, 5), read_end=date(2026, 2, 2),
         )
@@ -147,11 +147,11 @@ def test_unknown_global_dates_are_not_inferred_from_read_range(d3_data):
             date(2026, 1, 5), date(2026, 2, 2),
         )
         assert result.statistics.source_rows == 21
-        assert result.times == () and result.source_as_of is None
-        assert result.range.count == 0
-        assert result.range.actual_start is result.range.actual_end is None
+        assert result.times == (date(2026, 2, 2),) and result.source_as_of is None
+        assert result.range.count == 1
+        assert result.range.actual_start == result.range.actual_end == date(2026, 2, 2)
         assert result.msg == ""
-        assert result.calculations[0].fields == (("value", ()),)
+        assert result.calculations[0].fields == (("value", (7.5,)),)
         declared = build_calculation_result(
             description=replace(source, available_through=date(2026, 2, 5)), **arguments,
         )

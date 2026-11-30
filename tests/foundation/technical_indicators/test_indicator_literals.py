@@ -7,14 +7,13 @@ explicitly unadjusted; no factor is required. Timing alone is substituted.
 from dataclasses import replace
 from datetime import date
 
-from d3_support import assert_closed, close_enough, d3_data, request, values
-from goldenshare_technical_indicators import CalculationInstance
+from d3_support import assert_closed, close_enough, d3_data as d3_data, request, d3_files as d3_files
 
 
 def test_literal_formulas_initialization_and_period_edges(d3_data):
     state = d3_data
     with state.case("literal_formulas_and_period_edges"):
-        calculations = tuple(CalculationInstance(identity, kind, parameters) for identity, kind, parameters in (
+        examples = (
             ("price","price",{}),("ma2","ma",{"period":2}),("ma1","ma",{"period":1}),
             ("ma_large","ma",{"period":10001}),
             ("boll2","boll",{"period":2}),("boll0","boll",{"period":2,"multiplier":0}),
@@ -23,10 +22,11 @@ def test_literal_formulas_initialization_and_period_edges(d3_data):
             ("identity_macd","macd",{"fast":1,"slow":2,"signal":1}),
             ("kdj","kdj",{}),("flat_kdj","kdj",{"window":1,"k_period":1,"d_period":1}),
             ("same_ma2","ma",{"period":2}),
-        ))
+        )
+        calculations = tuple({"calculation_id": kind, "parameters": parameters} for _, kind, parameters in examples)
         config = replace(state.config, goldenshare_lake_root=str(state.literal_root))
         result, service, source = state.run(request(calculations, period="day", adjustment="none"), config=config)
-        actual = values(result)
+        actual = {example[0]: dict(item.fields) for example, item in zip(examples, result.calculations, strict=True)}
         assert result.times == (date(2026,1,5),date(2026,1,6),date(2026,1,7))
         assert result.range.count == 3 and source.batches == [3]
         assert result.msg == "" and result.source_as_of is None

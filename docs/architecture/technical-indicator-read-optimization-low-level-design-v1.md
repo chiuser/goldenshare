@@ -727,3 +727,28 @@ LIMIT %s
 **取消和重试。** DG 股票 30 分钟、DG 指数周线、隔离 PostgreSQL 上证日线和指数周线在第一批实际行情读取后触发取消，分别在 2.050、1.529、1.746、1.354 毫秒释放资源，均在 2,000 毫秒清理时限内。四次均无成功回包，执行槽和 PostgreSQL 签出连接归零，DG 指数周线的临时行情表被清理。同参重试的业务回包、实际选页和读取记录与未取消请求一致。
 
 **独立审计结论。** 阶段 4 符合 §17.1–17.5，隔离验收通过。定向回归 590 项通过，包含请求和编码合同、读数错误、页大小、取消以及子系统依赖检查。全目录收集与 `f7cf69d32` 对照，已修复输出测试对退役分钟夹具的导入，余下 16 个收集错误均为基线里已有的 `CalculationInstance` 旧导入，未计入通过数。文档、白空格和变更文件静态检查通过。
+
+<a id="operator-legacy-test-repair"></a>
+
+### 17.8 遗留算子库测试修复
+
+2026-11-30 在现行源码重新执行 `pytest --collect-only`，算子库目录收集到 400 项，另有 16 个模块因旧 `CalculationInstance` 导入未能收集。复核旧夹具还发现历史运行会把进度和对照写回仓库 `reports/`。本次只改测试与交付记录，复用当前生产合同和已核验的隔离样本。
+
+| 测试位置 | 修复与覆盖要求 |
+| --- | --- |
+| `tests/foundation/technical_indicators/d3_support.py` 与使用它的 `test_batch_lifecycle.py`、`test_d3_*.py`、`test_empty_results.py`、`test_history_and_paging.py`、`test_indicator_literals.py`、`test_smoothing_boundaries.py` | 普通请求按样本显式使用带时区的 `end` 与 `latest_rows`，指标匹配 `calculation_id` 与参数。现行入口若对旧数据形态不提供请求能力，将有效断言迁到受支持周期或已有真实读取、引擎、输出测试。分页检查使用当前包含式截止日，保留逐根独立预期、空页、批处理、终读和取消清理。停止使用历史执行状态控制测试次序、读数或跳过。 |
+| `test_fourth_batch_fix.py`、`test_locator_error_classification.py`、`test_request_reuse_correction.py`、`test_source_contracts.py` | 逐项核对旧分钟定位、文件流、合批、价格读取与重复读数用例。当前读取入口仍支持的行为用真实合同的临时 Parquet 和当前读取点验证。历史专用实现的断言按现行 `test_index_minutes_recent.py`、`test_stock_minutes_recent.py`、`test_stage_b_stock_daily.py` 等覆盖逐项对账，只有已经具备对应回归的旧执行入口才可退出。 |
+| `test_errors_and_cleanup.py`、`test_price_adjustment.py`、`test_table_rename.py` | 保留独立的资源、复权和临时表断言，调整失效的测试相互导入。复权输入和结果按现行数据合同验证，数据库、流及资源失败保留原错误。仅作为旧整轮执行统计、已由现行用例覆盖或已随实现退役的检查，在收尾记录注明对应证据。 |
+
+用当前 `CalculationRequest` 和 `CalculationValues` 定义核对输入与输出，夹具复用现行测试已验证的文件结构。用历史数据做参考时只读，临时文件放 pytest 的仓库外目录。预算为零次正式 DG 和 Prod 读取或写入。取消、重试和失败用例采用隔离资源，重跑复用同一批输入并检查释放结果。先确认 16 个模块的收集错误消失，再执行算子库测试目录，最后收集并运行适用的仓库测试。记录旧用例的保留、迁移或对应覆盖，以及全量仍受环境或其他基线影响的失败。
+
+**实施复核（2026-11-30）。** 旧类型导入已清理，测试采用现行请求参数和输出顺序，指标结果继续校验实际参数和独立预期。D3 夹具在临时目录生成 DG 行情，只读原 D3 独立计算的参考快照。历史审批状态、固定执行次序、报告写入和外部临时文件不再参与这些回归。
+
+- 旧分钟文件逐年扫描和旧起始日页边界已退出。用现行分钟文件、包含式截止时间和普通分页重验逐根指标及 500、500、500、100 根四页和再向前查询时的空页。仍覆盖不同 MACD 参数共用最长所需预热、到达实际起点和输入预算不足。
+- 旧按文件装配的错误断言改到当前 Arrow 批次和 DG 元数据入口，覆盖批次未释放时拒绝继续、取消、行数上限、投影行组上限、内存错误和关闭失败。真实 Parquet 的选页范围、一次读取和数量错误继续由 [指数分钟](../../tests/foundation/technical_indicators/test_index_minutes_recent.py)、[股票分钟](../../tests/foundation/technical_indicators/test_stock_minutes_recent.py) 和 [股票日线](../../tests/foundation/technical_indicators/test_stage_b_stock_daily.py) 核对。
+- 旧无效的股票周月线不复权夹具退出。部分周期、实际截止日和既有前复权价格继续由 [股票周月线](../../tests/foundation/technical_indicators/test_stock_period_calculation.py) 核对。保留独立复权字面值、跨页复权基准、缺失复权因子报错、临时表改名和失败释放。
+- 输出截断、行数不符和读取资源清理由 D3 定向用例与 [现行输出回归](../../tests/foundation/technical_indicators/test_stage_c_output.py) 覆盖。旧轮验收记录的跨请求累计 SQL 数及进度账本不作为当前单请求合同，单请求仍检查一次取数、最终结果读取、错误原因及资源释放。
+
+算子库目录完整执行通过 463 项，其中周月线使用隔离 PostgreSQL。另补回投影行组限制用例，最终复跑不使用 PostgreSQL 的 444 项均通过。按两次执行的用例清单合计覆盖算子库最终 464 项。工作区按 pytest 配置收集全仓 11,287 项，无收集错误。文档、差异和变更文件静态检查通过。正式 DG 和 Prod 新增读写均为零，生产代码、历史报告和数据库保持原状。
+
+全仓执行在隔离源码副本中进行，发现算子库之外的失败后中止。当时有 5,171 项通过、143 项跳过、80 项断言失败及 731 项执行错误。算子库的 18 项沙箱错误均出现在隔离 PostgreSQL 回环绑定，允许本机回环后已通过。单独用原自选集成用例复现同一沙箱错误。其余全仓失败未逐项归因，全仓执行未通过。

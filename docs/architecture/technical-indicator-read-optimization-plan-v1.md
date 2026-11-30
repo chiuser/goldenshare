@@ -2,7 +2,7 @@
 
 **2026-11-23｜原轮交付完成。** 阶段 1 至 4 已在 `dev-interface` 提交并通过复核，阶段 5 已完成 Prod 只读评估。评估结论和验收只代表当时范围。 [本地交付记录](technical-indicator-read-optimization-low-level-design-v1.md#local-read-optimization-closeout) · [Prod 评估结果](technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation)
 
-**2026-11-28｜后续调整已交付阶段 1、2。** 本地普通分钟每页默认和最多 500 根，本地日线、指数周月线和普通分钟选页已清理旧起始日处理。股票 K 线共享 HTTP 参数声明随阶段 3 一并清理。阶段 3 先冻结旧版正式只读回包，再迁移 Prod，阶段 4 删除公共 `CalculationRequest.start`。指数日线九转按专项顺序接入、切换和退场。各阶段按已有行情、指标、图层、数据来源和可达历史验收，量化结构和顶底识别按原合同运行。 [阶段 1 复核](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-audit) · [阶段 2 LLD 和验收](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) · [公共请求迁移 §9](#remove-calculation-request-start) · [指数日线九转方案](technical-indicator-nine-turn-plan-v1.md#index-daily-nine-turn-retirement)
+**2026-11-30｜后续七阶段已完成。** 本地普通分钟每页默认和最多 500 根。股票、指数详情 K 线按截止日和根数选页，旧 HTTP 输入 `startDate` 和算子库 `CalculationRequest.start` 已退场。主要指数日 K 在本地和 Prod 均由算子库同批计算，页面读取日 K 回包中的九转，旧独立指数日线九转接口已下线并通过正式验收。主要指数日线趋势通道扩围在独立专项上线并收尾。 [七阶段交付记录](#remove-calculation-request-start) · [九转正式收尾](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance) · [趋势通道扩围正式验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
 
 本专项减少已接算子库链路的重复读取。本地股票日线、指数日线和指数周月线按截止日和根数取数。本次也曾优化独立指数 5 分钟区间读取，该入口于 2026-11-27 清退。现行指数分钟详情按截止时间和根数读取。原基线见[股票首屏验收](../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md)、[指数日线验收](../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance)和[上一次股票日线读取修复](technical-indicator-stock-period-low-level-design-v1.md#stock-daily-read-repair)。
 
@@ -125,17 +125,17 @@
 
 **已确认的目标。** 本地和 Prod 的股票、指数 K 线均以截止时间为查询边界，分页按期望返回根数向前取历史。HTTP 请求中的 `startDate` 统一拒绝。业务查询一批 K 线时只把截止时间和期望返回根数交给算子库。先迁移仍使用 `start` 的调用方，再删除公共请求字段和只服务旧区间计算的代码。内部仍根据已选行情取得首根日期、预热起点和必要的查询边界。算子回包保留现有 `requested.start` 字段，新的计算结果固定为 `null`，实际首根使用 `range.actual_start`。股票月线原有的整段可用历史回包保持现有行为。
 
-| 阶段 | 方案和通过标准 |
+| 阶段 | 交付和验收结果 |
 | --- | --- |
-| 1. 普通分钟分页 | 六个入口统一每批最多 500 根，只用 `latest_rows` 传期望根数。验收 500 根续页、501 根在读行情前拒绝、量化结构 1,500 根历史读取及预算仍有效。 [LLD §14](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld) |
-| 2. 本地起始日清理 | 阶段 1 通过后，清理 §7 的分钟起始日和股票三年限制、§8 的本地股票日线起始日及补传上市日，以及本地指数周月线的起始日。用已交付的本地指数日线作为回归基线，验证首批、续页、短页、空页和未完成周期。 [LLD §15](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld) |
-| 3. Prod 选页迁移 | 阶段 2 通过后，用实际交付的版本冻结旧版正式只读 HTTP 回包和读取次数。股票日线、上证算子日线和指数周月线从 PostgreSQL 同批读数用于选页、计算和组装，保留各自的缺数和历史查询行为。股票、指数普通和调试 K 线统一拒绝 `startDate`，包含 Prod 指数成品日 K。成品分支按截止日和根数读取原成品，原上限为 2,000 根。 [LLD §16](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld) |
-| 4. 删除公共 `start` | 阶段 2、3 完成后先证明所有调用方清零，再删除 `CalculationRequest.start` 和旧区间分支。删字段后的候选重新验收算法、预热、日期、分页和序列化合同。 [LLD §17](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld) |
-| 5. 指数日 K 带九转并统一计算 | 原九转同页回包范围已验收。按管理员确认的后端补充，先核实 Prod 基础行情的量额及历史覆盖，再将全部主要指数普通和调试日 K 统一为同批算子计算，单页最多 500 根，首屏盘口切到已核实的基础行情。后端独立验收通过后交阶段 6。 [现行方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [后端补充 LLD](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld) |
-| 6. 指数页面切换 | 后端补充通过后，按本地游标切换主要指数日线图、续页和技术面，验证日 K 同页重试，与统一计算后端同批发布。验证正常页面无旧独立日线九转请求。 [九转 LLD 阶段 6](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6) |
-| 7. 独立日线九转退场 | 阶段 6 验收通过且受支持调用方无旧请求后，删除独立日线九转路由、专用查询和剩余引用。验收旧路由 404 及 OpenAPI 清零。 [九转 LLD 阶段 7](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7) |
+| 1. 普通分钟分页 | 六个入口每批最多 500 根，通过 500 根续页和 501 根读行情前拒绝的验收。量化结构的 1,500 根内部读取通过回归。 [阶段 1 复核](technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-audit) |
+| 2. 本地起始日清理 | 已清理分钟起始日和股票分钟三年限制、股票日线补传上市日和本地指数周月线起始日。首批、续页、短页、空页和未完成周期通过对照。 [阶段 2 复核](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-audit) |
+| 3. Prod 选页迁移 | 股票日线、当时走算子的上证日线和指数周月线改为从 PostgreSQL 同批选页、计算和组装。候选使用正式数据做只读回包和 SQL 对照。普通、调试及当时的指数成品日 K 分支均已退场 HTTP `startDate`。 [阶段 3 复核](technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-stage3-audit) |
+| 4. 删除公共 `start` | `CalculationRequest.start` 及旧区间读取分支已删除，日期、预热、翻页和回包合同的隔离对照通过。 [LLD §17.7 阶段 4 实施验收](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld) |
+| 5. 指数日 K 带九转并统一计算 | 主要指数普通和调试日 K 统一由算子同批计算，单页最多 500 根，首屏盘口改读已核实的基础行情。正式只读补充验收通过。 [后端正式验收](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit) |
+| 6. 指数页面切换 | 日线图、续页和技术面改读日 K 同批九转，前后端同批发布。正式业务请求通过，核对窗口内旧日线九转请求为零。 [阶段 6 正式验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) |
+| 7. 独立日线九转退场 | 旧路由、专用查询和页面补查已清理。线上旧地址返回 404，OpenAPI 无该路径，上证同参 500 根日 K 回包对照通过。 [阶段 7 正式验收](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance) |
 
-实施依赖和退场条件见 [本地起始日 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)、[Prod 选页迁移 LLD](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)和[公共请求退场 LLD](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)。依次按实际回包、错误及翻页语义、读取和取消重试预算、有界真实验收判断能否清理。旧 Prod 成品日 K 和 2,000 根已完成的对照属于历史记录。阶段 6、7 以后，主要指数趋势通道扩展复用统一后的日线计算和分页。 [趋势通道后续方案](technical-indicator-kline-composition-refactor-plan-v1.md#5-后续功能改造主要指数日线趋势通道)
+实施依赖、读数预算和回归条件见 [本地起始日 LLD](technical-indicator-read-optimization-low-level-design-v1.md#local-start-cleanup-lld)、[Prod 选页迁移 LLD](technical-indicator-read-optimization-low-level-design-v1.md#prod-recent-kline-lld)和[公共请求退场 LLD](technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld)。旧 Prod 成品日 K 和 2,000 根单页对照属于阶段 3 的历史记录。主要指数趋势通道扩围已复用统一后的日线计算和分页，正式发布验收见[趋势通道扩围 LLD](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)。
 
 ### 9.1 阶段 3 的改动边界
 
@@ -151,3 +151,7 @@
 - **Prod 指数成品日 K。** 其他指数日线和上证 `501–2,000` 根请求仍读 `core_serving.index_factor_pro`，按截止日倒序取最近的期望根数。删除 HTTP 起始日绑定、由该参数产生的查询下界，以及调用方的 K 线请求字段。历史通过现有截止日和根数请求，日线成品路径的 2,000 根上限继续有效。 [成品查询](../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L229) · [指数普通与调试接口规则](technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-start-date-retirement)
 
 既有 Prod 只读 SQL 对照用于选择样本。开工前冻结当前交付版的正式只读 HTTP 基线。按同一标的、截止日和根数核对候选回包、原错误和游标，记录业务 SQL 次数及同一批行情的重复读取情况。样本、取消重试及读取预算以 LLD §16.3 为准。阶段 3 候选已通过独立审计，正式读数及管理员批准的四次补测见 LLD §16.4。 [旧 SQL 评估](technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation) · [正式对照与开工条件](technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-baseline-acceptance) · [实际验收结果](technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-stage3-audit)
+
+### 9.2 算子库遗留回归清理
+
+恢复算子库测试目录的完整收集和运行。将仍依赖旧请求、旧结果类型和历史验收执行状态的测试迁到当前算子及数据源合同，保留有效的公式、分页、失败和资源释放覆盖。历史报告保留为原轮证据。范围限算子库回归与说明，验收使用隔离数据，先跑算子库目录，再核对仓库全量结果。 [测试修复 LLD](technical-indicator-read-optimization-low-level-design-v1.md#operator-legacy-test-repair)

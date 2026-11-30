@@ -7,6 +7,7 @@ Other literal rows locate the same rename failure and cancellation boundaries.
 No real ExecutionControl, monitor thread, server or durable database is used.
 """
 
+from datetime import date
 import json
 import threading
 from time import monotonic
@@ -16,12 +17,12 @@ import pyarrow as pa
 import pytest
 
 from src.foundation.config.settings import Settings, technical_indicator_config_from_settings
-from goldenshare_technical_indicators import CalculationInstance, CalculationRequest
 from goldenshare_technical_indicators.calculation.calculation import SqlStep
 from goldenshare_technical_indicators.calculation.history import HistoryRequirement
 from goldenshare_technical_indicators.errors import CalculationCancelledError, CalculationExecutionError
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
-from goldenshare_technical_indicators.sources.contracts import PriceBatch, ReadRequirement
+from goldenshare_technical_indicators.sources.contracts import DatasetReadTarget, PriceBatch, PriceReadSelection, ReadRequirement
+from goldenshare_technical_indicators.sources.read_context import SourceReadContext
 from goldenshare_technical_indicators.sources.session import PriceInputSession
 
 
@@ -57,11 +58,11 @@ class RenameTestControl:
 @pytest.fixture
 def rename_execution(record_property):
     cfg = technical_indicator_config_from_settings(Settings(_env_file=None,
-        GOLDENSHARE_LAKE_ROOT="/not-accessed/data_lake"))
+        GOLDENSHARE_LAKE_ROOT="/not-accessed/data_lake"), data_location="dg")
     service = TechnicalIndicatorService(source=None, registry=None, config=cfg)
     control = RenameTestControl()
     connection, executor = service._open_execution(control)
-    state = SimpleNamespace(connection=connection, executor=executor, control=control,
+    state = SimpleNamespace(config=cfg, connection=connection, executor=executor, control=control,
                             inputs=None, literal_rows=0, verification_rows=0)
 
     def literal(name, select, rows):
@@ -189,18 +190,23 @@ def test_rename_sql_error_keeps_both_cleanup_names(rename_execution, when):
 @pytest.mark.parametrize("mode", ["normal", "sql_error", "cancel"])
 def test_session_history_rename_and_cleanup(rename_execution, mode):
     s = rename_execution
-    request = CalculationRequest("stock", "600000.SH", "day",
-        (CalculationInstance("price", "price", {}),), adjustment="qfq")
     rows, keep = (21, 19) if mode == "normal" else (3, 2)
-    requirement = ReadRequirement(request, HistoryRequirement(frozenset(("close",)), keep,
-        None, True, (), "Literal post-adjustment history"), 8192, None, None)
-    inputs = PriceInputSession(s.executor, None, requirement, read_context=None)
+    requirement = ReadRequirement(
+        target=DatasetReadTarget("stock_daily", "dg", {}), ts_code="600000.SH", period="day",
+        end=date(2026, 2, 4), history=HistoryRequirement(frozenset(("close",)), keep, None, True, (),
+                                                       "Literal post-adjustment history"),
+        batch_rows=8192, target_adjustment="qfq", latest_rows=rows + 1,
+    )
+    inputs = PriceInputSession(s.executor, None, requirement, read_context=SourceReadContext(s.config))
     s.inputs = inputs
     # Start at the already materialized input boundary; no file/source is used.
     inputs._own_table("ti_price_window")
     s.literal("ti_price_window", "SELECT i::BIGINT AS seq, "
               "CASE WHEN i<=10 THEN 5.0::DOUBLE ELSE 10.0::DOUBLE END AS close "
               f"FROM range(1,{rows+1}) p(i)", rows)
+    selection = PriceReadSelection(date(2026, 1, 5), date(2026, 2, 4),
+                                   date(2026, 1, 5), date(2026, 2, 4), rows + 1, 0, True, ())
+    inputs.description = SimpleNamespace(selection=selection)
     inputs._prepared, inputs._rows = True, rows
     inputs._batch = PriceBatch("ti_price_window", 1, rows, rows, 0, (), ("close",), "qfq")
     if mode != "normal":

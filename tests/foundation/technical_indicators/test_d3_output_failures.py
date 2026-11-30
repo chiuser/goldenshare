@@ -9,8 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from d3_support import D3Control, ObservedService, TracedSource, d3_data, request
-from goldenshare_technical_indicators import CalculationInstance
+from d3_support import D3Control, ObservedService, TracedSource, d3_data as d3_data, request, d3_files as d3_files
 from goldenshare_technical_indicators.calculation.calculation import SqlStep
 from goldenshare_technical_indicators.calculation.engine import CalculationEngine
 from goldenshare_technical_indicators.errors import (
@@ -20,7 +19,7 @@ from goldenshare_technical_indicators.errors import (
 
 
 def _literal_request():
-    return request((CalculationInstance("ma","ma",{"period":2}),),period="day",adjustment="none")
+    return request(({"calculation_id": "ma", "parameters": {"period":2}},),period="day",adjustment="none")
 
 
 def _literal_config(state, **changes):
@@ -187,11 +186,6 @@ def test_result_fetch_continues_after_short_batch_and_preserves_fetch_error(d3_d
             executor.cleanup_drop("ti_d3_read")
             errors = service._close_execution(control,connection)
             state.sql_rows += executor.sql_processed_rows
-            state.queries.extend(dict(name="executor_"+s.step_name,logical_input_rows=s.logical_input_rows,
-                                      output_rows=s.output_rows,status="failed" if s.failed else "passed",
-                                      elapsed_seconds=s.elapsed_ms/1000)
-                                 for s in executor.statistics)
-            state.save()
             assert not errors and not executor._live_tables
 
 
@@ -236,8 +230,8 @@ def test_borrowed_tables_and_fixed_template_boundaries(d3_data, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(CalculationEngine,"output_for",check_ownership)
             result, service, _ = state.run(request((
-                CalculationInstance("macd","macd",{"fast":2,"slow":3,"signal":2}),
-                CalculationInstance("boll","boll",{"period":2}),
+                {"calculation_id": "macd", "parameters": {"fast":2,"slow":3,"signal":2}},
+                {"calculation_id": "boll", "parameters": {"period":2}},
             ),period="day",adjustment="none"),config=_literal_config(state))
             assert result.range.count==3
             assert service.observed_executor._live_tables==set()
