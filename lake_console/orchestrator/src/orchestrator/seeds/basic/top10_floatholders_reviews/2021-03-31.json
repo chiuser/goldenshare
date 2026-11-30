@@ -1,0 +1,35 @@
+{
+  "report_period": "2021-03-31",
+  "reviews": [
+    {
+      "ts_code": "002889.SZ",
+      "raw_group_sha": "15da7aafbdff3bf008f9cc5d5b1ab9e886d0f1950c6e08d778f829bf9171be78",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "29e88e82cf197108f87d01931e155516bfb3a7e18fab1a55c52a7873ad539f26",
+        "36d43cc34f8cb6d42168bfaaed19412b24b9b82be0df7897298ccda99fc2314b",
+        "3897faaf3e430dfaab2724a69712be6cc62290e5999f685aeadb24d39efdc951",
+        "39f0cc23809febecedd99d94cb63a6cc0fbc2ea8296b4888b7e7fa7313af1ec8",
+        "448b34b0c6c98a55ae7b3a6733da4843d95cc4bd2806edb852106af7155ab48c",
+        "4cec282ad653e3b766457cabcdb0f7013610579cbd0dca91ff298ef504b87b68",
+        "5946c0cfdffd6c12a868aedf7e4cb6c39cdaac18428ca5a3849c837476ffb12a",
+        "7003e6579d010e5a85a2917291a8eb20026ad9ebb88f1f5036738a738983e26d",
+        "7bc8239d85a486fd5edcf2e71820a43266e7e901ffc595cc8ef9df5e8ebe9aaa",
+        "85c40752c16f8bc17bb889c6537728c786227623e417f7b98586c72912dba5af",
+        "a90529d0fd4c21d9e03ad833fe5cc91dfa33430590f4ebdf2277911fe44db33a",
+        "c67b0d8d36ce6f28b2f90dffb895beaa54af9f15c54f12daa33b535f1aab0aa8",
+        "c9cc6e28cdfb980a0bfb61460dbbeaf6dace11d70c7462c477b487bf5c863759",
+        "ca3a58fdc200ad2caf20e0df325222878b73fe7bea5e20822731ab8b3647603b",
+        "d00df7965db4254ccf8c0e1bab92b2748e29bfff3d85a37fecfc46df54d2cb1c",
+        "db8a4a76c96bf9fdd9fb56c4f998612937a5b146dcb0cbe2d8b2b72d757c4527",
+        "dc7be2c21243516317e63fa47a8e9da6252dacb3f621f454ed898bdd63f7a866",
+        "f2bbc079f13e642a29c235bbaa7a581bcaba8ee0eab0d4fe6fe10299d8013348"
+      ],
+      "disclosure_date": "2021-04-30",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2021-04-30/1209871051.PDF",
+      "disclosure_scope": "前十名无限售条件股东持股情况",
+      "reviewer": "公告复核（管理员已授权落库）",
+      "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    }
+  ]
+}

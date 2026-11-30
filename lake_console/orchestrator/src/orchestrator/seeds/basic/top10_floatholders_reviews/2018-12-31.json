@@ -1,0 +1,27 @@
+{
+  "report_period": "2018-12-31",
+  "reviews": [
+    {
+      "ts_code": "002450.SZ",
+      "raw_group_sha": "cef93075c12d16c937646d02e8edf45e68464e267d6cf217a6cda2f02ed3b0f5",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "030e418ff6bb7b5ce15905726624117a907b48b5699c8483b76fe0b180376289",
+        "10e398ad136028a1223e53c33dee26492941ab0a2a623d40d1e83eb807ed2e14",
+        "121746274ad3cc13fb34db2b5922565ca3784d3952fa02286fa9595a241ecad4",
+        "1d69b2e52fce05c04952e864343733a6b16226377b2c91b8e42ff6e889c79f4f",
+        "74bd0cdb47439b5c6d4c52983b60284a4d8e17de9788e607d6667b74a314955f",
+        "7c0418f4054be69ed80c47d3a54dd4dd987382cd0d123b2eb8be97f571b4dafe",
+        "b391e6cfd0fc8c75122097e86c6c9238622b5987306ef6ff20cee56fa12000eb",
+        "c95de8872b98428124d29cc6d7ffbb8ae7a588927ebe79d1134da5104db1ba85",
+        "cbcf500a0d7149616b72c5d3290b8581318301a436190e06ff84a40ad8319c50",
+        "e1495449aa006b73b8d32e44256d419e0d7e530e8e4c9b108c2dbaff82e64395"
+      ],
+      "disclosure_date": "2019-04-30",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2019-04-30/1206166713.PDF",
+      "disclosure_scope": "前十名无限售条件股东持股情况",
+      "reviewer": "公告复核（管理员已授权落库）",
+      "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    }
+  ]
+}
