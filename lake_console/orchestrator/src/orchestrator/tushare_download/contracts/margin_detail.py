@@ -43,6 +43,8 @@ MARGIN_DETAIL_CONTRACT = SourceDatasetContract(
     parameters=(
         ParameterRule("trade_date", SourceKind.STRING),
         ParameterRule("ts_code", SourceKind.STRING),
+        ParameterRule("start_date", SourceKind.STRING),
+        ParameterRule("end_date", SourceKind.STRING),
     ),
     modes=(
         ModeRule(DownloadMode.BY_POINT, point_param="trade_date"),
@@ -50,6 +52,11 @@ MARGIN_DETAIL_CONTRACT = SourceDatasetContract(
             DownloadMode.BY_OBJECT_POINT,
             object_param="ts_code",
             point_param="trade_date",
+        ),
+        ModeRule(
+            DownloadMode.BY_RANGE,
+            range_start_param="start_date",
+            range_end_param="end_date",
         ),
     ),
     pagination=PaginationRule(

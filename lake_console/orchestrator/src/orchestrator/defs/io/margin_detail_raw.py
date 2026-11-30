@@ -16,7 +16,7 @@ from orchestrator.defs.margin_detail_contract import (
     MARGIN_DETAIL_ASSET,
     MARGIN_DETAIL_COLUMN_TYPES,
     MARGIN_DETAIL_FIELDS,
-    MARGIN_DETAIL_MARKETS,
+    margin_detail_markets_for_day,
     margin_detail_source_day,
 )
 from orchestrator.defs.paths import (
@@ -28,7 +28,7 @@ from orchestrator.defs.paths import (
 from orchestrator.defs.source_readiness.margin_detail import (
     MarginDetailValidationError,
     download_margin_detail_day,
-    margin_detail_pagination_complete,
+    margin_detail_delivery_complete,
 )
 
 _PROJECTION = ", ".join(
@@ -69,7 +69,7 @@ def _audit_relation(connection, relation: str, day: str) -> MarginDetailFileAudi
         rows == keyed,
         bool(rows)
         and rows == keyed == unique == matching
-        and MARGIN_DETAIL_MARKETS.issubset(markets),
+        and margin_detail_markets_for_day(day).issubset(markets),
         markets,
     )
 
@@ -99,7 +99,7 @@ def margin_detail_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _staging_root(root: Path) -> Path:
+def margin_detail_staging_root(root: Path) -> Path:
     if root.resolve() == Path(DEFAULT_LAKE_ROOT):
         stage = Path(DEFAULT_LAKE_STAGING_ROOT)
         if not stage.is_dir() or stage.resolve() != stage:
@@ -115,21 +115,35 @@ def _staging_root(root: Path) -> Path:
 
 
 def _write_candidate(duckdb, day, candidate, unit):
+    with duckdb.connect() as connection:
+        return _write_margin_detail_rows(
+            connection,
+            day,
+            candidate,
+            unit.records,
+            unit.observed_field_sets,
+            unit.statistics.row_count,
+        )
+
+
+def _write_margin_detail_rows(
+    connection, day, candidate, records, observed_fields, source_count
+):
     projection_by_fields = {
         fields: itemgetter(*(fields.index(name) for name in MARGIN_DETAIL_FIELDS))
-        for fields in unit.observed_field_sets
+        for fields in observed_fields
     }
     frame = pd.DataFrame.from_records(
-        (projection_by_fields[record.fields](record.values) for record in unit.records),
+        (projection_by_fields[record.fields](record.values) for record in records),
         columns=MARGIN_DETAIL_FIELDS,
     ).astype(_NUMBER_COLUMNS)
-    with duckdb.connect() as connection:
-        connection.register("margin_detail_source", frame)
+    connection.register("margin_detail_source", frame)
+    try:
         source = f"(SELECT {_PROJECTION} FROM margin_detail_source)"
         audit = _audit_relation(connection, source, day)
-        if not audit.coverage_valid or unit.statistics.row_count != audit.row_count:
+        if not audit.coverage_valid or source_count != audit.row_count:
             raise MarginDetailValidationError(
-                "下载行数、目标日期、证券键或沪深北覆盖不符"
+                "下载行数、目标日期、证券键或适用市场覆盖不符"
             )
 
         candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +160,8 @@ def _write_candidate(duckdb, day, candidate, unit):
         ).fetchone()
         if differences:
             raise MarginDetailValidationError("候选文件与下载的 11 列数据不一致")
+    finally:
+        connection.unregister("margin_detail_source")
     return audit
 
 
@@ -157,19 +173,70 @@ def _save_checkpoint(path: Path, evidence: dict) -> None:
 
 def _verify_file(duckdb, path, day, evidence):
     with duckdb.connect() as connection:
-        audit = audit_margin_detail_file(connection, path, day)
+        return _verify_margin_detail_file(connection, path, day, evidence)
+
+
+def _verify_margin_detail_file(connection, path, day, evidence):
+    audit = audit_margin_detail_file(connection, path, day)
     if not (
         audit.schema_and_keys_valid
         and audit.coverage_valid
         and audit.row_count == evidence["source_row_count"]
         and list(audit.markets) == evidence["markets"]
-        and evidence["download_complete"] is True
-        and margin_detail_pagination_complete(
-            audit.row_count, evidence["source_page_count"], evidence["last_offset"]
-        )
+        and margin_detail_delivery_complete(day, evidence)
         and margin_detail_sha256(path) == evidence["file_sha256"]
     ):
         raise MarginDetailValidationError("文件与明细字段、分页、市场或候选指纹不一致")
+    return audit
+
+
+def verify_margin_detail_staging(staging_root, lake_root, target):
+    candidate_directory = staging_root if staging_root.is_dir() else staging_root.parent
+    target_directory = target.parent if target.parent.is_dir() else lake_root / "raw"
+    if candidate_directory.stat().st_dev != target_directory.stat().st_dev:
+        raise MarginDetailValidationError("明细候选和正式目录必须位于同一文件系统")
+    if os.statvfs(candidate_directory).f_bavail < 1:
+        raise MarginDetailValidationError("明细候选目录没有可用空间")
+
+
+def publish_margin_detail_history_day(
+    connection, lake_root, day, run_id, records, window
+):
+    staging_root = margin_detail_staging_root(lake_root)
+    target = raw_margin_detail_path(lake_root, day)
+    if target.exists():
+        raise MarginDetailValidationError(f"{day} 已存在正式文件，请核对物化和检查")
+    candidate = raw_margin_detail_staging_path(staging_root, run_id, day)
+    checkpoint = candidate.with_name("checkpoint.json")
+    verify_margin_detail_staging(staging_root, lake_root, target)
+    fields = tuple(dict.fromkeys(record.fields for record in records))
+    audit = _write_margin_detail_rows(
+        connection, day, candidate, records, fields, len(records)
+    )
+    evidence = {
+        "trade_date": day,
+        "target": str(target),
+        "candidate_run_id": run_id,
+        "file_sha256": margin_detail_sha256(candidate),
+        "source_row_count": len(records),
+        "source_window": window,
+        "markets": list(audit.markets),
+        "download_complete": True,
+        "published": False,
+    }
+    _verify_margin_detail_file(connection, candidate, day, evidence)
+    _promote_margin_detail_candidate(candidate, target, checkpoint, evidence)
+    _verify_margin_detail_file(connection, target, day, evidence)
+    _save_checkpoint(checkpoint, {**evidence, "published": True})
+    return target, evidence
+
+
+def _promote_margin_detail_candidate(candidate, target, checkpoint, evidence):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if candidate.stat().st_dev != target.parent.stat().st_dev:
+        raise MarginDetailValidationError("明细候选与目标必须位于同一文件系统")
+    _save_checkpoint(checkpoint, evidence)
+    os.replace(candidate, target)
 
 
 def publish_margin_detail_day(
@@ -180,16 +247,11 @@ def publish_margin_detail_day(
     run_id: str,
     previous_run_id: str | None,
 ):
-    staging_root = _staging_root(lake_root)
+    staging_root = margin_detail_staging_root(lake_root)
     target = raw_margin_detail_path(lake_root, day)
     candidate = raw_margin_detail_staging_path(staging_root, run_id, day)
     checkpoint = candidate.with_name("checkpoint.json")
-    candidate_directory = staging_root if staging_root.is_dir() else staging_root.parent
-    target_directory = target.parent if target.parent.is_dir() else lake_root / "raw"
-    if candidate_directory.stat().st_dev != target_directory.stat().st_dev:
-        raise MarginDetailValidationError("明细候选和正式目录必须位于同一文件系统")
-    if os.statvfs(candidate_directory).f_bavail < 1:
-        raise MarginDetailValidationError("明细候选目录没有可用空间")
+    verify_margin_detail_staging(staging_root, lake_root, target)
 
     previous = None
     if previous_run_id and previous_run_id != run_id:
@@ -228,11 +290,7 @@ def publish_margin_detail_day(
         if evidence["published"]:
             raise MarginDetailValidationError("原先已发布的正式明细文件缺失")
         _verify_file(duckdb, candidate, day, evidence)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if candidate.stat().st_dev != target.parent.stat().st_dev:
-            raise MarginDetailValidationError("明细候选与目标必须位于同一文件系统")
-        _save_checkpoint(checkpoint, evidence)
-        os.replace(candidate, target)
+        _promote_margin_detail_candidate(candidate, target, checkpoint, evidence)
 
     _verify_file(duckdb, target, day, evidence)
     _save_checkpoint(checkpoint, {**evidence, "published": True})

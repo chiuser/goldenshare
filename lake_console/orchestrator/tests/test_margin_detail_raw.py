@@ -11,6 +11,7 @@ from dagster._core.storage.tags import PARENT_RUN_ID_TAG
 
 from orchestrator.defs.assets.margin_detail import raw_tushare_margin_detail
 from orchestrator.defs.checks.margin_detail_checks import (
+    margin_detail_check_result,
     raw_tushare_margin_detail_partition_coverage_check,
     raw_tushare_margin_detail_source_contract_check,
 )
@@ -20,6 +21,9 @@ from orchestrator.defs.duckdb_connection import (
 )
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
 from orchestrator.defs.io import margin_detail_raw
+from orchestrator.defs.jobs.margin_detail_history_backfill import (
+    raw_tushare_margin_detail_history_backfill_job,
+)
 from orchestrator.defs.jobs.margin_detail_update import (
     raw_tushare_margin_detail_update_job,
 )
@@ -79,6 +83,8 @@ FIELDS = (
     "rzrqye",
 )
 SAMPLES = ("600000.SH", "000001.SZ", "920992.BJ")
+FIRST_WEEK = ("2013-01-04", "2013-01-07", "2013-01-08", "2013-01-09")
+MARKET_BOUNDARY = ("2023-02-10", "2023-02-13")
 
 
 def row(code, name="融资融券标的", day="20261127"):
@@ -128,7 +134,10 @@ def isolated_definitions(root, duckdb):
             raw_tushare_margin_detail_source_contract_check,
             raw_tushare_margin_detail_partition_coverage_check,
         ],
-        jobs=[raw_tushare_margin_detail_update_job],
+        jobs=[
+            raw_tushare_margin_detail_update_job,
+            raw_tushare_margin_detail_history_backfill_job,
+        ],
         sensors=[
             margin_detail_trade_day_sensor,
             raw_tushare_margin_detail_update_job_sensor,
@@ -149,6 +158,14 @@ def isolated(tmp_path):
         connection.execute(
             copy_query_to_parquet(
                 """SELECT * FROM (VALUES
+                ('SSE', DATE '2013-01-04', true, DATE '2012-12-31'),
+                ('SSE', DATE '2013-01-07', true, DATE '2013-01-04'),
+                ('SSE', DATE '2013-01-08', true, DATE '2013-01-07'),
+                ('SSE', DATE '2013-01-09', true, DATE '2013-01-08'),
+                ('SSE', DATE '2023-02-10', true, DATE '2023-02-09'),
+                ('SSE', DATE '2023-02-11', false, DATE '2023-02-10'),
+                ('SSE', DATE '2023-02-13', true, DATE '2023-02-10'),
+                ('SSE', DATE '2026-11-26', true, DATE '2026-11-25'),
                 ('SSE', DATE '2026-11-27', true, DATE '2026-11-26'),
                 ('SSE', DATE '2026-11-29', false, DATE '2026-11-27'),
                 ('SSE', DATE '2026-11-30', true, DATE '2026-11-27')
@@ -181,6 +198,7 @@ def source_for_rows(
     reorder_last=False,
     clock=None,
     sample_delay=0,
+    wrong_next_offset=None,
 ):
     config = ConfigurationSnapshot("fixture", "http://127.0.0.1:1")
     clock = clock or FakeClock()
@@ -189,7 +207,14 @@ def source_for_rows(
         params = dict(request.params)
         code = params.get("ts_code")
         if code is None:
-            items = rows[params["offset"] : params["offset"] + params["limit"]]
+            matching = rows
+            if "start_date" in params:
+                matching = tuple(
+                    item
+                    for item in rows
+                    if params["start_date"] <= item[0] <= params["end_date"]
+                )
+            items = matching[params["offset"] : params["offset"] + params["limit"]]
         else:
             clock.sleep(sample_delay)
             items = tuple(
@@ -212,6 +237,7 @@ def source_for_rows(
                 SourceRecord(fields, item, request.position.request_input_index)
                 for item in items
             ),
+            next_offset=wrong_next_offset if params["offset"] == 0 else None,
         )
 
     def downloader():
@@ -239,6 +265,269 @@ def source(monkeypatch):
         return calls
 
     return install
+
+
+def history_rows(day, count=2, *, bse=False):
+    codes = ["600000.SH", "000001.SZ"]
+    if bse:
+        codes.append("835185.BJ")
+    codes.extend(f"{610000 + i:06d}.SH" for i in range(count - len(codes)))
+    return tuple(row(code, None, day.replace("-", "")) for code in codes)
+
+
+def run_history(isolated, days, *, targets=None, raise_on_error=True):
+    _, resources, _, instance = isolated
+    return raw_tushare_margin_detail_history_backfill_job.execute_in_process(
+        instance=instance,
+        resources=resources,
+        run_config={
+            "ops": {
+                "margin_detail_history_backfill_op": {
+                    "config": {
+                        "start_date": days[0],
+                        "end_date": days[-1],
+                        "target_dates": list(days if targets is None else targets),
+                    }
+                }
+            }
+        },
+        raise_on_error=raise_on_error,
+    )
+
+
+def assert_history_delivery(isolated, result, days, rows):
+    root, resources, _, instance = isolated
+    assert result.success
+    assert [
+        event.partition for event in result.get_asset_materialization_events()
+    ] == list(days)
+    evaluations = result.get_asset_check_evaluations()
+    assert len(evaluations) == 2 * len(days)
+    with resources["duckdb"].connect() as connection:
+        for day in days:
+            materialization = margin_detail_raw.margin_detail_materialization(
+                instance, day
+            )
+            assert materialization.run_id == result.run_id
+            path = raw_margin_detail_path(root, day)
+            relation = read_parquet(path, hive_partitioning=False)
+            schema = connection.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+            assert [(column[0], column[1]) for column in schema] == list(
+                zip(FIELDS, ("VARCHAR",) * 3 + ("DOUBLE",) * 8, strict=True)
+            )
+            actual = connection.execute(
+                f"SELECT * FROM {relation} ORDER BY ts_code"
+            ).fetchall()
+            assert actual == sorted(
+                item for item in rows if item[0] == day.replace("-", "")
+            )
+            assert {
+                evaluation.check_name
+                for evaluation in evaluations
+                if evaluation.partition == day
+            } == {
+                "raw_tushare_margin_detail_source_contract_check",
+                "raw_tushare_margin_detail_partition_coverage_check",
+            }
+            for evaluation in (ev for ev in evaluations if ev.partition == day):
+                assert evaluation.passed and evaluation.blocking
+                assert (
+                    evaluation.target_materialization_data.storage_id
+                    == materialization.storage_id
+                )
+                assert evaluation.target_materialization_data.run_id == result.run_id
+
+
+@pytest.mark.parametrize("counts", ((700, 600), (503, 497)))
+def test_history_range_crosses_dates_and_finishes_on_a_short_or_empty_page(
+    isolated, source, counts
+):
+    # Date and required markets come from the real 2023-02-10 and 2023-02-13 responses.
+    _, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
+    rows = (
+        *history_rows(MARKET_BOUNDARY[1], counts[1], bse=True),
+        *history_rows(MARKET_BOUNDARY[0], counts[0]),
+    )
+    calls = source(rows, reorder_last=True)
+    result = run_history(isolated, MARKET_BOUNDARY)
+    assert_history_delivery(isolated, result, MARKET_BOUNDARY, rows)
+    assert [dict(request.params) for request in calls] == [
+        {
+            "start_date": "20230210",
+            "end_date": "20230213",
+            "limit": 1000,
+            "offset": offset,
+        }
+        for offset in (0, 1000)
+    ]
+    assert all(request.fields == FIELDS for request in calls)
+    for count, event in zip(
+        counts, result.get_asset_materialization_events(), strict=True
+    ):
+        metadata = event.materialization.metadata
+        assert metadata["goldenshare/source_row_count"].value == count
+        assert metadata["goldenshare/source_window"].value == {
+            "start_date": "2023-02-10",
+            "end_date": "2023-02-13",
+            "row_count": sum(counts),
+            "page_count": 2,
+            "last_offset": 1000,
+            "request_count": 2,
+        }
+        assert "goldenshare/source_page_count" not in metadata
+
+
+def test_one_history_job_uses_three_day_windows_and_preserves_completed_dates(
+    isolated, source
+):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(FIRST_WEEK))
+    source(history_rows(FIRST_WEEK[1]))
+    existing = run_history(isolated, (FIRST_WEEK[1],))
+    existing_path = raw_margin_detail_path(root, FIRST_WEEK[1])
+    original = existing_path.read_bytes()
+
+    rows = tuple(item for day in reversed(FIRST_WEEK) for item in history_rows(day))
+    calls = source(rows)
+    targets = (FIRST_WEEK[0], *FIRST_WEEK[2:])
+    result = run_history(isolated, FIRST_WEEK, targets=targets)
+    assert_history_delivery(isolated, result, targets, rows)
+    assert [dict(request.params) for request in calls] == [
+        {"start_date": "20130104", "end_date": "20130108", "limit": 1000, "offset": 0},
+        {"start_date": "20130109", "end_date": "20130109", "limit": 1000, "offset": 0},
+    ]
+    assert existing_path.read_bytes() == original
+    assert (
+        margin_detail_raw.margin_detail_materialization(instance, FIRST_WEEK[1]).run_id
+        == existing.run_id
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "missing_date",
+        "missing_bse",
+        "closed_date",
+        "duplicate",
+        "missing_name",
+        "offset",
+    ),
+)
+def test_invalid_history_window_publishes_no_file(isolated, source, fault):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
+    previous = history_rows(MARKET_BOUNDARY[0], 500)
+    launch = history_rows(MARKET_BOUNDARY[1], 505, bse=True)
+    rows = (*launch, *previous)
+    arguments = {}
+    if fault == "missing_date":
+        rows = launch
+    elif fault == "missing_bse":
+        rows = (*history_rows(MARKET_BOUNDARY[1], 505), *previous)
+    elif fault == "closed_date":
+        rows = (*rows, *history_rows("2023-02-11"))
+    elif fault == "duplicate":
+        rows = (*previous, *launch[1:], previous[0])
+    elif fault == "missing_name":
+        arguments["missing_column"] = "name"
+    else:
+        arguments["wrong_next_offset"] = 2000
+    source(rows, **arguments)
+    failed = run_history(isolated, MARKET_BOUNDARY, raise_on_error=False)
+    assert not failed.success and not failed.get_asset_materialization_events()
+    assert all(
+        not raw_margin_detail_path(root, day).exists() for day in MARKET_BOUNDARY
+    )
+
+
+def test_failed_history_window_leaves_earlier_window_check_results_visible(
+    isolated, source
+):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(FIRST_WEEK))
+    rows = tuple(item for day in FIRST_WEEK[:3] for item in history_rows(day))
+    calls = source(rows)
+    failed = run_history(isolated, FIRST_WEEK, raise_on_error=False)
+    assert not failed.success and len(calls) == 2
+    assert [
+        event.partition for event in failed.get_asset_materialization_events()
+    ] == list(FIRST_WEEK[:3])
+    evaluations = failed.get_asset_check_evaluations()
+    assert len(evaluations) == 6 and all(
+        evaluation.passed for evaluation in evaluations
+    )
+    assert all(raw_margin_detail_path(root, day).is_file() for day in FIRST_WEEK[:3])
+    assert not raw_margin_detail_path(root, FIRST_WEEK[-1]).exists()
+
+
+def test_history_preflight_keeps_a_file_without_matching_events(isolated, source):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
+    path = raw_margin_detail_path(root, MARKET_BOUNDARY[1])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"existing file")
+    calls = source(())
+    failed = run_history(isolated, MARKET_BOUNDARY, raise_on_error=False)
+    assert not failed.success and not calls
+    assert path.read_bytes() == b"existing file"
+    assert not raw_margin_detail_path(root, MARKET_BOUNDARY[0]).exists()
+
+
+def test_history_preflight_rejects_unregistered_or_out_of_scope_targets(
+    isolated, source
+):
+    _, _, _, instance = isolated
+    calls = source(())
+    assert not run_history(isolated, FIRST_WEEK[:2], raise_on_error=False).success
+    instance.add_dynamic_partitions(PARTITIONS, [*FIRST_WEEK, DAY])
+    assert not run_history(isolated, (DAY,), raise_on_error=False).success
+    assert not run_history(
+        isolated, (FIRST_WEEK[0], MARKET_BOUNDARY[0]), raise_on_error=False
+    ).success
+    assert not run_history(
+        isolated, FIRST_WEEK[:2], targets=FIRST_WEEK[:1], raise_on_error=False
+    ).success
+    assert not calls
+
+
+def test_fully_delivered_window_does_not_request_source_again(isolated, source):
+    _, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(FIRST_WEEK))
+    rows = tuple(item for day in FIRST_WEEK for item in history_rows(day))
+    source(rows)
+    assert run_history(isolated, FIRST_WEEK[:3]).success
+    calls = source(rows)
+    result = run_history(isolated, FIRST_WEEK, targets=FIRST_WEEK[-1:])
+    assert_history_delivery(isolated, result, FIRST_WEEK[-1:], rows)
+    assert [dict(request.params) for request in calls] == [
+        {"start_date": "20130109", "end_date": "20130109", "limit": 1000, "offset": 0}
+    ]
+
+
+def test_coverage_check_rejects_daily_rows_in_place_of_window_total(isolated, source):
+    root, resources, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
+    rows = (
+        *history_rows(MARKET_BOUNDARY[1], 600, bse=True),
+        *history_rows(MARKET_BOUNDARY[0], 700),
+    )
+    source(rows)
+    assert run_history(isolated, MARKET_BOUNDARY).success
+    day = MARKET_BOUNDARY[0]
+    event = margin_detail_raw.margin_detail_materialization(instance, day)
+    evidence = {
+        key.removeprefix("goldenshare/"): value.value
+        for key, value in event.asset_materialization.metadata.items()
+    }
+    evidence["source_window"] = {**evidence["source_window"], "row_count": 700}
+    path = raw_margin_detail_path(root, day)
+    with resources["duckdb"].connect() as connection:
+        audit = margin_detail_raw.audit_margin_detail_file(connection, path, day)
+    assert not margin_detail_check_result(
+        path, day, audit, evidence, coverage=True
+    ).passed
 
 
 @pytest.mark.parametrize(
@@ -324,6 +613,7 @@ def test_bad_business_key_or_missing_market_prevents_publication(
 
 def test_sensors_select_previous_trade_day_and_probe_only_samples(isolated, source):
     _, resources, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, [FIRST_WEEK[0]])
     calls = source(day_rows(3), missing_sample=SAMPLES[-1])
     timezone = ZoneInfo("Asia/Shanghai")
     with dg.build_sensor_context(instance=instance, resources=resources) as context:

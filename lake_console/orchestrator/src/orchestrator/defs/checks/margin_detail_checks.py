@@ -17,45 +17,28 @@ from orchestrator.defs.paths import raw_margin_detail_path
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.metadata import build_check_metadata
 from orchestrator.defs.source_readiness.margin_detail import (
-    margin_detail_pagination_complete,
+    margin_detail_delivery_complete,
 )
 
 
-def _detail_check(context, lake_root, duckdb, *, coverage):
-    day = context.partition_key
-    path = raw_margin_detail_path(lake_root.root(), day)
-    count = 0
+def margin_detail_check_result(path, day, audit, evidence, *, coverage):
+    count = audit.row_count if audit else 0
     failed = None
-    try:
-        with duckdb.connect() as connection:
-            audit = audit_margin_detail_file(connection, path, day)
-        count = audit.row_count
-        if coverage:
-            record = margin_detail_materialization(context.instance, day)
-            metadata = record.asset_materialization.metadata if record else {}
-            evidence = {
-                key.removeprefix("goldenshare/"): value.value
-                for key, value in metadata.items()
-            }
-            if not audit.coverage_valid:
-                failed = "目标日期、证券键或沪深北覆盖不完整"
-            elif not (
-                evidence.get("trade_date") == day
-                and evidence.get("source_row_count") == count
-                and evidence.get("markets") == list(audit.markets)
-                and evidence.get("download_complete") is True
-                and margin_detail_pagination_complete(
-                    count,
-                    evidence.get("source_page_count"),
-                    evidence.get("last_offset"),
-                )
-                and evidence.get("file_sha256") == margin_detail_sha256(path)
-            ):
-                failed = "正式文件与源端完整分页、行数或指纹不一致"
-        elif not audit.schema_and_keys_valid:
-            failed = "11 个物理字段的名称、顺序、类型或非空证券键不符"
-    except (duckdb_package.Error, OSError):
+    if audit is None:
         failed = "正式融资融券交易明细文件缺失或不可读"
+    elif coverage:
+        if not audit.coverage_valid:
+            failed = "目标日期、证券键或适用市场覆盖不完整"
+        elif not (
+            evidence.get("trade_date") == day
+            and evidence.get("source_row_count") == count
+            and evidence.get("markets") == list(audit.markets)
+            and margin_detail_delivery_complete(day, evidence)
+            and evidence.get("file_sha256") == margin_detail_sha256(path)
+        ):
+            failed = "正式文件与源端完整分页、行数或指纹不一致"
+    elif not audit.schema_and_keys_valid:
+        failed = "11 个物理字段的名称、顺序、类型或非空证券键不符"
 
     return dg.AssetCheckResult(
         passed=failed is None,
@@ -66,12 +49,31 @@ def _detail_check(context, lake_root, duckdb, *, coverage):
             file_path=path,
             extra_metadata={
                 "summary": failed or "核对通过。",
-                "next_action": "查看同日分页和正式发布记录。"
+                "next_action": "查看源端分页和正式发布记录。"
                 if failed
                 else "可继续使用。",
             },
         ),
     )
+
+
+def _detail_check(context, lake_root, duckdb, *, coverage):
+    day = context.partition_key
+    path = raw_margin_detail_path(lake_root.root(), day)
+    try:
+        with duckdb.connect() as connection:
+            audit = audit_margin_detail_file(connection, path, day)
+        record = (
+            margin_detail_materialization(context.instance, day) if coverage else None
+        )
+        metadata = record.asset_materialization.metadata if record else {}
+        evidence = {
+            key.removeprefix("goldenshare/"): value.value
+            for key, value in metadata.items()
+        }
+        return margin_detail_check_result(path, day, audit, evidence, coverage=coverage)
+    except (duckdb_package.Error, OSError):
+        return margin_detail_check_result(path, day, None, {}, coverage=coverage)
 
 
 @dg.asset_check(
@@ -94,7 +96,7 @@ def raw_tushare_margin_detail_source_contract_check(
     name=MARGIN_DETAIL_CHECKS[1],
     partitions_def=cn_a_margin_detail_trade_days,
     blocking=True,
-    description="核对日期和唯一证券键、沪深北覆盖、完整分页和文件指纹。",
+    description="核对日期和唯一证券键、当日适用市场、完整分页和文件指纹。",
 )
 def raw_tushare_margin_detail_partition_coverage_check(
     context: dg.AssetCheckExecutionContext,
