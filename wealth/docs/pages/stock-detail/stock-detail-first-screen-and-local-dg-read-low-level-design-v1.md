@@ -1,5 +1,7 @@
 # 股票详情首屏与本地 DG 取数迁移 LLD v1
 
+**2026-11-30，Prod 股票日线盘口对齐 LLD。** 管理员确认盘口和首批日 K 共用末根行情，实施范围见 [§8](#prod-stock-daily-quote-alignment-lld) 和 [原方案 §7](stock-detail-first-screen-and-local-dg-read-plan-v1.md#prod-stock-daily-quote-alignment-plan)。保留 Prod 初始化盘口是原阶段的验收边界。此次设计待实施，原阶段代码和验收记录用于历史追溯。
+
 **2026-11-27阶段1更新。** 后端各环境日线已在同次算子计算中返回必有 `nineTurnMarkers`，Python/TypeScript及OpenAPI已同步；后端106项、前端52项限定测试、类型检查及隔离生产构建通过。阶段2的页面切换和旧接口删除、阶段3的真实Prod来源与浏览器验收尚未开展，未部署。执行及另一次自审见[九转LLD §12.8](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage1)。
 
 > **2026-11-27设计冻结记录：Prod股票日线九转接算子库并删除旧独立接口。** Prod与普通本地日线均在原日K请求中计算、校验并返回必有 `nineTurnMarkers`；`paginated`只控制现有本地分页，不再控制九转。页面在所有环境消费同批标记，取消股票独立日线九转加载和重试；管理员已批准删除旧 `/api/v1/wealth/market/stock-detail/nine-turn`、专用查询和前端请求，旧2000根及独立游标合同退出。原方案及代码点、读取/预算、混合测试、失败清理和验收统一见[九转方案§6](../../../../docs/architecture/technical-indicator-nine-turn-plan-v1.md#prod-stock-nine-turn-plan)、[九转LLD §12](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-lld)及[股票页面合同](stock-detail-implementation-design-v1.md#prod-stock-nine-turn-contract)。下文原阶段“Prod JSON不变／不内联九转／九转独立请求”的限制由该明确批准覆盖；Prod盘口及原加载方式保持，不新增生产分页。DG生成、同步、sensor、文件、Prod结果表和运营统计均不处理。本段是待开发设计，不表示已有切换或验收。
@@ -494,3 +496,70 @@ def build_quote_from_kline_bar(bar: StockKlineBarDto) -> StockQuoteSnapshotDto:
 
 - **贵州茅台 `600519.SH`。** `/page-init` 返回页面日期 2026-11-19，没有盘口字段。随后页面只发出一次日 K 请求，`tradeDate` 和 `endDate` 均为 2026-11-19，返回 500 根。盘口日期和对应字段与末根日 K 一致，右侧显示 1460.21 元。
 - **上证综指 `000001.SH`。** 从顶部「上证指数」卡片打开详情，初始化和日线接口均返回 HTTP 200，日线图显示 500 根，末根与页面日期均为 2026-11-19，返回的 `nextEndDate` 为 2024-10-29。两条页面路径均未出现浏览器脚本错误。
+
+<a id="prod-stock-daily-quote-alignment-lld"></a>
+
+## 8. Prod 股票日线盘口与首批日 K 对齐
+
+### 8.1 当前调用链与改造边界
+
+| 代码位置 | 当前行为与影响 |
+| --- | --- |
+| [`stock_detail.py`](../../../../src/biz/api/wealth/market/stock_detail.py#L40)、[`StockDetailQueryService.build_page_init()`](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L77)、[`StockDetailQuery.load_latest_factor_row()`](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query.py#L43) | Prod 初始化先查交易日历和证券身份，再查最近一根股票日线技术因子。技术因子存在时又单查该日换手率和量比。盘口、观察日、行情状态和调试来源都来自这条查询。 |
+| [`StockDailyKlineAppBackend.work()`](../../../../src/app/dependencies/stock_daily_technical_indicators.py#L75)、[`StockDailyKlineService.prepare_recent()`](../../../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L53)、[`_PostgresPriceLocator._describe_recent_daily()`](../../../../src/foundation/clients/technical_indicator_postgres.py#L270) | Prod 日 K 用 `core_serving.equity_daily_bar` 的成交日和 OHLCV、`core.equity_adj_factor` 的复权因子做现有一次联合计算，选页后已按目标日期批查 `core_serving.equity_daily_basic`，换手率、量比随每根目标日 K 返回。现有 Prod 路由从来没有日线续页游标。 |
+| [`is_stock_detail_first_page()`](../../../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L60)、[`StockDailyKlineService.assemble()`](../../../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L125) | 已有首批判定和末根盘口组装。App 给本地首批打开 `include_quote`，Biz 据此组装 `quote`，由 `paginated` 控制日线游标。现有有盘口的 DTO 继承本地分页 DTO，直接给 Prod 用会带入 `nextEndDate`。 |
+| [`StockDetailPage.loadStockDetail()`](../../../src/pages/stock-detail/StockDetailPage.tsx#L111)、[`buildStockDetailViewModel()`](../../../src/features/stock-detail/api/stockDetailViewModelAdapter.ts#L101) | 前端用 `"quote" in pageInit` 区分环境，同时决定日 K 是否送 `tradeDate`、盘口取哪个回包和是否创建日线翻页状态。删除初始化盘口时，这三处要一起改。 |
+
+用 CodeGraph 核对了初始化路由、股票日 K 装配、盘口组装、页面调用和 ViewModel。源码搜索中，`load_latest_factor_row()`、股票详情查询类的 `load_daily_basic()` 及旧盘口组装 `build_quote()` 只用于该初始化路径。业务前端调用收敛到股票详情页及其 API client；仓库内其它命中为路由、合同测试和文档。受支持的仓库外调用如存在，须与前端同批切换。Prod 日 K 现有隔离 PostgreSQL 回归已验证末根的换手率和量比、正常和延迟状态，以及选页、预热和每日指标使用同一读连接。 [现行读数测试](../../../../tests/app/technical_indicators/test_stock_daily_prod_recent.py#L65)
+
+### 8.2 HTTP 合同与日期
+
+两条路由完整前缀为 `/api/v1/wealth/market/stock-detail`。沿用鉴权、路由、错误码、请求字段、默认日线根数和 500 根上限。前端两端首批都以 `pageContext.tradeDate` 填写 `tradeDate` 和 `endDate`。两日期用于页面请求，`CalculationRequest` 的窗口输入仍只有截止时间和期望根数。日线首批以 `is_stock_detail_first_page()` 判定。Prod 的普通日线请求若没有同时传入并匹配两日期，继续返回常规日 K。
+
+| 请求类型 | 盘口与状态 | 日线分页 |
+| --- | --- | --- |
+| 两端 `GET /page-init` | 返回共同字段 `pageContext`、`stock`、`chartDefaults`、`capabilities` 和原 `debugInfo` 入口。回包省略 `quote` 与 `dataStatus`。 | 无 |
+| 本地和 Prod 日线首批 | 必有 `quote` 键。有行情时以 `bars[-1]` 生成；空页为 `null`，原 `dataStatus` 继续由日 K 生成。 | 本地继续有 `meta.nextEndDate`，历史到头为 `null`。Prod 的 `meta` 继续省略 `nextEndDate`。 |
+| 本地日线续页 | 省略 `quote`。九转、四轨和状态仍属于该页。 | 传原 `tradeDate` 和上批 `nextEndDate` 作为 `endDate`。 |
+| 两端非首批形态的普通日线 | 省略 `quote`，沿用原行情、状态和输出字段。 | 保留请求和环境对应的既有行为。 |
+
+盘口字段复用现有 `StockQuoteSnapshotDto`。四价、`preClose`、`change`、`changePct`、`vol`、`volDisplay`、`amount`、`turnoverRate`、`volumeRatio`、`tradeDate` 直接取末根对应值，`price` 取末根收盘，`direction` 按现有涨跌幅规则生成。日 K 已转换成交量为手、成交额为千元，盘口复用转换后的字段。换手率或量比未发布时保留 `null`。休市、停牌或日线数据滞后时，`quote.tradeDate` 和 `dataStatus.observedTradeDate` 跟随实际末根，页面日期仍以初始化为准。 [盘口字段定义](../../../../src/biz/services/wealth/market/stock_detail/stock_detail_field_mapper.py#L95) · [原日 K 单位处理](../../../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L143)
+
+### 8.3 文件和函数级实施清单
+
+| 文件 | 修改 |
+| --- | --- |
+| [`src/biz/api/wealth/market/stock_detail.py`](../../../../src/biz/api/wealth/market/stock_detail.py#L40) | 保留两端各自的会话和参考数据注入、现有鉴权与异常处理。两端 `/page-init` 声明同一响应模型。Prod 的 `/kline` 联合响应类型加入有盘口的日线首批模型，本地首批和周、月线模型如实声明。 |
+| [`src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py`](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L58) | 合并 `build_local_page_init()` 与 `build_page_init()` 的响应组装。本地传现有 DG 参考数据，Prod 用会话解析 `core_serving.trade_calendar` 和 `core_serving.security_serving`。删除旧盘口查询及其数据状态分支。初始化调试只列实际证券和日历来源以及请求代码和日期。观察日期和行情诊断由日 K 负责。 |
+| [`src/biz/queries/wealth/market/stock_detail/stock_detail_query.py`](../../../../src/biz/queries/wealth/market/stock_detail/stock_detail_query.py#L15) | 删除只供该入口的 `load_latest_factor_row()`、`load_daily_basic()`、旧技术因子字段投影及其模型导入。保留证券身份查询。现有 DG 日 K 补换手率、量比仍由 App 原装配传两列，解除它对该查询文件字段常量的引用。 |
+| [`src/app/dependencies/stock_daily_technical_indicators.py`](../../../../src/app/dependencies/stock_daily_technical_indicators.py#L75) | 两端用同一个 `is_stock_detail_first_page()` 决定 `include_quote`。本地 `paginated` 的原条件继续生效，Prod 保持 `paginated=False`。继续使用已有参考数据和读会话、已有一次 `calculate_with_source()`。 |
+| [`src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py`](../../../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L125)、[`stock_detail_field_mapper.py`](../../../../src/biz/services/wealth/market/stock_detail/stock_detail_field_mapper.py#L72) | `assemble()` 用原 `build_quote_from_kline_bar()` 组两端首批盘口。按 `paginated` 选元数据和响应类型，原日 K 字段、九转和四轨组装保持。删除旧技术因子行专用的 `build_quote()`。 |
+| [`src/biz/schemas/wealth/market/stock_detail.py`](../../../../src/biz/schemas/wealth/market/stock_detail.py#L208) | `StockDetailPageInitResponseDto` 使用现行本地初始化字段集合，移除重复 DTO。新增日线首批 `StockDetailFirstKlineResponseDto`，继承日线基础回包、必有可空的 `quote`，沿用非分页 `StockKlineMetaDto`。本地首批从它继承并用 `LocalStockKlineMetaDto`。本地无盘口的分页 DTO、周月线模型维持现有合同。用 OpenAPI 和实际回包同时验证必有字段、空值与省略的区别。 |
+| [`wealth/src/features/stock-detail/api/stockDetailApiTypes.ts`](../../../src/features/stock-detail/api/stockDetailApiTypes.ts#L76)、[`stockDetailApiClient.ts`](../../../src/features/stock-detail/api/stockDetailApiClient.ts#L40) | 收敛初始化类型，移除旧 Prod 初始化类型。盘口只属于日线回包，普通日线入口允许省略，股票详情页的首批消费明确按必有可空字段处理。URL 和请求发送方式继续复用现有 client，周月线类型不含盘口。 |
+| [`wealth/src/pages/stock-detail/StockDetailPage.tsx`](../../../src/pages/stock-detail/StockDetailPage.tsx#L111)、[`stockDetailViewModelAdapter.ts`](../../../src/features/stock-detail/api/stockDetailViewModelAdapter.ts#L101)、[`useStockDailyHistory.ts`](../../../src/features/stock-detail/controller/useStockDailyHistory.ts#L59) | 页面去掉通过初始化盘口猜环境的分支。统一发两日期，沿用日 K 的空态判断，只从首批日 K 读取盘口。仅有有效 `nextEndDate` 时建立历史状态，续页接口、游标校验、取消和原参数恢复逻辑继续由原 Hook 负责。 |
+
+现有 Prod PostgreSQL 行情读取器、算子公共合同、技术指标包和股票复权算法沿用。上线时同步 Python 和 TypeScript 的合同、股票详情页面实施方案和字段来源审计。通用行情中的股票日线技术因子消费者仍有自己的查询及测试。
+
+### 8.4 隔离验收和读数预算
+
+| 本步门禁 | 场景和证据 |
+| --- | --- |
+| 两端合同与退场 | 更新 [`test_wealth_stock_detail_api.py`](../../../../tests/web/test_wealth_stock_detail_api.py#L129)、[`test_stock_daily_technical_indicator_api.py`](../../../../tests/web/test_stock_daily_technical_indicator_api.py#L128) 中断言旧盘口的用例。初始化用无股票日线技术因子表的隔离夹具仍能返回身份、能力和日期。断言两端 OpenAPI 和实际 JSON 省略初始化的盘口及行情状态。普通与调试共用相同数据字段规则。 |
+| Prod 首批由末根组装 | 扩展 [`test_stock_daily_prod_recent.py`](../../../../tests/app/technical_indicators/test_stock_daily_prod_recent.py#L65)，用同一临时 PostgreSQL 和独立预期核对首批四价、昨收、涨跌、量额、换手率、量比、日期及状态。配置普通日、除权相关样本、休市或当日无行情、缺每日指标和空页。首批有 `quote`，空页明确为 `null`，Prod 日线始终无游标。另测只传截止日或两日期不同的普通请求省略盘口，`startDate`、非法参数和超限沿原规则失败。 |
+| 日期、图层和历史回归 | [本地集成测试](../../../../tests/app/technical_indicators/test_stock_daily_source_repair.py#L199) 覆盖本地首批不接业务 PostgreSQL、续页不带盘口、到头停止。两端旧版与候选使用同样的日 K 输入逐根核对原行情、指标、九转、四轨和状态，忽略生成时间。检查周月线、分钟的既有合同。 |
+| 前端与失败恢复 | 更新 [页面测试](../../../src/pages/stock-detail/StockDetailPage.test.tsx)、[ViewModel 测试](../../../src/features/stock-detail/api/stockDetailViewModelAdapter.test.ts)、[历史测试](../../../src/features/stock-detail/controller/useStockDailyHistory.test.tsx)。隔离浏览器用匹配合同的实际路由验本地和 Prod，正常首屏各发一次初始化、一次日 K。Prod 向左操作额外日 K 请求为零。本地只用游标触发续页，右侧盘口依然显示首批结果。验空页、初始化失败、日 K 失败、切股切日取消和迟到回包。首屏失败按现有刷新或重新进入页面的方式以原参数加载。续页失败按现有交互用原游标恢复。运行 Wealth 类型检查、定向测试和生产构建。 |
+
+每次成功首屏为一个初始化请求、一个日 K 请求和一次联合计算。对有日线技术因子旧行的 Prod 样本，对照旧版和候选实际 SQL，初始化减少技术因子查询这一条和单独的每日指标查询这一条。空行情旧版少查每日指标时按实际计数。候选初始化和日 K 的股票日线技术因子查询均为零；日 K 的目标行情、预热、股票复权因子及每日指标查询次数与同参数旧版一致。按每条 SQL 的访问对象和实际参数比较，保留原读会话和连接释放行为。
+
+预算沿用现有日 K [运行配置](../../../../src/foundation/config/settings.py#L78)，仓库默认总目标 8,000 毫秒含 2,000 毫秒清理预留，以验收时实际配置为准。隔离验收记录读表次数、算子调用、回包大小和首屏及日 K 各自耗时。注入日 K 正在执行时取消一次，再以相同参数重试一次。取消计入一次开始执行的日 K，重试计入一次完整日 K。挂起的初始化或已完成的行情响应不得混入新页面；监控读会话、连接和执行名额释放。隔离中断后只重跑未完成或受修正影响的用例。已有的 [Prod 九转正式数据对照](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit) 是同源字段和历史样本依据，当前 SQL 次数使用隔离环境同版基线核对。
+
+<a id="prod-stock-daily-quote-release"></a>
+
+### 8.5 同批发布和正式只读验收
+
+阶段 1 完成后端和隔离回归，阶段 2 完成前端及实际路由的隔离浏览器验收。两步各自对照 §8.4 交付，正式读取为零。两个回包和前端需要匹配，阶段 2 通过后从同一版本构建并切换后端及财富静态产物，正式发布与只读核验由阶段 3 执行。
+
+1. 切换前登记线上旧版 SHA、实际配置、可恢复的财富静态产物及候选 SHA。旧版验证用贵州茅台 `600519.SH` 的 `2026-11-27` 与 `2026-11-28`，分别覆盖已有验收锚点和随后休市日。两日期各请求一次 `/page-init` 和一次 500 根日 K，日 K 使用旧页面的日期传参规则。可复用能核实版本及两份完整同参回包的旧证据。阶段 3 开始前确认旧证据足以比较；切换后沿用旧证据的两个日期和根数，按新合同发首批请求。
+2. 管理员按现行 Web 发布流程同批切换。启动后核对运行源码与公网财富静态入口和资源摘要，两个现有健康地址 `/api/health` 与 `/api/v1/health` 各检查一次。验收用正式 Web 的普通业务 GET。确认候选初始化省略 `quote` 和 `dataStatus`；日 K 的盘口逐字段等于实际末根，开市、休市日期及状态与该批行情相符。核对两个版本日 K 的行情、原指标、九转、四轨。旧盘口与新盘口的差异可按旧盘口实际观察日期和来源说明，行情字段或单位偏差解释不清时暂停验收。
+3. 两个场景、每个场景两个业务 GET、旧版和候选各一遍，正常对照上限为 `2 × 2 × 2 = 8` 次。旧证据可用就减少相应请求。健康探测和会话登录单列。正式 DG 文件直读、Prod 数据库直连和正式自动重试均为零。失败、取消或结果未知的请求计入预算，保留原参数和回包，暂停后续候选验收。恢复后只补未发出的有效项，超过预算的读取另行确认。
+4. 若需回退，恢复切换前登记的后端版本与配套财富静态产物，用旧版原参数重验受影响首屏。回退预留一个场景的两个业务 GET 和两个健康探测，正常和回退合计最多 10 个业务 GET、4 个健康 GET。以线上恢复的版本、实际入口和两份正常业务回包确认恢复。复用 [发布及回退流程](../../../../docs/release/release-process-v1.md#6-回退与失败处理)。
