@@ -1,6 +1,6 @@
 # DG 融资融券交易汇总 Raw 详细设计 v1
 
-状态：2026-11-30，按已确认方案细化，待评审。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。本项可单独开发、启用、补取和验收。
+状态：2026-11-30，融资融券交易汇总 DG Raw 已实现，隔离验收和 2026-11-27 正式单分区验收均通过。两个 sensor 保持停止，自动日更待单独启用和观察。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -16,15 +16,15 @@
 
 使用 `TushareDownloader.download(DownloadTask(...))`，本地登记 `margin` v1 和独立 `http_pro` 绑定。`BY_POINT` 的 `points` 传一个 `YYYY-MM-DD`，下载器转成 `trade_date=YYYYMMDD`，显式发送完整字段。正式更新与单日补取不传 `exchange_id`，保留已发布的上交所、深交所和北交所汇总。接口虽支持交易所过滤、日期区间和页参数，更新入口只接收一个交易日。无交易日或发布尚未齐备的响应不得生成空分区。 [Tushare 本地说明 58](../../../docs/sources/tushare/股票数据/两融及转融通/0058_融资融券交易汇总.md) · [线上说明](https://tushare.pro/document/2?doc_id=58)
 
-字段顺序固定为 `trade_date, exchange_id, rzye, rzmre, rzche, rqye, rqmcl, rzrqye, rqyl`。前两列是非空 `VARCHAR`，日期保留源字符串。其余七列按源文档的浮点数，拟存 `DOUBLE`，源值单位和合法空值保留。`rzye`、`rzmre`、`rzche`、`rqye`、`rzrqye` 单位为元，`rqmcl`、`rqyl` 保留源证券数量单位。写前按同次 `UnitResult.observed_field_sets` 核对每个响应字段集合，按字段名投影到固定物理顺序。浮点类型以真实 HTTP 值和 Parquet 读回对账确定，不对源值做固定小数位舍入。
+字段顺序固定为 `trade_date, exchange_id, rzye, rzmre, rzche, rqye, rqmcl, rzrqye, rqyl`。前两列是非空 `VARCHAR`，日期保留源字符串。其余七列按源文档使用可空 `DOUBLE`，保留源值单位和合法空值。`rzye`、`rzmre`、`rzche`、`rqye`、`rzrqye` 单位为元，`rqmcl`、`rqyl` 保留源证券数量单位。写前按同次 `UnitResult.observed_field_sets` 核对响应字段集合，按字段名投影到固定物理顺序。数值不按固定小数位舍入。
 
-源文档枚举三家交易所，2026-11-27 实测各一行，业务键唯一。每交易所只有一条汇总，单日正常一份响应即可覆盖这个固定范围。拟使用单请求模式并按接口 4,000 行上限做截断保护。新增交易所或源端键与日期合同变化时，先校准本数据集合同。不会由汇总记录推导逐证券覆盖。
+2026-11-30 用 DG 共享下载器原生 HTTP 读取 2026-11-27。实际发送 1 次，仅传交易日期 `20261127` 和显式 9 列，完成 1 页，沪深北各 1 行，全部数值由 HTTP 按十进制解析且在样本中通过 `DOUBLE` 往返对账。实测请求和本次解析合计 0.135 秒。正式下载采用单请求策略，以源文档 4,000 行作为截断保护。适用范围为按现行规则有沪深北汇总的交易日，早期历史范围另行核实。
 
 ## 3. 开市日、源端可用性与触发
 
-北京时间开市日从 08:30 开始。读取已有 `silver_trade_calendar` 中 `SSE` 的 `is_open/pretrade_date`，只使用本数据集已批准范围内的开市日。注册 sensor 注册自己的分区，不提交业务 job。更新 sensor 优先选择获批日更范围内最早未就绪的日期，正常每日对应上一个开市日。长停机超出 [DG 日常连续性范围](dagster-data-pipeline-performance-governance.md#82-长停机和历史空洞走专项恢复) 时由本资产独立补取。
+北京时间开市日从 08:30 开始。读取已有 `silver_trade_calendar` 中 `SSE` 的 `is_open/pretrade_date`。批准启用后，初次从上一个开市日开始注册。此后用本资产已登记范围和最近 10 个开市日的交集检查漏登记与未就绪日期，先处理最早的一天。注册 sensor 每轮只登记一个本资产分区。超出 [DG 日常连续性范围](dagster-data-pipeline-performance-governance.md#82-长停机和历史空洞走专项恢复) 的历史缺口由本资产独立补取。
 
-进入时间窗口、检查分区和本 job 运行状态后，做一次经共享下载器的目标日汇总探测。当前日期范围中须核对 `SSE`、`SZSE`、`BSE`；北交所历史资格和异步发布时间以真实证据定稿。若源响应只有一部分应发布的交易所，保留等待原因，下一次符合窗口时重查。同一日只有待发布且无活动运行时提交一个 `RunRequest`，由 `build_asset_update_run_key(subject="raw_tushare_margin", unit_id=D)` 生成，业务日期仍取显式分区。cursor 只记录本 sensor 的目标日、最近探测时间和结果。Tushare 文档称汇总最晚 09:05 更新完，深市和北交所周五数据在周一上午更新。窗口结束、轮询间隔和失败重跑条件以自然发布时间及实际请求耗时定稿。两个 sensor 初始为 `STOPPED`。
+进入时间窗口、查分区事件、两项 check 和本 job 状态后，通过共享下载器探测目标日。须收到 `SSE`、`SZSE`、`BSE` 各一条。源端未齐时记录原因并在窗口内重查。探测从 08:30 开始，初始间隔 300 秒，窗口至 09:30，依据是 [Tushare 说明](https://tushare.pro/document/2?doc_id=58) 的 09:05 以及同一接口 [已有运行窗口和轮询间隔](../../../docs/datasets/margin-dataset-development.md#2-自动探测与时间规则)。周五深市和北交所汇总在周一上午更新。日更到窗口外仍未齐时，下一开市日继续检查，运营也可独立补取。未形成正式投递且无运行时，最多提交一个 `RunRequest`，由 `build_asset_update_run_key(subject="raw_tushare_margin", unit_id=D)` 生成，日期仍取显式分区。已提交的作业失败或取消时由运营在 Dagster 中重试。cursor 记录选择日期、判断和证据。两个 sensor 初始为 `STOPPED`。
 
 ## 4. 校验、落盘和恢复
 
@@ -33,11 +33,38 @@
 | `raw_tushare_margin_source_contract_check` | 检查 9 个物理列（`hive_partitioning=false`）、顺序、类型及可空规则。即使产品暂不使用，`rqyl` 和 `rzche` 也必须保存。写入前每个源响应的列集合须符合合同。 |
 | `raw_tushare_margin_partition_coverage_check` | `trade_date, exchange_id` 都应非空且唯一，日期等于分区，实样确认应发布的交易所各一条，完成下载交付的行数与文件行数一致。源端缺市场、重复或者错日均不可发布。 |
 
-候选和 checkpoint 在 `/Volumes/datasource/data_lake_staging/margin/run_id=<run_id>/trade_date=<D>/`，正式文件为 `/Volumes/datasource/data_lake/raw/tushare/margin/trade_date=<D>/part-000.parquet`。通过现有 DuckDB 连接、候选校验与同设备 `os.replace()` 完成逐文件提升。只由本资产写自己的文件。候选前中断重取一天。提升前记录候选指纹和目标，提升后记录读回指纹和行数。提升后未出事件时核对 checkpoint 和正式文件，匹配才复用并恢复本分区的正常事件和 checks；未知文件或冲突交由运营确认。写前和正式 checks 用相同的本数据集校验语义。事件元数据记录业务日期、交易所集合、源行数、分页完成状态和文件指纹。
+候选和 checkpoint 在 `/Volumes/datasource/data_lake_staging/margin/run_id=<run_id>/trade_date=<D>/`，正式文件为 `/Volumes/datasource/data_lake/raw/tushare/margin/trade_date=<D>/part-000.parquet`。写入前检查两个目录所在设备一致且有可用分配块。现有 DuckDB 候选写入器逐值核对，经同设备 `os.replace()` 提升。候选提交前中断重取一天。提升前记录候选所属运行、指纹、源端行数与目标，提升后以正式文件读回验证并记录完成。如果中途失败，通过 Dagster 的原运行重试读取 checkpoint。已发布日再次执行时可以从同日期最近的 materialization 找到 checkpoint。匹配的候选用于继续提升，匹配的正式文件用于恢复事件和 checks。未知或冲突文件交由运营确认。写前和正式 checks 使用同一套校验。事件记录业务日期、交易所集合、源行数、请求数、页数、完成状态和指纹。
 
 ## 5. 预算与验收
 
 - 2026-11-27 实样为 3 行 × 9 列，正常每轮发布探测 1 个逻辑请求，发布作业另 1 个，候选 1 份、正式 1 份。若本轮一开始即齐备，源请求为 `1+1`。共享下载器现有每逻辑请求最多 1 次首发加 3 次瞬时失败重试；完整下载正常 1 页，最多 4 次发送，另计探测。恢复匹配已有文件时只读 1 个 checkpoint 和 1 份正式文件即可，重新下载时再计一个单日单元。
-- update sensor 每轮只查本分区和最近一条相关活动运行、目标 materialization（如存在）及对应 2 个 checks；只读 1 份日历文件。未就绪轮次用最终批准的时段和间隔复算，当轮最多一次样本任务。真实首发、等源、候选、读回及恢复耗时和空间基准待隔离样本测量，公共 HTTP 超时与重试以 `ConfigurationSnapshot` 为边界，不拿它充当每个 tick 的用时承诺。
+- 每个 sensor 每轮最多读取 1 份日历。update sensor 最多查询 10 个分区的最近 materialization，每个对应 2 个 checks 和 1 个文件指纹，并只探测首个待发布日，查询该日最近 1 次运行。08:30 至 09:30 以 300 秒间隔计算，同一自然日最多 13 次探测任务，实际轮次可能更少。探测在 Dagster 的 sensor 超时前为一次公共 HTTP 请求预留 `ConfigurationSnapshot.request_timeout_seconds`，超时前主动停止继续下载或重试。实际等源时长须在正式运行时观测。
 - 隔离测试覆盖周一 11-30 取 11-27、08:30 前无任务、齐备三交易所、暂缺深市或北交所、错日、重复键、缺不常用列、有合法空值、读回与下载九列逐值对账。故障测试覆盖下载取消、提升前中断、提升后恢复和已完成重跑。断言 job 的唯一目标及两项 check 的分区与本资产一致，独立断开其余三项仍可运行。
-- 开发前确认本数据集正式 HTTP 单日响应和字段类型，记录自然时段的沪深北到齐时间与探测预算。正式运行经批准后，用正常开市日和周五发布样本分别对账；初始生效日和历史补取范围另定。
+- 正式运行获批后，再用正常开市日和周五发布样本对账自然到齐时间、运行耗时和正式分区。隔离写入只使用临时 Lake 和临时 Dagster instance。
+
+## 6. 开发审计
+
+| 验收项 | 结果 |
+| --- | --- |
+| 真实来源和字段 | 共享下载器一次真实请求，获得 2026-11-27 的沪深北三条数据。隔离测试复用实样，经正式下载器登记和请求构造、临时 DG 作业、DuckDB 写入和 Parquet 读回，9 列逐值一致。该文件为 1,338 字节。 |
+| 独立日更 | 全项目定义通过加载校验，作业只选择融资融券交易汇总 Raw 和两个检查。周一选中上周五，08:30 前和休市日无源请求，交易所尚未齐备时等待。两 sensor 均默认停止。 |
+| 质量和恢复 | 隔离测试核对缺市场、重复、错日期、缺列、物理类型错误、合法空值、取消和探测超时。候选前中断重新下载一次，提升前已有记录或提升后未发事件的重试均复用文件。原文件来源不明时保留现场。 |
+| 正式验收 | 开发阶段在隔离环境完成，正式单分区验收见第 7 节。 |
+
+22 项融资融券交易汇总隔离用例和 8 项下载器注册回归通过。资产目录 12 项、运行合同 113 项均通过仓库隔离入口。隔离测试入口为 `orchestrator/tests/test_margin_raw.py`。正式运行时长见第 7 节，正式源响应字节和进程峰值内存未测。
+
+## 7. 2026-11-27 正式单分区验收
+
+管理员重载正式 DG 后批准单跑 2026-11-27。只读预检确认 `orchestrator/__repository__` 已加载、专属 job 只含此 Raw 资产、两项 blocking check 绑定同一分区，两个 sensor 均处于 `STOPPED`。SSE 正式日历确认该日开市，该分区尚未登记，未发现同日运行或目标文件，候选目录与 Raw 位于同一设备且有可用空间。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，通过现有 `http://127.0.0.1:3000/graphql` 提交至正式队列。使用 job 返回的单日原生配置和标签。操作命令如下，临时文件验收后移除。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-accept-20261127.oSimw7pM/control.py register
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-accept-20261127.oSimw7pM/control.py launch
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-accept-20261127.oSimw7pM/control.py verify <run_id>
+```
+
+只登记 `cn_a_margin_trade_days` 的一个日期并提交一次原 job。读取该次运行、对应物化与两项检查，打开一份正式 Parquet 核对沪深北各一行、全部 9 个物理列及其指纹。正常下载一页，同页瞬时错误重试沿用共享下载器预算。两个 sensor 保持停止。若提交响应不明，先查询正式同日运行记录。若运行失败，本轮保留现场，恢复依据见第 4 节。
+
+正式验收通过。同日只找到一个运行，状态 `SUCCESS`，自运行开始至结束 5.551 秒。共享下载器发送 1 次请求，完成 1 页。正式 Parquet 为 1,338 字节，沪深北各一行，9 个物理列的字段名、顺序和类型均符合第 2 节，文件 SHA-256 与本次物化记录一致。源字段检查和分区覆盖检查均通过，均关联 2026-11-27 的同一物化记录 `8464303`。复核时两个 sensor 仍为 `STOPPED`。 [正式运行](http://127.0.0.1:3000/runs/58210cf2-24a3-4df5-a656-013794e7c49d)

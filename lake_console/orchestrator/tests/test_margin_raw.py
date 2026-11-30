@@ -1,0 +1,566 @@
+"""Margin source fixtures and DG tests with all I/O isolated under pytest's temp root."""
+
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import dagster as dg
+import pytest
+from dagster._core.storage.tags import PARENT_RUN_ID_TAG, PARTITION_NAME_TAG
+
+from orchestrator.defs import tushare_api_io
+from orchestrator.defs.assets.margin import raw_tushare_margin
+from orchestrator.defs.checks.margin_checks import (
+    raw_tushare_margin_partition_coverage_check,
+    raw_tushare_margin_source_contract_check,
+)
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
+from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
+from orchestrator.defs.io import margin_raw
+from orchestrator.defs.jobs.margin_update import raw_tushare_margin_update_job
+from orchestrator.defs.paths import (
+    raw_margin_path,
+    raw_margin_staging_path,
+    silver_trade_calendar_path,
+)
+from orchestrator.defs.resources import DuckDBResource, LakeRootResource
+from orchestrator.defs.run_contracts.cursors import load_sensor_cursor
+from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.sensors.margin_trade_day_sensor import (
+    evaluate_margin_partition_registration,
+    margin_trade_day_sensor,
+)
+from orchestrator.defs.sensors.raw_tushare_margin_update_job_sensor import (
+    evaluate_margin_update,
+    raw_tushare_margin_update_job_sensor,
+)
+from orchestrator.tushare_download.configuration import (
+    ConfigurationLoader,
+    ConfigurationSnapshot,
+)
+from orchestrator.tushare_download.contract_registry import ContractRegistry
+from orchestrator.tushare_download.contracts import CONTRACTS
+from orchestrator.tushare_download.dataset_transport_mapping import (
+    BINDINGS,
+    DatasetTransportMapping,
+)
+from orchestrator.tushare_download.download_api import (
+    TushareDownloader,
+    _build_downloader,
+)
+from orchestrator.tushare_download.download_errors import (
+    DownloadCancelled,
+    DownloadErrorCode,
+)
+from orchestrator.tushare_download.download_models import (
+    AttemptFailure,
+    DownloadControl,
+    SourcePage,
+    SourceRecord,
+)
+
+from .tushare_download.fixtures import FakeClock, ScriptTransport
+
+DAY = "2026-11-27"
+FIELDS = (
+    "trade_date",
+    "exchange_id",
+    "rzye",
+    "rzmre",
+    "rzche",
+    "rqye",
+    "rqmcl",
+    "rzrqye",
+    "rqyl",
+)
+CHECKS = {
+    "raw_tushare_margin_source_contract_check",
+    "raw_tushare_margin_partition_coverage_check",
+}
+# Exact native HTTP values captured with the shared downloader on 2026-11-30.
+RECORDS = (
+    (
+        "20261127",
+        "BSE",
+        7139911244,
+        692280392,
+        538998479,
+        262969,
+        15800,
+        7140174213,
+        21800,
+    ),
+    (
+        "20261127",
+        "SSE",
+        1106187770027,
+        100065891407,
+        94920427876,
+        18698655372,
+        74349044,
+        1124886425399,
+        3278628260,
+    ),
+    (
+        "20261127",
+        "SZSE",
+        1000924218485,
+        83143193069,
+        79709072759,
+        10784729648,
+        39841352,
+        1011708948133,
+        1357243260,
+    ),
+)
+
+
+def _now(hour, minute, day=30):
+    return datetime(2026, 11, day, hour, minute, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _cursor_reason(result):
+    return load_sensor_cursor(result.cursor)["details"]["reason_code"]
+
+
+class IsolatedDuckDB(DuckDBResource):
+    directory: str
+
+    def connect(self):
+        return connect_configured_duckdb(
+            DuckDBConnectionSettings(temp_directory=Path(self.directory))
+        )
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    root = tmp_path / "data_lake"
+    for layer in ("raw", "silver", "gold"):
+        (root / layer).mkdir(parents=True)
+    duckdb = IsolatedDuckDB(directory=str(tmp_path / "duckdb"))
+    monkeypatch.setattr(tushare_api_io, "connect_configured_duckdb", duckdb.connect)
+    resources = {"duckdb": duckdb, "lake_root": LakeRootResource(root_path=str(root))}
+    date_path = silver_trade_calendar_path(root)
+    date_path.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect() as connection:
+        connection.execute(
+            copy_query_to_parquet(
+                """
+                SELECT * FROM (VALUES
+                    ('SSE', DATE '2026-11-26', true, DATE '2026-11-25'),
+                    ('SSE', DATE '2026-11-27', true, DATE '2026-11-26'),
+                    ('SSE', DATE '2026-11-28', false, DATE '2026-11-27'),
+                    ('SSE', DATE '2026-11-29', false, DATE '2026-11-27'),
+                    ('SSE', DATE '2026-11-30', true, DATE '2026-11-27'),
+                    ('SZSE', DATE '2026-11-30', true, DATE '2026-11-27')
+                ) AS dates(exchange, trade_date, is_open, pretrade_date)
+                """,
+                date_path,
+            )
+        )
+    defs = dg.Definitions(
+        assets=[raw_tushare_margin],
+        asset_checks=[
+            raw_tushare_margin_source_contract_check,
+            raw_tushare_margin_partition_coverage_check,
+        ],
+        jobs=[raw_tushare_margin_update_job],
+        sensors=[margin_trade_day_sensor, raw_tushare_margin_update_job_sensor],
+        resources=resources,
+    )
+    instance_dir = tmp_path / "instance"
+    instance_dir.mkdir()
+    with dg.DagsterInstance.local_temp(
+        str(instance_dir),
+        overrides={"telemetry": {"enabled": False}},
+    ) as instance:
+        yield (
+            root,
+            resources,
+            defs.resolve_job_def("raw_tushare_margin_update_job"),
+            instance,
+        )
+
+
+@pytest.fixture
+def source(monkeypatch):
+    calls = []
+    config = ConfigurationSnapshot("isolated", "http://127.0.0.1:1")
+    monkeypatch.setattr(
+        ConfigurationLoader,
+        "load_configuration",
+        staticmethod(lambda: config),
+    )
+
+    def install(rows=RECORDS, *, fields=FIELDS, clock=None, fail_first_after=None):
+        clock = clock or FakeClock()
+
+        def respond(request, attempt):
+            if attempt == 1 and fail_first_after is not None:
+                clock.sleep(fail_first_after)
+                return AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+            # Transport alone is replaced. The real downloader uses both production registries.
+            return SourcePage(
+                fields,
+                tuple(
+                    SourceRecord(
+                        fields,
+                        (
+                            *row[:2],
+                            *(
+                                Decimal(value) if value is not None else None
+                                for value in row[2:]
+                            ),
+                        ),
+                        request.position.request_input_index,
+                    )
+                    for row in rows
+                ),
+            )
+
+        def downloader():
+            return _build_downloader(
+                config,
+                ContractRegistry(CONTRACTS),
+                DatasetTransportMapping(BINDINGS),
+                lambda *_: ScriptTransport(respond, calls),
+                clock,
+                clock.sleep,
+            )
+
+        monkeypatch.setattr(TushareDownloader, "load", staticmethod(downloader))
+        return calls
+
+    return install
+
+
+def test_previous_open_day_sensor_and_no_repeat_delivery(isolated, source):
+    root, resources, job, instance = isolated
+    calls = source()
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(8, 29)))
+            == "outside_window"
+        )
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(9, 31)))
+            == "outside_window"
+        )
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(8, 30, 29)))
+            == "no_open_day"
+        )
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(8, 30)))
+            == "missing_partition"
+        )
+        assert not calls
+        registration = evaluate_margin_partition_registration(context, _now(8, 30))
+        (entry,) = registration.dynamic_partitions_requests
+        assert not registration.run_requests
+        assert (entry.partitions_def_name, entry.partition_keys) == (
+            "cn_a_margin_trade_days",
+            [DAY],
+        )
+        instance.add_dynamic_partitions(entry.partitions_def_name, entry.partition_keys)
+        update = evaluate_margin_update(context, _now(8, 30))
+        assert not update.dynamic_partitions_requests
+        (request,) = update.run_requests
+        assert request.partition_key == DAY
+        assert request.run_key == build_asset_update_run_key(
+            subject="raw_tushare_margin", unit_id=DAY
+        )
+        assert len(calls) == 1
+        assert calls[0].fields == FIELDS
+        assert dict(calls[0].params) == {"trade_date": "20261127"}
+
+        result = job.execute_in_process(partition_key=DAY, instance=instance)
+        assert result.success
+        assert {
+            key.to_user_string() for key in job.asset_layer.executable_asset_keys
+        } == {"raw_tushare_margin"}
+        assert {
+            evaluation.check_name for evaluation in result.get_asset_check_evaluations()
+        } == CHECKS
+        assert all(
+            evaluation.passed for evaluation in result.get_asset_check_evaluations()
+        )
+        (event,) = result.get_asset_materialization_events()
+        assert event.partition == DAY
+        assert event.materialization.metadata["goldenshare/source_row_count"].value == 3
+        file = raw_margin_path(root, DAY)
+        with resources["duckdb"].connect() as connection:
+            relation = read_parquet(file, hive_partitioning=False)
+            cursor = connection.execute(
+                f"SELECT * FROM {relation} ORDER BY exchange_id"
+            )
+            assert tuple(column[0] for column in cursor.description) == FIELDS
+            assert tuple(cursor.fetchall()) == RECORDS
+            assert tuple(str(column[1]) for column in cursor.description) == (
+                "VARCHAR",
+                "VARCHAR",
+                *("DOUBLE",) * 7,
+            )
+        assert _cursor_reason(evaluate_margin_update(context, _now(8, 35))) == "ready"
+        timestamp = file.stat().st_mtime_ns
+        assert job.execute_in_process(partition_key=DAY, instance=instance).success
+        assert file.stat().st_mtime_ns == timestamp
+        assert len(calls) == 2
+
+        file.write_bytes(b"unexpected")
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(8, 40)))
+            == "delivery_requires_review"
+        )
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("rows", "fields"),
+    [
+        (RECORDS[1:], FIELDS),
+        (RECORDS[:2], FIELDS),
+        ((), FIELDS),
+        (RECORDS + RECORDS[:1], FIELDS),
+        ((("20261126", *RECORDS[0][1:]), *RECORDS[1:]), FIELDS),
+        (tuple(row[:-1] for row in RECORDS), FIELDS[:-1]),
+        (tuple((*row[:4], *row[5:]) for row in RECORDS), (*FIELDS[:4], *FIELDS[5:])),
+    ],
+    ids=[
+        "missing-bse",
+        "missing-szse",
+        "empty",
+        "duplicate",
+        "wrong-day",
+        "missing-rqyl",
+        "missing-rzche",
+    ],
+)
+def test_bad_source_waits_and_cannot_publish(isolated, source, rows, fields):
+    root, resources, job, instance = isolated
+    source(rows, fields=fields)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        tick = evaluate_margin_update(context, _now(8, 30))
+        assert _cursor_reason(tick) == "source_not_ready"
+        assert not tick.run_requests
+
+    result = job.execute_in_process(
+        partition_key=DAY, instance=instance, raise_on_error=False
+    )
+    assert not result.success
+    assert not raw_margin_path(root, DAY).exists()
+    assert not result.get_asset_materialization_events()
+
+
+def test_null_and_fractional_source_values_are_preserved(isolated, source):
+    root, resources, job, instance = isolated
+    modified = (*RECORDS[:2], (*RECORDS[2][:7], Decimal("1011708948133.25"), None))
+    source(modified)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    assert job.execute_in_process(partition_key=DAY, instance=instance).success
+    with resources["duckdb"].connect() as connection:
+        relation = read_parquet(raw_margin_path(root, DAY), hive_partitioning=False)
+        assert connection.execute(
+            f"SELECT rzrqye, rqyl FROM {relation} WHERE exchange_id = 'SZSE'"
+        ).fetchone() == (1011708948133.25, None)
+
+
+def test_download_cancellation_sends_no_request(source):
+    calls = source()
+    with pytest.raises(DownloadCancelled):
+        margin_raw.download_margin_day(
+            DAY, control=DownloadControl(is_cancelled=lambda: True)
+        )
+    assert not calls
+
+
+@pytest.mark.parametrize(("elapsed", "sends"), [(3, 2), (16, 1)])
+def test_sensor_retries_only_within_probe_budget(
+    isolated, source, monkeypatch, elapsed, sends
+):
+    _, resources, _, instance = isolated
+    prefix = "orchestrator.defs.sensors.raw_tushare_margin_update_job_sensor."
+    clock = FakeClock()
+    monkeypatch.setattr(prefix + "monotonic", clock.monotonic)
+    monkeypatch.setattr(prefix + "default_sensor_grpc_timeout", lambda: 60)
+    calls = source(clock=clock, fail_first_after=elapsed)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        result = evaluate_margin_update(context, _now(8, 30))
+    assert len(calls) == sends
+    assert bool(result.run_requests) == (sends == 2)
+
+
+def test_sensor_waits_for_pending_market_then_delegates_to_job(isolated, source):
+    _, resources, job, instance = isolated
+    calls = source(RECORDS[1:])
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        incomplete = evaluate_margin_update(context, _now(8, 30))
+        assert _cursor_reason(incomplete) == "source_not_ready"
+        assert "BSE" in incomplete.skip_reason.skip_message
+        source()
+        assert evaluate_margin_update(context, _now(8, 35)).run_requests
+        assert len(calls) == 2
+        instance.create_run_for_job(job, tags={PARTITION_NAME_TAG: DAY})
+        assert (
+            _cursor_reason(evaluate_margin_update(context, _now(8, 40)))
+            == "run_in_progress"
+        )
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("projection", "where_clause", "schema_passes"),
+    [
+        ("* EXCLUDE (rqyl)", "", False),
+        ("* REPLACE (CAST(rqyl AS BIGINT) AS rqyl)", "", False),
+        ("*", "WHERE exchange_id <> 'BSE'", True),
+        ("* REPLACE ('20261126' AS trade_date)", "", True),
+    ],
+    ids=["missing-column", "wrong-physical-type", "missing-market", "wrong-date"],
+)
+def test_physical_checks_reject_bad_delivery(
+    isolated,
+    source,
+    projection,
+    where_clause,
+    schema_passes,
+):
+    root, resources, job, instance = isolated
+    calls = source()
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    assert job.execute_in_process(partition_key=DAY, instance=instance).success
+    target = raw_margin_path(root, DAY)
+    original = root.parent / "original.parquet"
+    target.rename(original)
+    with resources["duckdb"].connect() as connection:
+        relation = read_parquet(original, hive_partitioning=False)
+        connection.execute(
+            copy_query_to_parquet(
+                f"SELECT {projection} FROM {relation} {where_clause}", target
+            )
+        )
+
+    checks_job = job.get_subset(
+        asset_check_selection={
+            dg.AssetCheckKey(dg.AssetKey("raw_tushare_margin"), name) for name in CHECKS
+        },
+    )
+    result = checks_job.execute_in_process(
+        partition_key=DAY, instance=instance, raise_on_error=False
+    )
+    assert {
+        evaluation.check_name: evaluation.passed
+        for evaluation in result.get_asset_check_evaluations()
+    } == {
+        "raw_tushare_margin_source_contract_check": schema_passes,
+        "raw_tushare_margin_partition_coverage_check": False,
+    }
+    assert len(calls) == 1
+
+
+def test_full_staging_device_does_not_start_source_download(
+    isolated, source, monkeypatch
+):
+    root, _, job, instance = isolated
+    calls = source()
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    statvfs = margin_raw.os.statvfs
+    monkeypatch.setattr(
+        margin_raw.os,
+        "statvfs",
+        lambda path: (
+            SimpleNamespace(f_bavail=0) if path == root.parent else statvfs(path)
+        ),
+    )
+    result = job.execute_in_process(
+        partition_key=DAY, instance=instance, raise_on_error=False
+    )
+    assert not result.success
+    assert not raw_margin_path(root, DAY).exists()
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "interruption", ["before_candidate", "before_replace", "after_replace"]
+)
+def test_retry_recovers_one_day_at_the_interrupted_boundary(
+    isolated, source, monkeypatch, interruption
+):
+    root, _, job, instance = isolated
+    calls = source()
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    target = raw_margin_path(root, DAY)
+    if interruption == "before_candidate":
+
+        def stop(*args, **kwargs):
+            raise InterruptedError("before candidate")
+
+        name = "write_verified_tushare_raw_candidate"
+    elif interruption == "before_replace":
+        original_replace = margin_raw.os.replace
+
+        def stop(src, dst):
+            if dst == target:
+                raise InterruptedError("before Raw replace")
+            return original_replace(src, dst)
+
+        name = None
+    else:
+        original_verify = margin_raw._verify_file
+
+        def stop(duckdb, path, day, evidence):
+            if path == target:
+                raise InterruptedError("after Raw replace")
+            return original_verify(duckdb, path, day, evidence)
+
+        name = "_verify_file"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(margin_raw if name else margin_raw.os, name or "replace", stop)
+        failed = job.execute_in_process(
+            partition_key=DAY, instance=instance, raise_on_error=False
+        )
+    assert not failed.success
+    assert not failed.get_asset_materialization_events()
+    assert target.exists() == (interruption == "after_replace")
+    candidate = raw_margin_staging_path(
+        root.parent / "data_lake_staging", failed.run_id, DAY
+    )
+    assert candidate.exists() == (interruption == "before_replace")
+    assert candidate.with_name("checkpoint.json").exists() == (
+        interruption != "before_candidate"
+    )
+
+    resumed = job.execute_in_process(
+        partition_key=DAY,
+        instance=instance,
+        tags={PARENT_RUN_ID_TAG: failed.run_id},
+    )
+    assert resumed.success
+    assert target.is_file()
+    assert len(resumed.get_asset_check_evaluations()) == 2
+    assert len(calls) == (2 if interruption == "before_candidate" else 1)
+
+
+def test_unidentified_raw_file_is_not_overwritten(isolated, source):
+    root, _, job, instance = isolated
+    calls = source()
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [DAY])
+    target = raw_margin_path(root, DAY)
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"unknown")
+    result = job.execute_in_process(
+        partition_key=DAY, instance=instance, raise_on_error=False
+    )
+    assert not result.success
+    assert not result.get_asset_materialization_events()
+    assert target.read_bytes() == b"unknown"
+    assert not calls
