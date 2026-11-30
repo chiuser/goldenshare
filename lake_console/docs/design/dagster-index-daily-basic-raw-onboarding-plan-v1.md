@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-11-30。历史补录按当前日回包中的 15 个代码逐年取数。阶段 1 已完成 Raw 开发与隔离验收，正式单日样本和历史补录待执行。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
+更新日期 2026-12-01。历史补录按当前日回包中的 15 个代码逐年取数。阶段 1 已完成 Raw 开发与隔离验收，阶段 2 的三个正式样本已通过，阶段 3 历史补录待执行。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
 
 ## 1. 目标和范围
 
@@ -42,4 +42,6 @@
 
 首次正式样本之前须核对当前 Tushare 凭据可用、正式 Dagster 加载的版本、队列并发和两处文件系统。实际登记、正式样本、历史回补由运营分别批准。实施落点、隔离与正式验收的证据要求见 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md)。[DG 接入模板](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
 
-阶段 1 在临时作业中验证了年度准备与正式同构的单日发布流程。科创 50 发布前后的两个候选分别读回 14 行和 15 行，历史发布与重放的源请求次数为零。阶段 2 的三个正式样本仍按上表执行。 [隔离验收记录](dagster-index-daily-basic-raw-low-level-design-v1.md#阶段-1-隔离验收记录)
+阶段 1 在临时作业中验证了年度准备与单日发布流程。科创 50 发布前后的两个候选分别读回 14 行和 15 行，历史发布与重放的源请求次数为零。 [隔离验收记录](dagster-index-daily-basic-raw-low-level-design-v1.md#阶段-1-隔离验收记录)
+
+阶段 2 的三个正式样本各发送一次源请求，共写入 44 行和三份 Raw 文件。三个分区的 12 列核对、物化及六项检查均已通过。 [正式样本验收记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-2-acceptance)
