@@ -1,0 +1,81 @@
+{
+  "report_period": "2026-09-30",
+  "reviews": [
+    {
+      "ts_code": "603728.SH",
+      "raw_group_sha": "2f6e1c93751374dddb91c60ea710463919bacc6ab01a53e65ad7a8c5fe090e08",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "cdb92c0c19fee81638a87e93f9ec765002130b842d3eca654f0468701e79f5ab",
+        "1af2517a360d40b17cb95b2db6f94f6fe73e087aa7247a17e6b21acbbd2c7e24",
+        "e4c458c398cf1c642e14b81a9eaa9d8a8a11a003478cb94a98277682828bba0c",
+        "724735dca902281d97fdcd5fc355518dec9063f138b9c83cbee4a1087c5b947e",
+        "62b2706d28a7834d4dea626b27ea4cbc8e02b7a28d29fcf5ace1b505209db2d8",
+        "09a9cfc4be59463b8113eff81c277277f9e43bb8c0ef029a48ebd617ed05cd67",
+        "8c8f1523b6ed7d9e697f05de3a4979a8180ccaefdcb06b5d6a7b4619f26045fb",
+        "3a6e3a32d231613856af852c08c6753ddb43e8bdb686d2402f16d1715a44f0af",
+        "6ac43f33883b1c048706934e6acba3fbf7db64ce9f7b22f56ab9af43b8acab92",
+        "3fd0989e7d77fe9e0e1f94fca735572b59791e9b19230abb42f68d8d1919c1fc"
+      ],
+      "disclosure_date": "2026-11-07",
+      "disclosure_url": "https://vip.stock.finance.sina.com.cn/corp/view/vCB_AllBulletinDetail.php?CompanyCode=80506274&gather=1&id=12695045",
+      "disclosure_scope": "更正公告的十个无限售条件账户",
+      "reviewer": "Codex（步骤 2 隔离验收）",
+      "reason": "更正日为 2026-11-07，Raw 的原名单与更正名单都标为 2026-10-28。按公告逐个账户和股数选取。"
+    },
+    {
+      "ts_code": "300428.SZ",
+      "raw_group_sha": "37eb33aef27406f2e62db95f3b32eb3872781cfbfda17bf839714876926da43b",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "a017e2efafe26ad228f514b0ffe3e975bd874771d5dac416b9db4ebf9e550782",
+        "ffbe362090ced791d3adb972965614a0c1eb3c61992af79bcf0ed48a02d6fe3b",
+        "f7c394c3228169f39290283d2adce3fb384b929dcd0690c4159afc257cf36852",
+        "9517afc7046933a1928b0549204d4098dfe99226de76d60c915f14a45868f6e7",
+        "8033f9fe5320c7ed29e983bed871b4cbe0453044fba45b93e5e1f3b8cb07f403",
+        "9268034be0c88ba41aa2650315f2a243d4446c67c2db4a2e92ceb92f58cdbf55",
+        "19ecaea10e237b790512e2c4baa391b09e38e467696e693dde6b4a14fb7c17c8",
+        "4dcc7e2364f85af248f25210a1e4f04added7beda1d5aa122e0ef1d91474e2ec",
+        "ef93227c9fcec123e5d89c52a8dc6012ad1724c26715d0a3a65365707d17b979",
+        "53004ccc7d0917a213d453dd3b2a18b24f1f7126f02b0a14fc0f0a6c282e7ff9",
+        "2653a3d1d043842caac16b7b2200ca383bf8615da5171c5bb5c5a16e2aa6312a",
+        "fd3fd073076e5938a15515a8416d59f46f6194da8ed4ee5cca80489c8b59d080",
+        "654d57b1855c6bf1e5d08debad0793c9480b79dbe8b45bb2bd7441578231a212",
+        "a9899a97268f251d18f5f8e762450bfd58011f9b2cca7f9fc7e321f1a5ce787e",
+        "d1fd73a15d8fd45150f0e0d7d0e456c330a5943d33e0cbcfbbccc88e2e8b31ba",
+        "75bccf4fb13a8c26ea9f96aa3b2d3675d6f556393a54110f113a24871a198e4c",
+        "7fd128d6f6d6bea3f78a0dd864454fc4986cd4f68a1ca390839985fb0a14df4c",
+        "1ede6fd3a61d11936be21233e48806de5e976f8f6078bdc140d679a926091d53",
+        "bdb6450783d0142f82819b373c6b5ae981ee4ef7e3d577dcff8b5a74cd3379b9",
+        "5eccf2f787a4ea38e14fa5a946e59576b2d1e9b22f9a996995f8f98c3ce5c5a4"
+      ],
+      "disclosure_date": "2026-10-27",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-10-27/1225624502.PDF",
+      "disclosure_scope": "三季报第 5 至 6 页的全部二十个无限售条件账户",
+      "reviewer": "Codex（步骤 2 隔离验收）",
+      "reason": "公司明确披露前二十名，保留所有账户。冉志军公告名称前的 # 指向融资融券脚注。"
+    },
+    {
+      "ts_code": "300773.SZ",
+      "raw_group_sha": "864e47c80a12b7c04a3c923745b49ac805b8cb3c2c158692c3e34bcc9b2b4801",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "246a1a59bb036ed57020031e2aa4e7c8a3489223646a0d12db9fc9288283ee15",
+        "031fcd08d8b7b8af81d3d9fc28f2743aa91dade0538b44c0cff377f7c62737b4",
+        "7e3885233673815860eaa307244180c689b42a35031fad78d5d033bf4d2d0cdb",
+        "c189d1509b48f5ca68845d7c5acd3cd01cc15a2f5c90f68da65d3757d966af49",
+        "a6bd8a51888a078ced54f0ba1db0e8c0a613c713e531866d15a7a6613027103a",
+        "1389f9a7e3c3c0b3f9ddaf84f05cd682b1a7ede49f6a9733a3e55d1e7074a26e",
+        "149c3b8811c86dbd28cbba9cf6e9b3c38d5d2d050ecf15a23be48a4526e2c2de",
+        "55f25a1c2f7975f63588e66ad0a530d529be56d059c6989f7a7515c62ed1c886",
+        "08ca1303eedf432b39856fc4a3f022ff492feef5c14d76650d741f7d925d8a98",
+        "88e35c0fdcc2e54dda7d6a3e56924c9c7d1dd3f8f9f015c424a49b9d2070fd87"
+      ],
+      "disclosure_date": "2026-10-24",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-10-24/1225617825.PDF",
+      "disclosure_scope": "三季报的十个无限售条件账户",
+      "reviewer": "Codex（步骤 2 隔离验收）",
+      "reason": "孙陶然的 77,353,920 股为总持股，扣除 58,015,440 股限售股后取流通股 19,338,480 股。"
+    }
+  ]
+}
