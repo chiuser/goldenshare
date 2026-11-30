@@ -95,7 +95,7 @@
 <body>
   <header>
     <div class="wrap">
-      <p><time datetime="2026-11-27">2026-11-27</time> · 财势乾坤后端来源审计</p>
+      <p><time datetime="2026-11-30">2026-11-30</time> · 财势乾坤后端来源审计</p>
       <h1>技术指标来源 · 本地与 Prod 后端对照</h1>
       <p>股票与指数 · Wealth 详情、通用行情、调试接口</p>
     </div>
@@ -108,11 +108,12 @@
       <a href="#other-routes">保留接口</a>
       <a href="#index-research">指数研究和调试</a>
       <a href="#target-gaps">与目标的差距</a>
-      <a href="#migration-roadmap">六步推进规划</a>
+      <a href="#migration-roadmap">六步执行记录</a>
       <a href="#verification">核验范围</a>
     </nav>
     <p class="target"><strong>目标</strong>　技术指标统一由算子库计算。本地后端从 DG 取计算输入，Prod 后端从 Prod PostgreSQL 取计算输入。股票周月线沿用已确认的前复权行情成品，在请求时计算指标。</p>
-    <p class="scope">下表按当前 <code>dev-interface</code> 源码填写。每个后端列都写明谁在算、实际读什么。标有「本地读 Prod」的行表示本地后端发起了 PostgreSQL 查询。已有实测及 Prod 候选验收见<a href="#verification">核验范围</a>，正式部署版本本次未复验。</p>
+    <p class="scope">源码核对基线为 <code>dev-interface</code> 的 <code>c4e3244c8</code>。本地和 Prod 两列描述各自的代码路径。「本地读 Prod」表示本地后端通过配置的 PostgreSQL 连接取数。Prod 股票首屏盘口最近一次正式验收的前后端版本为 <code>1ef833185</code>。<a href="#verification">版本与验收记录</a></p>
+    <p class="scope">Wealth 详情的分页计算把截止时间 <code>end</code> 和根数 <code>latest_rows</code> 交给算子库，由读取器选择目标行情和预热。股票前复权月线按截止时间取上限内的可用历史，计算请求省略 <code>latest_rows</code>。本地股票和指数的分钟行情、独立指标、独立九转均默认及最多 500 根，支持截止日和既有游标。详情 K 线及普通分钟入口拒绝请求参数 <code>startDate</code>，部分回包仍保留值为 <code>null</code> 的旧字段。通用行情、量化结构使用各自的 HTTP 合同。<a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L50">算子请求合同</a> · <a class="ref" href="technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld">起始日退场</a></p>
 
     <section id="stock" aria-labelledby="stock-title">
       <h2 id="stock-title">股票详情</h2>
@@ -125,60 +126,60 @@
               <th scope="row">日线</th>
               <td>MA、BOLL、MACD、KDJ</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 DG 股票不复权日线 <code>silver/quote/stock_daily</code> 和股票复权因子 <code>silver/quote/adj_factor</code>。先算前复权价格，再算指标。同批行情用于确定返回日期和组装回包。</p></td>
-              <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 Prod 股票不复权日线 <code>core_serving.equity_daily_bar</code> 和股票复权因子 <code>core.equity_adj_factor</code>。先选日 K 日期，再由算子库算前复权价格和指标。</p></td>
-              <td><code>/stock-detail/kline</code>。本地首屏和续页使用，Prod 股票日线页面只请求首批。<br><a class="ref" href="../../src/app/dependencies/stock_daily_technical_indicators.py#L79">两端取数</a> · <a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L16">指标清单</a></td>
+              <td><p><strong>正在使用 · 算子库计算</strong></p><p>用截止日和根数从 Prod 股票不复权日线 <code>core_serving.equity_daily_bar</code> 选页，读取股票复权因子 <code>core.equity_adj_factor</code>。同批行情用于计算前复权价格、指标和组装回包。</p></td>
+              <td><code>/stock-detail/kline</code> 每页最多 500 根。两端页面首批都将初始化给出的页面交易日同时传为 <code>tradeDate</code> 和 <code>endDate</code>。本地保留页面交易日并用 <code>nextEndDate</code> 向前翻到实际 DG 历史边界。Prod 股票日线页面只请求首批，回包省略日线续页游标。<br><a class="ref" href="../../src/app/dependencies/stock_daily_technical_indicators.py#L74">两端取数</a> · <a class="ref" href="../../wealth/src/pages/stock-detail/StockDetailPage.tsx#L117">首批参数与游标</a></td>
             </tr>
             <tr id="stock-active-nine-turn">
               <th scope="row">日线</th>
               <td>九转序列</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>与日 K 共用 DG 不复权日线和股票复权因子算出的前复权收盘价。</p></td>
-              <td><p><strong>候选已验收 · 算子库计算</strong></p><p>与日 K 共用 Prod 普通日线和股票复权因子算出的前复权收盘价。候选代码已退出旧九转结果表，线上运行版本待核对。</p></td>
-              <td><code>/kline</code> 返回 <code>nineTurnMarkers</code>。算子计数到 13，页面展示 1–9。<br><a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L166">回包组装</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">Prod 候选验收</a></td>
+              <td><p><strong>已随 Web 发布 · 算子库计算</strong></p><p>与日 K 共用 Prod 普通日线和股票复权因子算出的前复权收盘价。股票日线九转业务对照使用隔离应用和真实 Prod 行情。</p></td>
+              <td><code>/kline</code> 返回 <code>nineTurnMarkers</code>。算子计数到 13，业务回包只生成 1–9 的图表标记。<br><a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L157">回包组装</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">Prod 业务对照</a></td>
             </tr>
             <tr id="stock-active-trend-channel">
               <th scope="row">日线</th>
               <td>趋势通道</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>与日 K 共用 DG 不复权日线和股票复权因子算出的前复权最高价、最低价。</p></td>
-              <td><p><strong>当前代码已接入 · 算子库计算</strong></p><p>与日 K 共用 Prod 普通日线和股票复权因子算出的前复权最高价、最低价。</p></td>
-              <td><code>/kline</code> 的 <code>bars[].factors.trendChannel</code> 返回四轨。通道预热 500 根，开关只控制绘制。<br><a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L16">同批计算</a> · <a class="ref" href="technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout">验收记录</a></td>
+              <td><p><strong>已随 Web 发布 · 算子库计算</strong></p><p>与日 K 共用 Prod 不复权日线和股票复权因子算出的前复权最高价、最低价。</p></td>
+              <td><code>/kline</code> 的 <code>bars[].factors.trendChannel</code> 返回四轨。目标页前预热 500 根，有效历史不足时用已有根数。开关只控制绘制。<br><a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L16">同批计算</a> · <a class="ref" href="technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout">原专项验收</a></td>
             </tr>
             <tr id="stock-active-daily-quote">
               <th scope="row">日线</th>
               <td>首屏盘口</td>
               <td><p><strong>正在使用 · 复用日 K 行情</strong></p><p><code>/page-init</code> 用 DG 交易日历 <code>silver/calendar/trade_calendar</code> 和股票基本信息 <code>raw/tushare/stock_basic</code> 确定页面日期及证券身份。首批 <code>/kline</code> 用同批前复权行情组装盘口，换手率和量比来自 DG <code>raw/tushare/daily_basic</code>。</p></td>
-              <td><p><strong>正在使用 · 直接查表组装</strong></p><p><code>/page-init</code> 从 Prod 股票日线技术因子 <code>core_serving.equity_factor_pro</code> 取前复权四价及量额等字段，换手率和量比从 <code>core_serving.equity_daily_basic</code> 取。</p></td>
-              <td>盘口随本地首屏 <code>/kline</code>，或 Prod <code>/page-init</code> 返回。<br><a class="ref" href="../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L58">两端首屏</a> · <a class="ref" href="../../src/app/dependencies/stock_daily_technical_indicators.py#L96">本地盘口组装</a></td>
+              <td><p><strong>已发布并验收 · 复用日 K 末根</strong></p><p><code>/page-init</code> 用 <code>core_serving.trade_calendar</code> 和 <code>core_serving.security_serving</code> 确定页面日期及证券身份。首批 <code>/kline</code> 从同批前复权日 K 末根组装盘口，换手率、量比来自该根已匹配的 <code>core_serving.equity_daily_basic</code>。股票详情首屏已退出股票日线技术因子表 <code>core_serving.equity_factor_pro</code>。</p></td>
+              <td>两端的 <code>/page-init</code> 均省略盘口和行情状态。首批 <code>/kline</code> 返回两者，空首批的盘口为 <code>null</code>。休市等情况下保留页面日期，盘口显示实际末根日期及对应数值。<br><a class="ref" href="../../src/biz/queries/wealth/market/stock_detail/stock_detail_query_service.py#L51">两端初始化</a> · <a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py#L182">同批盘口组装</a> · <a class="ref" href="../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance">正式验收</a></td>
             </tr>
             <tr id="stock-active-week-month">
               <th scope="row">周线、月线</th>
               <td>MA、BOLL、MACD、KDJ、九转</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 DG 股票周线 <code>silver/quote/stock_weekly</code>、月线 <code>silver/quote/stock_monthly</code> 的前复权价格列。</p></td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 Prod 股票周月线复权行情 <code>core_serving.stk_period_bar_adj</code>，按 <code>freq=week/month</code> 取前复权价格列。</p></td>
-              <td><code>/stock-detail/kline</code>。周线每批最多 100 根，月线在上限内一次取可用历史。<br><a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L29">两端行情配置</a> · <a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_period_kline_service.py#L74">计算与回包</a></td>
+              <td><code>/stock-detail/kline</code>，只支持前复权。周线每页最多 100 根，两端都可按游标续页。月线忽略传入的 <code>limit</code>，在算子输出上限内一次取可用历史。首批另用交易日历、证券生命周期和停牌记录校验本周期可用日期。<br><a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L29">两端行情配置</a> · <a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_period_kline_service.py#L37">参数与日期校验</a></td>
             </tr>
             <tr id="stock-active-minute-indicators">
               <th scope="row">1、5、15、30、60、90、120 分钟</th>
               <td>分钟 K、MACD、KDJ</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 DG 股票不复权分钟行情 <code>silver/quote/stk_mins</code> 和股票复权因子 <code>silver/quote/adj_factor</code>。90／120 分钟分别把 30／60 分钟先复权再合成。用得到的前复权 K 线算指标。</p></td>
-              <td><p><strong>详情页未开放</strong></p><p>Prod 没有注册股票详情的分钟行情、指标和九转接口。Prod <code>core_serving.equity_minute_bar</code> 有行情，当前详情页没有使用。</p></td>
-              <td>本地后端启用分钟能力时，页面每个未缓存窗口调用一次 <code>/stock-detail/minutes</code>，首批请求 500 根。<br><a class="ref" href="../../wealth/src/pages/stock-detail/StockDetailPage.tsx#L177">页面调用</a> · <a class="ref" href="../../src/app/api/v1/router.py#L167">路由注册</a></td>
+              <td><p><strong>详情页未开放</strong></p><p>Prod 没有注册股票详情的分钟行情、指标和九转接口。算子库配置列有 <code>core_serving.equity_minute_bar</code>，详情路由和生产运行配置没有启用它。</p></td>
+              <td>本地后端启用分钟能力时，页面每个未缓存的股票、日期和周期组合调用一次 <code>/stock-detail/minutes</code>，请求 500 根。页面按后端能力显示分钟周期。<br><a class="ref" href="../../wealth/src/pages/stock-detail/StockDetailPage.tsx#L177">页面调用</a> · <a class="ref" href="../../src/app/api/v1/router.py#L163">路由注册</a></td>
             </tr>
             <tr id="stock-active-minute-nine-turn">
               <th scope="row">30、60、90、120 分钟</th>
               <td>九转序列</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>与分钟 K、MACD、KDJ 共用上述 DG 行情算出的同批前复权收盘价。1、5、15 分钟未开放股票九转。</p></td>
               <td><strong>详情页未开放</strong>。Prod 没有股票分钟九转详情路由。</td>
-              <td>标记随 <code>/stock-detail/minutes</code> 返回，页面开关控制显示。<br><a class="ref" href="../../src/biz/queries/wealth/market/stock_detail_minutes/stock_minute_calculation_reader.py#L142">分钟计算清单</a></td>
+              <td>标记随 <code>/stock-detail/minutes</code> 返回，页面开关控制显示。<br><a class="ref" href="../../src/biz/queries/wealth/market/stock_detail_minutes/stock_minute_calculation_reader.py#L132">分钟计算清单</a></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="note">股票日、周、月线常用指标的 MA 周期为 5、10、20、30、60、90、250。</p>
+      <p class="note">股票日、周、月线共用 MA、BOLL、MACD、KDJ 计算清单，MA 周期为 5、10、20、30、60、90、250。<a class="ref" href="../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L16">指标清单</a></p>
     </section>
 
     <section id="index" aria-labelledby="index-title">
       <h2 id="index-title">指数详情</h2>
-      <p>日线、周线、月线适用于详情支持名单。分钟范围以 DG 主要指数行情为准，北证 50 分钟接口返回空态。</p>
+      <p>日线、周线、月线使用 <code>majorIndices / CN_A</code> 名单，当前共十个指数。普通、调试日 K 均走各自环境的同一读取和计算路径。北证 50 在本地普通分钟接口返回空态。<a class="ref" href="../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json">名单配置</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail_minutes/index_detail_minutes_query_service.py#L33">分钟空态范围</a></p>
       <div class="table-wrap" role="region" aria-labelledby="index-title" tabindex="0">
         <table class="source-table" aria-labelledby="index-title">
           <colgroup><col class="period"><col class="indicator"><col class="backend"><col class="backend"><col class="route"></colgroup>
@@ -188,57 +189,57 @@
               <th scope="row">日线</th>
               <td>MA、BOLL、MACD、KDJ</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>详情名单内的指数均读 DG 普通指数日线 <code>silver/index_daily</code>。同批行情用于确定返回日期、计算指标和组装回包。</p></td>
-              <td><p><strong>上证综指 · 算子库计算</strong>。请求最多 500 根时，读 Prod 普通指数日线 <code>core_serving.index_daily_serving</code> 计算。</p><p><strong>其他指数、上证综指超过 500 根的请求 · 直接读成品</strong>。读 Prod 指数日线技术因子 <code>core_serving.index_factor_pro</code>。</p></td>
-              <td><code>/index-detail/kline</code>。本地首批和续页各请求 500 根。首批用 <code>asOfTradeDate</code>，续页用上批的 <code>nextEndDate</code>。Prod 目前只有上证综指提供日 K 续页。<br><a class="ref" href="../../src/biz/api/wealth/market/index_detail.py#L190">两端分流</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L79">页面与游标</a></td>
+              <td><p><strong>正在使用 · 算子库计算</strong></p><p>详情名单内的指数均读 Prod 普通指数日线 <code>core_serving.index_daily_serving</code>，同批行情用于选页、指标和回包。</p></td>
+              <td><code>/index-detail/kline</code> 及 <code>/index-detail/debug/kline</code> 每页最多 500 根。HTTP 省略 <code>limit</code> 默认 300 根，页面明确请求 500 根。首批用盘口 <code>asOfTradeDate</code>，续页用上批的 <code>nextEndDate</code>，游标为空就停翻，满页也适用。<br><a class="ref" href="../../src/biz/api/wealth/market/index_detail.py#L60">HTTP 根数</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L86">页面与游标</a></td>
             </tr>
             <tr id="index-active-daily-nine-turn">
               <th scope="row">日线</th>
               <td>九转序列</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>用同批 DG 普通指数日线 <code>silver/index_daily</code> 的收盘价计算。首屏、续页、技术面日线摘要均用 <code>/kline</code> 返回的标记。</p></td>
-              <td><p><strong>正在使用 · 直接读成品</strong></p><p>页面首屏另调 <code>/index-detail/nine-turn</code>。后端用 <code>core_serving.index_factor_pro</code> 取交易日，再匹配 <code>core_serving.index_nineturn_daily</code>。上证综指向左翻页也另查这两张表。</p></td>
-              <td>本地 <code>/kline</code> 返回 <code>nineTurnMarkers</code>，无标记时返回空数组。Prod 的 <code>/kline</code> 没有该字段，页面调用独立接口。<br><a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">首屏调用条件</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L157">续页</a> · <a class="ref" href="https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query.py#L23">Prod 取数</a></td>
+              <td><p><strong>正在使用 · 算子库计算</strong></p><p>用同批 Prod 普通指数日线 <code>core_serving.index_daily_serving</code> 的收盘价计算。首屏、续页、技术面日线摘要均使用日 K 回包。</p></td>
+              <td>两端 <code>/kline</code> 均返回 <code>nineTurnMarkers</code> 和 <code>nineTurnDataStatus</code>，无标记时返回空数组。<br><a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L56">页面读取</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance">正式验收</a></td>
             </tr>
             <tr id="index-active-trend-channel">
-              <th scope="row">日线<span class="sub">上证综指</span></th>
+              <th scope="row">日线<span class="sub">主要指数</span></th>
               <td>趋势通道</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>用同批 DG 普通指数日线 <code>silver/index_daily</code> 的最高价、最低价计算四轨。</p></td>
-              <td><p><strong>当前代码已接入 · 算子库计算</strong></p><p>上证综指在日 K 算子路径内，用 Prod <code>core_serving.index_daily_serving</code> 的最高价、最低价计算四轨。</p></td>
-              <td><code>/index-detail/kline</code> 的 <code>bars[].factors.trendChannel</code> 返回四轨，固定预热 500 根。<br><a class="ref" href="../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py#L19">指标清单</a> · <a class="ref" href="../../src/biz/services/wealth/market/index_detail/index_daily_kline_service.py#L149">四轨组装</a></td>
+              <td><p><strong>正在使用 · 算子库计算</strong></p><p>现有 <code>majorIndices</code> 名单内的十个指数均用同批 Prod 普通指数日线 <code>core_serving.index_daily_serving</code> 的最高价、最低价计算四轨。</p></td>
+              <td><code>/index-detail/kline</code> 的 <code>bars[].factors.trendChannel</code> 返回四轨。目标页前预热 500 根，有效历史不足时用已有根数。上证默认趋势通道，其他指数默认均线，图层切换不取数。技术面显示首批末根四轨。<br><a class="ref" href="../../src/biz/services/wealth/market/index_detail/index_kline_calculations.py#L19">指标清单</a> · <a class="ref" href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit">扩围验收</a></td>
             </tr>
             <tr id="index-active-daily-quote">
               <th scope="row">日线</th>
               <td>首屏盘口</td>
               <td><p><strong>正在使用 · 直接读 DG 行情</strong></p><p>最新一根 <code>silver/index_daily</code> 提供价格、成交量（手）、成交额（千元）。估值、换手率及成分统计仍访问 Prod，包括 <code>core_serving.index_daily_basic</code>、<code>core_serving.index_weight</code> 和成分股普通日线 <code>core_serving.equity_daily_bar</code>。</p></td>
-              <td><p><strong>正在使用 · 直接查表组装</strong></p><p>指数价格来自 <code>core_serving.index_daily_serving</code>，成交量和成交额仍来自 <code>core_serving.index_factor_pro</code>。</p></td>
-              <td><code>/index-detail/page-init</code> 返回盘口及 <code>asOfTradeDate</code>。首批日 K 用这个日期作为截止日。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L66">两端盘口分支</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L95">Prod 盘口查询</a></td>
+              <td><p><strong>正在使用 · 直接查表组装</strong></p><p>指数价格、成交量（手）和成交额（千元）均来自 <code>core_serving.index_daily_serving</code>。估值、换手率和成分统计走左列所列的同一组 PostgreSQL 表。</p></td>
+              <td><code>/index-detail/page-init</code> 返回盘口及 <code>asOfTradeDate</code>。首批日 K 用这个日期作为截止日。盘口与日 K 共用所在环境的每只指数历史起点。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L66">两端盘口分支</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L62">Prod 盘口查询</a> · <a class="ref" href="../../src/foundation/clients/technical_indicator_stock_daily.py#L11">各指数起点</a></td>
             </tr>
             <tr id="index-active-week-month">
               <th scope="row">周线、月线</th>
               <td>MA、BOLL、MACD、KDJ</td>
-              <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 DG 普通指数周线 <code>silver/index_weekly/full/part-000.parquet</code> 和月线 <code>silver/index_monthly/full/part-000.parquet</code>。普通请求带截止日。省略时，后端用 Prod 普通指数日线查询及其技术因子关联确定日期，计算输入仍为 DG 周月线。</p></td>
+              <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 DG 普通指数周线 <code>silver/index_weekly/full/part-000.parquet</code> 和月线 <code>silver/index_monthly/full/part-000.parquet</code>。省略截止日时，后端查 Prod 普通指数日线确定日期，计算输入仍为 DG 周月线。</p></td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>读 Prod 普通指数周线 <code>core_serving.index_weekly_serving</code> 和月线 <code>core_serving.index_monthly_serving</code>。</p></td>
-              <td><code>/index-detail/kline</code>，<code>period=week/month</code>，每批最多 500 根。<br><a class="ref" href="../../src/app/dependencies/index_period_technical_indicators.py#L31">两端调用</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L64">缺省截止日</a></td>
+              <td><code>/index-detail/kline</code>，<code>period=week/month</code>。页面按盘口日期取首批，按实际游标续页，每页最多 500 根。两端保留交易日历和周期日期校验。<br><a class="ref" href="../../src/app/dependencies/index_period_technical_indicators.py#L31">两端调用</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_period_kline_query_service.py#L43">截止日和校验</a></td>
             </tr>
             <tr id="index-dev-minute-kline">
               <th scope="row">1、5、15、30、60、90、120 分钟</th>
               <td>分钟 K、MA、BOLL、MACD、KDJ</td>
               <td><p><strong>开发模式主图正在使用 · 算子库计算</strong></p><p>1、5、15、30、60 分钟读 DG 标准分钟行情 <code>gold/quote/major_index_mins</code>。90／120 分钟分别从 <code>silver/quote/major_index_mins</code> 读取 <code>freq=30min</code>／<code>freq=60min</code>，合成后计算。</p></td>
-              <td><p><strong>详情页未开放</strong></p><p>Prod 没有注册这些指数分钟接口。<code>core_serving.index_minute_bar</code> 有行情，当前详情页没有使用。旧 Prod 5 分钟区间读取已清退。</p></td>
-              <td>本地后端开启分钟能力后，开发模式主图经 <code>/index-detail/minutes</code>、<code>/index-detail/minute-indicators</code> 各请求 500 根，按时间对齐。接口量额为股、元，页面成交量显示手。<br><a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.ts#L51">主图请求</a> · <a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L60">数据配置</a></td>
+              <td><p><strong>详情页未开放</strong></p><p>Prod 没有注册这些指数分钟接口。算子库保留部分普通分钟数据集的 <code>core_serving.index_minute_bar</code> 位置配置。旧 Prod 5 分钟区间读取已清退，当前详情路由没有启用该表。</p></td>
+              <td>本地开启分钟能力后，开发模式主图经 <code>/index-detail/minutes</code>、<code>/index-detail/minute-indicators</code> 各请求 500 根，各自执行算子读取，再按时间对齐。接口成交量为股、成交额为元，页面成交量显示手。<br><a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.ts#L51">主图请求</a> · <a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L60">数据配置</a></td>
             </tr>
             <tr id="index-active-minute-nine-turn">
               <th scope="row">15、30、60、90、120 分钟</th>
               <td>九转序列</td>
               <td><p><strong>正在使用 · 算子库计算</strong></p><p>用对应 DG 标准分钟行情或合成行情的收盘价计算。主图取 <code>/minutes</code> 回包，技术面复用已加载周期，其余周期调 <code>/minute-nine-turn</code> 独立计算。</p></td>
               <td><strong>详情页未开放</strong>。Prod 没有指数分钟九转详情路由。</td>
-              <td>主图限定 Wealth 开发模式。技术面在静态构建中也按后端公布的分钟九转能力调用。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_minutes/index_minute_calculation_reader.py#L65">两种取数入口</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L180">技术面调用</a></td>
+              <td>主图限定 Wealth 开发模式。静态构建连接启用分钟能力的本地后端时，技术面也按后端公布的能力请求独立九转。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_minutes/index_minute_calculation_reader.py#L65">两种取数入口</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L160">技术面调用</a></td>
             </tr>
             <tr id="index-dev-five-minute-nine-turn">
               <th scope="row">5 分钟</th>
               <td>九转序列</td>
               <td><p><strong>开发模式主图正在使用 · 算子库计算</strong></p><p>读 DG 标准 5 分钟行情 <code>gold/quote/major_index_mins</code> 的收盘价，标记随 <code>/minutes</code> 返回。</p></td>
               <td><strong>详情页未开放</strong>。Prod 没有指数 5 分钟九转详情路由。</td>
-              <td>技术面摘要未列 5 分钟。1 分钟九转未开放。<br><a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexMinuteSeries.ts#L69">5 分钟回包</a> · <a class="ref" href="../../wealth/src/features/index-detail/model/indexTechnicalNineTurnSummary.ts#L4">摘要周期</a></td>
+              <td>本地独立 <code>/index-detail/minute-nine-turn</code> 也接受 5 分钟。技术面摘要未列 5 分钟，1 分钟九转未开放。<br><a class="ref" href="../../src/foundation/clients/local_lake/index_nine_turn_contract.py#L13">接口周期</a> · <a class="ref" href="../../wealth/src/features/index-detail/model/indexTechnicalNineTurnSummary.ts#L5">摘要周期</a></td>
             </tr>
           </tbody>
         </table>
@@ -256,10 +257,10 @@
             <tr id="stock-standalone-nine-turn">
               <th scope="row">股票日线</th>
               <td>旧独立九转</td>
-              <td><strong>没有使用 · 路由已删除</strong>。历史上按 DG 日 K 日期匹配 Prod 股票日线前复权九转结果。</td>
-              <td><p><strong>候选代码已删除路由</strong>。</p><p>旧路由读取的 <code>core_serving.equity_qfq_nineturn_daily</code> 仍有运营数据卡、DG 发布链路。</p></td>
-              <td>旧 <code>/stock-detail/nine-turn</code>。现有代码从 <code>/kline</code> 取得九转。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage2-audit">清理范围</a> · <a class="ref" href="../../src/ops/queries/biz_table_card_query_service.py#L46">运营数据卡</a></td>
-              <td><strong>只需核对 Prod 部署</strong>。确认线上首屏已从 <code>/kline</code> 取九转。旧结果表仍有运营和发布用途。</td>
+              <td><strong>路由已删除</strong>。历史上按 DG 日 K 日期匹配 Prod 股票日线前复权九转结果。</td>
+              <td><p><strong>已随 Web 发布删除</strong>。</p><p>Prod 股票日线前复权九转结果表 <code>core_serving.equity_qfq_nineturn_daily</code> 仍在运营数据卡中，也仍是 DG 发布任务的目标。</p></td>
+              <td>旧 <code>/stock-detail/nine-turn</code>。现有代码从 <code>/kline</code> 取得九转。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage2-audit">清理范围</a> · <a class="ref" href="../../src/ops/queries/biz_table_card_query_service.py#L46">运营数据卡</a> · <a class="ref" href="../../lake_console/orchestrator/src/orchestrator/defs/assets/stock_daily_qfq_nineturn_prod_core.py#L47">DG 发布定义</a></td>
+              <td>业务路由已退场。运营注册和发布定义仍保留，实际发布任务的运行状态未在本次核验。</td>
             </tr>
             <tr>
               <th scope="row">股票分钟</th>
@@ -267,15 +268,15 @@
               <td><p><strong>接口仍在 · 未找到仓库内业务调用</strong></p><p>直接请求时用算子库，读 DG <code>silver/quote/stk_mins</code> 和股票复权因子 <code>silver/quote/adj_factor</code>。</p></td>
               <td><strong>未开放</strong>。Prod 没有注册上述股票分钟独立路由。</td>
               <td><code>/stock-detail/minute-indicators</code>、<code>/stock-detail/minute-nine-turn</code>。股票详情页只调用 <code>/stock-detail/minutes</code>。<br><a class="ref" href="../../src/app/api/v1/router.py#L167">路由注册</a></td>
-              <td><strong>可清理独立接口</strong>。确认无人调用后，移除两个路由。页面继续使用 <code>/stock-detail/minutes</code>，现有算子继续服务该接口。</td>
+              <td>保留现状。若另行清理，先核对直接调用方，股票分钟图继续依赖合并接口。</td>
             </tr>
             <tr id="index-standalone-daily-nine-turn">
               <th scope="row">指数日线</th>
               <td>独立九转</td>
-              <td><p><strong>接口仍在 · 本地详情页没有使用</strong></p><p>直接请求时，先用 DG 普通指数日线 <code>silver/index_daily</code> 取交易日，再到 Prod <code>core_serving.index_nineturn_daily</code> 匹配结果。</p></td>
-              <td><p><strong>正在使用 · 直接读成品</strong></p><p>指数详情首屏和上证综指续页调用。用 Prod <code>core_serving.index_factor_pro</code> 取日期，匹配 <code>core_serving.index_nineturn_daily</code>。</p></td>
-              <td><code>/index-detail/nine-turn</code>。<br><a class="ref" href="https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/src/biz/queries/wealth/market/index_nine_turn/index_nine_turn_query_service.py#L88">两端数据来源</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L175">页面调用</a></td>
-              <td><strong>需要迁移</strong>。让 Prod 的 <code>/kline</code> 从 Prod 普通指数日线计算并返回九转。页面切换通过后，再清理独立接口。</td>
+              <td><strong>路由已删除</strong>。页面使用日 K 同批返回的九转。</td>
+              <td><strong>已下线并验收</strong>。旧地址返回 404，OpenAPI 已移除该路径。</td>
+              <td>旧 <code>/index-detail/nine-turn</code>。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance">正式退场记录</a></td>
+              <td>同批日 K 已覆盖原页面用途。独立分钟九转仍服务分钟周期。</td>
             </tr>
             <tr>
               <th scope="row">股票和上证综指日线</th>
@@ -288,18 +289,18 @@
             <tr id="stock-quote-factors">
               <th scope="row">股票日线<span class="sub">通用行情</span></th>
               <td>MACD、KDJ</td>
-              <td><p><strong>未找到仓库内业务调用 · 被调时读 Prod</strong></p><p>从 <code>core_serving.equity_factor_pro</code> 取不复权、前复权或后复权指标列。</p></td>
-              <td><p><strong>未找到仓库内业务调用 · 被调时读成品</strong></p><p>同样读取 Prod <code>core_serving.equity_factor_pro</code>。</p></td>
-              <td>通用 <code>/api/v1/quote/detail/kline</code> 和 <code>/page-init</code>。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L354">股票技术因子查询</a></td>
-              <td><strong>先确认通用接口是否保留</strong>。有调用方则改用算子库计算 MACD、KDJ。确认无人使用后，随通用接口一起清理。</td>
+              <td><p><strong>被调时读配置的 PostgreSQL</strong></p><p>业务先计算，再从股票日线技术因子表 <code>core_serving.equity_factor_pro</code> 取对应复权口径的 MACD、KDJ 覆盖。</p></td>
+              <td><p><strong>业务计算并查成品覆盖</strong></p><p>同左。查询成功但某根没有对应技术因子时，该根的 MACD、KDJ 返回空。查询遇到 SQLAlchemy 错误时保留已算值。</p></td>
+              <td>通用 <code>/api/v1/quote/detail/kline</code> 和 <code>/api/v1/quote/detail/page-init</code>。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L313">业务计算与股票技术因子覆盖</a></td>
+              <td>仓库内未找到产品调用，仓库外直接调用未核验。后续处理需另行确认。</td>
             </tr>
             <tr>
               <th scope="row">股票日线<span class="sub">通用行情</span></th>
               <td>MA、成交量均线</td>
               <td><p><strong>未找到仓库内业务调用 · 被调时读 Prod 后由业务计算</strong></p><p>按配置读 <code>core_serving_light.equity_daily_bar_light</code> 或 <code>core_serving.equity_daily_bar</code>，复权价格还用 <code>core.equity_adj_factor</code>。</p></td>
               <td><p><strong>未找到仓库内业务调用 · 被调时由业务计算</strong></p><p>按配置读 <code>core_serving_light.equity_daily_bar_light</code> 或 <code>core_serving.equity_daily_bar</code>，复权价格还用 <code>core.equity_adj_factor</code>。</p></td>
-              <td>同一组通用接口。<code>/page-init</code> 最多读最近 250 根日 K，取最后一根的指标作首屏默认值。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L264">首屏默认值</a> · <a class="ref" href="../../src/biz/queries/quote_query_service.py#L621">行情表选择</a></td>
-              <td><strong>同一组通用接口一起处理</strong>。需要保留时，将 MA、成交量均线从业务计算迁到算子库。</td>
+              <td>同一组通用接口。<code>/page-init</code> 先取最多 250 根目标日 K，再为股票日线指标向前补读最多 250 根，取目标末根指标作首屏默认值。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L264">首屏默认值</a> · <a class="ref" href="../../src/biz/queries/quote_query_service.py#L313">预热</a> · <a class="ref" href="../../src/biz/queries/quote_query_service.py#L621">行情表选择</a></td>
+              <td>与同组通用接口一起核对是否需要保留。</td>
             </tr>
             <tr>
               <th scope="row">股票周线、月线<span class="sub">通用行情</span></th>
@@ -307,7 +308,7 @@
               <td><p><strong>未找到仓库内业务调用 · 被调时读 Prod 后由业务计算</strong></p><p>不复权读 <code>core_serving.stk_period_bar</code>，前／后复权读 <code>core_serving.stk_period_bar_adj</code> 的相应列。</p></td>
               <td><p><strong>未找到仓库内业务调用 · 被调时由业务计算</strong></p><p>不复权读 <code>core_serving.stk_period_bar</code>，前／后复权读 <code>core_serving.stk_period_bar_adj</code> 的相应列。</p></td>
               <td>通用 <code>/api/v1/quote/detail/kline</code>。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L928">周月线取数</a></td>
-              <td><strong>同一组通用接口一起处理</strong>。需要保留时，用两端各自的周月行情，经算子库计算指标。</td>
+              <td>与同组通用接口一起核对是否需要保留。</td>
             </tr>
             <tr>
               <th scope="row">指数日线、周线、月线<span class="sub">通用行情</span></th>
@@ -315,12 +316,12 @@
               <td><p><strong>未找到仓库内业务调用 · 被调时读 Prod 后由业务计算</strong></p><p>按周期读 <code>core_serving.index_daily_serving</code>、<code>core_serving.index_weekly_serving</code>、<code>core_serving.index_monthly_serving</code>。</p></td>
               <td><p><strong>未找到仓库内业务调用 · 被调时由业务计算</strong></p><p>按周期读 <code>core_serving.index_daily_serving</code>、<code>core_serving.index_weekly_serving</code>、<code>core_serving.index_monthly_serving</code>。</p></td>
               <td>通用 <code>/api/v1/quote/detail/kline</code> 和 <code>/page-init</code>。<br><a class="ref" href="../../src/biz/queries/quote_query_service.py#L1013">指数行情查询</a> · <a class="ref" href="../../src/biz/queries/quote_query_service.py#L1272">指标计算</a></td>
-              <td><strong>同一组通用接口一起处理</strong>。需要保留时，用两端各自的指数日、周、月线行情，经算子库计算指标。</td>
+              <td>与同组通用接口一起核对是否需要保留。</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="note">通用行情的价格均线周期为 5、10、15、20、30、60、120、250，成交量均线周期为 5、10。</p>
+      <p class="note">通用行情的价格均线周期为 5、10、15、20、30、60、120、250，成交量均线周期为 5、10。这组接口保留自己的日期区间参数。<a class="ref" href="../../src/biz/api/quote.py#L52">通用 K 线入口</a> · <a class="ref" href="../../src/biz/queries/quote_query_service.py#L1272">指标计算</a></p>
     </section>
 
     <section id="index-research" aria-labelledby="research-title">
@@ -335,21 +336,21 @@
               <td>顶底识别历史</td>
               <td><p><strong>开发模式正在使用 · 读 DG 结构成品</strong></p><p>读取 <code>gold/indicator/major_index_quantitative_structure</code>。日线曲线补读 <code>silver/index/index_factor_pro</code> 的收盘价和 MACD，分钟曲线读 <code>gold/quote/major_index_mins</code>、<code>gold/indicator/major_index_mins_technical</code>。</p></td>
               <td><strong>未开放</strong>。正式环境没有注册这些研究接口。</td>
-              <td>开启量化结构图层后调用 <code>/index-detail/xxm-signals</code> 或 <code>/minute-xxm-signals</code>。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_xxm/gold_query.py#L33">输入数据</a> · <a class="ref" href="../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L208">图层条件</a></td>
+              <td>普通开发页面开启量化结构图层时，调用 <code>/index-detail/xxm-signals</code> 或 <code>/index-detail/minute-xxm-signals</code>。北证 50 不在量化结构支持范围。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_xxm/gold_query.py#L33">图层输入数据</a> · <a class="ref" href="../../wealth/src/features/index-detail/xxm/useIndexXxmLayer.ts#L23">图层调用条件</a></td>
             </tr>
             <tr>
               <th scope="row">日线，30、60、90、120 分钟</th>
               <td>顶底识别调试、关键点预测</td>
               <td><p><strong>开发模式正在使用 · 专用计算</strong></p><p>日线读 DG <code>silver/index/index_factor_pro</code>，分钟读 DG <code>gold/quote/major_index_mins</code>、<code>gold/indicator/major_index_mins_technical</code>。由技术指标包的 <code>XxmCalculator</code> 和业务预测代码计算。</p></td>
               <td><strong>未开放</strong>。正式环境没有注册这些调试和预测接口。</td>
-              <td>技术面调用 <code>/index-detail/xxm-key-point-forecast</code>。调试页使用 <code>/index-detail/debug/</code> 下的预测和日线、分钟信号接口。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_xxm/query_service.py#L309">计算输入</a> · <a class="ref" href="../../src/app/api/v1/router.py#L118">本地路由</a></td>
+              <td>普通开发页面的技术面调用 <code>/index-detail/xxm-key-point-forecast</code>。调试页用 <code>/index-detail/debug/</code> 下的预测及日线、分钟信号接口。信号接口保留自己的日期范围和读数预算。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_xxm/query_service.py#L309">计算输入</a> · <a class="ref" href="../../src/app/api/v1/router.py#L114">本地路由</a></td>
             </tr>
             <tr>
               <th scope="row">日线<span class="sub">上证综指</span></th>
               <td>波段核对</td>
-              <td><p><strong>开发模式调试页正在使用 · 本地读 Prod 后计算</strong></p><p>读 Prod <code>core_serving.index_factor_pro</code> 的收盘价和 MACD，读 DG 交易日历 <code>silver/calendar/trade_calendar</code>，由业务模块计算波段。</p></td>
+              <td><p><strong>开发模式调试页正在使用 · 本地读 Prod 后计算</strong></p><p>通过本地配置的 PostgreSQL 连接读取 <code>core_serving.index_factor_pro</code> 的收盘价和 MACD，另读 DG 交易日历 <code>silver/calendar/trade_calendar</code>，由业务模块计算波段。</p></td>
               <td><strong>未开放</strong>。正式环境没有注册波段核对接口。</td>
-              <td>上证综指调试页打开波段核对时，调用 <code>/index-detail/debug/daily-waves</code>。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_daily_wave/query.py#L24">输入数据</a> · <a class="ref" href="../../wealth/src/features/index-detail/daily-wave/useDailyWaveReview.ts#L53">调用入口</a></td>
+              <td>上证综指调试页打开波段核对时，调用 <code>/index-detail/debug/daily-waves</code>。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail_daily_wave/query.py#L24">输入数据</a> · <a class="ref" href="../../wealth/src/features/index-detail/daily-wave/apiClient.ts#L8">调用入口</a></td>
             </tr>
           </tbody>
         </table>
@@ -359,16 +360,15 @@
     <section id="target-gaps" aria-labelledby="target-gaps-title">
       <h2 id="target-gaps-title">与目标的差距</h2>
       <ul>
-        <li><strong>本地详情常用指标</strong>已由算子库读取 DG 行情并计算。指数技术研究中的顶底识别仍使用 DG 指标成品，波段核对仍从 Prod 读技术因子。指数周月线省略截止日的请求也会查 Prod 确定日期。</li>
-        <li><strong>Prod 指数日线</strong>仍有两个成品依赖。除上证综指的算子路径外，日 K 常用指标读取指数日线技术因子。指数九转仍读取独立结果表。</li>
-        <li><strong>Prod 分钟线</strong>股票和指数详情均未开放。Prod 已有股票、指数分钟数据，详情页还没有通过算子库消费它们。</li>
-        <li><strong>盘口和保留接口</strong>也有单独的依赖。Prod 股票、指数的盘口仍读取各自技术因子表的行情字段。通用行情接口保留技术因子读法和业务侧计算，仓库内未找到调用方。迁移图表指标后，仍需按实际调用核对这些表的用途。</li>
+        <li><strong>本地详情常用指标</strong>已由算子库读取 DG 行情并计算。省略指数周月线截止日时，仍会查 Prod 普通指数日线确定日期。指数分钟主图的行情和指标两条请求各自读取同频行情。</li>
+        <li><strong>Prod 股票和指数详情</strong>均未开放分钟线。股票首屏盘口已与首批日 K 共用末根，指数日 K 与基础盘口共用普通指数日线来源及历史起点。</li>
+        <li><strong>通用行情和研究调试</strong>仍使用各自的取数方式。通用行情保留股票日线技术因子覆盖和业务侧计算，仓库内未找到两条通用接口的产品调用。量化结构历史仍读 DG 结构成品，预测和调试使用 DG 已有的 MACD。上证波段核对仍从本地连接读取 Prod 指数日线技术因子表。<a class="ref" href="#stock-quote-factors">通用行情</a> · <a class="ref" href="#index-research">研究和调试</a></li>
       </ul>
     </section>
 
     <section id="migration-roadmap" aria-labelledby="roadmap-title">
       <h2 id="roadmap-title">六步规划执行记录</h2>
-      <p>截至 2026-11-27，第 1 至 5 步均按各自批准范围交付。第 6 步已完成有界评估及 Prod 股票日线九转候选验收，其他 Prod 扩围及研究功能接入按独立需求安排。</p>
+      <p>截至 2026-11-30，原六步均按各自批准范围交付。第 3 步的七个周期通过本地开发入口验收，第 6 步完成 Prod 有界对照及后续日线发布。<a href="technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start">后续读取优化的七阶段</a>已完成，其中阶段 1 收口普通分钟页大小，阶段 2 清理本地起始日，阶段 3 统一 Prod 选页，阶段 4 移除公共计算请求的 <code>start</code>，阶段 5–7 交付指数日线九转内联、页面切换和旧接口退场。主要指数日线趋势通道扩围与 Prod 股票首屏盘口对齐均已发布、验收并收尾。<a class="ref" href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit">指数四轨扩围</a> · <a class="ref" href="../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-plan-v1.md#prod-stock-daily-quote-alignment-plan">股票首屏盘口对齐</a></p>
       <div class="table-wrap" role="region" aria-labelledby="roadmap-title" tabindex="0">
         <table class="roadmap-table" aria-labelledby="roadmap-title">
           <colgroup><col class="roadmap-stage"><col class="roadmap-progress"><col class="roadmap-next"><col class="roadmap-check"></colgroup>
@@ -389,31 +389,32 @@
             <tr>
               <th scope="row">3. 切换本地股票分钟线</th>
               <td><span class="tag active">本地开发入口已验收</span><br>本地七个周期都使用算子库，图表每个窗口请求一次。加载提示按所选周期显示。<br><a class="ref" href="#stock-active-minute-indicators">页面来源</a> · <a class="ref" href="technical-indicator-stock-minute-low-level-design-v1.md#stock-minute-phase-three-acceptance">阶段 3 验收</a></td>
-              <td>基础五档读取 DG Silver 同频率不复权行情，90／120 分钟分别读取 Silver 30／60 分钟行情。先按交易日复权，90／120 分钟再合成，最后计算指标。<br><a class="ref" href="technical-indicator-stock-minute-plan-v1.md">本期方案</a></td>
-              <td>股票详情的三个接口已退出 Gold 成品读取。交易助手仍读 Gold 1 分钟行情，DG 指标和九转生成及检查仍按现行依赖运行。<br><a class="ref" href="../../src/foundation/clients/local_lake/stock_rule_minute_reader.py#L37">交易助手读取</a> · <a class="ref" href="../../lake_console/orchestrator/src/orchestrator/defs/assets/stk_mins_qfq_macd_kdj.py#L224">DG 指标依赖</a></td>
+              <td>页面按后端能力启用股票分钟线。本机开发入口已验证，常用 Web 静态构建连接本地后端的运行状态未复测。Prod 未开放该功能。<br><a class="ref" href="technical-indicator-stock-minute-plan-v1.md">本期方案</a></td>
+              <td>股票详情的三个分钟接口已退出 Gold 成品读取。交易助手仍有 Gold 1 分钟前复权行情读取代码，DG 成品的生成、检查和发布定义另见原专项。<br><a class="ref" href="../../src/foundation/clients/local_lake/stock_rule_minute_reader.py#L37">交易助手读取</a> · <a class="ref" href="technical-indicator-stock-minute-low-level-design-v1.md#stock-minute-phase-three-acceptance">消费者与本机入口记录</a></td>
             </tr>
             <tr>
               <th scope="row">4. 切换本地股票日线趋势通道</th>
-              <td><span class="tag active">独立专项已完成</span><br>股票与上证综指的日 K 同批计算趋势通道。</td>
-              <td>业务接入和旧接口清理已收尾。DG 成品及生产任务沿用各自专项范围。</td>
-              <td><a class="ref" href="technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout">专项完成记录</a></td>
+              <td><span class="tag active">已完成，管理员实测通过</span><br>趋势通道算子、股票接入、逐指标组装整理及上证接入、旧业务清理四阶段均已提交。2026-11-26 管理员实测确认通过并收尾，收尾提交 <code>8fc509c48</code>。<br><a class="ref" href="#stock-active-trend-channel">当前来源</a> · <a class="ref" href="technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout">完成记录</a></td>
+              <td>原专项已收尾，使用四轨和固定 500 根预热，计算回包只有数值轨道。原专项的 0.01 绝对误差用于其固定样本验收。主要指数扩围继续预热 500 根，已接受中证 A500 某页的连续历史差约 0.0206 点，正式对照使用相同输入窗口。<br><a class="ref" href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-precision">扩围精度口径</a></td>
+              <td>同批日 K 返回四轨，首屏与续页复用业务组装，开关不取数；旧接口、专用计算器、缓存和读取器已清理。DG 数据集、字段、生产和方向专项清理明确不在本期，不能继续把它们列成本步待办。</td>
             </tr>
             <tr>
               <th scope="row">5. 收尾本地指数</th>
-              <td><span class="tag active">已完成</span><br>日 K、周月 K、七频分钟常用指标及日线和适用分钟周期的九转已走算子库。</td>
-              <td>分钟主图继续在 Wealth 开发模式启用。XXM 等研究保留各自数据来源。</td>
-              <td><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-two-audit">日线九转验收</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-three-audit">分钟九转验收</a> · <a class="ref" href="../datasets/index-minute-volume-normalization-low-level-design-v1.md#index-minute-volume-stage-three-result">成交量展示验收</a></td>
+              <td><span class="tag active">常用指标接入已完成</span><br>日 K、周月 K、七频分钟常用指标及日线、适用分钟周期的九转都已接入算子库。主要指数名单的日线趋势通道同批返回。原日线和分钟九转接入分别提交于 <code>5cd3c7cb5</code>、<code>b81412877</code>。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-two-audit">日线验收</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-three-audit">分钟验收</a></td>
+              <td>本地分钟主图仍受 Wealth 开发模式限制。研究、预测及专用调试功能按各自范围使用现有来源。</td>
+              <td>日线图和日线技术面复用同批九转。技术面的分钟摘要复用已加载周期，其余周期按需请求。<br><a class="ref" href="#index-research">研究来源</a> · <a class="ref" href="#index-active-trend-channel">主要指数日线四轨</a></td>
             </tr>
             <tr>
               <th scope="row">6. 按接口评估 Prod</th>
-              <td><span class="tag compute">评估已完成</span><br>已有股票日线、上证综指日线和指数周月线样本。早期样本包含已清退的独立指数 5 分钟读取。Prod 股票日 K 同批返回九转标记，候选版本完成验收。Prod 指数日 K 中，上证综指的 500 根以内请求走算子库，指数日线九转仍读独立结果表。</td>
-              <td>其他指数日线指标和指数九转仍依赖成品。Prod 股票和指数分钟详情均未开放，后续扩围按独立需求安排。</td>
-              <td>贵州茅台真实 Prod 样本的 500 根日 K 九转逐根复算通过，股票日线与股票复权因子查询次数和改造前相同，取消清理及同参重试通过。验收使用本机隔离应用，线上部署状态待另行核对。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">股票九转验收</a> · <a class="ref" href="technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation">有界对照及评估结论</a></td>
+              <td><span class="tag active">评估及后续日线发布已完成</span><br>股票日 K 同批返回九转和四轨，首批由末根组装盘口。主要指数日 K 用 Prod 基础行情同批返回常用指标、九转和趋势通道，每页最多 500 根。旧独立指数日线九转接口已退场。<br><a class="ref" href="technical-indicator-read-optimization-low-level-design-v1.md#prod-kline-stage3-audit">Prod 选页对照</a> · <a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance">指数九转正式验收</a></td>
+              <td>Prod 股票和指数分钟详情仍未开放。原 Prod 5 分钟只读对照对应已清退的旧区间入口。</td>
+              <td>股票九转曾在隔离应用用真实 Prod 样本逐根复算。股票首屏盘口在正式 Web 用贵州茅台交易日和休市日各一组通过对照。指数日线统一计算、旧九转路由退场和趋势通道扩围均已正式验收。<br><a class="ref" href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">股票九转业务对照</a> · <a class="ref" href="../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance">股票盘口正式验收</a> · <a class="ref" href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit">指数四轨正式验收</a></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <h3>切换和回刷退出的验收</h3>
+      <h3>业务接入和 DG 生产状态</h3>
+      <p class="note">趋势通道专项已完成页面接入和旧业务代码清理。DG 文件、字段、生产、检查与方向专项清理由各自需求负责。代码中仍存在生产或发布定义时，需另核对实际运行状态。部分九转、分钟技术指标 sensor 的代码默认停用，运行实例的开关状态以实际核验为准。<a class="ref" href="../../lake_console/orchestrator/src/orchestrator/defs/sensors/stock_daily_qfq_nineturn_sensor.py#L272">股票日线九转默认设置</a> · <a class="ref" href="../../lake_console/orchestrator/src/orchestrator/defs/sensors/gold_stk_mins_qfq_macd_kdj_daily_update_job_sensor.py#L454">股票分钟技术指标默认设置</a></p>
       <ol>
         <li>确认页面实际消费算子库回包。按所改周期核对首屏和续页的时间、价格、指标及标记。</li>
         <li>按数据集、环境和周期列出旧成品仍有哪些调用方，包括页面、独立接口、研究或调试入口，以及 DG 下游计算与 Prod 同步。记录此次切走了哪些、哪些仍要保留。</li>
@@ -423,15 +424,23 @@
 
     <section id="verification" class="check" aria-labelledby="check-title">
       <h2 id="check-title">核验范围</h2>
-      <p><strong>2026-11-27 Prod 股票日线九转收尾。</strong> 候选代码通过管理员的页面验收和真实 Prod PostgreSQL 的有界只读对照。验收运行在本机隔离应用，正式部署状态待另行核对。<a href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">阶段 3 验收记录</a></p>
+      <p><strong>2026-11-30 源码与验收复核。</strong> 本次刷新用 CodeGraph 核对股票初始化、同批日 K 盘口组装及页面消费，并对照上次源码基线以来的路由、查询、算子和页面变动。上线事实采用下列已有正式验收。本次刷新只校对文档和本地源码。</p>
+      <p><strong>同日前次全文复核的隔离回归。</strong> 625 项通过，另有两项遗留测试失败。两项都用 <code>limit=501</code> 请求普通或调试指数 K 线，并期待 HTTP 200。现行代码在读取前按每页最多 500 根拒绝该请求，返回 HTTP 400。新合同已有正常窗口和拒绝 501 根的回归通过。两项旧测试仍保留原请求和断言。<a href="../../tests/web/test_wealth_index_detail_xxm_local_routes.py#L153">旧本地测试</a> · <a href="../../tests/web/test_wealth_index_detail_xxm_local_routes.py#L233">旧普通与调试对照</a> · <a href="../../tests/app/technical_indicators/test_index_daily_kline_integration.py#L546">现行本地合同回归</a> · <a href="../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L345">现行 Prod 合同回归</a></p>
+      <h3>历史验收与发布记录</h3>
+      <p id="prod-stock-quote-acceptance"><strong>2026-11-30 Prod 股票首屏盘口对齐。</strong> 线上前后端同批切到 <code>1ef833185</code>。正式对照使用 4 次业务 GET，核对贵州茅台 11 月 27 日和 28 日两组回包。旧初始化盘口停在 11 月 23 日的 1439.00 元。新版两组盘口均与 11 月 27 日的实际末根逐字段一致，收盘价为 1472.36 元。休市样本保留 11 月 28 日页面日期及 <code>DELAYED</code> 状态。每组 500 根行情、原指标、九转和四轨与旧版逐项一致。收尾文档提交为 <code>802c2778c</code>。<a href="../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance">正式验收与请求用量</a> · <a href="../../wealth/docs/pages/stock-detail/stock-detail-field-source-audit-v1.html#prod-code-differences">Prod 首屏字段来源</a></p>
       <p><strong>2026-11-27 指数分钟成交量验收。</strong> 历史分区已按确认清单修复，读取时的临时乘 100 已撤。当前本地指数分钟接口返回股和元，页面显示手。DG 重载后的首批日更中，上证综指和深证成指各 9 根 30 分钟行情逐根对账一致。旧 DG／Prod 指数 5 分钟区间读取已清退，现行五个直读周期和两个合成周期继续使用。<a href="../datasets/index-minute-volume-normalization-low-level-design-v1.md#index-minute-volume-dg-first-routine-result">首批日更</a> · <a href="../datasets/index-minute-volume-normalization-low-level-design-v1.md#index-minute-volume-stage-three-result">页面验收</a> · <a href="../datasets/index-minute-volume-normalization-low-level-design-v1.md#index-minute-interval-retirement-result">旧入口清退</a></p>
-      <p>2026-11-24 完成本地指数分钟三阶段验收，接入提交为 <code>9fadec585</code>。用临时本地服务和正式 DG 数据核对了七个周期的 500 根首屏、旧 v1 游标续页和行情指标对齐。两次 5,000 根指标响应均低于 5 MB，10,000 根请求超限时返回 HTTP 400。<a href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#index-minute-kernel-stage-3-acceptance">专项验收记录</a></p>
+      <p><strong>2026-11-27 初次刷新。</strong> 使用 CodeGraph 与当时源码核对股票、指数详情日线、周月线、分钟、九转及趋势通道，并引用相关提交与既有专项验收。</p>
+      <p><strong>2026-11-30 正式发布记录。</strong> 指数日线九转退场时记录到线上版本 <code>252a0dc3f</code>。主要指数日线趋势通道扩围验收时，线上前后端同为 <code>43e72c650</code>，本地和 Prod 各完成 9 次普通盘口及日 K 正式对照。后者包含已验收的 Prod 股票日线九转改动 <code>b4e66780f</code>，扩围文档收尾提交为 <code>4c9378967</code>。<a href="technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance">九转退场</a> · <a href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit">趋势通道扩围验收与收尾</a></p>
+      <p><strong>2026-11-27 Prod 股票日线九转业务对照。</strong> 管理员完成页面验收，本机隔离应用使用真实 Prod PostgreSQL 完成有界只读对照。该次记录覆盖股票日线九转的计算、读取和取消重试。<a href="technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage3-audit">阶段 3 验收记录</a></p>
+      <p><strong>新增进展依据。</strong> 股票分钟本地开发入口收尾为 <code>4cbb23c14</code>；本地指数日线九转为 <code>5cd3c7cb5</code>，分钟九转为 <code>b81412877</code>，其隔离验收范围见<a href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-two-audit">日线记录</a>和<a href="technical-indicator-nine-turn-low-level-design-v1.md#local-index-nine-turn-phase-three-audit">分钟记录</a>。此前上证独立通道请求等描述保留在各专项历史验收中，不再代表当前实现。</p>
+      <p><strong>2026-11-26 趋势通道收尾。</strong> 算子、股票接入、组装整理与上证接入、旧业务清理分别提交于 <code>013651267</code>、<code>374c12d75</code>、<code>c4dd02c27</code>、<code>35a6355a9</code>；管理员确认实测通过，收尾提交为 <code>8fc509c48</code>。右侧留白导致九转绘图提前结束的问题另在 <code>2e0f80c9e</code> 修复，真实回包画布复验及 199 项相关测试见<a href="technical-indicator-trend-channel-low-level-design-v1.md#trend-channel-closeout">专项完成记录</a>。本次没有重跑或扩大这些技术验收结论。</p>
+      <p>2026-11-24 完成本地指数分钟三阶段验收，接入提交为 <code>9fadec585</code>。用临时本地服务和正式 DG 数据核对七个周期的 500 根首屏、旧 v1 游标续页和行情指标对齐。当时的合同下，两次 5,000 根指标响应均低于 5 MB，10,000 根指标响应因超过 5 MB 体积限制返回 HTTP 400。现行普通分钟入口最多 500 根。<a href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#index-minute-kernel-stage-3-acceptance">当时的验收</a> · <a href="technical-indicator-read-optimization-low-level-design-v1.md#minute-page-limit-lld">现行页大小</a></p>
       <p>2026-11-24 复核股票周月线，接口和页面接入提交为 <code>e4dec25ee</code>。以 2026-11-23 为截止日，平安银行 DG 周线翻到第七页结束，共 662 根，月线一次返回 155 根。<a href="technical-indicator-stock-period-low-level-design-v1.md#stock-period-phase-three-acceptance">专项验收记录</a></p>
       <p>2026-11-23 核对了 <code>dev-interface</code> 本地读取优化的四个实施提交。股票日线、指数日线和指数周月线有隔离接口验收，指数 5 分钟有算子库调用验收。<a href="technical-indicator-read-optimization-low-level-design-v1.md#local-read-optimization-closeout">提交与复核记录</a></p>
-      <p>本地指数日线三阶段已在 <code>dev-interface</code> 提交，最近提交为 <code>efac00ae3</code>。用本地隔离服务和正式 DG、只读 PostgreSQL 完成接口及 Chrome 验收。上证综指、深证成指、北证 50、中证 A500 的第一批均为 500 根，续页分别为 500、500、450、23 根。两只短页均到头停止。该次验收使用当时的独立九转接口，现行来源见<a href="#index-active-daily-nine-turn">指数九转</a>。<a href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance">验收记录</a></p>
-      <p>历史核验曾确认本机 DG 配置和代表性数据文件。当前路由装配、页面条件及各专项实际验收以本表和对应记录为准。<a href="../../src/app/api/v1/router.py#L173">本地路由注册</a> · <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L17">算子库数据集配置</a></p>
-      <p>此前 176 项相关测试通过，覆盖股票与指数日线、指数周月线、分钟指标、九转和趋势通道，使用隔离数据或临时数据库。<a href="../../tests/web/test_wealth_index_detail_weekly_monthly_api.py">指数周月线接口测试</a> · <a href="../../tests/app/technical_indicators/test_stock_daily_source_repair.py">股票日线接口测试</a></p>
-      <p>常用本机的 <code>/wealth</code> 由 Web 提供构建后的前端。表头的「Prod 后端」指生产环境的代码分支。数据描述中的「读 Prod」指读取 Prod PostgreSQL，也可能由本地后端发起。通用行情此前通过 15 项回归，股票日线九转已有页面切换验收。<a href="../../src/app/web/app.py#L91">本机 Wealth 入口</a> · <a href="../../tests/web/test_quote_api.py#L469">股票日线技术因子回归</a> · <a href="technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验">股票日线九转复验</a> · <a href="../../wealth/docs/pages/stock-detail/stock-detail-field-source-audit-v1.html">股票详细字段来源</a></p>
+      <p>2026-11-22 本地指数日线翻页接入提交为 <code>efac00ae3</code>。用本地隔离服务和正式 DG、只读 PostgreSQL 完成接口及 Chrome 验收。上证综指、深证成指、北证 50、中证 A500 的第一批均为 500 根，续页分别为 500、500、450、23 根，两只短页均到头停止。该次验收使用当时的独立日线九转接口。<a href="#index-active-daily-nine-turn">现行九转来源</a> · <a href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-daily-history-browser-acceptance">当时的验收</a></p>
+      <p><strong>历史配置与文件核验。</strong> 此前曾用本机 Web 配置确认 DG 选择及分钟能力，并核对代表性正式 DG 文件存在；这只证明当时配置与路径可用，不证明本次运行构建版本。旧趋势通道专用开关已随阶段四清理，不能继续列为现行配置。<a href="../../src/app/api/v1/router.py#L169">当前本地分钟路由注册</a> · <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/configuration/datasets.py#L17">算子库数据集配置</a></p>
+      <p><strong>历史回归记录。</strong> 此前 176 项相关测试通过，覆盖股票与指数日线、指数周月线、分钟指标、九转和当时趋势通道实现，使用隔离数据或临时数据库；不是本次新执行的测试，也不能替代后续接入验收。<a href="../../tests/web/test_wealth_index_detail_weekly_monthly_api.py">指数周月线接口测试</a> · <a href="../../tests/app/technical_indicators/test_stock_daily_source_repair.py">股票日线接口测试</a></p>
+      <p><strong>运行入口与历史切换。</strong> Web 的 <code>/wealth</code> 跳转到 <code>/wealth/login</code>，静态入口提供构建后的前端。Wealth 开发入口单独运行。股票日线九转已有本机页面切换验收。<a href="../../src/app/web/app.py#L92">Web 静态入口</a> · <a href="../../tests/web/test_quote_api.py#L469">通用行情股票日线技术因子回归</a> · <a href="technical-indicator-nine-turn-low-level-design-v1.md#10-本机切换后复验">股票日线九转复验</a> · <a href="../../wealth/docs/pages/stock-detail/stock-detail-field-source-audit-v1.html">股票详细字段来源</a></p>
     </section>
   </main>
 </body>

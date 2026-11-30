@@ -745,6 +745,8 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 
 ## 16. 本地 DG 指数分钟线接入算子库（2026-11-24）
 
+**2026-11-27｜已确认的后续修正。** 本地指数分钟行情、指标和九转接口移除 `startDate`，使用截止日、根数与现有游标。本节原参数和验收记录保留实施时语义。具体范围和验收见[读取优化方案 §7](../../../../docs/architecture/technical-indicator-read-optimization-plan-v1.md#local-minute-end-and-count)。
+
 ### 16.1 目标和范围
 
 本地指数详情的 1、5、15、30、60、90、120 分钟 K 线与 MA、BOLL、MACD、KDJ 通过 `/minutes` 和 `/minute-indicators` 两条本地接口由算子库提供。指数名单、北证 50 空态和 Wealth 开发模式的分钟主图入口沿用现有合同。随后完成的九转接入使 5／15／30／60／90／120 分钟的标记随 `/minutes` 返回，技术面其他周期可经 `/minute-nine-turn` 按需计算。XXM 研究仍从 DG 指数分钟技术指标成品读 MACD。 [分钟 API 合同](index-detail-minutes-api-contract-v1.md) · [XXM 分钟读取](../../../../src/biz/queries/wealth/market/index_detail_xxm/source.py#L252)
