@@ -229,7 +229,7 @@
 | 阶段 | 通过标准和证据 |
 | --- | --- |
 | 1. 后端及隔离对照 | 用临时 Parquet 和隔离 PostgreSQL 跑真实路由、读取和算子。十个指数在两种来源分别验普通、调试的首批和实际游标续页。验每根日期与四轨对应、真实起点短历史、短页、满页到头、空页、非法代码、超限、缺行情或缺轨和取消重试。原行情、量额、MA/BOLL/MACD/KDJ、九转、游标及状态与同输入基线一致。用反例验证四轨失败时一整页失败、不重新读取本页行情。 [本地集成](../../tests/app/technical_indicators/test_index_daily_kline_integration.py) · [Prod 分页](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py) · [四轨组装](../../tests/test_index_trend_channel_mapping.py) |
-| 2. 页面及隔离浏览器 | 普通和调试均验上证与非上证，另回归全部配置代码和周月分钟。上证默认通道、其他指数默认均线并可手动选通道。核对首批与续页按日期显示、技术面一直看首批末根、切换图层零追加业务请求、同参重试、到头停翻及切周期或换指数后无串页。通过类型检查、构建与现有页面定向回归。 [页面回归](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx) · [图层回归](../../wealth/src/features/index-detail/chart/IndexChartWorkspace.test.tsx) |
+| 2. 页面及隔离浏览器 | 按 [§10.8](#major-index-daily-trend-channel-stage2) 完成普通与调试真实 API 展示、状态与请求量验收。回归十个配置代码、指数周月分钟、单根测算和受共用图表影响的行为。通过类型检查、测试及构建。 |
 | 3. 同批发布及正式只读核验 | 隔离通过后，使用同一候选后端及财富前端产物切换 Web。沿用现行技术指标包和运行配置，发布前记录版本、静态产物摘要及可恢复的上一组合。正式验收按下段固定样本和预算执行。部署、正式读数及回退按本阶段授权执行。 [Web 发布流程](../release/release-process-v1.md#3-发布动作与服务范围) |
 
 阶段 1、2 只用隔离资源和留存证据核对基线，正式 DG 与 Prod 请求为零。阶段 3 的正式对照使用先前保存的行情或同参回包作基线。每个环境使用三例，上证综指 `2026-11-17` 对照原四轨，深证成指 `2026-11-27` 对照长历史，中证 A500 `2026-11-27` 对照历史边界。每例直发普通盘口、500 根首批，再按实际游标请求一次续页。核对盘口与日 K 的日期和量额、四轨逐根对齐、原指标及九转和游标的基线一致性。每环境正常最多 `3 × (1 盘口 + 2 日 K) = 9` 次业务 GET，合计最多 18 次。已有 Prod 同参首批和续页记录，A500 续页为 28 根，游标为 `null`。正式核验用直接 HTTP 请求，调试及浏览器行为使用阶段 1、2 的隔离证据。Prod 两个既有健康地址各验一次，单独计数。 [原正式对照](technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-alignment-formal-audit)
@@ -238,7 +238,7 @@
 
 ### 10.6 编码门禁矩阵
 
-复用已验收的指数详情页布局、日 K 图层和技术面。本次需求的可见变化由方案 §5 与 §10.4 定义，按[模块交付清单](../../wealth/docs/system/module-delivery-checklist-v1.md#2-硬检查)核对。按下表对照代码和验证，沿用现有状态、布局和指标合同，例外白名单为空。
+复用已验收的指数详情页布局、日 K 图层和技术面。本次需求的可见变化由方案 §5 与 §10.4 定义。下面记录扩展的整体口径，阶段 2 按 [§10.8.3](#major-index-daily-trend-channel-stage2-gates) 对照 Wealth 各项交付门禁。例外白名单为空。
 
 | 口径 | 实现及通过证据 |
 | --- | --- |
@@ -266,3 +266,68 @@
 **独立审计。** 用 CodeGraph `codegraph_explore` 和源码核对普通及调试路由、日线服务、逐指标组装、盘口能力、响应模型及下游消费者。确认日线始终追加同一个算子，普通和调试共用四轨定义，OpenAPI 日线声明每根必有四轨。周月线和分钟线沿用自己的合同，股票保持原调用。读取器、算子库和前端源码沿用比较点。已同步[指数详情 API 合同 §5.9](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#index-trend-channel-operator-api)。本轮正式 DG 与 Prod 读取、部署均为零，待阶段 2 验证页面与后端合同的实际交互。
 
 后端定向回归 171 项通过，首批及续页重试和名单外拒绝的最终定向复跑 4 项通过。测试在现有 `.venv` 以 `python -m pytest -q -p no:cacheprovider` 运行，`--basetemp` 指向临时目录。覆盖本节所列日线测试、`tests/app/technical_indicators/test_index_daily_prod_trend_channel.py`、指数详情普通和调试 API、周月线、分钟及分钟九转 API 和子系统依赖检查。附加股票回归在基线和候选均为 48 项通过、3 项失败。失败原因是旧股票测试仍读取已移除的 `CalculationRequest.start`，在改动前的基线可复现。 [股票日线单测](../../tests/test_stock_daily_kline_service.py) · [股票 API 夹具](../../tests/stock_daily_kline_helpers.py#L133)
+
+<a id="major-index-daily-trend-channel-stage2"></a>
+
+### 10.8 阶段 2 页面接入与隔离验收
+
+进入条件为阶段 1 后端提交 `f60fdb057`、§10.7 隔离对照通过及日线合同冻结。改动范围为指数详情前端和相关测试。页面支持范围沿用 `majorIndices / CN_A`，以已有上证的日线主图、趋势通道和技术面卡片作为视觉基准。开工前的前端基线类型检查及 104 项定向测试通过，页面改造和浏览器验收在本阶段完成。 [标杆需求](../../wealth/docs/pages/index-detail/index-detail-benchmark-requirement-v1.md) · [页面实施方案 §18](../../wealth/docs/pages/index-detail/index-detail-implementation-design-v1.md#major-index-daily-trend-channel-page-design) · [已冻结 API](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#index-trend-channel-operator-api)
+
+#### 10.8.1 调用链与提交本页的时点
+
+| 当前调用位置 | 本阶段改动与已有行为 |
+| --- | --- |
+| [普通页](../../wealth/src/pages/index-detail/IndexDetailPage.tsx) · [调试页](../../wealth/src/pages/index-detail/IndexDetailDebugPage.tsx#L19) · [调试请求](../../wealth/src/features/index-detail/debug/apiClient.ts#L15) | 两个入口向 `IndexDetailPageView` 注入各自的盘口和 K 线请求。保留地址、鉴权及调试诊断，首批和续页复用各自已注入的日 K 请求函数。 |
+| [接口类型](../../wealth/src/features/index-detail/api/indexDetailApiTypes.ts#L140) · [普通请求](../../wealth/src/features/index-detail/api/indexDetailApiClient.ts#L35) · [四轨适配](../../wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts#L13) | 日线类型随 `period=day` 声明四轨，移除上证专属类型、请求重载和适配器代码判断。沿用响应周期区分日线和周月线。每根日 K 核对日期、有限收盘价、四个有限轨道值和各周期上轨不少于下轨。相等合法，空页返回空点列。格式化用于展示，源值仍用于绘制。单根测算沿用同一个日 K 客户端及 2 根请求。 [单根测算调用](../../wealth/src/features/single-candle-price-target/singleCandlePriceTargetQuote.ts#L5) |
+| [首批 `load()`](../../wealth/src/features/index-detail/controller/useIndexDetailController.ts#L66) · [共用日线校验 `readIndexDailyPage()`](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L41) | 盘口成功后，以 `asOfTradeDate` 取首批。保留已有的代码、周期、截止日、根数、日期顺序、游标和九转校验。在提交首批前完成四轨验证，使用同一份行情初始化走势图、九转、摘要和续页状态。合法空盘口、空日 K 沿用现有空态。 |
+| [续页 `loadPage()` 与 `onViewport()`](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts#L127) | 用上页实际 `nextEndDate` 请求续页，继续拒绝重叠日期。四轨及本页全部校验成功后才推进游标、写入缓存和提交画面。保持已有预取和左插时机，图表的历史四轨与对应行情一起出现。空、短、满页只要游标为 `null` 就到头。 |
+| [日线 `IndexChartWorkspace`](../../wealth/src/features/index-detail/chart/IndexChartWorkspace.tsx#L82) · [页面](../../wealth/src/pages/index-detail/IndexDetailPageView.tsx#L224) · [技术面 `IndexTechnicalTab`](../../wealth/src/features/index-detail/sidebar/IndexTechnicalTab.tsx#L15) | `supportsTrendChannel` 与日线周期决定可选图层，`000001.SH` 只参与默认选择。继续按当前指数和页面日期归属控件选择，复用画布和逐日颜色，图层切换只触发绘制。加载用通用日线文案，卡片沿用四项及两位显示格式，取当前首批最后一根。周月线、分钟图层和九转、权重、量化结构各自的加载行为继续沿用现有路径。 |
+
+**失败和恢复。** 盘口失败时仍先重试盘口。盘口成功后的首批失败，包括 HTTP 日 K 错误或无效四轨，保留成功盘口供原参日 K 重试。续页失败保留已显示行情、四轨、九转、视野和原游标，下次越过左端的新拖动重试同页，成功后只合并一次。切指数、页面日期或离开页面时使用现有取消；离开日线时取消旧日线历史会话。延迟返回的旧结果不得写回新页面。仍由现有后端时限和前端取消控制，HTTP 错误使用原状态和文案，阶段 2 不增加前端定时重试。 [现有取消与重试](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-retry)
+
+#### 10.8.2 验收输入、请求和证据
+
+1. **准备隔离环境。** 在仓库外用现有依赖和 [§10.7 PostgreSQL 夹具](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L87) 的表、基础行情和日历生成临时数据，运行 `f60fdb057` 的实际盘口、日 K 路由及算子。普通页用本地生产构建，调试页沿用开发入口 `?debug=1`，两端同源访问隔离后端。沿用[此前浏览器装配方法](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-isolated-audit)和[开发代理配置](../../wealth/vite.config.ts)，使用隔离会话。非本次功能的装配替身和故障注入须在记录中标明范围。阶段 1 的临时 Parquet 回放已覆盖本地来源，阶段 2 的实际浏览器两入口共用隔离 PostgreSQL 数据。正式 DG、Prod 数据读取、写入均为零。
+2. **正常首批和续页。** 在普通与调试页分别用上证综指 `000001.SH`、深证成指 `399001.SZ`、中证 A500 `000510.SH`，以夹具固定的 `2026-11-27` 跑首批和实际游标续页。核对三个标的的图层默认值，上证默认趋势通道，其余默认均线并可手动切换。对照真实回包逐根核对日期、四轨数组及渲染输入。浏览器在首批、续页各悬停一根代表性 K 线，核对日期和显示值。核对两入口的诊断边界、盘口与首批末根量额、九转显示与原字段。打开技术面前后、翻页及图层切换后，四轨卡片均对应首批末根。中证 A500 的实际短续页验证到头；满页到头、空首批、空续页另用隔离边界用例覆盖。
+3. **请求及失败对照。** 成功开页从 `page-init` 与首批日 K 各一次开始，正常情况下每个需要的续页发一次日 K 请求。打开技术面和切换图层均增加零次日 K，切换图层增加零次业务请求。对比普通与调试的请求参数、取消和结果，旧独立趋势通道及日线九转地址均零调用。分别在首批和续页注入一次故障并按原方式重试，失败、成功两次 URL 与参数完全一致，期间成功盘口不重取。用无效四轨、错日期或过期回包验证本页不会提前提交。用新拖动、快速换指数、换日期和切离日线验证取消和防串页。调试开发模式如出现已取消的挂载请求，单列记录，原参数重试仍须符合本段规则。 [现有手势与请求测试](../../wealth/src/features/index-detail/controller/useIndexDetailController.test.tsx) · [请求缓存与取消](../../wealth/src/features/index-detail/api/indexDailyHistoryRequests.test.tsx)
+4. **读数、验收重跑和收尾。** 三个正常样本在两个入口各取一次盘口和两页日 K，合计 `3 × 2 × (1 + 2) = 18` 次成功的隔离核心请求。首批及续页失败重试各核对一次失败及一次同参恢复，取消、边界及复跑另记。每页维持 500 根请求和约定的后端读取路径。记录请求数量、耗时、状态、日期范围、游标和回包字节，另记图表稳定后的截图与控制台结果。后端时限与资源参数按[现有设置](../../src/foundation/config/settings.py#L84)，耗时和回包大小以 §10.7 的隔离值作基线记录。中断后先关闭旧浏览器会话、停止临时进程并释放隔离库，再用相同版本和输入只重跑未完成或受修正影响的场景。最终独立复核优先用留存回包、网络及测试记录，必要复跑也只用隔离环境。完成本文验收记录后停在阶段 2，阶段 3 的预算和回退仍按 §10.5。
+
+**核心字段与执行。** 真实响应核对 `indexRef.tsCode`、`asOfTradeDate`、`bars[].tradeDate/close/vol/amount/factors.trendChannel`、`meta.count/limit/endDate/nextEndDate`、`nineTurnMarkers`、`nineTurnDataStatus`、`dataStatus`、`debugInfo` 和失败的 `code/message`。后端执行 `python -m pytest -q` 加第 1 项链接的 PostgreSQL 测试文件及 §10.7 日线失败用例，使用临时目录及隔离依赖。Wealth 执行 `npm --prefix wealth run typecheck`、`npm --prefix wealth run test`、`npm --prefix wealth run build`，在仓库外准备测试和构建目录。启动上段第 1 项所列隔离后端、普通构建和开发入口后，在 Chrome 按第 2、3 项核对页面的实际 API 与可见结果。定向测试覆盖配置名单内十个代码、周月分钟、调试入口、单根测算以及普通/调试坏回包、晚到回包和同参重试。 [页面](../../wealth/src/pages/index-detail/IndexDetailPage.test.tsx) · [四轨适配](../../wealth/src/features/index-detail/api/indexDetailViewModelAdapter.test.ts) · [图层](../../wealth/src/features/index-detail/chart/IndexChartWorkspace.test.tsx) · [摘要](../../wealth/src/features/index-detail/sidebar/IndexTechnicalTab.test.tsx)
+
+<a id="major-index-daily-trend-channel-stage2-gates"></a>
+
+#### 10.8.3 Wealth 交付门禁
+
+逐项对应[模块交付通用清单 §2](../../wealth/docs/system/module-delivery-checklist-v1.md#2-硬检查)，沿用现有上证视觉基准与共用图表。例外白名单为空。
+
+| 清单 | 适用性、落点与验证 |
+| --- | --- |
+| §2.1 交付事实链 | 适用。标杆需求 §2.1 的现有图层、卡片和状态画板，页面实施方案 §18、API §5.9 及本节。浏览器核对实际页面绘制。 |
+| §2.2 后端事实归一 | 适用。`buildIndexDailyTrendChannelPoints()` 只验证、映射同页四轨；适配器单测及实际 HTTP 对照核验。 |
+| §2.3 状态机 | 适用。`useIndexDetailController` 和 `useIndexDailyHistory` 复用已有状态与后端时限，浏览器验加载、就绪、合法空态及失败后同参恢复。 |
+| §2.4 显示语义 | 适用。`IndexChartWorkspace` 复用已有逐日画法，`IndexTechnicalTab` 显示首批末根四项，检查点和卡片值来自各自的实际回包。 |
+| §2.5 行为过程 | 适用。首批、续页、同参重试、取消、换指数及周期由控制器测试和浏览器记录核对。 |
+| §2.6 文档同步 | 适用。本次扩展方案、LLD、页面标杆需求与实施方案对齐阶段 1 API §5.9；验收后更新本节的实际结果。 |
+| §2.7 渐进替换 | 适用。阶段 2 只接入指数日线页面并保留原入口与配置。核对差异及网络；同批发布和上一版本回退按 §10.5。 |
+| §2.8 契约与消费者 | 适用。`indexDetailApiTypes.ts`、普通和调试请求及单根测算使用阶段 1 日线 DTO，保留周月线和分钟合同，跑类型检查和定向回归。 |
+| §2.9 坐标与说明文案 | 适用。复用主图坐标及现有价格单位，加载和摘要改为当前指数的日线文案。在浏览器对照首批、历史和视野稳定。 |
+| §2.10 统计与数据传输 | 适用。无页面聚合或额外接口，按 §10.8.2 记录 500 根页、正常和失败重试请求、耗时与体积。 |
+| §2.11 配置生效 | 不适用。本阶段消费已有 `majorIndices / CN_A` 与后端能力，没有配置中心写入、生效规则或新开关。 |
+| §2.12 门禁矩阵 | 适用。本表逐条对应适用性、文件或场景。开工复核设计，验收时补逐项实际证据。 |
+| §2.13 例外与断言 | 适用。例外白名单为空。适配器测试核对四轨依日期对应、上轨等于下轨合法、轨道颠倒被拒绝。 |
+| §2.14 图表参数优先级 | 不适用。本阶段不改坐标域、固定刻度或显式图表参数。 |
+| §2.15 并排双图 | 不适用。沿用现有日线主图及同图叠加，未引入并排对照图。 |
+| §2.16 卡片文案 | 适用。`IndexTechnicalTab` 保留现有卡片宽度和四项布局，浏览器核对当前指数的日线说明及四轨值是否溢出。 |
+| §2.17 真实核心用例 | 适用。执行 §10.8.2 的核心字段清单及命令，普通、调试两入口均以真实隔离 API 驱动页面。 |
+| §2.18 抽象门禁 | 适用。八项原则逐项见下表和页面实施方案 §18。阶段 2 调用现有共用图表和领域适配。 |
+
+| 跨模块抽象原则 | 文件与验证 |
+| --- | --- |
+| 1. 事实源单一 | `indexDetailViewModelAdapter.ts` 映射同页四轨，实际响应与页面逐根对照。 |
+| 2. 契约先行 | API §5.9 同步 `indexDetailApiTypes.ts`；普通、调试响应及周期类型回归。 |
+| 3. 配置一致 | 后端现有配置和 `supportsTrendChannel` 驱动范围；十个代码和现有周月分钟入口回归。 |
+| 4. 默认显式 | `IndexChartWorkspace.tsx` 与控制器；核对上证默认趋势通道、其他默认均线、空页及失败重试。 |
+| 5. 排序与筛选 | `useIndexDailyHistory.ts`；升序唯一、旧页重叠拒绝、游标到头及过期结果丢弃。 |
+| 6. 性能预算 | `indexDetailApiClient.ts` 保留原请求；用 §10.8.2 的网络及耗时检查。 |
+| 7. 异常和观测 | `IndexDetailPage.tsx`、`IndexDetailDebugPage.tsx` 继续使用各自入口；验证原错误信息、调试投影及同参恢复。 |
+| 8. 用户可见结果 | `IndexDetailPage.test.tsx`、`IndexChartWorkspace.test.tsx` 和 Chrome 核对图层、历史及摘要。 |

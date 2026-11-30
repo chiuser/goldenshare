@@ -118,6 +118,8 @@ flowchart TD
 
 指数的 `apply_calculated_kline_factors()` 在算子链路同时承担校验和写入旧列。迁移时先保留它对指标实例、字段及长度的原检查，再移除向行情行写入 `macd_bfq` 等技术指标旧列的操作。缺项统计直接看已对齐的行情和算子列，原先按有效历史判断 MA、BOLL 空值的规则照用。旧列仍是直读预计算结果入口的输入，由该入口现有的 `build_kline_bar(row)` 处理。`compose/macd.py` 的目标调用关系为 `hist → build_index_macd_factors() → factors.macd.macd`。无需为此引入按周期分发的注册表或新的继承体系。
 
+<a id="major-index-daily-trend-channel-plan"></a>
+
 ## 5. 后续功能改造：主要指数日线趋势通道
 
 在本地和 Prod 为指数详情页现有 `majorIndices / CN_A` 名单内的十个指数提供**日线**趋势通道。股票、指数周月线和分钟线沿用各自的计算和接口合同。本功能基于已完成正式验收的指数日 K 统一计算、现有页面分页和旧独立九转接口退场版本，实施和验收独立于上文的架构改造。 [主要指数名单](../../src/biz/services/wealth/config/definitions/major_indices.cn_a.v1.json) · [现行日线方案](technical-indicator-nine-turn-plan-v1.md#prod-index-daily-source-alignment) · [九转专项收尾](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
@@ -131,6 +133,8 @@ flowchart TD
 | 页面 | `supportsTrendChannel` 与日线图层选项随盘口能力声明。首批和续页分别消费同页四轨，趋势通道选项只控制绘制，技术面摘要用首批最后一根，翻页和切换图层不改变摘要。换周期、换指数、失败重试继续走现有日 K 生命周期。 [四轨适配](../../wealth/src/features/index-detail/api/indexDetailViewModelAdapter.ts) · [历史加载](../../wealth/src/features/index-detail/controller/useIndexDailyHistory.ts) |
 
 先完成后端和接口合同的隔离对照，再完成页面和普通、调试入口的隔离浏览器验收。后端与财富前端同批发布，使用固定样本做有界正式只读核验。以首批、续页、历史到头、原字段和读取次数对照判定通过。具体文件、读数和失败恢复见 [扩展 LLD §10](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)。
+
+**阶段 2 实施边界。** 使用阶段 1 的后端回包，在普通与调试页面复用同一套首批、续页和四轨适配，保留上证的默认显示规则。浏览器用隔离 PostgreSQL 驱动实际盘口和日 K，核对上证、深证成指和中证 A500。其他配置代码、周期、坏回包和取消由定向回归覆盖，关键状态在浏览器复核。记录每次请求和同参重试，图层切换产生的业务请求为零。部署和正式只读验收按阶段 3 单独执行，阶段 2 的正式读取和写入均为零。 [页面实施方案](../../wealth/docs/pages/index-detail/index-detail-implementation-design-v1.md#major-index-daily-trend-channel-page-design) · [阶段 2 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)
 
 ## 6. 推进与验收
 

@@ -1,5 +1,7 @@
 # 指数详情页技术实施方案 v1
 
+> 2026-11-30｜主要指数日线趋势通道扩展的后端已完成隔离验收。十个指数的页面接入按 [§18](#major-index-daily-trend-channel-page-design) 推进，待阶段 2 实现和验收。正文中的上证独立通道、旧接口参数及当时的验收要求按历史版本理解。
+
 > 2026-11-26 趋势通道专项阶段四（源码清理，未部署）：旧股票/上证独立通道接口、上证专用计算器与缓存、股票旧成品读取器和开关、前端旧请求已删除。现行四轨随日K接口返回；首批、续页、开关、摘要及环境差异沿专项LLD。下文涉及旧独立通道读取、请求或专用测试的内容仅保留为原阶段历史记录；本文其他功能与验收记录保持。现行依据及本次验收见[专项LLD §5](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#5-阶段四旧业务清理与总验收)。
 
 > 2026-11-25 趋势通道第三阶段开发、技术验收及对照审计已完成，待管理员 review，未部署：按管理员确认，在趋势通道专项第三阶段先整理股票逐指标公共组装，再接入上证。上证四轨改随现有日 K 返回，普通/debug 消费者同步，页面停止旧 Quote 通道请求；DG/Prod 各保留原游标、来源和九转方式。本文旧通道调用、独立加载及局部重试记录仅描述切换前实现。具体实施见[本文后续设计](#index-trend-channel-operator-design)和[专项 LLD §4.3](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#43-阶段三逐指标组装整理与上证日线接入)。
@@ -24,7 +26,7 @@
 
 1. 在 Wealth 命名空间新增独立的 `index-detail` BFF 模块。
 2. 复用市场上下文、主要指数策略配置、鉴权和通用图表能力。
-3. 日线行情/因子、权重贡献由 Wealth 模块 API 输出；仅上证指数直接消费现有 Quote 趋势通道 API，前端统一组装 ViewModel。
+3. 日线行情、指标、四轨及权重贡献由 Wealth 模块 API 输出。日线四轨与同页 K 线一起由前端转换为绘制数据。 [扩展页面设计 §18](#major-index-daily-trend-channel-page-design)
 4. 将股票详情图表中的通用多面板引擎提取到 `shared/charts`，股票与指数保留各自页面适配层；禁止复制 751 行图表实现。
 5. 生产只发布日线；本地分钟作为独立能力，P10 后以正式 Gold canonical bars 与本地 capability 作为 K 线路由门禁，Gold indicators 独立结算，指标失败不阻塞 Gold K 线。
 6. 本文原 M1–M5-B 不纳入技术结论和九转；后续 S7/M5 已通过独立九转 API 接入客观序列，仍不返回 mock 或前端推导值。技术结论继续不在当前范围。
@@ -401,9 +403,9 @@ interface IndexDetailWeightsResponse {
 
 当前生产审计证据：10 个指数 raw/serving 最新批次均为 `2026-07-31`，serving 共 5274 行，无 null weight、无重复成分；批次权重和约 `99.984%~100.006%`。这说明不得对源值强制归一化，也说明当前日期基线可以使用。
 
-### 6.4 既有 `GET /api/v1/quote/detail/trend-channel`
+### 6.4 原独立趋势通道接口（历史）
 
-本页不新增 `/index-detail/trend-channel`，不参数化 `QuoteTrendChannelQuery`，不开发十指数 service/DTO/cache 适配层。
+以下是上证首版独立通道实现的消费规则。主要指数日线的当前接口和阶段 2 页面规则见 [§18](#major-index-daily-trend-channel-page-design)。
 
 消费规则：
 
@@ -779,7 +781,7 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 阶段 3 从本地 `/minute-indicators` 每条指标记录中移除 `observationCount`。前端继续用 `tradeTime` 对齐行情和指标，使用原有 `paramsKey`、`indicatorVersion`。算子库按截止时间和返回根数取行情，预热由指标决定。DG 指数分钟技术指标成品中的 `observation_count` 继续供 DG 原有数据检查使用，XXM 研究沿用现有成品来源。 [实施与验收](index-detail-low-level-design-v1.md#index-minute-kernel-stage-3) · [DG 成品检查](../../../../lake_console/orchestrator/src/orchestrator/defs/io/major_index_mins_technical_writer.py#L735)
 
 <a id="index-trend-channel-operator-design"></a>
-## 17. 趋势通道算子接入的第三阶段设计与实施（2026-11-25）
+## 17. 原趋势通道专项第三阶段设计与实施（2026-11-25，历史）
 
 目标是让上证页面使用算子库完整计算的四轨，同时保留公共指标复用和原画法。本节是后续批准设计，覆盖前文旧通道请求及局部重试的目标行为，不改写历史实现与验收结论；阶段一算子已完成，阶段二股票接入验收后才进入第三阶段。
 
@@ -790,3 +792,20 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 5. 移除页面的旧通道请求、独立加载、专用重试及由它制造的 PARTIAL。九转、权重、分钟、识别等原行为保持；通道绘制、逐日颜色、预取、缓存和图表位置保持。页面退出旧调用与第四阶段删除无消费者旧模块分开，不清理基础指数行情。
 
 具体函数、类型、完整消费者、失败/取消、性能预算与逐项验收以[专项 LLD §4.3](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#43-阶段三逐指标组装整理与上证日线接入)为实施依据；[原页面 LLD 后续设计](index-detail-low-level-design-v1.md#index-trend-channel-operator-lld)记录页面交接，[API 后续合同](index-detail-api-contract-v1.md#index-trend-channel-operator-api)记录字段范围。没有新增待管理员拍板项。当前源码已按本节实现；128 项后端、104 项前端及单指数 DG 有界 HTTP/浏览器验收通过。旧 Web 夹具既有失败与环境边界见[专项 LLD §12](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#trend-stage3-results)。未部署，不改变既有历史验收范围。
+
+<a id="major-index-daily-trend-channel-page-design"></a>
+
+## 18. 主要指数日线趋势通道页面接入（2026-11-30）
+
+阶段 2 在现有指数详情页把阶段 1 的四轨展示给 `majorIndices / CN_A` 名单内十个指数。普通和调试页使用各自的盘口、日 K 地址，复用日线页面控制器和图表。日线四轨、日期、游标和诊断字段以 [API 合同 §5.9](index-detail-api-contract-v1.md#index-trend-channel-operator-api) 为准。布局、图层控件、画法和四项摘要使用现有上证页面和 [标杆需求 §2.1](index-detail-benchmark-requirement-v1.md#21-figma-依据) 的视觉基准。 [扩展方案及阶段边界](../../../../docs/architecture/technical-indicator-kline-composition-refactor-plan-v1.md#major-index-daily-trend-channel-plan)
+
+| 交付原则 | 本阶段实施与验收 |
+| --- | --- |
+| 事实源单一 | 四轨只取同页日 K 的 `factors.trendChannel`。技术面仅显示首批末根，历史翻页只扩展图表。 |
+| 契约先行 | 普通、调试共用日线数据类型，非空页每根必有四轨。周月线和分钟保留各自的类型。真实响应驱动页面验证。 |
+| 配置一致 | 页面按后端 `supportsTrendChannel` 和当前周期决定可选图层。使用现有配置的十个指数校验，阶段 2 不新增配置。 |
+| 默认显式 | 上证有四轨时默认趋势通道，其余默认均线；图层切换只绘制。校验空页、首批和续页失败、同参重试。 |
+| 排序与筛选确定 | 日期升序且唯一，续页在已显示日期之前。先校验同页行情、九转和四轨，再保存本页及新游标。 |
+| 性能预算前置 | 首批用盘口日期请求 500 根，续页用后端游标。到头停翻。验收记录正常、同参重试和取消请求，正式读取为零。 |
+| 异常与诊断标准化 | 复用日 K 原错误流程和调试投影。首批失败保留盘口用于同参重试，续页失败保留原画面、已加载页和游标。 |
+| 测试面向页面结果 | 普通生产构建与开发调试页连接隔离后端，核对四轨、主图、摘要、网络请求和切换行为。 [逐文件要求和验收矩阵](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2) |

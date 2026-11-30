@@ -1,5 +1,7 @@
 # 指数详情页标杆需求 v1
 
+> 2026-11-30｜主要指数日线趋势通道扩展已确认。阶段 1 后端已通过隔离验收，页面接入和隔离浏览器验收在阶段 2。既有上证样例继续作为图层、四轨卡片和页面状态的视觉基准。 [当前扩展方案](../../../../docs/architecture/technical-indicator-kline-composition-refactor-plan-v1.md#major-index-daily-trend-channel-plan) · [页面阶段 LLD](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)
+
 > 2026-11-04 成分行情缺失修订：用户验收通过，需求收尾。仅成分缺行情不再触发两处提示及 PARTIAL；完整月度 A 股名单、缺失计数与贡献 `--` 保留，其它异常照常展示。本次仅收尾提交，不执行推送或部署；生产发布及同拓扑复验独立进行。实现、技术验证和用户验收记录见[LLD §25](./index-detail-low-level-design-v1.md#index-constituent-missing-quote-20261020)。
 
 > 状态：指数详情开发与生产验收已完成。M1～M5-B、P10、共享图表、九转 S7/M5/M6-A～M6-D 和日线最终数据/性能门禁均已闭环；bars/indicators 只读正式 Gold，Mock 已清零。本地按 capability 开放七个分钟周期，生产只开放日线且分钟路由保持 404。
@@ -25,10 +27,10 @@
 ## 1. 目标与定位
 
 1. 从市场总览的 10 张主要指数卡片进入对应指数详情页。
-2. 默认展示指数最新已完成交易日的日线行情、技术因子和右侧信息栏；仅上证指数额外展示日线趋势通道。
+2. 默认展示各指数最新已完成交易日的日线行情、技术指标和右侧信息栏。扩展后的上证综指有首批四轨时默认显示趋势通道，其余主要指数默认显示均线，可选趋势通道。
 3. 右侧信息栏固定提供“基本行情 / 权重股 / 技术分析走势”三个可切换页签。
 4. 页面只展示客观行情、确定性指标和明确标注的估算值；不提供买卖建议，不自动触发交易动作。
-5. 本页自有 API 命名空间固定为 `/api/v1/wealth/market/index-detail/*`，不由前端拼装事实字段；上证指数趋势通道是唯一例外，直接消费既有 Quote API。
+5. 本页自有 API 命名空间固定为 `/api/v1/wealth/market/index-detail/*`。趋势通道四轨与同批日 K 一起返回，由页面按交易日绘制。 [日线四轨合同](index-detail-api-contract-v1.md#index-trend-channel-operator-api)
 
 ## 2. 设计与决策依据
 
@@ -60,7 +62,7 @@ Figma 仍有一处历史概述文案需要清理：`425:190` 仍写有“振幅�
 
 ### 2.2 已拍板口径
 
-1. 趋势通道仅支持 `000001.SH`（上证指数）日线，直接消费现有 `/api/v1/quote/detail/trend-channel`；其余 9 个指数不展示入口、不发起请求，也不开发十指数适配层。
+1. 趋势通道扩展到 `majorIndices / CN_A` 名单内十个指数的日线。主图根据后端声明的日线能力提供选项，切换图层只改变绘制。原 v1.2 仅支持上证及调用独立 Quote 地址的规则保留在历史版本记录中。
 2. 技术结论首期为空，后续由独立策略 API 提供。
 3. 九转序列在 M1–M5-B 首期为空；后续 S7/M5 已按独立九转专项完成接入。当前实现固定 `supportsNineTurn=true`，可用周期只能读取 `nineTurnPeriods`，不得从 K 线周期自行推导；产品合同与独立 API 边界统一见九转总方案和 LLD。
 4. 权重运行时选取不晚于贡献交易日的最新完整批次；当前生产验收基线是 `2026-07-31`。
@@ -90,7 +92,7 @@ Figma 仍有一处历史概述文案需要清理：`425:190` 仍写有“振幅�
 
 1. 默认周期为 `day`。
 2. 展示 OHLC、成交量、成交额、MA、BOLL、MACD、KDJ。
-3. `000001.SH` 可叠加后端返回的短期 25 与长期 90 双趋势通道；其余指数不展示趋势通道入口。
+3. 名单内十个指数的日线都可叠加后端返回的短期 25 与长期 90 双趋势通道。上证综指有首批四轨时默认显示趋势通道，其余指数默认均线。
 4. 九转标记不展示伪数据；API 未接入时图表中不出现九转数字。
 5. 分时、周 K、月 K 首期保留 Figma 控件位置但置灰。
 6. 生产环境所有分钟周期置灰；本地能力开启后只解锁 API 宣布可用的分钟频率。
@@ -169,7 +171,7 @@ estimatedContributionPoint
 1. 保留 Figma 的技术分析页签与卡片结构。
 2. “技术分析结论”首期所有策略字段为空，显示 `--`，不使用 mock 文案。
 3. 多周期矩阵中的九转、MACD/KDJ 解释性文案首期为空。
-4. 仅上证指数日线可显示后端返回的客观通道数据；其余指数该区域显示不支持，不调用趋势通道接口。
+4. 趋势通道卡片显示当前指数首批日 K 最后一根的四轨。历史翻页和图层切换不改变摘要，取值随本页指数或交易日更新。
 5. 右侧固定展示“短期上轨 / 短期下轨 / 长期上轨 / 长期下轨”四项，不再展示中轴。
 6. 生产环境的 60 分钟、30 分钟技术行显示 `--`；本地分钟数据可用也不自动生成技术结论文案。
 
@@ -179,7 +181,7 @@ estimatedContributionPoint
 
 | 状态 | Figma 根节点 | 固定视觉与交互 |
 |---|---|---|
-| LOADING | `498:516` | 左侧为 K 线/MACD/成交量/KDJ 骨架，右侧为信息栏骨架；主文案显示“正在加载指数行情”。Figma 上证指数样例的副文案为“正在读取日线、技术指标与趋势通道”；其余 9 个指数改为“正在读取日线与技术指标”，不得声称读取不支持的趋势通道；不得显示上一次指数的详情数据 |
+| LOADING | `498:516` | 左侧为 K 线/MACD/成交量/KDJ 骨架，右侧为信息栏骨架。主文案显示“正在加载指数行情”，各指数统一采用日线加载副文案。切换指数时清空上一标的详情数据。 |
 | EMPTY | `499:579` | 保留指数身份、工具栏、右侧三 Tab 和基本行情结构；主图显示“暂无指数日线数据”，提供“重新加载 / 查看最近交易日”；右侧主价格、涨跌和 15 个指标值全部显示 `--` |
 | ERROR | `501:761` | 主内容区改为单个全宽错误面板，显示“指数详情加载失败 / 行情服务暂时不可用，请稍后重试。 / ERROR · 请求未完成”，提供“重新加载 / 返回指数首页” |
 | PARTIAL | `502:1625` | 保留完整 Loaded 图表和所有可用数据；仅实际缺失字段显示 `--`，右栏显示琥珀色“部分数据缺失”说明。Figma 示例缺失项是金额、TTM 市盈率、平盘数，运行时必须根据接口真实缺失字段生成，不得写死这三项 |
@@ -213,7 +215,7 @@ estimatedContributionPoint
 | A 股成分范围与名称 | `core_serving.security_serving` | `security_type=EQUITY`、交易所为 SSE/SZSE/BSE、币种 CNY；按 `con_code` 补名 | B 股不进入页面成分范围 |
 | 成分股涨跌幅 | `core_serving.equity_daily_bar` + `core_serving.equity_suspend_d` | 与贡献日同日；日线优先，确认停牌时为 0% | 无日线且无停牌依据时 contributionPoint 为 null |
 | 指数成分涨跌统计 | `index_weight` + `security_serving` + `equity_daily_bar` + `equity_suspend_d` | 最新有效批次中的 A 股；日线涨跌分组，确认停牌计 FLAT | 保留真实缺失数；仅成分行情缺失不触发 PARTIAL 或用户提示 |
-| 趋势通道 | 现有 `/api/v1/quote/detail/trend-channel` | 仅 `000001.SH` 日线 25/90 EMA 双通道 | 上证模块 PARTIAL/ERROR；其余指数不请求 |
+| 日线趋势通道 | 普通及调试日 K 的 `bars[].factors.trendChannel` | 名单内十个指数的 25/90 EMA 四轨 | 非空页四轨无效时走该页日 K 错误及同参重试 |
 | 本地分钟行情 | Lake Gold canonical bars `gold/quote/major_index_mins` | 仅 local capability 开启；无 Silver fallback | 模块 EMPTY/DELAYED |
 | 本地分钟指标 | Lake Gold `gold/indicator/major_index_mins_technical` | 仅 local capability 开启 | bars 保留，技术图层 PARTIAL |
 
@@ -227,7 +229,7 @@ M0 已完成 10 指数当前生产快照覆盖审计。审计时 `000510.SH` 有
 2. 显式 `tradeDate` 只用于可复现查询和测试，不在首期 UI 暴露日期选择器。
 3. 日线报价查询 `tradeDate <= pageContext.tradeDate` 的最近一行；该行日期作为 `asOfTradeDate` 和 `observedTradeDate`。
 4. 权重贡献锚定 `asOfTradeDate`，确保指数昨收、成分涨跌幅和权重批次属于同一可展示日；若它早于 pageContext 期望日期，页面明确标记 DELAYED。
-5. 日线技术因子和趋势通道都以 `pageContext.tradeDate` 为查询上界，各自返回 observed date，不做未来回填。
+5. 日线首批按盘口 `asOfTradeDate` 取数，续页使用上页 `meta.nextEndDate`。四轨与每根日 K 的交易日对应，技术面由首批末根取值。
 
 ### 6.2 页面与模块状态
 
@@ -241,7 +243,7 @@ M0 已完成 10 指数当前生产快照覆盖审计。审计时 `000510.SH` 有
 | ERROR | 保留页面外壳，主内容显示全宽可重试系统错误，不回填 mock |
 | FORBIDDEN | 保留页面外壳，主内容显示全宽 403 权限状态；未登录沿用登录跳转 |
 
-页签状态彼此独立：权重接口失败不得清空已加载日线；趋势通道失败不得阻断基本行情；page-init 找不到标的或无权限属于页面级失败。页面级错误提供整页重试；权重、趋势和分钟错误只在对应模块提供局部重试。按不晚于页面行情日的最新成分批次展示完整 A 股名单，不因成分已退市或缺少当日行情而删行。无有效涨跌幅且无同日停牌证据时，贡献点保持 null，页面显示 `--`；不补 0，不计入平盘。仅此类缺失不触发 page-init、breadth 或 weights 的 PARTIAL，也不显示“缺少 N 个成分行情”和“部分贡献点暂不可用”提示；缺失数量仍保留在 API 及 debug 中。确认停牌仍按 0%/FLAT 展示。指数昨收缺失仍令 weights 为 PARTIAL；日度指标、因子缺失、日期落后、无成分批次和接口失败继续按原规则展示，不因本次修订被隐藏。
+权重和分钟各自保留现有局部重试。`page-init` 找不到标的或无权限时走原页面错误状态。四轨无效属于该页日 K 失败。盘口成功后首批失败只重试原参数日 K，续页失败保留原图和游标，下次越过左端的拖动重试同页。按不晚于页面行情日的最新成分批次展示完整 A 股名单，不因成分已退市或缺少当日行情而删行。无有效涨跌幅且无同日停牌证据时，贡献点保持 null，页面显示 `--`；不补 0，不计入平盘。仅此类缺失不触发 page-init、breadth 或 weights 的 PARTIAL，也不显示“缺少 N 个成分行情”和“部分贡献点暂不可用”提示；缺失数量仍保留在 API 及 debug 中。确认停牌仍按 0%/FLAT 展示。指数昨收缺失仍令 weights 为 PARTIAL；日度指标、因子缺失、日期落后、无成分批次和接口失败继续按原规则展示，不因本次修订被隐藏。
 
 ## 7. API 需求层契约
 
@@ -253,11 +255,7 @@ GET /api/v1/wealth/market/index-detail/kline
 GET /api/v1/wealth/market/index-detail/weights
 ```
 
-趋势通道不新增 Wealth 适配接口；仅当 `page-init.capabilities.supportsTrendChannel=true` 时调用现有接口：
-
-```text
-GET /api/v1/quote/detail/trend-channel
-```
+趋势通道使用普通及调试日 K 的 `bars[].factors.trendChannel`。首批和续页均复用该页，开关零追加业务请求。 [API 合同 §5.9](index-detail-api-contract-v1.md#index-trend-channel-operator-api)
 
 本地条件路由：
 
@@ -271,11 +269,13 @@ GET /api/v1/wealth/market/index-detail/minute-indicators
 1. DTO 使用 lowerCamelCase。
 2. `kline` 不接受 `adjustment` 参数，也不返回复权选项。
 3. `weights` 不接受 `limit`，一次返回选定 `weightTradeDate` 的完整 A 股子集；`rows.length` 必须等于 `coverage.totalCount`，禁止静默截断。
-4. `supportsTrendChannel` 仅在 `tsCode=000001.SH` 且 `period=day` 时为 true；其余指数前端不得调用趋势通道接口。
+4. 名单内指数的 `page-init.capabilities.supportsTrendChannel` 声明日线能力，`availableMainOverlays` 包含 `TREND_CHANNEL`。周线、月线和分钟图的图层范围沿用各自合同。
 5. 生产 profile 不挂载分钟路由，直接访问应为 404。
 6. 真实 API 失败后禁止回退 mock。
 
 ## 8. 性能预算
+
+下表的日 K 根数和独立趋势通道耗时属于初版预算。扩展后的日 K 每页最多 500 根，四轨随日 K 返回，阶段 2 的正常、失败重试和恢复验收见[扩展 LLD](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)。
 
 | 接口 | P95 目标 | 默认体量 |
 |---|---:|---:|
@@ -309,7 +309,7 @@ M5-B 正式 Gold 验收使用同一 1.5s P95 目标、5s 硬门禁，并固定�
 5. 权重列表按贡献点数值降序展示完整 A 股子集，`null` 置底，同贡献点按权重降序、代码升序；表头固定、首屏 10 行、内部滚动可达末行。生产验收的权重批次为 `2026-07-31`，上证响应应为 2184 行且不包含 B 股。
 6. 贡献点公式、空值、估算标识、日期字段与说明文字全部可见且可复算。
 7. 技术结论与九转没有 mock、默认文案或自动交易动作。
-8. 上证指数趋势通道由现有后端接口输出，前端逐交易日按相对下轨规则着色；每个交易日都有上下轨竖线，颜色可在交易日边界切换；其余 9 个指数不出现入口和请求。
+8. 十个主要指数的日线四轨都来自同页日 K。页面沿用上证样例的逐日相对下轨着色和竖线画法。核对两类默认图层、首批和续页按日期对应四轨、技术面固定首批末根、图层切换零追加请求。 [扩展验收](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)
 9. Loading/Empty/Error/Partial/Forbidden 均按 `498:516`、`499:579`、`501:761`、`502:1625`、`504:1009` 完成真实接口测试和前端展示测试；状态文案、动作、颜色和数据保留规则与视觉稿一致。
 10. Figma Loaded 与五个状态页在 1600×1200 基准下通过像素验收，且不破坏当前股票详情页；普通 UI 偏差不超过 2px，图表/趋势通道/坐标轴不得位移。
 11. 基本行情严格展示已确认的 15 项；缺值为 `--`，不存在“成交状态”和“较昨日”；成分涨跌三项只基于 A 股成分，确认停牌计入平盘，无法解释的 A 股行情缺失只计 missing，不单独触发 PARTIAL 或提示。
