@@ -97,8 +97,8 @@ class IndexDetailPageQueryService:
                 quote=None,
                 dailyBasic=None,
                 constituentBreadth=None,
-                chartDefaults=self._build_chart_defaults(ts_code=ts_code),
-                capabilities=self._build_capabilities(ts_code=ts_code, weekly_monthly_enabled=self._weekly_monthly_enabled),
+                chartDefaults=self._build_chart_defaults(),
+                capabilities=self._build_capabilities(weekly_monthly_enabled=self._weekly_monthly_enabled),
                 dataStatus=data_status,
             ), 0, 0
 
@@ -174,30 +174,27 @@ class IndexDetailPageQueryService:
             quote=build_quote(quote_row, vol=vol, amount=amount),
             dailyBasic=build_daily_basic(daily_basic_row) if daily_basic_row is not None else None,
             constituentBreadth=breadth,
-            chartDefaults=self._build_chart_defaults(ts_code=ts_code),
-            capabilities=self._build_capabilities(ts_code=ts_code, weekly_monthly_enabled=self._weekly_monthly_enabled),
+            chartDefaults=self._build_chart_defaults(),
+            capabilities=self._build_capabilities(weekly_monthly_enabled=self._weekly_monthly_enabled),
             dataStatus=data_status,
         ), quote_missing_count, daily_basic_missing_count
 
-    def _build_chart_defaults(self, *, ts_code: str) -> IndexDetailChartDefaultsDto:
+    def _build_chart_defaults(self) -> IndexDetailChartDefaultsDto:
         capability = resolve_index_minute_capability(get_settings())
         available_periods = ["day"]
         if self._weekly_monthly_enabled:
             available_periods.extend(["week", "month"])
         if capability.enabled:
             available_periods.extend(["m1", "m5", "m15", "m30", "m60", "m90", "m120"])
-        overlays = ["MA", "BOLL"]
-        if ts_code == "000001.SH":
-            overlays.append("TREND_CHANNEL")
         return IndexDetailChartDefaultsDto(
             defaultPeriod="day",
             availablePeriods=available_periods,  # type: ignore[arg-type]
-            availableMainOverlays=overlays,  # type: ignore[arg-type]
+            availableMainOverlays=["MA", "BOLL", "TREND_CHANNEL"],
             availableIndicatorTabs=["VOL", "amount", "MA", "MACD", "KDJ", "BOLL"],
         )
 
     @staticmethod
-    def _build_capabilities(*, ts_code: str, weekly_monthly_enabled: bool = False) -> IndexDetailCapabilitiesDto:
+    def _build_capabilities(*, weekly_monthly_enabled: bool = False) -> IndexDetailCapabilitiesDto:
         capability = resolve_index_minute_capability(get_settings())
         nine_turn_periods: list[IndexDetailNineTurnPeriod] = ["day"]
         if capability.enabled:
@@ -207,7 +204,7 @@ class IndexDetailPageQueryService:
             supportsWeeklyMonthly=weekly_monthly_enabled,
             supportsMinute=capability.enabled,
             minuteFrequencies=list(SUPPORTED_MINUTE_FREQS) if capability.enabled else [],
-            supportsTrendChannel=ts_code == "000001.SH",
+            supportsTrendChannel=True,
             supportsNineTurn=True,
             nineTurnPeriods=nine_turn_periods,
             supportsTechnicalConclusion=False,

@@ -9,16 +9,12 @@ from goldenshare_technical_indicators.contracts import CalculationResult
 from goldenshare_technical_indicators.sources.contracts import CalculationWithSource
 
 from src.biz.schemas.wealth.market.index_detail import (
+    IndexDailyKlineBarDto,
+    IndexDailyKlineFactorsDto,
+    IndexDetailDailyKlineResponseDto,
     IndexDetailIdentityDto,
     IndexDetailIndexRefDto,
-    IndexDetailDailyKlineResponse,
-    IndexDetailSseDailyKlineResponseDto,
     IndexDetailSseKlineMetaDto,
-    IndexKlineBarDto,
-    IndexKlineFactorsDto,
-    IndexSseDailyKlineBarDto,
-    IndexSseDailyKlineFactorsDto,
-    IndexDetailPagedDailyKlineResponseDto,
 )
 from src.biz.schemas.wealth.market.nine_turn import NineTurnMarkerDto
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import build_nine_turn_marker
@@ -42,28 +38,28 @@ from .index_kline_result import (
 class IndexDailyCalculatedPage:
     rows: list[dict[str, Any]]
     common_fields: IndexCalculationFields
-    trend_fields: IndexFieldColumns | None
+    trend_fields: IndexFieldColumns
     nine_turn_markers: list[NineTurnMarkerDto]
     missing_count: int
 
 
 def _split_daily_results(ts_code, result):
     expected = {(item["calculation_id"], tuple(sorted(item["parameters"].items())))
-                for item in index_daily_calculations(ts_code)}
+                for item in index_daily_calculations()}
     actual = {(item.calculation_id, tuple(sorted(item.parameters))): item for item in result.calculations}
     versions = {"ma": "1.0.0", "boll": "1.0.0", "macd": "2.0.0", "kdj": "2.0.0",
                 "price": "1.0.0", "nineturn": "1.0.0", "trend_channel": "1.0.0"}
     if (len(actual) != len(result.calculations) or set(actual) != expected
             or any(item.algorithm_version != versions[item.calculation_id] for item in result.calculations)):
         raise IndexDetailQueryError(f"{ts_code} 本页指标实例、参数或版本不完整")
-    channel = None
-    if ts_code == "000001.SH":
-        channel = dict(actual[("trend_channel", ())].fields)
-        if len(actual[("trend_channel", ())].fields) != 4 or set(channel) != {"short_upper", "short_lower", "long_upper", "long_lower"} or any(
-            len(values) != len(result.times) or any(type(v) not in (int, float) or not isfinite(v) for v in values)
-            for values in channel.values()
-        ):
-            raise IndexDetailQueryError(f"{ts_code} 趋势通道结果字段不完整或数值无效")
+    trend_result = actual[("trend_channel", ())]
+    channel = dict(trend_result.fields)
+    if (len(trend_result.fields) != 4
+            or set(channel) != {"short_upper", "short_lower", "long_upper", "long_lower"}
+            or any(len(values) != len(result.times)
+                   or any(type(value) not in (int, float) or not isfinite(value) for value in values)
+                   for values in channel.values())):
+        raise IndexDetailQueryError(f"{ts_code} 趋势通道结果字段不完整或数值无效")
     indicators = tuple(item for item in result.calculations if item.calculation_id not in ("price", "nineturn", "trend_channel"))
     direct = {item.calculation_id: item for item in result.calculations if item.calculation_id in ("price", "nineturn")}
     return indicators, direct, channel
@@ -124,7 +120,7 @@ class IndexDailyKlineService:
         *, context: MarketPageContextLike, identity: IndexDetailIdentityDto,
         page: IndexDailyCalculatedPage | None, limit: int,
         next_end: date | None,
-    ) -> tuple[IndexDetailDailyKlineResponse, int | None]:
+    ) -> tuple[IndexDetailDailyKlineResponseDto, int | None]:
         rows = page.rows if page is not None else []
         missing_count = page.missing_count if page is not None else None
         query_end = context.trade_date
@@ -134,25 +130,17 @@ class IndexDailyKlineService:
             observed_trade_date=rows[-1]["trade_date"] if rows else None,
             empty=not rows, partial=bool(missing_count),
         )
-        is_sse = identity.tsCode == "000001.SH"
-        bars: list[IndexKlineBarDto] = []
+        bars: list[IndexDailyKlineBarDto] = []
         if page is not None:
             for index, row in enumerate(rows):
-                trend_channel = (
-                    build_index_trend_channel_factors(cast(IndexFieldColumns, page.trend_fields), index)
-                    if is_sse else None
-                )
-                bar_fields = build_index_kline_bar_fields(row)
-                common_factors = build_index_common_factors(page.common_fields, index)
-                if trend_channel is None:
-                    bar = IndexKlineBarDto(**bar_fields, factors=IndexKlineFactorsDto(**common_factors))
-                else:
-                    bar = IndexSseDailyKlineBarDto(
-                        **bar_fields,
-                        factors=IndexSseDailyKlineFactorsDto(**common_factors, trendChannel=trend_channel),
-                    )
-                bars.append(bar)
-        fields = dict(
+                bars.append(IndexDailyKlineBarDto(
+                    **build_index_kline_bar_fields(row),
+                    factors=IndexDailyKlineFactorsDto(
+                        **build_index_common_factors(page.common_fields, index),
+                        trendChannel=build_index_trend_channel_factors(page.trend_fields, index),
+                    ),
+                ))
+        response = IndexDetailDailyKlineResponseDto(
             pageContext=build_page_context(context),
             indexRef=IndexDetailIndexRefDto(tsCode=identity.tsCode, name=identity.name),
             period="day",
@@ -167,5 +155,4 @@ class IndexDailyKlineService:
                 target_count=len(rows), matched_count=len(rows),
             ),
         )
-        model = IndexDetailSseDailyKlineResponseDto if is_sse else IndexDetailPagedDailyKlineResponseDto
-        return model(**fields), missing_count
+        return response, missing_count

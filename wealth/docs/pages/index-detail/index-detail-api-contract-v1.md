@@ -1,10 +1,12 @@
 # 指数详情页正式 API / DTO 合同 v1
 
+> 2026-11-30｜主要指数日线趋势通道扩展的阶段 1 后端合同见 §5.9，适用于本地和 Prod 候选版本。页面适配、前后端同批发布和正式验收分别按后续阶段推进。 [扩展 LLD](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)
+
 > 2026-11-30｜阶段 7 正式验收通过。Prod Web 版本 `252a0dc3f` 已移除旧独立日线九转，旧路径返回 404，OpenAPI 已移除该路径。日线九转继续随 §5.7 的日 K 返回。 [阶段 7 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
 
 > 2026-11-29｜合同 `1.8.0` 已随 `dcb79bad0` 发布。Prod 主要指数普通和核验日 K 统一使用基础行情和算子库，首屏盘口共用各指数起点。日线每页最多 500 根。Prod 普通页和调试 API 已通过正式只读验收。 [阶段 6 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-6-prod-acceptance) · [阶段 5 补充 LLD](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-index-daily-source-alignment-lld)
 
-> 2026-11-25 第三阶段合同已实现并完成技术验收及对照审计，待管理员 review，未部署：趋势通道专项第三阶段仅为上证已接入算子库的日 K 回包新增四轨，并同步普通/debug、OpenAPI 和页面类型。详见[§5.9](#index-trend-channel-operator-api)。运行中旧独立通道合同保留至对应环境切换；本文其他历史版本与验收不因本次设计而变为已实施。
+> 2026-11-25 历史记录。趋势通道专项第三阶段完成了上证日 K 四轨及普通、调试、OpenAPI 和页面类型的技术验收。 [原专项验收与收尾](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#trend-stage3-results)
 
 > 2026-11-29。合同 `1.7.0` 定义本地和 Prod 普通、核验日 K 的九转回包，见 §5.7。后端阶段 5 与页面阶段 6 同批发布。独立日线查询在阶段 7 退场前继续适用 §5.8。 [九转 LLD §13](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)
 
@@ -342,7 +344,7 @@ interface IndexDetailSseKlineMetaDto extends IndexDetailKlineMetaDto {
 | `volDisplay` | 现有日线成交量格式化方法处理同一行成交量 |
 | MA、BOLL、MACD、KDJ | 同批算子结果，MA 周期为 5、10、20、30、60、90、250 |
 | amplitude | `(high-low)/preClose*100`，缺输入或昨收为 0 时为 null |
-| 上证四轨、九转 | §5.9、§5.7 所列同批算子结果 |
+| 日线四轨、日线九转 | §5.9、§5.7 所列同批算子结果 |
 
 ### 5.4 排序、null 与状态
 
@@ -411,9 +413,9 @@ interface IndexDailyNineTurnFields {
 旧接口的鉴权、参数、分页和结果说明见[阶段 6 历史合同](https://github.com/chiuser/goldenshare/blob/dcb79bad0299a3a11403606328267edb3b27c24e/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#local-index-daily-nine-turn-api)。线上版本、日志和请求结果见[阶段 7 正式验收记录](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)。
 
 <a id="index-trend-channel-operator-api"></a>
-### 5.9 上证趋势通道随日 K 返回（第三阶段源码已实现，未部署）
+### 5.9 主要指数趋势通道随日 K 返回（扩展阶段 1 后端合同）
 
-适用 `000001.SH + day`、每批 1–500 根的现有日 K 算子路径，包括省略周期/根数后按原默认进入该路径的请求。普通 `GET /api/v1/wealth/market/index-detail/kline` 与对应 `/debug/kline` 沿原鉴权和日期参数。页面首批和续页均显式传 500，使用原 `meta.nextEndDate`；DG、Prod 各自的游标和历史下界按 §5.5。其他指数及周期的回包没有上证四轨。
+适用 `majorIndices / CN_A` 名单内十个指数的日线。普通 `GET /api/v1/wealth/market/index-detail/kline` 与对应 `/debug/kline` 沿用鉴权和日期参数，省略 `period` 按日线，省略 `limit` 按 300，每页允许 1–500 根。首批按截止日取数，续页用原 `meta.nextEndDate`。本地与 Prod 各自的游标和历史下界按 §5.5。普通及调试 `page-init` 均声明 `supportsTrendChannel=true`，`availableMainOverlays` 包含日线的 `TREND_CHANNEL`。周月线按 §5.6，分钟线按[分钟合同](index-detail-minutes-api-contract-v1.md)。
 
 目标成功页每根 `bars[].factors` 在原 MA/BOLL/MACD/KDJ 外增加必有对象：
 
@@ -424,19 +426,18 @@ interface IndexTrendChannelFactorsDto {
   longUpper: number;  // 最高价的90周期EMA，指数点。
   longLower: number;  // 最低价的90周期EMA，指数点。
 }
-// 目标上证日线bar的factors.trendChannel为此类型，四字段均必有且有限。
+// 每根日 K 的 factors.trendChannel 使用此类型，四个字段均必有且为有限数值。
 ```
 
-四轨由算子库同次请求计算，与本批行情按日期对应，预热不返回。固定前置 500 根，合法历史不足据实初始化；每轨绝对误差不超过 0.01 点，不以显示舍入替代误差验收。没有位置、方向、组合状态、说明空串或 JSON 说明字段。
+四轨由同一次算子请求计算，与本批行情按日期对应。算子固定使用目标页前的 500 根预热，到历史起点不足 500 根时据实初始化。回包只包含目标页。扩展按相同输入窗口逐根核对独立 EMA，连续历史偏差的记录见[扩展 LLD §10.3](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-precision)。
 
-后端的 `IndexSseDailyKlineFactorsDto` 和 `IndexSseDailyKlineBarDto` 声明四轨。本地与 Prod 的普通、核验地址分别共用 `IndexDetailSseDailyKlineResponseDto` 和 `IndexDetailSseDailyKlineDebugResponseDto`。四轨计算见[专项 LLD §4.3.2](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#432-上证日线接入计算与组装)。
+`IndexDailyKlineFactorsDto` 和 `IndexDailyKlineBarDto` 声明四轨。两种环境的普通地址使用 `IndexDetailDailyKlineResponseDto`，调试地址使用 `IndexDetailDailyKlineDebugResponseDto`，两者共用日线数据模型。普通地址 `debugInfo` 为 `null`，调试地址返回现有诊断对象。
 
 - 普通/debug 四轨、行情、日期、游标一致，单次请求只计算一次。两端日 K 的九转字段适用 §5.7，周月线适用 §5.6。
-- 合法空页 `bars=[]`，游标按原规则结束；没有 bar 时不造空通道对象。合法短历史不因不足 500 根而被拒绝。非空目标页缺轨、错位或非有限值按日 K 原计算失败合同返回，不能用 null、PARTIAL 或旧通道补齐。
-- 页面首批和续页只用本批四轨，开关不取数；失败保留原画面和游标、重试原截止日。技术面摘要用首批最后一根，历史翻页不改摘要。
-- 上述切换完成后，§1、§5.7 中“直接消费旧通道、单独加载”的说明只适用于切换前；页面不再请求 `/api/v1/quote/detail/trend-channel`。旧端点本身留至阶段四消费者审计，不在本步改造成代理或改其上限。
+- 合法空页 `bars=[]`。短历史、满页恰好到头和空页的 `meta.nextEndDate` 均为 `null`。非空页缺轨、错位或非有限值沿用日 K 整页 `ID_QUERY_FAILED`。
+- 扩展页面在阶段 2 接入。首批和续页使用同页四轨，开关只控制绘制。失败保留已加载内容及游标，重试按原日 K 参数。技术面摘要用首批最后一根。 [页面设计](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#104-前端逐文件修改与交互)
 
-本节合同已落实到源码的接口、OpenAPI、前端和测试。DG/Prod 隔离装配、普通/debug HTTP、真实 DG 有界与浏览器验证见[专项 LLD §12](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#trend-stage3-results)。正式服务未部署切换，旧独立端点保留至阶段四。
+上证原四轨的历史接入和验收见[趋势通道专项 LLD](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#trend-stage3-results)。本节扩展按[当前 LLD §10.5](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#105-推进验收与发布)推进。
 
 ## 6. `GET /weights`
 

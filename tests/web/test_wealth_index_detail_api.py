@@ -323,9 +323,7 @@ def test_page_init_uses_the_same_capability_for_index_minutes_and_nine_turn(monk
         lambda _: capability,
     )
 
-    capabilities = index_detail_page_query_service.IndexDetailPageQueryService._build_capabilities(
-        ts_code=_INDEX_CODE
-    )
+    capabilities = index_detail_page_query_service.IndexDetailPageQueryService._build_capabilities()
 
     assert capabilities.supportsMinute is minutes_enabled
     assert capabilities.supportsNineTurn is True
@@ -353,7 +351,7 @@ def test_page_init_keeps_missing_daily_amount_without_using_factor_amount(app_cl
     assert "ID_FACTOR_PARTIAL" in {item["code"] for item in payload["debugInfo"]["exceptions"]}
 
 
-def test_all_ten_configured_indices_are_accepted_and_only_sse_composite_has_trend(app_client, db_session) -> None:
+def test_all_ten_configured_indices_are_accepted_and_offer_daily_trend(app_client, db_session) -> None:
     _ensure_index_detail_tables(db_session)
     db_session.add(
         TradeCalendar(
@@ -379,10 +377,8 @@ def test_all_ten_configured_indices_are_accepted_and_only_sse_composite_has_tren
         assert response.status_code == 200
         payload = response.json()
         assert payload["index"]["tsCode"] == ts_code
-        assert payload["capabilities"]["supportsTrendChannel"] is (ts_code == _INDEX_CODE)
-        assert ("TREND_CHANNEL" in payload["chartDefaults"]["availableMainOverlays"]) is (
-            ts_code == _INDEX_CODE
-        )
+        assert payload["capabilities"]["supportsTrendChannel"] is True
+        assert payload["chartDefaults"]["availableMainOverlays"] == ["MA", "BOLL", "TREND_CHANNEL"]
 
 
 def test_page_init_can_be_delayed_without_becoming_partial(app_client, db_session) -> None:

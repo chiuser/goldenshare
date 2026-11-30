@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta
 from functools import partial
 
@@ -20,6 +20,7 @@ from src.biz.queries.wealth.market.index_detail import index_detail_kline_query_
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.clients.local_lake.technical_indicator_price_locator import LakePriceLocator
 from src.foundation.config.settings import Settings
+from tests.app.technical_indicators.index_daily_trend_reference import reference_rails
 
 
 PATH = "/wealth/market/index-detail/kline"
@@ -31,6 +32,18 @@ A500_PREVIOUS = date(2024, 9, 20)
 A500_ORIGIN, A500_SECOND, A500_THIRD = (date(2024, 9, day) for day in (23, 24, 25))
 STAR50 = "000688.SH"
 STAR50_BASE, STAR50_ORIGIN = date(2019, 12, 31), date(2020, 1, 2)
+DG_ORIGINS = {
+    "000001.SH": ORIGIN,
+    "399001.SZ": ORIGIN,
+    "399006.SZ": date(2010, 6, 1),
+    STAR50: STAR50_ORIGIN,
+    "000300.SH": date(2005, 1, 4),
+    "000905.SH": date(2005, 1, 4),
+    "000852.SH": date(2005, 1, 4),
+    "899050.BJ": date(2022, 12, 19),
+    A500: A500_ORIGIN,
+    "000016.SH": date(2004, 1, 2),
+}
 
 
 def write_partition(root, day, *, close, code=CODE, **price_overrides):
@@ -69,6 +82,12 @@ def dg_client(tmp_path, monkeypatch):
                   for index, day in enumerate((ORIGIN, THU, FRI, MON))}
     for index, day in enumerate((A500_ORIGIN, A500_SECOND, A500_THIRD)):
         partitions[day] = write_partition(tmp_path, day, close=float(20 + index), code=A500)
+    with local_daily_client(tmp_path, monkeypatch) as (client, reads, encoded, calculated):
+        yield client, partitions, reads, encoded, calculated
+
+
+@contextmanager
+def local_daily_client(root, monkeypatch):
     reads, encoded, calculated = [], [], []
 
     class ObservedReader(IndexDailyLakeReader):
@@ -90,7 +109,7 @@ def dg_client(tmp_path, monkeypatch):
     monkeypatch.setattr(integration.TechnicalIndicatorService, "_calculate_result", observe_calculation)
     @asynccontextmanager
     async def lifespan(app):
-        runtime = create_runtime(Settings(_env_file=None, APP_ENV="local", GOLDENSHARE_LAKE_ROOT=str(tmp_path)))
+        runtime = create_runtime(Settings(_env_file=None, APP_ENV="local", GOLDENSHARE_LAKE_ROOT=str(root)))
         read = runtime.source.daily_rows
 
         def observe_read(dataset, code, dates, fields, **kwargs):
@@ -108,12 +127,118 @@ def dg_client(tmp_path, monkeypatch):
     app.dependency_overrides[get_db_session] = lambda: None
     app.dependency_overrides[require_quote_access] = lambda: None
     install_exception_handlers(app)
-    reader = ObservedReader(tmp_path)
+    reader = ObservedReader(root)
     runner = partial(integration.run_index_daily_kline, daily_lake=reader)
     app.include_router(build_router(daily_lake=reader, run_daily_kline=runner))
     app.include_router(build_debug_router(daily_lake=reader, run_daily_kline=runner))
     with TestClient(app) as client:
-        yield client, partitions, reads, encoded, calculated
+        yield client, reads, encoded, calculated
+
+
+@pytest.fixture
+def all_index_dg_client(tmp_path, monkeypatch):
+    # Production-shaped Silver tables. The clock and open days are fixture data.
+    # Keep actual per-code origins and a shared recent range long enough for 500-row pagination.
+    basic = tmp_path / "silver/index_basic/full/part-000.parquet"
+    basic.parent.mkdir(parents=True)
+    codes = list(DG_ORIGINS)
+    pq.write_table(pa.table({
+        "ts_code": codes, "name": codes, "market": [code.split(".")[1] for code in codes],
+        "publisher": ["fixture"] * len(codes), "category": ["综合"] * len(codes),
+    }), basic)
+    calendar_path = tmp_path / "silver/calendar/trade_calendar/full/part-000.parquet"
+    calendar_path.parent.mkdir(parents=True)
+    rows_by_code = {code: {} for code in codes}
+    calendar = []
+    previous = None
+    day = min(DG_ORIGINS.values()) - timedelta(days=1)
+    while day <= date(2026, 11, 27):
+        opened = day in DG_ORIGINS.values() or (day >= date(2023, 1, 2) and day.weekday() < 5)
+        calendar.append((day, opened, previous))
+        if opened:
+            previous = day
+            index_rows = []
+            # The first price, and subsequent high/low wave, differ by index.
+            # One Parquet partition can contain several index codes, as in DG Silver.
+            for code_index, (code, origin) in enumerate(DG_ORIGINS.items()):
+                if day < origin:
+                    continue
+                rows = rows_by_code[code]
+                index = len(rows)
+                close = float(100 + code_index * 180 + min(index % 42, 42 - index % 42))
+                high, low = close + 2 + index % 5, close - 1 - index % 3
+                rows[day] = (high, low)
+                index_rows.append(dict(ts_code=code, trade_date=day, open=close, high=high, low=low,
+                                       close=close, pre_close=close, change_amount=0.0, pct_chg=0.0,
+                                       vol=123456.0, amount=654321.0))
+            path = tmp_path / f"silver/index_daily/trade_date={day}/part-000.parquet"
+            path.parent.mkdir(parents=True)
+            pq.write_table(pa.Table.from_pylist(index_rows), path)
+        day += timedelta(days=1)
+    dates, flags, pretrade = zip(*calendar, strict=True)
+    pq.write_table(pa.table({
+        "exchange": ["SSE"] * len(calendar), "trade_date": dates, "is_open": flags, "pretrade_date": pretrade,
+    }), calendar_path)
+    with local_daily_client(tmp_path, monkeypatch) as (client, reads, _, calculated):
+        yield client, rows_by_code, reads, calculated
+
+
+def test_all_local_index_daily_first_and_next_pages_use_the_same_input_for_rails(all_index_dg_client, monkeypatch):
+    client, rows_by_code, obsolete_reads, calculated = all_index_dg_client
+    observed = []
+    read = LakePriceLocator._read_recent_daily_batch
+
+    def observe(locator, paths, columns):
+        observed.extend(paths)
+        return read(locator, paths, columns)
+
+    monkeypatch.setattr(LakePriceLocator, "_read_recent_daily_batch", observe)
+    for code, price_by_date in rows_by_code.items():
+        days = list(price_by_date)
+        assert len(days) > 500
+        ordinary = []
+        for path in (PATH, PATH.replace("/kline", "/debug/kline")):
+            end = days[-1]
+            for page_index in (0, 1):
+                stop = days.index(end) + 1
+                start = max(0, stop - 500)
+                read_start = max(0, start - 500)
+                observed.clear()
+                response = client.get(path, params={"tsCode": code, "endDate": str(end), "limit": 500})
+                assert response.status_code == 200, response.text
+                page = response.json()
+                page["pageContext"].pop("generatedAt")
+                page["pageContext"].pop("sessionStatus")
+                assert (page.pop("debugInfo") is not None) == ("/debug/" in path)
+                if "/debug/" in path:
+                    assert page == ordinary[page_index]
+                else:
+                    ordinary.append(page)
+                assert [row["tradeDate"] for row in page["bars"]] == list(map(str, days[start:stop]))
+                end = days[start - 1] if start else None
+                assert page["meta"]["nextEndDate"] == (str(end) if end else None)
+                assert calculated[-1].calculations[-1] == {"calculation_id": "trend_channel", "parameters": {}}
+                expected_paths = {f"trade_date={day}" for day in days[read_start:stop]}
+                assert len(observed) == len(expected_paths)
+                assert {file.parent.name for file in observed} == expected_paths
+                highs, lows = zip(*(price_by_date[day] for day in days[read_start:stop]), strict=True)
+                expected = list(reference_rails(highs, lows))[start - read_start:]
+                for bar, rails in zip(page["bars"], expected, strict=True):
+                    assert bar["factors"]["trendChannel"] == pytest.approx(rails, abs=1e-9, rel=0)
+    assert len(calculated) == 40 and not obsolete_reads
+
+    a500_days = list(rows_by_code[A500])
+    for path in (PATH, PATH.replace("/kline", "/debug/kline")):
+        response = client.get(path, params={"tsCode": A500, "endDate": str(a500_days[499]), "limit": 500})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["meta"]["nextEndDate"] is None
+        assert [bar["tradeDate"] for bar in page["bars"]] == list(map(str, a500_days[:500]))
+        observed.clear()
+        before = len(calculated)
+        response = client.get(path, params={"tsCode": "999999.SH", "endDate": str(a500_days[-1]), "limit": 500})
+        assert (response.status_code, response.json()["code"]) == (404, "ID_NOT_FOUND")
+        assert not observed and len(calculated) == before
 
 
 def test_sse_kline_reuses_page_and_uses_previous_trading_day(dg_client, monkeypatch):
@@ -244,7 +369,7 @@ def test_dg_nine_turn_markers_follow_each_daily_page(dg_client, tmp_path):
     assert "trendChannel" in previous_page["bars"][0]["factors"]
 
 
-def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(tmp_path):
+def test_index_kline_openapi_requires_four_rails_and_nine_turn_only_for_daily(tmp_path):
     for lake in (IndexDailyLakeReader(tmp_path), None):
         app = FastAPI()
         app.include_router(build_router(daily_lake=lake), prefix="/api/v1")
@@ -256,11 +381,11 @@ def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(t
             "shortUpper", "shortLower", "longUpper", "longLower",
         }
         assert all(field["type"] == "number" for field in components["IndexTrendChannelFactorsDto"]["properties"].values())
-        assert "trendChannel" in components["IndexSseDailyKlineFactorsDto"]["required"]
+        assert "trendChannel" in components["IndexDailyKlineFactorsDto"]["required"]
         assert "trendChannel" not in components["IndexKlineFactorsDto"]["properties"]
         for endpoint, daily_model in (
-            ("kline", "IndexDetailPagedDailyKlineResponseDto"),
-            ("debug/kline", "IndexDetailPagedDailyKlineDebugResponseDto"),
+            ("kline", "IndexDetailDailyKlineResponseDto"),
+            ("debug/kline", "IndexDetailDailyKlineDebugResponseDto"),
         ):
             path = f"/api/v1/wealth/market/index-detail/{endpoint}"
             operation = schema["paths"][path]["get"]
@@ -268,18 +393,23 @@ def test_index_daily_nine_turn_openapi_requires_fields_on_every_daily_response(t
             output = operation["responses"]["200"]["content"]["application/json"]["schema"]
             assert "startDate" not in params
             assert {"$ref": f"#/components/schemas/{daily_model}"} in output["anyOf"]
+            assert len(output["anyOf"]) == 2
             for reference in output["anyOf"]:
                 model_name = reference["$ref"].split("/")[-1]
                 model = components[model_name]
                 period = model["properties"]["period"]
                 fields = {"nineTurnMarkers", "nineTurnDataStatus"}
+                bar_model = model["properties"]["bars"]["items"]["$ref"].split("/")[-1]
+                factor_model = components[bar_model]["properties"]["factors"]["$ref"].split("/")[-1]
                 if period.get("const") == "day":
                     assert fields <= set(model["required"])
+                    assert "trendChannel" in components[factor_model]["required"]
                     meta_model = model["properties"]["meta"]["$ref"].split("/")[-1]
                     assert "nextEndDate" in components[meta_model]["required"]
                 else:
                     assert period["enum"] == ["week", "month"]
                     assert not fields & set(model["properties"])
+                    assert "trendChannel" not in components[factor_model]["properties"]
 
 
 @pytest.mark.parametrize("missing_file", [True, False])
@@ -356,8 +486,10 @@ def test_a500_kline_paginates_and_stops_at_its_verified_origin(dg_client, tmp_pa
     assert body["bars"][0]["amount"] == 1000.0
     # The first visible bar uses the preceding source bar for MACD.
     assert body["bars"][0]["factors"]["macd"]["dif"] > 0
-    assert "trendChannel" not in body["bars"][0]["factors"]
-    assert all(item["calculation_id"] != "trend_channel" for item in calculated[0].calculations)
+    assert body["bars"][0]["factors"]["trendChannel"] == pytest.approx({
+        "shortUpper": 13.0, "shortLower": 9.0, "longUpper": 13.0, "longLower": 9.0,
+    }, abs=1e-9, rel=0)
+    assert calculated[0].calculations[-1] == {"calculation_id": "trend_channel", "parameters": {}}
     assert body["meta"]["nextEndDate"] == str(A500_ORIGIN)
 
     debug_path = PATH.replace("/kline", "/debug/kline")

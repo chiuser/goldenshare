@@ -11,9 +11,8 @@ from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service 
 from src.biz.queries.wealth.market.index_detail.index_detail_weights_query_service import IndexDetailWeightsQueryService
 from src.biz.schemas.wealth.market.index_detail_daily_wave import DailyWaveEmptyDto, DailyWaveReadyDto
 from src.biz.schemas.wealth.market.index_detail_debug import (
+    IndexDetailDailyKlineDebugResponseDto,
     IndexDetailKlineDebugResponseDto,
-    IndexDetailSseDailyKlineDebugResponseDto,
-    IndexDetailPagedDailyKlineDebugResponseDto,
 )
 from src.biz.services.wealth.market.index_detail_daily_wave.spec import DEFAULT_SPEC
 
@@ -48,8 +47,7 @@ def build_router(*, daily_lake=None, run_daily_kline=None, run_period_kline=None
 
     @router.get(
         "/kline",
-        response_model=(IndexDetailSseDailyKlineDebugResponseDto | IndexDetailPagedDailyKlineDebugResponseDto
-                        | IndexDetailKlineDebugResponseDto),
+        response_model=IndexDetailDailyKlineDebugResponseDto | IndexDetailKlineDebugResponseDto,
     )
     async def kline(request: Request, ts_code: str | None = Query(None, alias="tsCode"),
                     period: str | None = Query(None),

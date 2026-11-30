@@ -94,6 +94,8 @@ def test_local_page_init_uses_one_dg_bar_and_preserves_latest_published_anchor(l
     assert body["quote"]["point"] == 102.0
     assert (body["quote"]["vol"], body["quote"]["amount"]) == (123456.0, 654321.0)
     assert body["quote"]["volDisplay"] == "12.35万"
+    assert body["capabilities"]["supportsTrendChannel"] is True
+    assert body["chartDefaults"]["availableMainOverlays"] == ["MA", "BOLL", "TREND_CHANNEL"]
     if path.startswith("/debug"):
         quote = next(row for row in body["debugInfo"]["modules"] if row["module"] == "quote")
         assert quote["status"] == "DELAYED"

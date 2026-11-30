@@ -10,9 +10,7 @@ from .index_detail import (
     IndexDetailDataStatusValue,
     IndexDetailPageInitDataDto,
     IndexDetailPeriodKlineDataDto,
-    IndexDetailSseKlineMetaDto,
     IndexDetailWeightsDataDto,
-    IndexSseDailyKlineBarDto,
 )
 
 
@@ -73,14 +71,9 @@ class IndexDetailKlineDebugResponseDto(IndexDetailPeriodKlineDataDto):
     debugInfo: IndexDetailDebugInfoDto
 
 
-class IndexDetailPagedDailyKlineDebugResponseDto(IndexDetailDailyKlineDataDto):
-    meta: IndexDetailSseKlineMetaDto
+class IndexDetailDailyKlineDebugResponseDto(IndexDetailDailyKlineDataDto):
     debugInfo: IndexDetailDebugInfoDto
 
 
 class IndexDetailWeightsDebugResponseDto(IndexDetailWeightsDataDto):
     debugInfo: IndexDetailDebugInfoDto
-
-
-class IndexDetailSseDailyKlineDebugResponseDto(IndexDetailPagedDailyKlineDebugResponseDto):
-    bars: list[IndexSseDailyKlineBarDto]

@@ -2,7 +2,7 @@
 
 **状态**　2026-11-27，三个阶段均已通过验收，阶段 3 的完整回归和独立对照见 §9。本文承接[架构改进方案及目标流程图](technical-indicator-kline-composition-refactor-plan-v1.md)。原代码审计基线为 `de20bc808`，本需求相关代码与九转阶段一提交 `9d7e10c04` 无差异。阶段 1 的改造前比较点为方案、LLD 的提交 `c58b840e4`，阶段 2 的源码比较点为阶段 1 提交 `199d16e13`。
 
-2026-11-30，新增 [§10 主要指数日线趋势通道扩展](#major-index-daily-trend-channel-lld)。§1–9 的代码位置、旧路由和阶段状态均指原架构改造时的基线。
+2026-11-30，[§10 主要指数日线趋势通道扩展](#major-index-daily-trend-channel-lld)已部分落地，[阶段 1 后端及隔离验收](#major-index-daily-trend-channel-stage1-audit)通过，页面适配和正式发布待推进。§1–9 的代码位置、旧路由和阶段状态均指原架构改造时的基线。
 
 ## 1. 开发约束
 
@@ -246,3 +246,23 @@
 | 日期、画法与摘要 | 日线及四轨按日一一对应；上证默认通道，其他指数默认均线；切换图层零追加请求，技术面固定首批末根。用首批、续页、切指数和换周期回归。 |
 | 空页、错误、取消和性能 | 合法短页、空页或满页到头停翻。注入缺轨、坏值或错日期，验证首批和续页同参重试、旧画面和游标保留，并核对旧请求取消、读取计数和资源释放。 |
 | 事实源、预热与发布 | 同批基础高低价及现有 500 根预热由算子处理。按 §10.3 对照相同输入的四轨并记录连续历史偏差。按 §10.5 复核隔离环境、正式请求和回退预算，完成后同步 API 合同和验收记录。 |
+
+<a id="major-index-daily-trend-channel-stage1-audit"></a>
+
+### 10.7 阶段 1 后端隔离验收与独立审计（2026-11-30）
+
+以前置提交 `a67903f10` 为基线，用同一批临时 Parquet、隔离 PostgreSQL 与固定截止日重放普通、调试日 K。两处都走真实路由、行情读取和算子。PostgreSQL 隔离库按现行表模型构建。本地夹具按当前配置覆盖十个指数，从各自的有效起点放入独立的高低价序列。 [本地集成](../../tests/app/technical_indicators/test_index_daily_kline_integration.py) · [Prod 集成](../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py)
+
+| 每套隔离来源的对照 | 结果 |
+| --- | --- |
+| 40 个普通、调试首批和续页请求 | `10 指数 × 2 入口 × 2 页`。续页直接使用首批实际游标。各页逐根核对日期和独立 EMA 四轨。上证四轨在前后基线中逐值一致。 |
+| 另 6 个边界请求 | 中证 A500 在两入口分别返回恰好 500 根、7 根和空页，游标均为 `null`。另验证 Prod 上证保留展示起点前行情用于预热，起点前的日期不返回。 |
+| 每套 46 个请求的其余回包 | 每套累计 20,154 根，其中 18,154 根新增四轨，已含同批普通和调试的重复计数。行情量额、MA/BOLL/MACD/KDJ、九转、分页、数据状态和调试诊断逐值一致。仅排除 `pageContext.generatedAt`、`sessionStatus` 这两个随运行时间变化的值。 |
+| 读取与计算 | 本地行情及日历查询使用的文件、范围和次数一致。Prod 的行情、日历和身份 SQL 及参数一致，`statement_timeout` 只比较设置次数和合法性。非空日 K 每页仍一次联合算子调用，满预热样本仍是 500 根目标与 500 根预热。旧指数日线技术因子、九转结果及旧趋势通道结果读取为零。 |
+| 耗时与回包体积 | 同一轮隔离请求最大耗时，本地从 397.789 到 414.860 毫秒，Prod 从 316.225 到 238.053 毫秒。按同参请求相减，回包最多分别增加 71,257 与 71,213 字节，来自新增四轨。此处记录隔离实测。 |
+
+**四轨、失败与重试。** 独立 EMA 只用夹具的最高、最低价及同一输入窗口，逐日期逐轨检查，隔离断言的 `1e-9` 点容差用于浮点舍入。另用中证 A500 两个隔离来源各 570 根从起点连续计算，首批实际已有 70 根预热，完整覆盖其前置历史。四轨与连续历史的最大差异分别约 `3.18e-12` 和 `2.13e-13` 点。留存真实行情的连续历史偏差与固定预热决定仍见 §10.3。普通和调试的首批、续页均注入缺轨及读后取消，确认整页报错、缺轨时没有追加读取、工作名额及 PostgreSQL 连接释放，恢复后同参重试与未注入故障的回包一致。名单外返回 404，超限及 `startDate` 返回 400，均在行情读取前拒绝。缺行情、错日期、非法四轨的回归也通过。 [独立计算](../../tests/app/technical_indicators/index_daily_trend_reference.py) · [失败与同参重试](../../tests/app/technical_indicators/test_index_daily_trend_channel_failures.py) · [字段校验](../../tests/test_index_trend_channel_mapping.py)
+
+**独立审计。** 用 CodeGraph `codegraph_explore` 和源码核对普通及调试路由、日线服务、逐指标组装、盘口能力、响应模型及下游消费者。确认日线始终追加同一个算子，普通和调试共用四轨定义，OpenAPI 日线声明每根必有四轨。周月线和分钟线沿用自己的合同，股票保持原调用。读取器、算子库和前端源码沿用比较点。已同步[指数详情 API 合同 §5.9](../../wealth/docs/pages/index-detail/index-detail-api-contract-v1.md#index-trend-channel-operator-api)。本轮正式 DG 与 Prod 读取、部署均为零，待阶段 2 验证页面与后端合同的实际交互。
+
+后端定向回归 171 项通过，首批及续页重试和名单外拒绝的最终定向复跑 4 项通过。测试在现有 `.venv` 以 `python -m pytest -q -p no:cacheprovider` 运行，`--basetemp` 指向临时目录。覆盖本节所列日线测试、`tests/app/technical_indicators/test_index_daily_prod_trend_channel.py`、指数详情普通和调试 API、周月线、分钟及分钟九转 API 和子系统依赖检查。附加股票回归在基线和候选均为 48 项通过、3 项失败。失败原因是旧股票测试仍读取已移除的 `CalculationRequest.start`，在改动前的基线可复现。 [股票日线单测](../../tests/test_stock_daily_kline_service.py) · [股票 API 夹具](../../tests/stock_daily_kline_helpers.py#L133)

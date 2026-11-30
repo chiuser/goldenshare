@@ -239,17 +239,6 @@ class IndexDailyNineTurnDataStatusDto(NineTurnDataStatusDto):
     expectedEndDate: date
 
 
-class IndexDetailDailyKlineDataDto(IndexDetailKlineDataDto):
-    period: Literal["day"]
-    nineTurnMarkers: list[NineTurnMarkerDto]
-    nineTurnDataStatus: IndexDailyNineTurnDataStatusDto
-
-
-class IndexDetailPagedDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
-    meta: IndexDetailSseKlineMetaDto
-    debugInfo: None = None
-
-
 class IndexTrendChannelFactorsDto(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -259,19 +248,23 @@ class IndexTrendChannelFactorsDto(BaseModel):
     longLower: float
 
 
-class IndexSseDailyKlineFactorsDto(IndexKlineFactorsDto):
+class IndexDailyKlineFactorsDto(IndexKlineFactorsDto):
     trendChannel: IndexTrendChannelFactorsDto
 
 
-class IndexSseDailyKlineBarDto(IndexKlineBarDto):
-    factors: IndexSseDailyKlineFactorsDto
+class IndexDailyKlineBarDto(IndexKlineBarDto):
+    factors: IndexDailyKlineFactorsDto
 
 
-class IndexDetailSseDailyKlineResponseDto(IndexDetailPagedDailyKlineResponseDto):
-    bars: list[IndexSseDailyKlineBarDto]
+class IndexDetailDailyKlineDataDto(IndexDetailKlineDataDto):
+    period: Literal["day"]
+    bars: list[IndexDailyKlineBarDto]
+    nineTurnMarkers: list[NineTurnMarkerDto]
+    nineTurnDataStatus: IndexDailyNineTurnDataStatusDto
 
 
-IndexDetailDailyKlineResponse = IndexDetailPagedDailyKlineResponseDto | IndexDetailSseDailyKlineResponseDto
+class IndexDetailDailyKlineResponseDto(IndexDetailDailyKlineDataDto):
+    debugInfo: None = None
 
 
 class IndexDetailWeightRowDto(BaseModel):

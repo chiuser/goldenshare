@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from goldenshare_technical_indicators.sources.contracts import CalculationWithSource
 from src.biz.queries.wealth.market.context.market_page_context_query import MarketPageContextQuery
 from src.biz.queries.wealth.market.index_detail.index_detail_query import IndexDetailQuery
-from src.biz.schemas.wealth.market.index_detail import IndexDetailDailyKlineResponse
+from src.biz.schemas.wealth.market.index_detail import IndexDetailDailyKlineResponseDto
 from src.biz.services.wealth.market.index_detail.index_daily_kline_service import IndexDailyKlineService
 from src.biz.services.wealth.market.index_detail.index_detail_field_mapper import require_index_kline_identity
 from src.biz.services.wealth.market.index_detail.index_detail_universe import IndexDetailUniverseService
@@ -31,7 +31,7 @@ class IndexDetailKlineQueryService:
     def query_kline(
         self, *, ts_code: str, end_date: date | None, limit: int,
         calculate_recent: CalculateRecentDaily, check_active: Callable[[], None],
-    ) -> tuple[IndexDetailDailyKlineResponse, int | None]:
+    ) -> tuple[IndexDetailDailyKlineResponseDto, int | None]:
         self._universe_service.require_supported(ts_code)
         return self._build_recent_daily_kline(
             ts_code=ts_code, end_date=end_date, limit=limit,
@@ -41,7 +41,7 @@ class IndexDetailKlineQueryService:
     def _build_recent_daily_kline(
         self, *, ts_code: str, end_date: date | None, limit: int,
         calculate: CalculateRecentDaily, check_active: Callable[[], None],
-    ) -> tuple[IndexDetailDailyKlineResponse, int | None]:
+    ) -> tuple[IndexDetailDailyKlineResponseDto, int | None]:
         check_active()
         identity = require_index_kline_identity(self._daily_lake.index_identity(ts_code), ts_code=ts_code)
         check_active()

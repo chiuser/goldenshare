@@ -1,15 +1,11 @@
-from src.biz.schemas.wealth.market.index_detail import (
-    IndexDetailSseDailyKlineResponseDto,
-    IndexDetailPagedDailyKlineResponseDto,
-)
+from src.biz.schemas.wealth.market.index_detail import IndexDetailDailyKlineResponseDto
 from src.biz.schemas.wealth.market.index_detail_debug import (
+    IndexDetailDailyKlineDebugResponseDto,
     IndexDetailDebugInfoDto,
     IndexDetailKlineDebugResponseDto,
     IndexDetailModuleDebugDto,
     IndexDetailPageInitDebugResponseDto,
-    IndexDetailSseDailyKlineDebugResponseDto,
     IndexDetailWeightsDebugResponseDto,
-    IndexDetailPagedDailyKlineDebugResponseDto,
 )
 from src.biz.services.wealth.market.index_detail.index_detail_exception_builder import IndexDetailExceptionBuilder
 from src.biz.services.wealth.market.index_detail.index_detail_status_resolver import IndexDetailStatusResolver
@@ -83,9 +79,7 @@ def kline_response(response, missing_count):
             message = f"指数{period_name}行情尚未更新到预期交易日"
             exceptions.append(builder.source_delayed(module="indexDetailKline", message=message))
     response_type = (
-        IndexDetailSseDailyKlineDebugResponseDto if isinstance(response, IndexDetailSseDailyKlineResponseDto)
-        else IndexDetailPagedDailyKlineDebugResponseDto
-        if isinstance(response, IndexDetailPagedDailyKlineResponseDto)
+        IndexDetailDailyKlineDebugResponseDto if isinstance(response, IndexDetailDailyKlineResponseDto)
         else IndexDetailKlineDebugResponseDto
     )
     return response_type(

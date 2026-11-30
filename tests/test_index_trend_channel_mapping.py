@@ -69,21 +69,16 @@ def outputs():
     )
 
 
-def test_daily_list_preserves_common_order_and_appends_sse_only():
+def test_daily_list_preserves_common_order_and_appends_trend_channel():
     aux = (
         {"calculation_id": "price", "parameters": {}},
         {"calculation_id": "nineturn", "parameters": {}},
     )
-    assert index_daily_calculations("000001.SH") == (
+    assert index_daily_calculations() == (
         *COMMON,
         *aux,
         {"calculation_id": "trend_channel", "parameters": {}},
     )
-    for code in ("399001.SZ", "899050.BJ", "000510.SH"):
-        assert index_daily_calculations(code) == (
-            *COMMON,
-            *aux,
-        )
     result = SimpleNamespace(
         calculations=outputs(), times=(date(2026, 8, 6), date(2026, 8, 7))
     )
@@ -148,7 +143,7 @@ def test_complete_daily_contract_rejects_wrong_or_incomplete_results(fault):
         items = (*items[:-1], last)
     with pytest.raises(IndexDetailQueryError):
         _split_daily_results(
-            "000001.SH",
+            "399001.SZ",
             SimpleNamespace(calculations=items, times=(1, 2)),
         )
 
@@ -189,7 +184,7 @@ def price_row(day):
     }
 
 
-def test_per_indicator_mapping_and_typed_sse_serialization():
+def test_per_indicator_mapping_and_typed_daily_serialization():
     row = price_row(DAYS[-1])
     values = calculation_values(
         ma={period: {"value": (-1.0, value)} for period, value in zip((5, 10, 20, 30, 60, 90, 250),
@@ -216,14 +211,14 @@ def test_per_indicator_mapping_and_typed_sse_serialization():
         selection=SimpleNamespace(preceding_rows=0),
     )
     page = IndexDailyKlineService.prepare_calculated_result(
-        "000001.SH", calculated, use_source_units=True,
+        "399001.SZ", calculated, use_source_units=True,
     )
     context = SimpleNamespace(
         trade_date=DAYS[-1], prev_trade_date=DAYS[0], is_trading_day=True, session_status="CLOSED",
         generated_at=datetime(2026, 8, 7, 20, tzinfo=ZoneInfo("Asia/Shanghai")), source="explicit",
     )
     response, missing_count = IndexDailyKlineService.assemble(
-        context=context, identity=SimpleNamespace(tsCode="000001.SH", name="上证指数"),
+        context=context, identity=SimpleNamespace(tsCode="399001.SZ", name="深证成指"),
         page=page, limit=2, next_end=None,
     )
     assert missing_count == 0

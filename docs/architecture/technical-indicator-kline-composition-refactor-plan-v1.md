@@ -2,7 +2,7 @@
 
 **状态**　2026-11-27，三个阶段均已通过验收。本次架构改造完成。
 
-2026-11-30，主要指数日线趋势通道扩展的范围、预热和默认图层已确认，实施设计见 §5 和 [扩展 LLD §10](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)。
+2026-11-30，主要指数日线趋势通道扩展已部分落地。阶段 1 后端及隔离验收通过，页面适配和正式发布分别在阶段 2、3 推进。 [实施设计](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld) · [阶段 1 验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage1-audit)
 
 逐行审计、文件和函数迁移对照及验收见[架构改进 LLD](technical-indicator-kline-composition-refactor-low-level-design-v1.md)。
 

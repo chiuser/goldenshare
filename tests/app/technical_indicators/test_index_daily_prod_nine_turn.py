@@ -29,6 +29,7 @@ from src.foundation.models.core.index_factor_pro import IndexFactorPro
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.models.core_serving.index_daily_serving import IndexDailyServing
 from src.foundation.models.core_serving.index_nineturn_daily import IndexNineTurnDaily
+from tests.app.technical_indicators.index_daily_trend_reference import reference_rails
 from tests.wealth_watchlist_postgres_support import isolated_postgres
 
 
@@ -170,16 +171,15 @@ def request_page(client, endpoint, *, code, end, limit):
 
 def assert_daily_schema(endpoint, page):
     from src.biz.schemas.wealth.market.index_detail import (
-        IndexDetailPagedDailyKlineResponseDto, IndexDetailKlineResponseDto, IndexDetailSseDailyKlineResponseDto,
+        IndexDetailDailyKlineResponseDto, IndexDetailKlineResponseDto,
     )
     from src.biz.schemas.wealth.market.index_detail_debug import (
-        IndexDetailPagedDailyKlineDebugResponseDto, IndexDetailKlineDebugResponseDto, IndexDetailSseDailyKlineDebugResponseDto,
+        IndexDetailDailyKlineDebugResponseDto, IndexDetailKlineDebugResponseDto,
     )
 
     response_type = (
-        IndexDetailSseDailyKlineDebugResponseDto | IndexDetailPagedDailyKlineDebugResponseDto
-        | IndexDetailKlineDebugResponseDto if endpoint == "/debug/kline" else
-        IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailKlineResponseDto
+        IndexDetailDailyKlineDebugResponseDto | IndexDetailKlineDebugResponseDto if endpoint == "/debug/kline" else
+        IndexDetailDailyKlineResponseDto | IndexDetailKlineResponseDto
     )
     validator = TypeAdapter(response_type)
     assert validator.validate_python(page).model_dump(mode="json") == page
@@ -188,6 +188,11 @@ def assert_daily_schema(endpoint, page):
     for omitted in ("nineTurnMarkers", "nineTurnDataStatus"):
         with pytest.raises(ValidationError):
             validator.validate_python({key: value for key, value in page.items() if key != omitted})
+    bar = page["bars"][0]
+    with pytest.raises(ValidationError):
+        validator.validate_python({**page, "bars": [
+            {**bar, "factors": {k: v for k, v in bar["factors"].items() if k != "trendChannel"}},
+        ]})
 
 
 def test_sse_first_and_history_pages_use_one_calculation_and_the_same_closes(prod):
@@ -234,11 +239,20 @@ def test_all_supported_indices_page_from_base_and_never_query_legacy_tables(prod
             assert first["meta"]["nextEndDate"] == str(supported[-501])
             assert first["bars"][-1]["vol"] == 1250 and first["bars"][-1]["amount"] == 3125
             assert first["bars"][-1]["close"] != 999
-            assert ("trendChannel" in first["bars"][-1]["factors"]) == (code == SSE)
             prior = request_page(client, endpoint, code=code, end=first["meta"]["nextEndDate"], limit=500)
             assert [bar["tradeDate"] for bar in prior["bars"]] == list(map(str, supported[-1000:-500]))
             assert prior["meta"]["nextEndDate"] == (str(supported[-1001]) if len(supported) > 1000 else None)
             assert sum("index_daily_serving" in sql for sql, _ in statements[before:]) == 4
+            for page, (request, computed) in zip((first, prior), requests[-2:], strict=True):
+                start = days.index(date.fromisoformat(page["bars"][0]["tradeDate"]))
+                origin_index = 0 if code == SSE else days.index(origin)
+                warmup = min(500, start - origin_index)
+                assert computed.selection.preceding_rows == warmup
+                assert request.calculations[-1] == {"calculation_id": "trend_channel", "parameters": {}}
+                prices = [100 + min(i % 42, 42 - i % 42) for i in range(start - warmup, start + len(page["bars"]))]
+                expected = list(reference_rails((value + 2 for value in prices), (value - 1 for value in prices)))
+                for bar, rails in zip(page["bars"], expected[warmup:], strict=True):
+                    assert bar["factors"]["trendChannel"] == pytest.approx(rails, abs=1e-9, rel=0)
             pages = [{key: value for key, value in page.items() if key != "debugInfo"}
                      for page in (first, prior)]
             if ordinary is None:
@@ -331,13 +345,15 @@ def test_limit_and_start_date_validation_precede_price_reads(prod):
         for invalid in ({"limit": 501}, {"limit": 2000}, {"limit": 2001}, {"startDate": str(ORIGINS[SZ])}):
             response = client.get(endpoint, params={**params, **invalid})
             assert (response.status_code, response.json()["code"]) == (400, "ID_REQUEST_INVALID")
+        response = client.get(endpoint, params={**params, "tsCode": "999999.SH"})
+        assert (response.status_code, response.json()["code"]) == (404, "ID_NOT_FOUND")
         assert not statements
     response = client.get(BASE + "/kline", params={"tsCode": SZ, "endDate": str(days[-1])})
     assert response.status_code == 200, response.text
     assert len(response.json()["bars"]) == response.json()["meta"]["limit"] == requests[-1][0].latest_rows == 300
     openapi = client.get("/openapi.json").json()
-    for endpoint, dto in (("/kline", "IndexDetailPagedDailyKlineResponseDto"),
-                          ("/debug/kline", "IndexDetailPagedDailyKlineDebugResponseDto")):
+    for endpoint, dto in (("/kline", "IndexDetailDailyKlineResponseDto"),
+                          ("/debug/kline", "IndexDetailDailyKlineDebugResponseDto")):
         schema = openapi["paths"][BASE + endpoint]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
         assert f"#/components/schemas/{dto}" in {option["$ref"] for option in schema["anyOf"]}
 

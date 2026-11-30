@@ -20,11 +20,10 @@ from src.biz.queries.wealth.market.index_detail.index_detail_weights_query_servi
     IndexDetailWeightsQueryService,
 )
 from src.biz.schemas.wealth.market.index_detail import (
+    IndexDetailDailyKlineResponseDto,
     IndexDetailKlineResponseDto,
     IndexDetailPageInitResponseDto,
-    IndexDetailSseDailyKlineResponseDto,
     IndexDetailWeightsResponseDto,
-    IndexDetailPagedDailyKlineResponseDto,
 )
 from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailNotFoundError,
@@ -132,7 +131,7 @@ def build_router(
 
     @router.get(
         "/kline",
-        response_model=IndexDetailSseDailyKlineResponseDto | IndexDetailPagedDailyKlineResponseDto | IndexDetailKlineResponseDto,
+        response_model=IndexDetailDailyKlineResponseDto | IndexDetailKlineResponseDto,
     )
     async def get_index_detail_kline(
         request: Request,
