@@ -93,6 +93,28 @@
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
     },
     {
+      "ts_code": "603109.SH",
+      "raw_group_sha": "7427b045a458d69d5ea8d4d4df9cfa17d46f2b3fda630e3be5f6d0e98fe62c3d",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "08af019759f70fc8d62098da6cec41c354504e3a65a657c23ccb1b5f7c9f09f5",
+        "40451b6d5236cbea5cf247edf9c4418d5f0c0d27f9a4f932c5ed9a24bce07686",
+        "4b8df40922ac9b9f65bf714619f24fb17078e89d4f297893f668f3a557eb273d",
+        "6948f51f93eb778923640d0e032ca843e3ce683a847742963fa39fa714d28dfb",
+        "79c3199fa4276aac405d1d00afc5a7a674cd85ac5c26291dddd6e7fba59d16c6",
+        "853e3c1b6fdb4c8e8798e9f91f4273239850bfbbafa1df94039536051e28a4b5",
+        "99003ab631457ec7fd0adcaa3de1c1fa1a9235c1292800e167152c8d2a21e94a",
+        "ad4be8e9faadab0d3002e3d2d8833fb74ed3bd1e014bc04fea8d90cb0c3c6607",
+        "d24362b2a21091728080c7350d4b5923ecd560a1a63d030d9f637beaa0b6a401",
+        "f4e56ac96976f173a15c63f3a36f88e66ce4288dc97456d66e7374ffcdb7b828"
+      ],
+      "disclosure_date": "2025-08-28",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2025-08-28/1224588074.PDF",
+      "disclosure_scope": "前十名无限售条件股东持股情况",
+      "reviewer": "公告复核（管理员已授权落库）",
+      "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。公告明确以万股披露的数量乘以10000后按股匹配，采用公告显示的精度。"
+    },
+    {
       "ts_code": "603937.SH",
       "raw_group_sha": "badb0eaad510614ee36086ddab9a717379379c6acf68775aa12f1e5194b39ab0",
       "old_group_sha": null,
@@ -113,6 +135,28 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    },
+    {
+      "ts_code": "605268.SH",
+      "raw_group_sha": "ab4de6f39a8ee641c5595b5689a07e6b649b8916672f24917de209a5a7c2ca24",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "467f464aa82913c620be08e9d67a9e69565ad5c9d13b88988d117c2215ef54d8",
+        "77e0ccaa3c6568b455a85282626026156b5ac193114a6690449e2c6c54aaafa3",
+        "790466ac8ec859223a186e04fca59284617620f6245917bdb134a992cd186846",
+        "7fccfb34ca517e948575ae49cb8d60c4978ed9c6d8d7808446b239db88fb4426",
+        "87196450eeef899f8a2d8a3f623d584fdb93e55777aa8598c1230540b9e63b08",
+        "91d202a4e6e215008ece04578c364f5e940a59055f51963257ab8bb32d631c2f",
+        "a0ce30fedb929cf9dc59eae22eaa342200221f33920427c01b18e950227e5bbe",
+        "a83f678196e28a1c13a3387b2c4410f5da8dcabffe4f80dd6ca697e69e67ee6a",
+        "aa44ee8905b736a08db750dc567964fcec71f7e183eec11d2840594797fb295f",
+        "e0cbfd1def47ee486cc42cf1f8bf64ca0cd384bd378725b37496a94435f1d8f5"
+      ],
+      "disclosure_date": "2025-08-28",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2025-08-28/1224586861.PDF",
+      "disclosure_scope": "前十名无限售条件股东持股情况",
+      "reviewer": "公告复核（管理员已授权落库）",
+      "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。公告明确以万股披露的数量乘以10000后按股匹配，采用公告显示的精度。"
     }
   ]
 }
