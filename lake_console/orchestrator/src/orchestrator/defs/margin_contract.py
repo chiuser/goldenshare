@@ -8,6 +8,7 @@ from orchestrator.tushare_download.source_contract import SourceKind
 
 MARGIN_ASSET = "raw_tushare_margin"
 MARGIN_JOB = "raw_tushare_margin_update_job"
+MARGIN_HISTORY_JOB = "raw_tushare_margin_history_backfill_job"
 MARGIN_PARTITIONS = "cn_a_margin_trade_days"
 MARGIN_DATA_CONTRACT = "tushare_margin_by_date"
 MARGIN_SOURCE_DOC = (
@@ -18,6 +19,7 @@ MARGIN_CHECKS = (
     "raw_tushare_margin_partition_coverage_check",
 )
 MARGIN_BSE_FIRST_TRADE_DAY = "2023-02-13"
+MARGIN_HISTORY_START = "2013-01-04"
 MARGIN_DAILY_START = "2026-11-27"
 MARGIN_PROBE_START = time(8, 30)
 MARGIN_PROBE_END = time(9, 30)

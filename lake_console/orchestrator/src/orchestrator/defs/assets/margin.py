@@ -2,13 +2,15 @@
 
 import dagster as dg
 
-from orchestrator.defs.io.margin_raw import margin_materialization, publish_margin_day
+from orchestrator.defs.io.margin_raw import (
+    margin_delivery_metadata,
+    margin_materialization,
+    publish_margin_day,
+)
 from orchestrator.defs.margin_contract import (
     MARGIN_DATA_CONTRACT,
-    MARGIN_FIELDS,
     MARGIN_SOURCE_DOC,
     RAW_MARGIN_SCHEMA,
-    margin_exchanges_for_day,
 )
 from orchestrator.defs.partitions import cn_a_margin_trade_days
 from orchestrator.defs.paths import (
@@ -26,7 +28,6 @@ from orchestrator.defs.run_contracts.asset_tags import (
 from orchestrator.defs.run_contracts.metadata import (
     SourceSystem,
     build_asset_definition_metadata,
-    build_materialization_metadata,
 )
 
 
@@ -68,19 +69,4 @@ def raw_tushare_margin(
         run_id=context.run.run_id,
         previous_run_id=previous_run_id,
     )
-    return dg.MaterializeResult(
-        metadata=build_materialization_metadata(
-            uri=target,
-            row_count=evidence["source_row_count"],
-            observed_columns=MARGIN_FIELDS,
-            extra_metadata={
-                "trade_date": day,
-                "exchanges": list(margin_exchanges_for_day(day)),
-                "source_row_count": evidence["source_row_count"],
-                "source_request_count": evidence["source_request_count"],
-                "source_page_count": evidence["source_page_count"],
-                "download_complete": evidence["download_complete"],
-                "file_sha256": evidence["file_sha256"],
-            },
-        )
-    )
+    return dg.MaterializeResult(metadata=margin_delivery_metadata(target, day, evidence))

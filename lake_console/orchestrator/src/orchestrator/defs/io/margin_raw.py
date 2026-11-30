@@ -3,7 +3,8 @@
 import hashlib
 import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import gettempdir
@@ -25,6 +26,7 @@ from orchestrator.defs.paths import (
     raw_margin_path,
     raw_margin_staging_path,
 )
+from orchestrator.defs.run_contracts.metadata import build_materialization_metadata
 from orchestrator.defs.tushare_api_io import write_verified_tushare_raw_candidate
 from orchestrator.tushare_download.download_api import TushareDownloader
 from orchestrator.tushare_download.download_models import (
@@ -32,6 +34,7 @@ from orchestrator.tushare_download.download_models import (
     DownloadMode,
     DownloadStatus,
     DownloadTask,
+    TimeRange,
 )
 
 
@@ -42,7 +45,7 @@ class MarginValidationError(ValueError):
 @dataclass(frozen=True)
 class MarginSourceDay:
     rows: list[dict[str, Any]]
-    request_count: int
+    request_count: int | None
     page_count: int
 
 
@@ -65,6 +68,28 @@ def _coverage_issue(rows, source_day, expected_exchanges):
     return f"等待交易所发布：{', '.join(missing)}" if missing else None
 
 
+def _download_margin(task, request_params, control):
+    with TushareDownloader.load().download(task, control=control) as session:
+        (unit,) = session
+    if (
+        session.summary.status != DownloadStatus.SUCCEEDED
+        or not unit.termination.all_scopes_complete
+        or len(unit.request_inputs) != 1
+        or dict(unit.request_inputs[0]) != request_params
+        or unit.statistics.accepted_page_count != 1
+    ):
+        raise MarginValidationError("融资融券交易汇总下载没有完整结束")
+    if not unit.observed_field_sets or any(
+        len(fields) != len(MARGIN_FIELDS) or set(fields) != set(MARGIN_FIELDS)
+        for fields in unit.observed_field_sets
+    ):
+        raise MarginValidationError("源响应字段与九列合同不符")
+
+    return [
+        record.as_mapping() for record in unit.records
+    ], session.summary.request_count
+
+
 def download_margin_day(
     day: str,
     *,
@@ -72,22 +97,7 @@ def download_margin_day(
 ) -> MarginSourceDay:
     source_day = margin_source_day(day)
     task = DownloadTask("margin", DownloadMode.BY_POINT, points=(day,))
-    with TushareDownloader.load().download(task, control=control) as session:
-        (unit,) = session
-    if (
-        session.summary.status != DownloadStatus.SUCCEEDED
-        or not unit.termination.all_scopes_complete
-        or unit.request_inputs != ((("trade_date", source_day),),)
-        or unit.statistics.accepted_page_count != 1
-    ):
-        raise MarginValidationError("源端单日下载没有完整结束")
-    if not unit.observed_field_sets or any(
-        len(fields) != len(MARGIN_FIELDS) or set(fields) != set(MARGIN_FIELDS)
-        for fields in unit.observed_field_sets
-    ):
-        raise MarginValidationError("源响应字段与九列合同不符")
-
-    rows = [record.as_mapping() for record in unit.records]
+    rows, request_count = _download_margin(task, {"trade_date": source_day}, control)
     issue = _coverage_issue(
         [(row["trade_date"], row["exchange_id"]) for row in rows],
         source_day,
@@ -95,9 +105,43 @@ def download_margin_day(
     )
     if issue:
         raise MarginValidationError(issue)
-    return MarginSourceDay(
-        rows, session.summary.request_count, unit.statistics.accepted_page_count
+    return MarginSourceDay(rows, request_count, 1)
+
+
+def download_margin_range(
+    days: tuple[str, ...], *, control: DownloadControl | None = None
+) -> tuple[dict[str, MarginSourceDay], int]:
+    bounds = TimeRange(days[0], days[-1])
+    task = DownloadTask("margin", DownloadMode.BY_RANGE, time_range=bounds)
+    rows, request_count = _download_margin(
+        task,
+        {
+            "start_date": margin_source_day(bounds.start),
+            "end_date": margin_source_day(bounds.end),
+        },
+        control,
     )
+    by_source_date = defaultdict(list)
+    for row in rows:
+        by_source_date[row["trade_date"]].append(row)
+    expected = {margin_source_day(day): day for day in days}
+    if by_source_date.keys() != expected.keys():
+        raise MarginValidationError(
+            f"区间返回日期与开市日历不符，缺少 {sorted(expected.keys() - by_source_date.keys())}，"
+            f"多出 {sorted(by_source_date.keys() - expected.keys())}"
+        )
+    verified = {}
+    for source_day, day in expected.items():
+        day_rows = by_source_date[source_day]
+        issue = _coverage_issue(
+            [(row["trade_date"], row["exchange_id"]) for row in day_rows],
+            source_day,
+            margin_exchanges_for_day(day),
+        )
+        if issue:
+            raise MarginValidationError(f"{day}：{issue}")
+        verified[day] = MarginSourceDay(day_rows, None, 1)
+    return verified, request_count
 
 
 def audit_margin_file(connection, path: Path, day: str) -> MarginFileAudit:
@@ -137,7 +181,7 @@ def margin_file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _staging_root(lake_root: Path) -> Path:
+def margin_staging_root(lake_root: Path) -> Path:
     root = lake_root.resolve()
     if root == Path(DEFAULT_LAKE_ROOT):
         staging = Path(DEFAULT_LAKE_STAGING_ROOT)
@@ -159,11 +203,11 @@ def _save_checkpoint(path: Path, evidence: dict) -> None:
     os.replace(temporary, path)
 
 
-def _verify_file(duckdb, path: Path, day: str, evidence: dict) -> None:
+def _verify_file(duckdb, path: Path, day: str, evidence: dict, connection=None) -> None:
     if margin_file_sha256(path) != evidence["file_sha256"]:
         raise MarginValidationError("文件指纹与候选记录不一致")
-    with duckdb.connect() as connection:
-        audit = audit_margin_file(connection, path, day)
+    with (duckdb.connect() if connection is None else nullcontext(connection)) as reader:
+        audit = audit_margin_file(reader, path, day)
     if not (
         audit.schema_valid
         and audit.coverage_valid
@@ -172,13 +216,7 @@ def _verify_file(duckdb, path: Path, day: str, evidence: dict) -> None:
         raise MarginValidationError("文件字段、交易所范围或源行数不一致")
 
 
-def publish_margin_day(
-    *, duckdb, lake_root: Path, day: str, run_id: str, previous_run_id: str | None
-):
-    staging_root = _staging_root(lake_root)
-    target = raw_margin_path(lake_root, day)
-    candidate = raw_margin_staging_path(staging_root, run_id, day)
-    checkpoint = candidate.with_name("checkpoint.json")
+def verify_margin_staging(staging_root: Path, lake_root: Path, target: Path) -> None:
     staging_device = staging_root if staging_root.is_dir() else staging_root.parent
     target_device = target.parent if target.parent.is_dir() else lake_root / "raw"
     if staging_device.stat().st_dev != target_device.stat().st_dev:
@@ -186,6 +224,35 @@ def publish_margin_day(
     if os.statvfs(staging_device).f_bavail < 1:
         raise MarginValidationError("候选目录没有可用的文件系统分配块")
 
+
+def margin_delivery_metadata(target, day, evidence):
+    extra = {
+        "trade_date": day,
+        "exchanges": list(margin_exchanges_for_day(day)),
+        "source_row_count": evidence["source_row_count"],
+        "source_page_count": evidence["source_page_count"],
+        "download_complete": evidence["download_complete"],
+        "file_sha256": evidence["file_sha256"],
+    }
+    if evidence["source_request_count"] is not None:
+        extra["source_request_count"] = evidence["source_request_count"]
+    return build_materialization_metadata(
+        uri=target,
+        row_count=evidence["source_row_count"],
+        observed_columns=MARGIN_FIELDS,
+        extra_metadata=extra,
+    )
+
+
+def publish_margin_day(
+    *, duckdb, lake_root: Path, day: str, run_id: str, previous_run_id: str | None,
+    source: MarginSourceDay | None = None, connection=None,
+):
+    staging_root = margin_staging_root(lake_root)
+    target = raw_margin_path(lake_root, day)
+    candidate = raw_margin_staging_path(staging_root, run_id, day)
+    checkpoint = candidate.with_name("checkpoint.json")
+    verify_margin_staging(staging_root, lake_root, target)
     prior = None
     if previous_run_id and previous_run_id != run_id:
         prior = raw_margin_staging_path(staging_root, previous_run_id, day).with_name(
@@ -203,13 +270,17 @@ def publish_margin_day(
     else:
         if target.exists():
             raise MarginValidationError("已有正式文件缺少可核对的候选记录")
-        source = download_margin_day(day)
+        if source is None:
+            if connection is not None:
+                raise MarginValidationError(f"{day} 没有区间源数据或可恢复候选")
+            source = download_margin_day(day)
         write_verified_tushare_raw_candidate(
             duckdb=duckdb,
             rows=source.rows,
             fields=MARGIN_FIELDS,
             column_types=MARGIN_COLUMN_TYPES,
             target_path=candidate,
+            connection=connection,
         )
         evidence = {
             "trade_date": day,
@@ -224,18 +295,18 @@ def publish_margin_day(
         }
 
     if target.exists():
-        _verify_file(duckdb, target, day, evidence)
+        _verify_file(duckdb, target, day, evidence, connection)
     else:
         if evidence["published"]:
             raise MarginValidationError("原先已发布的正式文件缺失")
-        _verify_file(duckdb, candidate, day, evidence)
+        _verify_file(duckdb, candidate, day, evidence, connection)
         target.parent.mkdir(parents=True, exist_ok=True)
         if candidate.stat().st_dev != target.parent.stat().st_dev:
             raise MarginValidationError("候选文件与正式目标必须位于同一文件系统")
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
         _save_checkpoint(checkpoint, evidence)
         os.replace(candidate, target)
-        _verify_file(duckdb, target, day, evidence)
+        _verify_file(duckdb, target, day, evidence, connection)
 
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     _save_checkpoint(checkpoint, {**evidence, "published": True})

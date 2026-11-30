@@ -19,35 +19,25 @@ from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.metadata import build_check_metadata
 
 
-def _margin_check(context, lake_root, duckdb, *, coverage):
-    day = context.partition_key
-    path = raw_margin_path(lake_root.root(), day)
-    count = 0
+def margin_check_result(path, day, audit, evidence, *, coverage):
     failure = None
-    try:
-        with duckdb.connect() as connection:
-            audit = audit_margin_file(connection, path, day)
-        count = audit.row_count
-        if coverage:
-            record = margin_materialization(context.instance, day)
-            metadata = record.asset_materialization.metadata if record else {}
-            evidence = {key: value.value for key, value in metadata.items()}
-            if not audit.coverage_valid:
-                failure = "交易日期错误、交易所缺失或业务键重复"
-            elif not (
-                evidence.get("goldenshare/trade_date") == day
-                and evidence.get("goldenshare/exchanges")
-                == list(margin_exchanges_for_day(day))
-                and evidence.get("goldenshare/source_row_count") == count
-                and evidence.get("goldenshare/download_complete") is True
-                and evidence.get("goldenshare/source_page_count") == 1
-                and evidence.get("goldenshare/file_sha256") == margin_file_sha256(path)
-            ):
-                failure = "源端完成记录、交易所、行数或正式文件指纹不一致"
-        elif not audit.schema_valid:
-            failure = "九个物理字段的名称、顺序、类型或非空键不符"
-    except (duckdb_package.Error, OSError):
+    count = audit.row_count if audit else 0
+    if audit is None:
         failure = "正式 Parquet 文件缺失或不可读"
+    elif coverage:
+        if not audit.coverage_valid:
+            failure = "交易日期错误、交易所缺失或业务键重复"
+        elif not (
+            evidence.get("goldenshare/trade_date") == day
+            and evidence.get("goldenshare/exchanges") == list(margin_exchanges_for_day(day))
+            and evidence.get("goldenshare/source_row_count") == count
+            and evidence.get("goldenshare/download_complete") is True
+            and evidence.get("goldenshare/source_page_count") == 1
+            and evidence.get("goldenshare/file_sha256") == margin_file_sha256(path)
+        ):
+            failure = "源端完成记录、交易所、行数或正式文件指纹不一致"
+    elif not audit.schema_valid:
+        failure = "九个物理字段的名称、顺序、类型或非空键不符"
 
     return dg.AssetCheckResult(
         passed=failure is None,
@@ -64,6 +54,21 @@ def _margin_check(context, lake_root, duckdb, *, coverage):
             },
         ),
     )
+
+
+def _margin_check(context, lake_root, duckdb, *, coverage):
+    day = context.partition_key
+    path = raw_margin_path(lake_root.root(), day)
+    try:
+        with duckdb.connect() as connection:
+            audit = audit_margin_file(connection, path, day)
+        record = margin_materialization(context.instance, day) if coverage else None
+        metadata = record.asset_materialization.metadata if record else {}
+        return margin_check_result(
+            path, day, audit, {key: value.value for key, value in metadata.items()}, coverage=coverage
+        )
+    except (duckdb_package.Error, OSError):
+        return margin_check_result(path, day, None, {}, coverage=coverage)
 
 
 @dg.asset_check(

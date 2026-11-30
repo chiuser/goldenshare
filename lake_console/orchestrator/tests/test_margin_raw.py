@@ -8,6 +8,10 @@ from zoneinfo import ZoneInfo
 
 import dagster as dg
 import pytest
+from dagster._core.definitions.partitions.context import partition_loading_context
+from dagster._core.storage.asset_check_execution_record import (
+    AssetCheckExecutionResolvedStatus,
+)
 from dagster._core.storage.tags import PARENT_RUN_ID_TAG, PARTITION_NAME_TAG
 
 from orchestrator.defs import tushare_api_io
@@ -22,7 +26,9 @@ from orchestrator.defs.duckdb_connection import (
 )
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
 from orchestrator.defs.io import margin_raw
+from orchestrator.defs.jobs import margin_history_backfill as margin_history
 from orchestrator.defs.jobs.margin_update import raw_tushare_margin_update_job
+from orchestrator.defs.partitions import cn_a_margin_trade_days
 from orchestrator.defs.paths import (
     raw_margin_path,
     raw_margin_staging_path,
@@ -82,6 +88,55 @@ CHECKS = {
     "raw_tushare_margin_source_contract_check",
     "raw_tushare_margin_partition_coverage_check",
 }
+HISTORY_DAYS = ("2023-02-10", "2023-02-13")
+# Source: the single Tushare margin range response from 2023-02-10 through 2023-02-13.
+RANGE_RECORDS = (
+    (
+        "20230213",
+        "SZSE",
+        701789561356,
+        41012867783,
+        37673400176,
+        35982045844,
+        160270108,
+        737771607200,
+        3125716248,
+    ),
+    (
+        "20230213",
+        "SSE",
+        775115514066,
+        34203591703,
+        31334748681,
+        60336878016,
+        493899094,
+        835452392082,
+        6521528525,
+    ),
+    ("20230213", "BSE", 3651184, 3723085, 69395, 0, 0, 3651184, 0),
+    (
+        "20230210",
+        "SZSE",
+        698455516595,
+        33934845865,
+        32876092727,
+        33802493980,
+        142652931,
+        732258010575,
+        2974790939,
+    ),
+    (
+        "20230210",
+        "SSE",
+        772176553297,
+        28454742865,
+        30396371144,
+        55593188787,
+        260768168,
+        827769742084,
+        6038188008,
+    ),
+)
 # Exact native HTTP values captured with the shared downloader on 2026-11-30.
 RECORDS = (
     (
@@ -152,6 +207,13 @@ def isolated(tmp_path, monkeypatch):
             copy_query_to_parquet(
                 """
                 SELECT * FROM (VALUES
+                    ('SSE', DATE '2013-03-21', true, DATE '2013-03-20'),
+                    ('SSE', DATE '2013-03-22', true, DATE '2013-03-21'),
+                    ('SSE', DATE '2023-02-09', true, DATE '2023-02-08'),
+                    ('SSE', DATE '2023-02-10', true, DATE '2023-02-09'),
+                    ('SSE', DATE '2023-02-11', false, DATE '2023-02-10'),
+                    ('SSE', DATE '2023-02-12', false, DATE '2023-02-10'),
+                    ('SSE', DATE '2023-02-13', true, DATE '2023-02-10'),
                     ('SSE', DATE '2026-11-26', true, DATE '2026-11-25'),
                     ('SSE', DATE '2026-11-27', true, DATE '2026-11-26'),
                     ('SSE', DATE '2026-11-28', false, DATE '2026-11-27'),
@@ -246,6 +308,273 @@ def _rows_for_date(day, exchanges):
         (day.replace("-", ""), exchange, *values_by_exchange[exchange])
         for exchange in exchanges
     )
+
+
+def _run_range(isolated, days, *, targets=None, resume=None, raise_on_error=True):
+    _, resources, _, instance = isolated
+    config = {
+        "start_date": days[0],
+        "end_date": days[-1],
+        "target_dates": list(days if targets is None else targets),
+        "resume_run_id": resume,
+    }
+    return margin_history.raw_tushare_margin_history_backfill_job.execute_in_process(
+        instance=instance,
+        resources=resources,
+        run_config={"ops": {"margin_history_backfill_op": {"config": config}}},
+        raise_on_error=raise_on_error,
+    )
+
+
+def _assert_history_events(isolated, result, days):
+    root, resources, _, instance = isolated
+    assert result.success
+    assert [
+        event.partition for event in result.get_asset_materialization_events()
+    ] == list(days)
+    evaluations = result.get_asset_check_evaluations()
+    assert len(evaluations) == 2 * len(days)
+    for day in days:
+        materialization = margin_raw.margin_materialization(instance, day)
+        assert materialization.run_id == result.run_id
+        with resources["duckdb"].connect() as con:
+            path = raw_margin_path(root, day)
+            schema = con.execute(
+                "DESCRIBE SELECT * FROM read_parquet(?, hive_partitioning=false)",
+                [str(path)],
+            ).fetchall()
+            actual = con.execute(
+                "SELECT * FROM read_parquet(?, hive_partitioning=false) ORDER BY exchange_id",
+                [str(path)],
+            ).fetchall()
+        assert [row[0] for row in schema] == list(FIELDS)
+        assert [row[1] for row in schema] == ["VARCHAR", "VARCHAR", *(["DOUBLE"] * 7)]
+        assert actual == sorted(
+            row for row in RANGE_RECORDS if row[0] == day.replace("-", "")
+        )
+        assert (
+            "goldenshare/source_request_count"
+            not in materialization.asset_materialization.metadata
+        )
+        assert {
+            check.check_name for check in evaluations if check.partition == day
+        } == CHECKS
+        for check in (item for item in evaluations if item.partition == day):
+            assert check.passed and check.blocking
+            assert (
+                check.target_materialization_data.storage_id
+                == materialization.storage_id
+            )
+            assert check.target_materialization_data.run_id == result.run_id
+    job = margin_history.raw_tushare_margin_history_backfill_job
+    assert job.tags["dagster/priority"] == "-1"
+    asset = dg.AssetKey("raw_tushare_margin")
+    assert set(instance.event_log_storage.get_materialized_partitions(asset)) == set(
+        days
+    )
+    check_keys = [
+        (dg.AssetCheckKey(asset, name), cn_a_margin_trade_days) for name in CHECKS
+    ]
+    with partition_loading_context(dynamic_partitions_store=instance):
+        states = instance.event_log_storage.get_asset_check_state(check_keys)
+    assert set(states) == {key for key, _ in check_keys}
+    for state in states.values():
+        succeeded = state.subsets[AssetCheckExecutionResolvedStatus.SUCCEEDED].value
+        assert set(succeeded.get_partition_keys()) == set(days)
+
+
+def test_history_range_uses_one_shared_request_and_preserves_daily_checks(
+    isolated, source
+):
+    _, _, _, instance = isolated
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    calls = source(RANGE_RECORDS)
+    result = _run_range(isolated, HISTORY_DAYS)
+    _assert_history_events(isolated, result, HISTORY_DAYS)
+    (request,) = calls
+    assert dict(request.params) == {"start_date": "20230210", "end_date": "20230213"}
+    assert request.fields == FIELDS
+    repeated = _run_range(isolated, HISTORY_DAYS)
+    assert repeated.success and len(calls) == 1
+    assert not repeated.get_asset_materialization_events()
+    assert not repeated.get_asset_check_evaluations()
+
+
+def test_history_range_keeps_an_already_accepted_interior_date(isolated, source):
+    root, _, daily_job, instance = isolated
+    days = ("2023-02-09", *HISTORY_DAYS)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(days))
+    source(tuple(row for row in RANGE_RECORDS if row[0] == "20230210"))
+    first = daily_job.execute_in_process(partition_key="2023-02-10", instance=instance)
+    assert first.success
+    original = raw_margin_path(root, "2023-02-10").read_bytes()
+    calls = source((*_rows_for_date("2023-02-09", ("SSE", "SZSE")), *RANGE_RECORDS))
+    second = _run_range(isolated, days, targets=("2023-02-09", "2023-02-13"))
+    assert second.success and len(calls) == 2
+    assert dict(calls[-1].params) == {"start_date": "20230209", "end_date": "20230213"}
+    assert [event.partition for event in second.get_asset_materialization_events()] == [
+        "2023-02-09",
+        "2023-02-13",
+    ]
+    assert raw_margin_path(root, "2023-02-10").read_bytes() == original
+    assert (
+        margin_raw.margin_materialization(instance, "2023-02-10").run_id == first.run_id
+    )
+
+
+@pytest.mark.parametrize(
+    ("rows", "fields"),
+    (
+        (RANGE_RECORDS[:3], FIELDS),
+        (RANGE_RECORDS[1:], FIELDS),
+        ((*RANGE_RECORDS, RANGE_RECORDS[0]), FIELDS),
+        ((*RANGE_RECORDS, ("20230211", *RANGE_RECORDS[-1][1:])), FIELDS),
+        ((*RANGE_RECORDS, ("20230214", *RANGE_RECORDS[-1][1:])), FIELDS),
+        (tuple(row[:-1] for row in RANGE_RECORDS), FIELDS[:-1]),
+        ((RANGE_RECORDS[0],) * 4000, FIELDS),
+    ),
+    ids=(
+        "missing-day",
+        "missing-market",
+        "duplicate",
+        "closed-day",
+        "outside-range",
+        "missing-field",
+        "truncated",
+    ),
+)
+def test_bad_range_does_not_publish_any_day(isolated, source, rows, fields):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    calls = source(rows, fields=fields)
+    result = _run_range(isolated, HISTORY_DAYS, raise_on_error=False)
+    assert not result.success and len(calls) == 1
+    assert not result.get_asset_materialization_events()
+    assert all(not raw_margin_path(root, day).exists() for day in HISTORY_DAYS)
+
+
+def test_range_requires_open_registered_targets_inside_history(isolated, source):
+    _, _, _, instance = isolated
+    calls = source(RANGE_RECORDS)
+    assert not _run_range(isolated, HISTORY_DAYS, raise_on_error=False).success
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    assert not _run_range(
+        isolated, HISTORY_DAYS, targets=HISTORY_DAYS[:1], raise_on_error=False
+    ).success
+    assert not _run_range(isolated, (DAY,), raise_on_error=False).success
+    assert not _run_range(
+        isolated, ("2023-02-11", "2023-02-13"), raise_on_error=False
+    ).success
+    assert not calls
+
+
+def test_range_fills_a_registered_partition_from_a_canceled_daily_run(isolated, source):
+    _, _, daily_job, instance = isolated
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    old_run = instance.create_run_for_job(
+        daily_job, tags={PARTITION_NAME_TAG: HISTORY_DAYS[0]}
+    )
+    instance.report_run_canceled(old_run)
+    assert instance.get_run_by_id(old_run.run_id).status == dg.DagsterRunStatus.CANCELED
+    calls = source(RANGE_RECORDS)
+    result = _run_range(isolated, HISTORY_DAYS)
+    _assert_history_events(isolated, result, HISTORY_DAYS)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    ("before_candidate", "before_replace", "after_replace", "after_first_check"),
+)
+def test_range_resumes_missing_files_and_checks_without_duplicate_events(
+    isolated, source, monkeypatch, boundary
+):
+    root, _, _, instance = isolated
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    calls = source(RANGE_RECORDS)
+    last_path = raw_margin_path(root, HISTORY_DAYS[1])
+    with monkeypatch.context() as patch:
+        if boundary == "before_candidate":
+            original = margin_raw.write_verified_tushare_raw_candidate
+
+            def before_candidate(**kwargs):
+                if kwargs["target_path"].parent.name == last_path.parent.name:
+                    raise InterruptedError("before last candidate")
+                return original(**kwargs)
+
+            patch.setattr(
+                margin_raw, "write_verified_tushare_raw_candidate", before_candidate
+            )
+        elif boundary == "before_replace":
+            original = margin_raw.os.replace
+
+            def before_replace(src, dst):
+                if dst == last_path:
+                    raise InterruptedError("before last promotion")
+                return original(src, dst)
+
+            patch.setattr(margin_raw.os, "replace", before_replace)
+        elif boundary == "after_replace":
+            original = margin_raw._verify_file
+
+            def after_replace(duckdb, path, day, evidence, connection=None):
+                if path == last_path:
+                    raise InterruptedError("after last promotion")
+                return original(duckdb, path, day, evidence, connection)
+
+            patch.setattr(margin_raw, "_verify_file", after_replace)
+        else:
+            original = margin_history.margin_check_result
+
+            def after_first_check(path, day, audit, evidence, *, coverage):
+                if day == HISTORY_DAYS[0] and coverage:
+                    raise InterruptedError(
+                        "after first check and before coverage check"
+                    )
+                return original(path, day, audit, evidence, coverage=coverage)
+
+            patch.setattr(margin_history, "margin_check_result", after_first_check)
+        failed = _run_range(isolated, HISTORY_DAYS, raise_on_error=False)
+    assert not failed.success
+    assert len(calls) == 1
+    saved = margin_raw.margin_materialization(instance, HISTORY_DAYS[0])
+    assert saved.run_id == failed.run_id
+    resumed = _run_range(isolated, HISTORY_DAYS, resume=failed.run_id)
+    expected_requests = 2 if boundary == "before_candidate" else 1
+    assert resumed.success and len(calls) == expected_requests
+    assert (
+        margin_raw.margin_materialization(instance, HISTORY_DAYS[0]).storage_id
+        == saved.storage_id
+    )
+    evaluations = resumed.get_asset_check_evaluations()
+    assert len(evaluations) == (3 if boundary == "after_first_check" else 4)
+    assert {(row.partition, row.check_name) for row in evaluations} | {
+        (row.partition, row.check_name) for row in failed.get_asset_check_evaluations()
+    } == {(day, name) for day in HISTORY_DAYS for name in CHECKS}
+    for evaluation in evaluations:
+        record = margin_raw.margin_materialization(instance, evaluation.partition)
+        assert evaluation.target_materialization_data.storage_id == record.storage_id
+        assert evaluation.target_materialization_data.run_id == record.run_id
+    again = _run_range(isolated, HISTORY_DAYS)
+    assert again.success and len(calls) == expected_requests
+    assert not again.get_asset_materialization_events()
+
+
+def test_range_leaves_an_unidentified_file_untouched(isolated, source):
+    root, _, _, instance = isolated
+    calls = source(RANGE_RECORDS)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", list(HISTORY_DAYS))
+    target = raw_margin_path(root, HISTORY_DAYS[-1])
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"unknown history file")
+    result = _run_range(isolated, HISTORY_DAYS, raise_on_error=False)
+    assert (
+        not result.success
+        and not calls
+        and not result.get_asset_materialization_events()
+    )
+    assert target.read_bytes() == b"unknown history file"
+    assert not raw_margin_path(root, HISTORY_DAYS[0]).exists()
 
 
 @pytest.mark.parametrize(
@@ -620,10 +949,10 @@ def test_retry_recovers_one_day_at_the_interrupted_boundary(
     else:
         original_verify = margin_raw._verify_file
 
-        def stop(duckdb, path, day, evidence):
+        def stop(duckdb, path, day, evidence, connection=None):
             if path == target:
                 raise InterruptedError("after Raw replace")
-            return original_verify(duckdb, path, day, evidence)
+            return original_verify(duckdb, path, day, evidence, connection)
 
         name = "_verify_file"
 

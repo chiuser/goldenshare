@@ -1,5 +1,6 @@
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -587,56 +588,77 @@ def _write_rows_to_parquet(
     column_types: Mapping[str, str],
     target_path: Path,
     verify_candidate: bool = False,
+    connection=None,
 ) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = target_path.with_name(f"{target_path.name}.tmp")
     if temporary_path.exists():
         temporary_path.unlink()
 
-    with connect_configured_duckdb() as connection:
+    with (
+        connect_configured_duckdb() if connection is None else nullcontext(connection)
+    ) as writer:
         column_defs = ", ".join(
             f"{_quote_identifier(field)} {column_types[field]}" for field in fields
         )
-        connection.execute(f"CREATE TEMP TABLE api_rows ({column_defs})")
-        if rows:
-            placeholders = ", ".join("?" for _ in fields)
-            values = [
-                [_clean_value(row.get(field)) for field in fields] for row in rows
-            ]
-            connection.executemany(
-                f"INSERT INTO api_rows VALUES ({placeholders})", values
-            )
+        writer.execute(f"CREATE TEMP TABLE api_rows ({column_defs})")
+        try:
+            if rows:
+                placeholders = ", ".join("?" for _ in fields)
+                values = [
+                    [_clean_value(row.get(field)) for field in fields] for row in rows
+                ]
+                writer.executemany(
+                    f"INSERT INTO api_rows VALUES ({placeholders})", values
+                )
 
-        select_sql = ", ".join(
-            f"CAST({_quote_identifier(field)} AS {column_types[field]}) AS {_quote_identifier(field)}"
-            for field in fields
-        )
-        connection.execute(
-            copy_query_to_parquet(f"SELECT {select_sql} FROM api_rows", temporary_path)
-        )
-        if verify_candidate:
-            candidate = read_parquet(temporary_path, hive_partitioning=False)
-            differences = connection.execute(
-                f"""SELECT count(*) FROM (
-                  (SELECT {select_sql} FROM api_rows EXCEPT ALL SELECT * FROM {candidate})
-                  UNION ALL
-                  (SELECT * FROM {candidate} EXCEPT ALL SELECT {select_sql} FROM api_rows)
-                ) differences"""
-            ).fetchone()[0]
-            if differences:
-                raise ValueError(f"Raw Parquet differs from Tushare rows: {differences}")
+            select_sql = ", ".join(
+                f"CAST({_quote_identifier(field)} AS {column_types[field]}) AS {_quote_identifier(field)}"
+                for field in fields
+            )
+            writer.execute(
+                copy_query_to_parquet(
+                    f"SELECT {select_sql} FROM api_rows", temporary_path
+                )
+            )
+            if verify_candidate:
+                candidate = read_parquet(temporary_path, hive_partitioning=False)
+                differences = writer.execute(
+                    f"""SELECT count(*) FROM (
+                      (SELECT {select_sql} FROM api_rows EXCEPT ALL SELECT * FROM {candidate})
+                      UNION ALL
+                      (SELECT * FROM {candidate} EXCEPT ALL SELECT {select_sql} FROM api_rows)
+                    ) differences"""
+                ).fetchone()[0]
+                if differences:
+                    raise ValueError(
+                        f"Raw Parquet differs from Tushare rows: {differences}"
+                    )
+        finally:
+            if connection is not None:
+                writer.execute("DROP TABLE api_rows")
 
     os.replace(temporary_path, target_path)
 
 
 def write_verified_tushare_raw_candidate(
-    *, duckdb: DuckDBResource, rows: list[dict[str, Any]], fields: tuple[str, ...],
-    column_types: Mapping[str, str], target_path: Path,
+    *,
+    duckdb: DuckDBResource,
+    rows: list[dict[str, Any]],
+    fields: tuple[str, ...],
+    column_types: Mapping[str, str],
+    target_path: Path,
+    connection=None,
 ) -> None:
     _validate_contract(fields, column_types)
     _write_rows_to_parquet(
-        duckdb=duckdb, rows=rows, fields=fields, column_types=column_types,
-        target_path=target_path, verify_candidate=True,
+        duckdb=duckdb,
+        rows=rows,
+        fields=fields,
+        column_types=column_types,
+        target_path=target_path,
+        verify_candidate=True,
+        connection=connection,
     )
 
 

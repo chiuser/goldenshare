@@ -38,8 +38,19 @@ MARGIN_CONTRACT = SourceDatasetContract(
         SourceField("rzrqye", SourceKind.NUMBER, description="融资融券余额，元"),
         SourceField("rqyl", SourceKind.NUMBER, description="融券余量"),
     ),
-    parameters=(ParameterRule("trade_date", SourceKind.STRING),),
-    modes=(ModeRule(DownloadMode.BY_POINT, point_param="trade_date"),),
+    parameters=(
+        ParameterRule("trade_date", SourceKind.STRING),
+        ParameterRule("start_date", SourceKind.STRING),
+        ParameterRule("end_date", SourceKind.STRING),
+    ),
+    modes=(
+        ModeRule(DownloadMode.BY_POINT, point_param="trade_date"),
+        ModeRule(
+            DownloadMode.BY_RANGE,
+            range_start_param="start_date",
+            range_end_param="end_date",
+        ),
+    ),
     pagination=PaginationRule(strategy=1, truncation_limit=4000),
     time_rules=(TimeRule("day", "1", "YYYY-MM-DD", "YYYYMMDD", "trade_date"),),
 )
