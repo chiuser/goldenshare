@@ -157,6 +157,7 @@ def isolated(tmp_path, monkeypatch):
                     ('SSE', DATE '2026-11-28', false, DATE '2026-11-27'),
                     ('SSE', DATE '2026-11-29', false, DATE '2026-11-27'),
                     ('SSE', DATE '2026-11-30', true, DATE '2026-11-27'),
+                    ('SSE', DATE '2026-12-01', true, DATE '2026-11-30'),
                     ('SZSE', DATE '2026-11-30', true, DATE '2026-11-27')
                 ) AS dates(exchange, trade_date, is_open, pretrade_date)
                 """,
@@ -237,6 +238,109 @@ def source(monkeypatch):
         return calls
 
     return install
+
+
+def _rows_for_date(day, exchanges):
+    values_by_exchange = {row[1]: row[2:] for row in RECORDS}
+    return tuple(
+        (day.replace("-", ""), exchange, *values_by_exchange[exchange])
+        for exchange in exchanges
+    )
+
+
+@pytest.mark.parametrize(
+    ("day", "exchanges"),
+    (
+        ("2013-01-04", ("SSE", "SZSE")),
+        ("2023-02-10", ("SSE", "SZSE")),
+        ("2023-02-13", ("BSE", "SSE", "SZSE")),
+    ),
+)
+def test_historical_job_enforces_the_exchanges_active_on_the_date(
+    isolated, source, day, exchanges
+):
+    # Coverage agrees with the verified Tushare responses and the BSE launch date.
+    root, resources, job, instance = isolated
+    rows = _rows_for_date(day, exchanges)
+    calls = source(rows)
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [day])
+    result = job.execute_in_process(partition_key=day, instance=instance)
+    assert result.success
+    (request,) = calls
+    assert dict(request.params) == {"trade_date": day.replace("-", "")}
+    assert request.fields == FIELDS
+
+    (event,) = result.get_asset_materialization_events()
+    assert event.partition == day
+    assert event.materialization.metadata["goldenshare/exchanges"].value == list(
+        exchanges
+    )
+    checks = result.get_asset_check_evaluations()
+    assert {check.check_name for check in checks} == CHECKS
+    assert all(check.passed and check.partition == day for check in checks)
+
+    with resources["duckdb"].connect() as connection:
+        path = raw_margin_path(root, day)
+        relation = read_parquet(path, hive_partitioning=False)
+        cursor = connection.execute(f"SELECT * FROM {relation} ORDER BY exchange_id")
+        assert tuple(column[0] for column in cursor.description) == FIELDS
+        assert tuple(cursor.fetchall()) == rows
+
+
+@pytest.mark.parametrize(
+    ("day", "row_day", "exchanges"),
+    (
+        ("2013-01-04", "2013-01-04", ("SSE",)),
+        ("2013-01-04", "2013-01-04", ("SSE", "SSE", "SZSE")),
+        ("2013-01-04", "2013-01-07", ("SSE", "SZSE")),
+        ("2023-02-10", "2023-02-10", ("BSE", "SSE", "SZSE")),
+        ("2023-02-13", "2023-02-13", ("SSE", "SZSE")),
+    ),
+)
+def test_incorrect_historical_coverage_stops_publication(
+    isolated, source, day, row_day, exchanges
+):
+    root, _, job, instance = isolated
+    calls = source(_rows_for_date(row_day, exchanges))
+    instance.add_dynamic_partitions("cn_a_margin_trade_days", [day])
+    outcome = job.execute_in_process(
+        partition_key=day, instance=instance, raise_on_error=False
+    )
+    assert not outcome.success and not outcome.get_asset_materialization_events()
+    assert not raw_margin_path(root, day).exists()
+    assert len(calls) == 1
+
+
+def test_historical_registration_leaves_the_daily_target_unchanged(isolated, source):
+    _, resources, job, instance = isolated
+    partitions = "cn_a_margin_trade_days"
+    next_day = "2026-11-30"
+    calls = source()
+    instance.add_dynamic_partitions(partitions, [DAY])
+    assert job.execute_in_process(partition_key=DAY, instance=instance).success
+    instance.add_dynamic_partitions(partitions, ["2013-01-04"])
+    now = datetime(2026, 12, 1, 8, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        (entry,) = evaluate_margin_partition_registration(
+            context, now
+        ).dynamic_partitions_requests
+        assert entry.partitions_def_name == partitions and entry.partition_keys == [
+            next_day
+        ]
+        result = evaluate_margin_update(context, now)
+        assert _cursor_reason(result) == "missing_partition"
+        assert load_sensor_cursor(result.cursor)["target_date"] == next_day
+        assert len(calls) == 1
+
+        instance.add_dynamic_partitions(partitions, [next_day])
+        source(_rows_for_date(next_day, ("BSE", "SSE", "SZSE")))
+        (request,) = evaluate_margin_update(context, now).run_requests
+        assert request.partition_key == next_day
+        assert [dict(call.params)["trade_date"] for call in calls] == [
+            "20261127",
+            "20261130",
+        ]
 
 
 def test_previous_open_day_sensor_and_no_repeat_delivery(isolated, source):

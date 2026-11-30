@@ -8,6 +8,7 @@ from orchestrator.defs.asset_guards.bounded_continuity import (
     DEFAULT_CONTINUITY_WINDOW_LIMIT,
 )
 from orchestrator.defs.margin_contract import (
+    MARGIN_DAILY_START,
     MARGIN_INTERVAL_SECONDS,
     MARGIN_PARTITIONS,
     MARGIN_PROBE_START,
@@ -26,7 +27,11 @@ from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 
 
 def load_margin_window(context, now):
-    registered = set(context.instance.get_dynamic_partitions(MARGIN_PARTITIONS))
+    registered = {
+        day
+        for day in context.instance.get_dynamic_partitions(MARGIN_PARTITIONS)
+        if day >= MARGIN_DAILY_START
+    }
     path = silver_trade_calendar_path(context.resources.lake_root.root())
     with context.resources.duckdb.connect() as connection:
         previous = connection.execute(
@@ -37,7 +42,7 @@ def load_margin_window(context, now):
             """,
             [str(path), now.date()],
         ).fetchone()
-        if not previous or not previous[0]:
+        if not previous or not previous[0] or previous[0] < MARGIN_DAILY_START:
             return (), registered
         through = previous[0]
         if not registered:
@@ -49,7 +54,7 @@ def load_margin_window(context, now):
             WHERE exchange = 'SSE' AND is_open = true AND trade_date BETWEEN ? AND ?
             ORDER BY trade_date DESC LIMIT ?
             """,
-            [str(path), min(registered), through, DEFAULT_CONTINUITY_WINDOW_LIMIT],
+            [str(path), MARGIN_DAILY_START, through, DEFAULT_CONTINUITY_WINDOW_LIMIT],
         ).fetchall()
     return tuple(row[0] for row in reversed(rows)), registered
 

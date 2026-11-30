@@ -2104,7 +2104,7 @@ LAKE_ASSET_CATALOG = (
         blocking_check_names=MARGIN_CHECKS,
         batch_grain="trade_date",
         source_request_policy="shared downloader, one request scope and one accepted page per trade date",
-        performance_notes="沪深北应各一行，候选逐值对账、同设备原子提升、逐文件 checkpoint。",
+        performance_notes="按日期核对适用交易所各一行，候选逐值对账、同设备原子提升、逐文件 checkpoint。",
     ),
     _tushare_raw_entry(
         asset_key=DAILY_BASIC_ASSET,

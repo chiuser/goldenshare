@@ -15,8 +15,8 @@ from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.margin_contract import (
     MARGIN_ASSET,
     MARGIN_COLUMN_TYPES,
-    MARGIN_EXCHANGES,
     MARGIN_FIELDS,
+    margin_exchanges_for_day,
     margin_source_day,
 )
 from orchestrator.defs.paths import (
@@ -53,15 +53,15 @@ class MarginFileAudit:
     coverage_valid: bool
 
 
-def _coverage_issue(rows, source_day):
+def _coverage_issue(rows, source_day, expected_exchanges):
     if any(row_date != source_day or not exchange for row_date, exchange in rows):
         return "日期或交易所键错误"
     exchanges = Counter(exchange for _, exchange in rows)
-    if set(exchanges) - set(MARGIN_EXCHANGES) or any(
+    if set(exchanges).difference(expected_exchanges) or any(
         n != 1 for n in exchanges.values()
     ):
-        return "交易所未知或有重复行"
-    missing = sorted(set(MARGIN_EXCHANGES) - set(exchanges))
+        return "包含当日不应有的交易所或有重复行"
+    missing = sorted(set(expected_exchanges).difference(exchanges))
     return f"等待交易所发布：{', '.join(missing)}" if missing else None
 
 
@@ -89,7 +89,9 @@ def download_margin_day(
 
     rows = [record.as_mapping() for record in unit.records]
     issue = _coverage_issue(
-        [(row["trade_date"], row["exchange_id"]) for row in rows], source_day
+        [(row["trade_date"], row["exchange_id"]) for row in rows],
+        source_day,
+        margin_exchanges_for_day(day),
     )
     if issue:
         raise MarginValidationError(issue)
@@ -107,15 +109,16 @@ def audit_margin_file(connection, path: Path, day: str) -> MarginFileAudit:
         return MarginFileAudit(0, False, False)
 
     # One row per published exchange. Only the keys are needed to check coverage.
+    expected_exchanges = margin_exchanges_for_day(day)
     keys = connection.execute(
         f"SELECT trade_date, exchange_id FROM {relation} LIMIT ?",
-        [len(MARGIN_EXCHANGES) + 1],
+        [len(expected_exchanges) + 1],
     ).fetchall()
     keys_present = all(day_value and exchange for day_value, exchange in keys)
     return MarginFileAudit(
         len(keys),
         keys_present,
-        _coverage_issue(keys, margin_source_day(day)) is None,
+        _coverage_issue(keys, margin_source_day(day), expected_exchanges) is None,
     )
 
 

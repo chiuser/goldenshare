@@ -17,7 +17,8 @@ MARGIN_CHECKS = (
     "raw_tushare_margin_source_contract_check",
     "raw_tushare_margin_partition_coverage_check",
 )
-MARGIN_EXCHANGES = ("BSE", "SSE", "SZSE")
+MARGIN_BSE_FIRST_TRADE_DAY = "2023-02-13"
+MARGIN_DAILY_START = "2026-11-27"
 MARGIN_PROBE_START = time(8, 30)
 MARGIN_PROBE_END = time(9, 30)
 MARGIN_INTERVAL_SECONDS = 300
@@ -32,6 +33,12 @@ RAW_MARGIN_SCHEMA = tuple(
 )
 MARGIN_COLUMN_TYPES = {column.name: column.type for column in RAW_MARGIN_SCHEMA}
 MARGIN_FIELDS = tuple(MARGIN_COLUMN_TYPES)
+
+
+def margin_exchanges_for_day(partition_key: str) -> tuple[str, ...]:
+    if partition_key < MARGIN_BSE_FIRST_TRADE_DAY:
+        return ("SSE", "SZSE")
+    return ("BSE", "SSE", "SZSE")
 
 
 def margin_source_day(partition_key: str) -> str:

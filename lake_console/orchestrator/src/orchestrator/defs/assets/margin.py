@@ -5,10 +5,10 @@ import dagster as dg
 from orchestrator.defs.io.margin_raw import margin_materialization, publish_margin_day
 from orchestrator.defs.margin_contract import (
     MARGIN_DATA_CONTRACT,
-    MARGIN_EXCHANGES,
     MARGIN_FIELDS,
     MARGIN_SOURCE_DOC,
     RAW_MARGIN_SCHEMA,
+    margin_exchanges_for_day,
 )
 from orchestrator.defs.partitions import cn_a_margin_trade_days
 from orchestrator.defs.paths import (
@@ -34,7 +34,7 @@ from orchestrator.defs.run_contracts.metadata import (
     partitions_def=cn_a_margin_trade_days,
     group_name="quote",
     tags=build_asset_tags(layer=AssetLayer.RAW, data_domain=DataDomain.QUOTE_DATA),
-    description="保留 Tushare 融资融券交易汇总的全部九列，沪深北交易所各一行。",
+    description="保留 Tushare 融资融券交易汇总的全部九列，按日期校验当日各适用交易所各一行。",
     metadata=build_asset_definition_metadata(
         dataset_id="margin",
         source_system=SourceSystem.TUSHARE,
@@ -75,7 +75,7 @@ def raw_tushare_margin(
             observed_columns=MARGIN_FIELDS,
             extra_metadata={
                 "trade_date": day,
-                "exchanges": list(MARGIN_EXCHANGES),
+                "exchanges": list(margin_exchanges_for_day(day)),
                 "source_row_count": evidence["source_row_count"],
                 "source_request_count": evidence["source_request_count"],
                 "source_page_count": evidence["source_page_count"],

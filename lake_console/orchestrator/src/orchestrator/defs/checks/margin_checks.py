@@ -8,7 +8,11 @@ from orchestrator.defs.io.margin_raw import (
     margin_file_sha256,
     margin_materialization,
 )
-from orchestrator.defs.margin_contract import MARGIN_ASSET, MARGIN_CHECKS
+from orchestrator.defs.margin_contract import (
+    MARGIN_ASSET,
+    MARGIN_CHECKS,
+    margin_exchanges_for_day,
+)
 from orchestrator.defs.partitions import cn_a_margin_trade_days
 from orchestrator.defs.paths import raw_margin_path
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
@@ -32,12 +36,14 @@ def _margin_check(context, lake_root, duckdb, *, coverage):
                 failure = "交易日期错误、交易所缺失或业务键重复"
             elif not (
                 evidence.get("goldenshare/trade_date") == day
+                and evidence.get("goldenshare/exchanges")
+                == list(margin_exchanges_for_day(day))
                 and evidence.get("goldenshare/source_row_count") == count
                 and evidence.get("goldenshare/download_complete") is True
                 and evidence.get("goldenshare/source_page_count") == 1
                 and evidence.get("goldenshare/file_sha256") == margin_file_sha256(path)
             ):
-                failure = "源端完成记录、行数或正式文件指纹不一致"
+                failure = "源端完成记录、交易所、行数或正式文件指纹不一致"
         elif not audit.schema_valid:
             failure = "九个物理字段的名称、顺序、类型或非空键不符"
     except (duckdb_package.Error, OSError):
@@ -80,7 +86,7 @@ def raw_tushare_margin_source_contract_check(
     name=MARGIN_CHECKS[1],
     partitions_def=cn_a_margin_trade_days,
     blocking=True,
-    description="检查日期、沪深北各一行，并与完整下载的行数和正式文件指纹对账。",
+    description="按日期检查适用交易所各一行，并与完整下载的行数和正式文件指纹对账。",
 )
 def raw_tushare_margin_partition_coverage_check(
     context: dg.AssetCheckExecutionContext,
