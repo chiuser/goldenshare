@@ -1,6 +1,6 @@
 # 指数详情页正式 API / DTO 合同 v1
 
-> 2026-11-30｜主要指数日线趋势通道扩展的阶段 1 后端合同见 §5.9，适用于本地和 Prod 候选版本。页面适配、前后端同批发布和正式验收分别按后续阶段推进。 [扩展 LLD](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-lld)
+> 2026-11-30｜主要指数日线趋势通道扩展的阶段 1 后端合同见 §5.9，适用于本地和 Prod 候选版本。阶段 2 页面适配已通过隔离验收，同批发布和正式核验在阶段 3。 [页面验收记录](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2-audit)
 
 > 2026-11-30｜阶段 7 正式验收通过。Prod Web 版本 `252a0dc3f` 已移除旧独立日线九转，旧路径返回 404，OpenAPI 已移除该路径。日线九转继续随 §5.7 的日 K 返回。 [阶段 7 正式验收](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance)
 

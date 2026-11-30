@@ -70,7 +70,11 @@ export function readIndexDailyPage(response: IndexDetailKlineResponseDto, tsCode
         marker.completed !== (marker.sequenceNumber === 9))) {
     throw new Error("指数日线九转结果与本页行情不一致");
   }
-  return { nextEndDate: meta.nextEndDate, nineTurn: { nineTurnMarkers, nineTurnDataStatus } };
+  return {
+    nextEndDate: meta.nextEndDate,
+    nineTurn: { nineTurnMarkers, nineTurnDataStatus },
+    trendPoints: buildIndexDailyTrendChannelPoints(response),
+  };
 }
 
 function isTradeDate(value: unknown): value is string {
@@ -137,7 +141,7 @@ export function useIndexDailyHistory(seed: IndexDailyHistorySeed | null, active:
         { signal },
       );
       if (signal.aborted) return;
-      const { nextEndDate, nineTurn } = readIndexDailyPage(response, tsCode, endDate);
+      const { nextEndDate, nineTurn, trendPoints } = readIndexDailyPage(response, tsCode, endDate);
       const last = response.bars.at(-1);
       const earliest = owner.pages.at(-1)?.candles[0]?.time ?? owner.candles[0]?.time;
       if (last && earliest !== undefined && last.tradeDate >= earliest) {
@@ -147,7 +151,7 @@ export function useIndexDailyHistory(seed: IndexDailyHistorySeed | null, active:
         candles: response.bars.map(toCandlePoint),
         nearDate: owner.candles[Math.min(SSE_DAILY_PREFETCH_REMAINING, owner.candles.length) - 1]!.time,
         nineTurn,
-        trendPoints: buildIndexDailyTrendChannelPoints(response),
+        trendPoints,
       } : null;
       owner.nextEndDate = nextEndDate;
       owner.phase = "idle";

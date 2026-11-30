@@ -9,7 +9,7 @@ import {
 } from "../api/indexDetailApiClient";
 import {
   buildEmptyIndexDetailViewModel,
-  buildIndexDetailViewModel, buildIndexDailyTrendChannelPoints,
+  buildIndexDetailViewModel,
 } from "../api/indexDetailViewModelAdapter";
 import { DAILY_CHART_PAGE_SIZE } from "../../../shared/charts/dailyChartRequestLimits";
 import { readIndexDailyPage, useIndexDailyHistory, type IndexDailyHistory, type IndexDailyHistorySeed } from "./useIndexDailyHistory";
@@ -88,7 +88,7 @@ export function useIndexDetailController(tsCode: string, tradeDate: string | und
           { signal: controller.signal },
         );
         if (!isCurrent(requestIdRef, requestId, controller.signal)) return;
-        const { nextEndDate, nineTurn } = readIndexDailyPage(kline, normalizedTsCode, pageInit.asOfTradeDate);
+        const { nextEndDate, nineTurn, trendPoints: dailyTrendPoints } = readIndexDailyPage(kline, normalizedTsCode, pageInit.asOfTradeDate);
         if (kline.dataStatus.status === "EMPTY" || kline.bars.length === 0) {
           setState({
             ...createInitialState(requestKey),
@@ -100,7 +100,6 @@ export function useIndexDetailController(tsCode: string, tradeDate: string | und
 
         const basePhase = resolveIndexDataPagePhase(pageInit, kline);
         const pagePartialReasons = collectIndexPartialReasons(pageInit, kline);
-        const dailyTrendPoints = buildIndexDailyTrendChannelPoints(kline);
         const viewModel = buildIndexDetailViewModel(pageInit, kline);
         setState((current) => {
           return {

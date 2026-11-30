@@ -172,10 +172,12 @@ describe("ordinary index daily history", () => {
   it.each([
     "000001.SH", "399001.SZ", "399006.SZ", "000688.SH", "000300.SH",
     "000905.SH", "000852.SH", "899050.BJ", "000510.SH", "000016.SH",
-  ])("%s caches a short page with its own markers and stops paging", async (tsCode) => {
+  ])("%s caches a short page with its own rails and markers and stops paging", async (tsCode) => {
     const { result, move, olderEnd } = mountFirstPage(tsCode);
     const older = page(olderEnd, 2, null, tsCode);
     const startDate = older.bars[0]!.tradeDate;
+    const olderBar = older.bars[1]!;
+    olderBar.factors = { ...olderBar.factors, trendChannel: { shortUpper: 4125, shortLower: 4015, longUpper: 4160, longLower: 4007 } };
     let complete!: (value: IndexDetailKlineResponseDto) => void;
     vi.mocked(fetchIndexDetailKline).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     const marker = { tradeDate: olderEnd, tradeTime: null, sequenceNumber: 7, direction: "UP", completed: false } as const;
@@ -195,7 +197,9 @@ describe("ordinary index daily history", () => {
     const visible = result.current.history.visible;
     expect(visible?.candles).toHaveLength(502);
     expect(visible?.candles.slice(0, 2).map(bar => bar.time)).toEqual([startDate, olderEnd]);
-    expect(visible?.trendPoints.map(point => point.time)).toEqual(tsCode === code ? [startDate, olderEnd] : []);
+    expect(visible?.trendPoints.map(point => point.time)).toEqual([startDate, olderEnd]);
+    expect(visible?.trendPoints.at(-1)).toMatchObject(olderBar.factors.trendChannel);
+    expect(result.current.dailyTrendPoints.at(-1)).toMatchObject({ time: firstEnd, shortUpper: 3951 });
     expect(fetchIndexDetailKline).toHaveBeenCalledTimes(2);
     expect(result.current.history.visible?.nineTurnMarkers).toEqual([marker]);
     act(() => result.current.history.onViewport({
@@ -205,8 +209,9 @@ describe("ordinary index daily history", () => {
   });
 
   it.each(["missing", "nan", "date"])("keeps the old cursor and summary after a %s four-rail history page", async (fault) => {
-    const { result, move, olderEnd } = mountFirstPage(code);
-    const older = { ...page(olderEnd, 2, null), nineTurnMarkers: [] };
+    const tsCode = "399001.SZ";
+    const { result, move, olderEnd } = mountFirstPage(tsCode);
+    const older = { ...page(olderEnd, 2, null, tsCode), nineTurnMarkers: [] };
     const invalid = structuredClone(older);
     if (fault === "date") invalid.bars[0]!.tradeDate = "invalid";
     else Object.assign(invalid.bars[0]!.factors, { trendChannel: fault === "missing" ? undefined : {
@@ -223,7 +228,7 @@ describe("ordinary index daily history", () => {
     await waitFor(() => expect(result.current.history.visible?.trendPoints).toHaveLength(2));
     expect(result.current.dailyTrendPoints.at(-1)).toBe(summary);
     expect(fetchIndexDetailKline).toHaveBeenLastCalledWith(
-      { tsCode: code, period: "day", limit: 500, endDate: olderEnd }, { signal: expect.any(AbortSignal) },
+      { tsCode, period: "day", limit: 500, endDate: olderEnd }, { signal: expect.any(AbortSignal) },
     );
   });
 

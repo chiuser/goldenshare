@@ -1,7 +1,7 @@
 import { wealthFetch } from "../../../shared/api/wealthApiClient";
 import { indexDetailRequests, type IndexDetailRequestScheduler } from "./indexDetailRequestScheduler";
 import type {
-  IndexDetailKlineResponseDto, IndexDetailSseDailyKlineResponseDto,
+  IndexDetailKlineResponseDto,
   IndexKlinePeriod,
   IndexDetailMinuteFrequency,
   IndexMinuteIndicatorsResponseDto,
@@ -37,14 +37,6 @@ export type IndexKlineLoader = (
   options?: FetchOptions,
 ) => Promise<IndexDetailKlineResponseDto>;
 
-export function fetchIndexDetailKline(
-  params: { tsCode: "000001.SH"; period: "day"; endDate?: string; limit: 500 },
-  options?: FetchOptions,
-): Promise<IndexDetailSseDailyKlineResponseDto>;
-export function fetchIndexDetailKline(
-  params: { tsCode: string; period: IndexKlinePeriod; endDate?: string; limit?: number },
-  options?: FetchOptions,
-): Promise<IndexDetailKlineResponseDto>;
 export function fetchIndexDetailKline(
   { tsCode, period, endDate, limit }: { tsCode: string; period: IndexKlinePeriod; endDate?: string; limit?: number },
   options: FetchOptions = {},

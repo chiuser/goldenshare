@@ -1,6 +1,6 @@
 # 指数详情页标杆需求 v1
 
-> 2026-11-30｜主要指数日线趋势通道扩展已确认。阶段 1 后端已通过隔离验收，页面接入和隔离浏览器验收在阶段 2。既有上证样例继续作为图层、四轨卡片和页面状态的视觉基准。 [当前扩展方案](../../../../docs/architecture/technical-indicator-kline-composition-refactor-plan-v1.md#major-index-daily-trend-channel-plan) · [页面阶段 LLD](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)
+> 2026-11-30｜主要指数日线趋势通道扩展的后端、普通页和调试页已通过隔离验收，待同批发布。既有上证样例继续作为图层、四轨卡片和页面状态的视觉基准。 [当前扩展方案](../../../../docs/architecture/technical-indicator-kline-composition-refactor-plan-v1.md#major-index-daily-trend-channel-plan) · [页面验收](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2-audit)
 
 > 2026-11-04 成分行情缺失修订：用户验收通过，需求收尾。仅成分缺行情不再触发两处提示及 PARTIAL；完整月度 A 股名单、缺失计数与贡献 `--` 保留，其它异常照常展示。本次仅收尾提交，不执行推送或部署；生产发布及同拓扑复验独立进行。实现、技术验证和用户验收记录见[LLD §25](./index-detail-low-level-design-v1.md#index-constituent-missing-quote-20261020)。
 

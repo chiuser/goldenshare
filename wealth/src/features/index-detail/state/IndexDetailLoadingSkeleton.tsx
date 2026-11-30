@@ -1,12 +1,12 @@
 const CANDLE_HEIGHTS = [90, 108, 126, 144, 90, 108, 126, 144, 90, 108, 126, 144, 90, 108, 126, 144, 90, 108, 126, 144, 90, 108];
 
-export function IndexDetailLoadingSkeleton({ supportsTrend }: { supportsTrend: boolean }) {
+export function IndexDetailLoadingSkeleton() {
   return (
     <>
       <section aria-busy="true" aria-label="正在加载指数行情" className="index-loading-chart-skeleton">
         <div className="index-loading-status">
           <strong>正在加载指数行情</strong>
-          <span>{supportsTrend ? "正在读取日线、技术指标与趋势通道" : "正在读取日线与技术指标"}</span>
+          <span>正在读取日线与技术指标</span>
         </div>
         <div className="index-loading-main-chart">
           <div aria-hidden="true" className="index-loading-candles">

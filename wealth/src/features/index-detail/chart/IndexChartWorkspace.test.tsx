@@ -120,6 +120,12 @@ describe("IndexChartWorkspace adapter", () => {
     render(<IndexChartWorkspace recognitionEnabled indicatorControls={{ ...defaultIndicatorControls, hiddenIndicatorPanels: new Set(["volume"]), onToggleIndicatorPanel }} nineTurnControl={nineTurnControl} nineTurnLayer={idleNineTurnLayer("day")} initialTrendPoints={[]} viewModel={viewModel} />);
 
     expect(latestProps().dataKey).toBe("index:399001.SZ:day");
+    expect(screen.getByRole("button", { name: "均线" })).toHaveClass("active");
+    const trend = screen.getByRole("button", { name: "趋势通道" });
+    expect(trend).not.toHaveClass("active");
+    fireEvent.click(trend);
+    expect(trend).toHaveClass("active");
+    expect(latestProps().dataKey).toBe("index:399001.SZ:day");
     expect(latestProps().hiddenIndicatorPanels).toEqual(new Set(["volume"]));
     expect(screen.getByRole("button", { name: "成交额" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "MACD", pressed: true })).toHaveClass("active");

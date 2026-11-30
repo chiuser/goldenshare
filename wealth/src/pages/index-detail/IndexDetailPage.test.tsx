@@ -498,15 +498,19 @@ describe("IndexDetailPage", () => {
     await waitFor(() => expect(chart).toHaveAttribute("data-nine-turn-phase", "SOURCE_EMPTY"));
   });
 
-  it.each(["399001.SZ", "399006.SZ", "000688.SH", "000300.SH", "000905.SH", "000852.SH", "899050.BJ", "000510.SH", "000016.SH"])(
-    "never requests the SSE-only trend endpoint for %s",
+  it.each(["000001.SH", "399001.SZ", "399006.SZ", "000688.SH", "000300.SH", "000905.SH", "000852.SH", "899050.BJ", "000510.SH", "000016.SH"])(
+    "shows the first daily page rails for %s without a separate request",
     async (tsCode) => {
-    const fetchMock = mockFetch(tsCode);
-    render(<IndexDetailPage search="" tsCode={tsCode} />);
-    expect(await screen.findByText(`深证成指 ${tsCode}`)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/trend-channel"))).toBe(false);
-    fireEvent.click(screen.getByRole("tab", { name: "技术面" }));
-    expect(screen.getByText("当前指数不支持")).toBeInTheDocument();
+      const fetchMock = mockFetch(tsCode);
+      const name = makePageInit(tsCode).index.name;
+      render(<IndexDetailPage search="" tsCode={tsCode} />);
+      expect(await screen.findByText(`${name} ${tsCode}`)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("tab", { name: "技术面" }));
+      expect(screen.getByText(`${name} · 日线`)).toBeInTheDocument();
+      expect(screen.getByText("短期上轨").nextElementSibling).toHaveTextContent("3952.00");
+      const urls = fetchMock.mock.calls.map(([input]) => String(input));
+      expect(urls.filter(url => url.includes("/index-detail/kline"))).toHaveLength(1);
+      expect(urls.some(url => url.includes("/trend-channel"))).toBe(false);
     },
   );
 
@@ -516,7 +520,7 @@ describe("IndexDetailPage", () => {
     render(<IndexDetailPage search="" tsCode="000001.SH" />);
 
     expect(screen.getByLabelText("正在加载指数行情")).toBeInTheDocument();
-    expect(screen.getByText("正在读取日线、技术指标与趋势通道")).toBeInTheDocument();
+    expect(screen.getByText("正在读取日线与技术指标")).toBeInTheDocument();
     expect(screen.queryByText("3940.04")).not.toBeInTheDocument();
     act(() => resolvePageInit?.(response(makePageInit())));
   });
@@ -646,11 +650,15 @@ describe("IndexDetailPage", () => {
     expect(screen.queryByLabelText("部分数据缺失")).not.toBeInTheDocument();
   });
 
-  it("fails and retries the whole daily page when its required four rails are absent", async () => {
+  it.each([
+    { Page: IndexDetailPage, path: "/index-detail/kline" },
+    { Page: IndexDetailDebugPage, path: "/index-detail/debug/kline" },
+  ])("retries $path when Shenzhen daily rails are missing", async ({ Page, path }) => {
+    const tsCode = "399001.SZ";
     let calls = 0;
-    const fetchMock = mockFetch("000001.SH", {
+    const fetchMock = mockFetch(tsCode, {
       kline: () => {
-        const data = makeOrdinaryKline();
+        const data = makeOrdinaryKline(tsCode);
         if (++calls === 1) {
           return response({ ...data, bars: data.bars.map(bar => ({ ...bar,
             factors: { ma: bar.factors.ma, boll: bar.factors.boll, macd: bar.factors.macd, kdj: bar.factors.kdj },
@@ -659,15 +667,16 @@ describe("IndexDetailPage", () => {
         return response(data);
       },
     });
-    render(<IndexDetailPage search="" tsCode="000001.SH" />);
+    render(<Page search="" tsCode={tsCode} />);
     expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();
     expect(screen.queryByLabelText("指数日线图表区")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
     expect(await screen.findByLabelText("指数日线图表区")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "技术面" }));
-    expect(screen.getByText("短期上轨")).toBeInTheDocument();
+    expect(screen.getByText("深证成指 · 日线")).toBeInTheDocument();
+    expect(screen.getByText("短期上轨").nextElementSibling).toHaveTextContent("3952.00");
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/trend-channel"))).toHaveLength(0);
-    const klineRequests = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.includes("/index-detail/kline"));
+    const klineRequests = fetchMock.mock.calls.map(([input]) => String(input)).filter(url => url.includes(path));
     expect(klineRequests).toHaveLength(2);
     expect(klineRequests[1]).toBe(klineRequests[0]);
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/page-init"))).toHaveLength(1);

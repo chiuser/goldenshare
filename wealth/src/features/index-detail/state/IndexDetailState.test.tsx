@@ -9,8 +9,8 @@ import { IndexDetailPageState } from "./IndexDetailPageState";
 import { IndexDetailPartialNotice } from "./IndexDetailPartialNotice";
 
 describe("index detail state components", () => {
-  it("does not claim to load a trend channel for unsupported indices", () => {
-    render(<IndexDetailLoadingSkeleton supportsTrend={false} />);
+  it("uses generic daily loading copy before page capabilities arrive", () => {
+    render(<IndexDetailLoadingSkeleton />);
     expect(screen.getByText("正在读取日线与技术指标")).toBeInTheDocument();
     expect(screen.queryByText(/趋势通道/)).not.toBeInTheDocument();
   });

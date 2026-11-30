@@ -1,6 +1,6 @@
 import { directionClass } from "../../../shared/lib/marketDirection";
 import type { MarketDirection } from "../../../shared/model/market";
-import type { IndexDetailKlineResponseDto, IndexDetailPageInitResponseDto, IndexSseDailyKlineBarDto } from "./indexDetailApiTypes";
+import type { IndexDetailKlineResponseDto, IndexDetailPageInitResponseDto } from "./indexDetailApiTypes";
 import { formatIndexVolumeLots } from "../model/formatIndexVolumeLots";
 import { INDEX_INDICATOR_TABS, INDEX_PERIOD_OPTIONS } from "../model/indexDetailConstants";
 import type {
@@ -11,17 +11,16 @@ import type {
 } from "../model/indexDetailTypes";
 
 export function buildIndexDailyTrendChannelPoints(response: IndexDetailKlineResponseDto): TrendChannelPoint[] {
-  if (response.indexRef.tsCode !== "000001.SH" || response.period !== "day") return [];
-  return response.bars.map((bar, index) => {
-    const channel = (bar as IndexSseDailyKlineBarDto).factors.trendChannel;
-    if (!channel || !/^\d{4}-\d{2}-\d{2}$/.test(bar.tradeDate)
-      || (index > 0 && bar.tradeDate <= response.bars[index - 1]!.tradeDate)
-      || ![bar.close, channel.shortUpper, channel.shortLower, channel.longUpper, channel.longLower]
-        .every(value => typeof value === "number" && Number.isFinite(value))
+  if (response.period !== "day") return [];
+  return response.bars.map(({ tradeDate, close, factors: { trendChannel: channel } }, index) => {
+    if (!channel || !/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)
+      || (index > 0 && tradeDate <= response.bars[index - 1]!.tradeDate)
+      || !isFiniteNumber(close)
+      || ![channel.shortUpper, channel.shortLower, channel.longUpper, channel.longLower].every(isFiniteNumber)
       || channel.shortUpper < channel.shortLower || channel.longUpper < channel.longLower) {
-      throw new Error("上证日线趋势通道结果与行情不一致");
+      throw new Error("指数日线趋势通道结果与行情不一致");
     }
-    return { time: bar.tradeDate, close: bar.close as number,
+    return { time: tradeDate, close,
       shortUpper: channel.shortUpper, shortLower: channel.shortLower,
       longUpper: channel.longUpper, longLower: channel.longLower };
   });

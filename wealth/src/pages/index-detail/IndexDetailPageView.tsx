@@ -226,7 +226,7 @@ export function IndexDetailPageView({
       <div className="index-detail-app">
         {pageShell}
         <main className="index-detail-main-content" aria-label="MainContent">
-          <IndexDetailLoadingSkeleton supportsTrend={normalizedTsCode === "000001.SH"} />
+          <IndexDetailLoadingSkeleton />
         </main>
         <IndexDetailToast message={toast} />
       </div>

@@ -144,15 +144,9 @@ export interface IndexTrendChannelFactorsDto {
   longLower: number;
 }
 
-export interface IndexSseDailyKlineBarDto extends IndexKlineBarDto {
+interface IndexDailyKlineBarDto extends IndexKlineBarDto {
   factors: IndexKlineBarDto["factors"] & { trendChannel: IndexTrendChannelFactorsDto };
 }
-
-export type IndexDetailSseDailyKlineResponseDto = Omit<IndexDetailDailyKlineResponseDto, "bars" | "indexRef"> & {
-  indexRef: { tsCode: "000001.SH"; name: string | null };
-  period: "day";
-  bars: IndexSseDailyKlineBarDto[];
-};
 
 interface IndexDailyKlineMeta {
   count: number;
@@ -178,6 +172,7 @@ export type IndexDailyNineTurnDataStatusDto = Omit<NineTurnDataStatusDto, "expec
 
 export interface IndexDetailDailyKlineResponseDto extends IndexDetailKlineData {
   period: "day";
+  bars: IndexDailyKlineBarDto[];
   meta: IndexPagedKlineMeta;
   nineTurnMarkers: NineTurnMarkerDto[];
   nineTurnDataStatus: IndexDailyNineTurnDataStatusDto;

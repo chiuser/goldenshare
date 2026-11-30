@@ -14,13 +14,14 @@ interface IndexTechnicalTabProps {
 
 export function IndexTechnicalTab({ forecast, nineTurnSummary, onNineTurnRetry, dailyTrendPoints, viewModel }: IndexTechnicalTabProps) {
   const latest = dailyTrendPoints.at(-1) ?? null;
+  const indexName = viewModel.identity.name ?? viewModel.identity.tsCode;
   return (
     <section className="index-technical-module" aria-label="技术面">
       <div className="index-tab-section-title"><strong>技术面</strong><span>{viewModel.asOfTradeDate ?? "--"}</span></div>
       <TechnicalCard title="技术结论" value="--" note="后续由独立策略 API 提供" />
       <NineTurnSummaryCard layers={nineTurnSummary} onRetry={onNineTurnRetry} />
       <div className="index-technical-card">
-        <div><strong>趋势通道</strong><span>{viewModel.capabilities.supportsTrendChannel ? "上证指数 · 日线" : "当前指数不支持"}</span></div>
+        <div><strong>趋势通道</strong><span>{viewModel.capabilities.supportsTrendChannel ? `${indexName} · 日线` : "当前指数不支持"}</span></div>
         <div className="index-technical-grid">
           <Metric label="短期上轨" value={format(latest?.shortUpper)} />
           <Metric label="短期下轨" value={format(latest?.shortLower)} />

@@ -101,9 +101,10 @@ export function IndexChartWorkspace({
       : initialTrendPoints.filter(point => firstDate <= point.time && point.time <= lastDate);
     return [...(historical?.trendPoints ?? []), ...initial];
   }, [firstDate, lastDate, historical?.trendPoints, initialTrendPoints]);
-  const supportsTrend = viewModel.capabilities.supportsTrendChannel && viewModel.identity.tsCode === "000001.SH";
+  const supportsTrend = viewModel.capabilities.supportsTrendChannel;
+  const defaultsToTrend = supportsTrend && viewModel.identity.tsCode === "000001.SH" && initialTrendPoints.length > 0;
   const [selection, setSelection] = useState<{ owner: string; overlay: IndexMainOverlay | null } | null>(null);
-  const overlay = selection?.owner === ownerKey ? selection.overlay : supportsTrend && initialTrendPoints.length > 0 ? "TREND_CHANNEL" : "MA";
+  const overlay = selection?.owner === ownerKey ? selection.overlay : defaultsToTrend ? "TREND_CHANNEL" : "MA";
   const setOverlay = (overlay: IndexMainOverlay | null) => setSelection({ owner: ownerKey, overlay });
   const initialCandles = viewModel.chart.candles;
   const initialPoints = useMemo(() => initialCandles.map(toDetailChartPoint), [initialCandles]);

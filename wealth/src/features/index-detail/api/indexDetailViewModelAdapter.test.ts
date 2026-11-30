@@ -48,21 +48,37 @@ describe("index volume display in lots", () => {
   });
 });
 
-describe("same-page SSE four rails", () => {
-  it("maps different literal rails in date order and allows common warmup nulls", () => {
-    expect(buildIndexDailyTrendChannelPoints(makeKline())).toEqual([
+describe("same-page daily four rails", () => {
+  it.each(["000001.SH", "399001.SZ"])("maps %s literal rails in date order", (code) => {
+    const data = makeKline(code);
+    data.bars[0]!.factors.ma.ma250 = null;
+    expect(buildIndexDailyTrendChannelPoints(data)).toEqual([
       { time: "2026-07-30", close: 3930, shortUpper: 3951, shortLower: 3881, longUpper: 3971, longLower: 3861 },
       { time: "2026-07-31", close: 3940, shortUpper: 3952, shortLower: 3882, longUpper: 3972, longLower: 3862 },
     ]);
-    expect(buildIndexDailyTrendChannelPoints(makeKline("399001.SZ"))).toEqual([]);
-    expect(buildIndexDailyTrendChannelPoints({ ...makeKline(), bars: [] })).toEqual([]);
+    expect(buildIndexDailyTrendChannelPoints({ ...data, bars: [] })).toEqual([]);
   });
 
-  it.each(["missing", "null", "nan", "date", "order"])("rejects a %s rail page instead of dropping individual bars", fault => {
-    const data = structuredClone(makeKline());
+  it.each(["week", "month"] as const)("keeps %s free of a four-rail requirement", (period) => {
+    const data = makeKline("399001.SZ");
+    const bars = data.bars.map(({ factors: { ma, boll, macd, kdj }, ...bar }) => ({ ...bar, factors: { ma, boll, macd, kdj } }));
+    expect(buildIndexDailyTrendChannelPoints({ ...data, period, bars })).toEqual([]);
+  });
+
+  it("accepts equal upper and lower rails", () => {
+    const data = makeKline("399001.SZ");
+    data.bars[0]!.factors.trendChannel = { shortUpper: 3900, shortLower: 3900, longUpper: 3880, longLower: 3880 };
+    expect(buildIndexDailyTrendChannelPoints(data)[0]).toMatchObject({ shortUpper: 3900, shortLower: 3900, longUpper: 3880, longLower: 3880 });
+  });
+
+  it.each(["missing", "null", "nan", "date", "order", "close", "short bounds", "long bounds"])("rejects a %s rail page instead of dropping individual bars", fault => {
+    const data = makeKline("399001.SZ");
     const bar = data.bars[1]!;
     if (fault === "date") bar.tradeDate = "bad-date";
     else if (fault === "order") bar.tradeDate = data.bars[0]!.tradeDate;
+    else if (fault === "close") bar.close = null;
+    else if (fault === "short bounds") bar.factors.trendChannel.shortUpper = 3800;
+    else if (fault === "long bounds") bar.factors.trendChannel.longUpper = 3800;
     else Object.assign(bar.factors, { trendChannel: fault === "missing" ? undefined : {
       shortUpper: fault === "nan" ? NaN : null, shortLower: 1, longUpper: 3, longLower: 2,
     } });
