@@ -90,7 +90,8 @@ def test_request_and_fixed_calculations():
     assert (calculation.security_type, calculation.ts_code, calculation.period, calculation.adjustment) == (
         "stock", "600000.SH", "day", "qfq",
     )
-    assert calculation.start is None and calculation.latest_rows == 300
+    assert not hasattr(calculation, "start")
+    assert calculation.latest_rows == 300
     assert calculation.end == datetime(2026, 1, 9, tzinfo=ZoneInfo("Asia/Shanghai"))
     assert calculation.calculations == STOCK_DAILY_CALCULATIONS
 

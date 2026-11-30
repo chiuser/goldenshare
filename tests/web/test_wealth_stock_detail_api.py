@@ -126,7 +126,7 @@ def _seed_stock_detail_data(db_session) -> None:
     db_session.commit()
 
 
-def test_stock_detail_page_init_returns_context_stock_quote_and_defaults(app_client, db_session) -> None:
+def test_stock_detail_page_init_returns_context_stock_and_defaults(app_client, db_session) -> None:
     _seed_stock_detail_data(db_session)
 
     response = app_client.get(
@@ -139,13 +139,7 @@ def test_stock_detail_page_init_returns_context_stock_quote_and_defaults(app_cli
     assert payload["pageContext"]["tradeDate"] == "2026-05-29"
     assert payload["stock"]["tsCode"] == "603806.SH"
     assert payload["stock"]["name"] == "福斯特"
-    assert payload["quote"]["tradeDate"] == "2026-05-29"
-    assert payload["quote"]["price"] == 29.1
-    assert payload["quote"]["open"] == 28.6
-    assert payload["quote"]["high"] == 29.9
-    assert payload["quote"]["low"] == 28.1
-    assert payload["quote"]["vol"] == 123456.0
-    assert payload["quote"]["volDisplay"] == "12.35万"
+    assert set(payload) == {"pageContext", "stock", "chartDefaults", "capabilities", "debugInfo"}
     assert payload["chartDefaults"]["defaultAdjustment"] == "forward"
     assert payload["chartDefaults"]["sourceAdjustment"] == "qfq"
     assert payload["chartDefaults"]["availablePeriods"] == ["day"]
@@ -156,12 +150,11 @@ def test_stock_detail_page_init_returns_context_stock_quote_and_defaults(app_cli
     }
     assert "supportsUserActions" not in payload["capabilities"]
     assert "unsupportedActions" not in payload["capabilities"]
-    assert payload["dataStatus"]["status"] == "READY"
     assert payload["debugInfo"]["sourceTables"] == [
         "core_serving.security_serving",
-        "core_serving.equity_factor_pro",
-        "core_serving.equity_daily_basic",
+        "core_serving.trade_calendar",
     ]
+    assert payload["debugInfo"]["query"] == {"tsCode": "603806.SH", "expectedTradeDate": "2026-05-29"}
 
 
 def test_stock_detail_page_init_exposes_daily_trend_channel(

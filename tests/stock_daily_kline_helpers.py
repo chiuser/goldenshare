@@ -130,7 +130,9 @@ def backend_for_client(client, monkeypatch, engine, record_property, *, override
         def calculate(service, request):
             assert len(request.calculations) == 13
             assert threading.get_ident() != threading.main_thread().ident
-            assert request.start is None
+            assert not hasattr(request, "start")
+            assert request.end.tzinfo == ZoneInfo("Asia/Shanghai") and request.end.time() == time.min
+            assert type(request.latest_rows) is int and 1 <= request.latest_rows <= 500
             statement = select(
                 EquityDailyBar.trade_date, EquityDailyBar.pre_close, EquityDailyBar.change_amount,
                 EquityDailyBar.pct_chg, EquityDailyBasic.turnover_rate, EquityDailyBasic.volume_ratio,

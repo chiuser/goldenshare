@@ -17,7 +17,6 @@ from src.biz.api.wealth.market.stock_detail_dependencies import (
     StockDailyKlineBackend, get_stock_daily_kline_backend,
 )
 from src.biz.queries.wealth.market.stock_detail.stock_detail_query_service import StockDetailNotFoundError
-from src.biz.queries.wealth.market.stock_detail.stock_detail_query import STOCK_DAILY_BASIC_FIELDS
 from src.biz.services.wealth.market.stock_detail.stock_daily_kline_calculations import (
     STOCK_DAILY_ALGORITHM_VERSIONS, is_stock_detail_first_page,
     stock_daily_calculations, validate_stock_daily_request,
@@ -95,7 +94,7 @@ class StockDailyKlineAppBackend:
                 snapshot, result = self.service.prepare_recent(
                     source, calculate=indicators.calculate_with_source,
                     load_basics=lambda code, dates: self.runtime.source.daily_rows(
-                        "stock_daily_basic", code, dates, STOCK_DAILY_BASIC_FIELDS,
+                        "stock_daily_basic", code, dates, ("turnover_rate", "volume_ratio"),
                         control=control, read_context=SourceReadContext(self.runtime.config),
                     ),
                     paginated=paginated,
@@ -115,7 +114,7 @@ class StockDailyKlineAppBackend:
         control.check_active()
         dto = self.service.assemble(
             snapshot, result, source_tables=self._source_tables,
-            include_quote=self._use_dg and is_stock_detail_first_page(request),
+            include_quote=is_stock_detail_first_page(request),
             paginated=paginated,
         )
         control.check_active()

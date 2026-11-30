@@ -17,7 +17,7 @@ from src.biz.queries.wealth.market.stock_detail.stock_detail_query_service impor
 from src.biz.schemas.wealth.market.stock_detail import (
     LocalStockDetailFirstKlineResponseDto,
     LocalStockDetailPagedKlineResponseDto,
-    LocalStockDetailPageInitResponseDto,
+    StockDetailFirstKlineResponseDto,
     StockDetailKlineResponseDto,
     StockDetailPageInitResponseDto,
     StockDetailPeriodKlineResponseDto,
@@ -65,11 +65,12 @@ def get_local_stock_detail_page_init(
     trade_date: date | None = Query(default=None, alias="tradeDate"),
     debug: int = Query(default=0, ge=0, le=1),
     _user: AuthenticatedUser | None = Depends(require_quote_access),
-) -> LocalStockDetailPageInitResponseDto:
+) -> StockDetailPageInitResponseDto:
     try:
-        return StockDetailQueryService(request.app.state.reference_data,
-                                       period_capabilities=_stock_period_capabilities(request)).build_local_page_init(
-            ts_code=ts_code.strip().upper(), trade_date=trade_date, debug=bool(debug),
+        return StockDetailQueryService(
+            request.app.state.reference_data, period_capabilities=_stock_period_capabilities(request),
+        ).build_page_init(
+            None, ts_code=ts_code.strip().upper(), trade_date=trade_date, debug=bool(debug),
         )
     except StockDetailNotFoundError as exc:
         raise WebAppError(status_code=404, code="404001", message=str(exc)) from exc
@@ -105,12 +106,13 @@ def build_router(*, local: bool) -> APIRouter:
     router.add_api_route(
         "/page-init", get_local_stock_detail_page_init if local else get_stock_detail_page_init,
         methods=["GET"],
-        response_model=LocalStockDetailPageInitResponseDto if local else StockDetailPageInitResponseDto,
+        response_model=StockDetailPageInitResponseDto,
     )
     router.add_api_route(
         "/kline", get_stock_detail_kline, methods=["GET"], response_class=JSONResponse,
         response_model=(LocalStockDetailFirstKlineResponseDto | LocalStockDetailPagedKlineResponseDto
                         | StockDetailKlineResponseDto | StockDetailPeriodKlineResponseDto
-                        if local else StockDetailKlineResponseDto | StockDetailPeriodKlineResponseDto),
+                        if local else StockDetailFirstKlineResponseDto | StockDetailKlineResponseDto
+                        | StockDetailPeriodKlineResponseDto),
     )
     return router

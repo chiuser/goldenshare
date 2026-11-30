@@ -210,18 +210,6 @@ class StockDetailPageInitResponseDto(BaseModel):
 
     pageContext: MarketPageContextDto
     stock: StockDetailStockIdentityDto
-    quote: StockQuoteSnapshotDto | None = None
-    chartDefaults: StockChartDefaultsDto
-    capabilities: StockDetailCapabilitiesDto
-    dataStatus: StockDetailDataStatusDto
-    debugInfo: StockDetailDebugInfoDto | None = None
-
-
-class LocalStockDetailPageInitResponseDto(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    pageContext: MarketPageContextDto
-    stock: StockDetailStockIdentityDto
     chartDefaults: StockChartDefaultsDto
     capabilities: StockDetailCapabilitiesDto
     debugInfo: StockDetailDebugInfoDto | None = None
@@ -246,8 +234,12 @@ class LocalStockDetailPagedKlineResponseDto(StockDetailKlineResponseDto):
     meta: LocalStockKlineMetaDto
 
 
-class LocalStockDetailFirstKlineResponseDto(LocalStockDetailPagedKlineResponseDto):
+class StockDetailFirstKlineResponseDto(StockDetailKlineResponseDto):
     quote: StockQuoteSnapshotDto | None
+
+
+class LocalStockDetailFirstKlineResponseDto(StockDetailFirstKlineResponseDto):
+    meta: LocalStockKlineMetaDto
 
 
 class StockDetailPeriodKlineResponseDto(StockDetailKlineResponseDto):

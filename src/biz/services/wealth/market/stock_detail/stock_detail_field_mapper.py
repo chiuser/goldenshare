@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Mapping
+from typing import Any
 
 from src.biz.services.wealth.market.detail_volume_display import format_daily_volume_display
 from src.biz.schemas.wealth.market.stock_detail import (
@@ -66,29 +66,6 @@ def build_data_status(*, expected_trade_date: date, observed_trade_date: date | 
         expectedTradeDate=expected_trade_date,
         observedTradeDate=observed_trade_date,
         note="stock detail source ready",
-    )
-
-
-def build_quote(row: Mapping[str, Any]) -> StockQuoteSnapshotDto:
-    change_pct = to_float(row.get("pct_chg"))
-    close = to_float(row.get("close_qfq"))
-    vol = to_float(row.get("vol"))
-    return StockQuoteSnapshotDto(
-        tradeDate=row["trade_date"],
-        price=close,
-        change=to_float(row.get("change")),
-        changePct=change_pct,
-        direction=resolve_direction(change_pct),  # type: ignore[arg-type]
-        open=to_float(row.get("open_qfq")),
-        high=to_float(row.get("high_qfq")),
-        low=to_float(row.get("low_qfq")),
-        close=close,
-        preClose=to_float(row.get("pre_close")),
-        turnoverRate=to_float(row.get("turnover_rate")),
-        volumeRatio=to_float(row.get("volume_ratio")),
-        vol=vol,
-        volDisplay=format_daily_volume_display(vol),
-        amount=to_float(row.get("amount")),
     )
 
 

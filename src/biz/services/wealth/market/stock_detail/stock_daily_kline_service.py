@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from src.biz.queries.wealth.market.stock_detail.stock_detail_query_service import StockDetailQueryService
 from src.biz.schemas.wealth.market.stock_detail import (
     LocalStockDetailFirstKlineResponseDto, LocalStockDetailPagedKlineResponseDto, LocalStockKlineMetaDto,
-    StockDetailDebugInfoDto, StockDetailKlineResponseDto,
+    StockDetailDebugInfoDto, StockDetailFirstKlineResponseDto, StockDetailKlineResponseDto,
     StockDetailStockRefDto, StockKlineFactorDto, StockKlineMetaDto,
     StockDailyKlineBarDto, StockDailyKlineFactorDto,
 )
@@ -180,7 +180,9 @@ class StockDailyKlineService:
                 }) if request.debug else None,
             )
             if include_quote:
-                return LocalStockDetailFirstKlineResponseDto(
+                response_type = (LocalStockDetailFirstKlineResponseDto if paginated
+                                 else StockDetailFirstKlineResponseDto)
+                return response_type(
                     **response_fields,
                     quote=build_quote_from_kline_bar(bars[-1]) if bars else None,
                 )

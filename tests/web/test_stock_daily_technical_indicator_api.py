@@ -10,10 +10,8 @@ import sys
 
 import pytest
 
-from src.foundation.models.core.equity_factor_pro import EquityFactorPro
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.models.core_serving.equity_daily_bar import EquityDailyBar
-from src.foundation.models.core_serving.equity_daily_basic import EquityDailyBasic
 from src.foundation.models.core_serving.security_serving import Security
 from tests.stock_daily_kline_helpers import backend_for_client
 from tests.web.test_wealth_stock_detail_api import _ensure_stock_detail_tables, _seed_stock_detail_data
@@ -48,11 +46,18 @@ def test_original_limits_and_openapi(app_client, db_session, monkeypatch, record
             assert payload["meta"]["count"] == payload["meta"]["limit"] == len(payload["bars"]) == expected_limit
             assert [bar["tradeDate"] for bar in payload["bars"]] == [day.isoformat() for day in days[-expected_limit:]]
             assert payload["adjustment"] == "forward" and payload["sourceAdjustment"] == "qfq"
-            assert set(payload) == {"pageContext", "stockRef", "period", "adjustment", "sourceAdjustment",
-                                    "bars", "meta", "dataStatus", "debugInfo", "nineTurnMarkers"}
+            fields = {"pageContext", "stockRef", "period", "adjustment", "sourceAdjustment",
+                      "bars", "meta", "dataStatus", "debugInfo", "nineTurnMarkers"}
+            if limit == 1:
+                fields.add("quote")
+                assert payload["quote"]["tradeDate"] == days[-1].isoformat()
+            assert set(payload) == fields
             assert payload["nineTurnMarkers"] == []
             assert response.headers["content-type"] == "application/json"
         assert len(calls) == 3
+        assert [(item.end.date(), item.latest_rows) for item in calls] == [
+            (days[-1], 500), (days[-1], 1), (days[-1], 500),
+        ]
         for item in calls:
             assert len(item.calculations) == 13
             assert sum(spec["calculation_id"] == "nineturn" for spec in item.calculations) == 1
@@ -66,11 +71,16 @@ def test_original_limits_and_openapi(app_client, db_session, monkeypatch, record
     assert params["adjustment"]["default"] == "forward"
     outputs = operation["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"]
     assert {item["$ref"].rsplit("/", 1)[-1] for item in outputs} == {
-        "StockDetailKlineResponseDto", "StockDetailPeriodKlineResponseDto",
+        "StockDetailFirstKlineResponseDto", "StockDetailKlineResponseDto", "StockDetailPeriodKlineResponseDto",
     }
     schemas = app_client.app.openapi()["components"]["schemas"]
     for model in ("StockDetailKlineResponseDto", "StockDetailPeriodKlineResponseDto"):
         assert "nineTurnMarkers" in schemas[model]["required"]
+        assert "quote" not in schemas[model]["properties"]
+    first = schemas["StockDetailFirstKlineResponseDto"]
+    assert "quote" in first["required"]
+    assert {"type": "null"} in first["properties"]["quote"]["anyOf"]
+    assert first["properties"]["meta"]["$ref"].endswith("/StockKlineMetaDto")
 
 
 def test_prewait_errors_unknown_and_empty(app_client, db_session, monkeypatch, record_property):
@@ -111,9 +121,12 @@ def test_prod_daily_maps_nine_turn_from_the_single_calculation(app_client, db_se
     # The real Prod route, selection query and assembler consume literal counts;
     # backend_for_client substitutes only calculation/Control/PG resource ownership.
     _seed_stock_detail_data(db_session)
+    params = {"tsCode": "603806.SH", "endDate": "2026-05-29", "debug": int(debug)}
+    if debug:
+        params["tradeDate"] = params["endDate"]
     with backend_for_client(app_client, monkeypatch, db_session.get_bind(), record_property,
                             overrides={("nineturn", "up_count"): 9}) as (_, calls, _):
-        response = app_client.get(PATH, params={"tsCode": "603806.SH", "endDate": "2026-05-29", "debug": int(debug)})
+        response = app_client.get(PATH, params=params)
     assert response.status_code == 200, response.text
     payload = response.json()
     assert len(calls) == 1
@@ -121,11 +134,12 @@ def test_prod_daily_maps_nine_turn_from_the_single_calculation(app_client, db_se
         {"tradeDate": day, "tradeTime": None, "direction": "UP", "sequenceNumber": 9, "completed": True}
         for day in ("2026-05-28", "2026-05-29")
     ]
-    assert "quote" not in payload and "nextEndDate" not in payload["meta"]
+    assert ("quote" in payload) == debug
+    assert "nextEndDate" not in payload["meta"]
     assert (payload["debugInfo"] is not None) == debug
 
 
-def test_prod_page_init_keeps_daily_nine_turn_capability_and_prior_quote(app_client, db_session):
+def test_prod_page_init_keeps_daily_nine_turn_capability_without_daily_data(app_client, db_session):
     _ensure_stock_detail_tables(db_session)
     previous = date(2026, 8, 12)
     anchor = date(2026, 8, 13)
@@ -133,10 +147,6 @@ def test_prod_page_init_keeps_daily_nine_turn_capability_and_prior_quote(app_cli
         Security(ts_code="000001.SZ", symbol="000001", name="平安银行", security_type="EQUITY"),
         TradeCalendar(exchange="SSE", trade_date=previous, is_open=True, pretrade_date=date(2026, 8, 11)),
         TradeCalendar(exchange="SSE", trade_date=anchor, is_open=True, pretrade_date=previous),
-        EquityFactorPro(ts_code="000001.SZ", trade_date=previous, close_qfq=11,
-                        turnover_rate=99, volume_ratio=99, source="tushare"),
-        EquityDailyBasic(ts_code="000001.SZ", trade_date=previous, turnover_rate=0, volume_ratio=None),
-        EquityDailyBasic(ts_code="000001.SZ", trade_date=anchor, turnover_rate=1, volume_ratio=2),
     ])
     db_session.commit()
 
@@ -146,15 +156,16 @@ def test_prod_page_init_keeps_daily_nine_turn_capability_and_prior_quote(app_cli
     )
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["quote"]["tradeDate"] == previous.isoformat()
-    assert payload["quote"]["turnoverRate"] == 0
-    assert payload["quote"]["volumeRatio"] is None
+    assert "quote" not in payload and "dataStatus" not in payload
+    assert payload["pageContext"]["tradeDate"] == anchor.isoformat()
+    assert payload["pageContext"]["prevTradeDate"] == previous.isoformat()
+    assert payload["debugInfo"] is None
     assert payload["capabilities"]["supportsNineTurn"] is True
     assert payload["capabilities"]["nineTurnPeriods"] == ["day"]
 
 
 @pytest.mark.parametrize("environment", ["local", "prod"])
-def test_main_router_retires_only_the_stock_daily_nine_turn_endpoint(tmp_path, environment):
+def test_main_router_retires_the_stock_and_index_daily_nine_turn_endpoints(tmp_path, environment):
     # The main router snapshots its profile at import. A fresh process gives
     # each case the real aggregation without starting the Web lifespan.
     env_file = tmp_path / "test.env"
@@ -172,14 +183,18 @@ index = "/api/v1/wealth/market/index-detail"
 app = FastAPI()
 app.include_router(router, prefix="/api")
 with TestClient(app) as client:
-    paths = client.get("/openapi.json").json()["paths"]
+    api = client.get("/openapi.json").json()
+    paths = api["paths"]
     assert client.get(f"{stock}/nine-turn", params={"tsCode": "000001.SZ"}).status_code == 404
     assert f"{stock}/nine-turn" not in paths
     assert f"{stock}/kline" in paths
-    assert f"{index}/nine-turn" in paths
+    assert client.get(f"{index}/nine-turn", params={"tsCode": "000001.SH"}).status_code == 404
+    assert f"{index}/nine-turn" not in paths
+    assert f"{index}/kline" in paths
     schema = paths[f"{stock}/page-init"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
-    expected = "LocalStockDetailPageInitResponseDto" if sys.argv[1] == "local" else "StockDetailPageInitResponseDto"
-    assert schema["$ref"].rsplit("/", 1)[-1] == expected
+    assert schema["$ref"].endswith("/StockDetailPageInitResponseDto")
+    props = api["components"]["schemas"]["StockDetailPageInitResponseDto"]["properties"]
+    assert set(props) == {"pageContext", "stock", "chartDefaults", "capabilities", "debugInfo"}
     if sys.argv[1] == "prod":
         minute = f"{stock}/minute-nine-turn"
         assert minute not in paths
