@@ -49,6 +49,7 @@ from orchestrator.defs.assets.index_daily import (
     raw_index_daily,
     silver_index_daily,
 )
+from orchestrator.defs.assets.index_daily_basic import raw_tushare_index_daily_basic
 from orchestrator.defs.assets.index_daily_nineturn_prod_core import (
     prod_core_index_daily_nineturn,
 )
@@ -379,6 +380,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     *GOLD_STK_MINS_QFQ_NINETURN_ASSETS,
     *GOLD_STK_MINS_QFQ_MACD_KDJ_ASSETS,
     raw_tushare_index_basic,
+    raw_tushare_index_daily_basic,
     raw_tushare_index_weight,
     silver_index_basic,
     raw_index_daily,

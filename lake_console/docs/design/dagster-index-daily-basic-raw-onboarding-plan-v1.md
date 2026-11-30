@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-11-30。历史补录改为按当前日回包中的 15 个代码逐年取数。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
+更新日期 2026-11-30。历史补录按当前日回包中的 15 个代码逐年取数。阶段 1 已完成 Raw 开发与隔离验收，正式单日样本和历史补录待执行。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
 
 ## 1. 目标和范围
 
@@ -41,3 +41,5 @@
 | 3. 分批正式补录 | 经批准从 2020 年起按年处理待补日期。核对 15 个指数的年度页账、有效交易日、正式文件和事件。先验 2020 年各代码起点，再逐年推进。遇到中断先复用已校验的年度区间和日候选。 |
 
 首次正式样本之前须核对当前 Tushare 凭据可用、正式 Dagster 加载的版本、队列并发和两处文件系统。实际登记、正式样本、历史回补由运营分别批准。实施落点、隔离与正式验收的证据要求见 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md)。[DG 接入模板](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
+
+阶段 1 在临时作业中验证了年度准备与正式同构的单日发布流程。科创 50 发布前后的两个候选分别读回 14 行和 15 行，历史发布与重放的源请求次数为零。阶段 2 的三个正式样本仍按上表执行。 [隔离验收记录](dagster-index-daily-basic-raw-low-level-design-v1.md#阶段-1-隔离验收记录)

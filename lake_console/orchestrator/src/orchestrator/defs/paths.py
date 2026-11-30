@@ -133,6 +133,39 @@ def lake_path_template(path: Path) -> str:
     return path.as_posix()
 
 
+def raw_index_daily_basic_path(root: Path, partition_key: str) -> Path:
+    from orchestrator.defs.index_daily_basic_contract import index_daily_basic_iso_day
+
+    if partition_key != PATH_TEMPLATE_PARTITION_KEY:
+        index_daily_basic_iso_day(partition_key)
+    return lake_path(
+        root, RAW, "tushare", "index_daily_basic",
+        f"trade_date={partition_key}", "part-000.parquet",
+    )
+
+
+def index_daily_basic_history_staging_path(staging_root: Path, batch_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{64}", batch_id):
+        raise ValueError("指数每日指标历史批次号无效")
+    return staging_root / "index_daily_basic" / f"history_batch_id={batch_id}"
+
+
+def raw_index_daily_basic_staging_path(
+    staging_root: Path, partition_key: str, *, run_id: str | None = None,
+    history_batch_id: str | None = None,
+) -> Path:
+    from orchestrator.defs.index_daily_basic_contract import index_daily_basic_iso_day
+
+    index_daily_basic_iso_day(partition_key)
+    if history_batch_id is not None and run_id is None:
+        batch_root = index_daily_basic_history_staging_path(staging_root, history_batch_id)
+    elif history_batch_id is None and run_id and re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        batch_root = staging_root / "index_daily_basic" / f"run_id={run_id}"
+    else:
+        raise ValueError("指数每日指标候选需要一个有效运行号或历史批次号")
+    return batch_root / f"trade_date={partition_key}" / "part-000.parquet"
+
+
 def raw_index_weight_path(root: Path, partition_key: str) -> Path:
     from orchestrator.defs.index_weight_contract import split_index_weight_partition
 

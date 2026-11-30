@@ -27,6 +27,9 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     StockWeeklySource,
     weekly_column_specs,
 )
+from orchestrator.tushare_download.contracts.index_daily_basic import (
+    INDEX_DAILY_BASIC_CONTRACT,
+)
 from orchestrator.tushare_download.contracts.index_weekly import (
     SOURCE_FIELDS as INDEX_PERIOD_SOURCE_FIELDS,
 )
@@ -95,6 +98,20 @@ SILVER_STOCK_FACTOR_PRO_SCHEMA = tuple(
 )
 
 RAW_DAILY_BASIC_SCHEMA = tuple(ColumnContract(*spec) for spec in DAILY_BASIC_COLUMN_SPECS)
+
+RAW_INDEX_DAILY_BASIC_SCHEMA = tuple(
+    ColumnContract(
+        field.name,
+        kind,
+        field.description,
+    )
+    for field, kind in zip(
+        INDEX_DAILY_BASIC_CONTRACT.fields,
+        ("VARCHAR", "VARCHAR", *("DECIMAL(20,4)",) * 5,
+         "DECIMAL(12,4)", "DECIMAL(12,4)", *("DECIMAL(18,4)",) * 3),
+        strict=True,
+    )
+)
 
 RAW_STK_PERIOD_BAR_ADJ_WEEK_SCHEMA = tuple(
     ColumnContract(*spec)

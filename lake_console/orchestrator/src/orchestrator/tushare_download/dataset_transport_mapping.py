@@ -49,6 +49,7 @@ class DatasetTransportMapping:
 
 # Dataset onboarding owns source evidence; this binding never selects an SDK fallback.
 BINDINGS = (
+    TransportBinding(dataset_id="index_daily_basic", source_api_name="index_dailybasic"),
     TransportBinding(dataset_id="index_weekly", source_api_name="index_weekly"),
     TransportBinding(dataset_id="index_monthly", source_api_name="index_monthly"),
     TransportBinding(dataset_id="index_weight", source_api_name="index_weight"),
