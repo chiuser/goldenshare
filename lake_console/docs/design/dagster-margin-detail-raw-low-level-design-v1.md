@@ -1,6 +1,6 @@
 # DG 融资融券交易明细 Raw 详细设计 v1
 
-状态：2026-11-30，融资融券交易明细 DG Raw 已完成隔离验收和 2026-11-27 正式单分区验收。两条明细 sensor 保持停止。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-11-30，融资融券交易明细 DG Raw 已完成隔离验收和 2026-11-27 正式单分区验收。两条明细 sensor 已启用，首次自动日更待观察。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -14,7 +14,7 @@
 
 ## 2. 下载单元与字段合同
 
-使用共享 `TushareDownloader`，登记 `margin_detail` v1 和独立 `http_pro` 绑定。正式单元为 `BY_POINT` + 一个 `YYYY-MM-DD`，实际 `trade_date=YYYYMMDD`。正式更新不按 `ts_code` 筛选，保留现行源端返回的沪深京股票和 ETF 等证券。`ts_code` 只供私有发布样本及获批验证使用，不进入运营补录入口。长日期区间仅可经获批历史方案拆成单日，未确定回补起始日。 [Tushare 本地说明 59](../../../docs/sources/tushare/股票数据/两融及转融通/0059_融资融券交易明细.md) · [线上说明](https://tushare.pro/document/2?doc_id=59)
+使用共享 `TushareDownloader`，登记 `margin_detail` v1 和独立 `http_pro` 绑定。正式单元为 `BY_POINT` + 一个 `YYYY-MM-DD`，实际 `trade_date=YYYYMMDD`。正式更新不按 `ts_code` 筛选，保留现行源端返回的沪深京股票和 ETF 等证券。`ts_code` 只供私有发布样本及获批验证使用，不进入运营补录入口。长日期区间仅可经获批历史方案拆成单日，起点见第 9 节。 [Tushare 本地说明 59](../../../docs/sources/tushare/股票数据/两融及转融通/0059_融资融券交易明细.md) · [线上说明](https://tushare.pro/document/2?doc_id=59)
 
 - 字段严格按 `trade_date, ts_code, name, rzye, rqye, rzmre, rqyl, rzche, rqchl, rqmcl, rzrqye` 显式请求。`trade_date` 和 `ts_code` 是非空 `VARCHAR`，`name` 可空 `VARCHAR`。八个可空数值字段采用 `DOUBLE`，保留原单位、合法空值和小数。`rzye`、`rqye`、`rzmre`、`rzche`、`rzrqye` 用元，`rqyl`、`rqchl`、`rqmcl` 保存源数量。`name` 列缺失、`name=NULL` 两种情况分别验收。
 - 分页用 `limit=1000`、`offset` 从 0 递增 1000。该页长已有 [2026-07-30 真实分页对账](../../../docs/datasets/margin-detail-low-level-design-v1.md#7-2026-08-0203-历史证据)。检查 `UnitResult.termination.all_scopes_complete`、已接收页数、末页 offset 和行数。各页必须包含同一组 11 个字段，通过列名映射到固定物理顺序。任何缺列、额外字段或未完成分页的单元均不可发布。真实 11-27 样本覆盖短页，整页后的空页终止由隔离测试验证。
@@ -74,3 +74,13 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 正式验收通过。同日仅一次运行，状态 `SUCCESS`，从运行开始至结束 7.656 秒。共享下载器实际发送 5 次并完成 5 页，末页 offset 4000。正式 Parquet 为 232,177 字节，含全部 11 个物理列，`name` 无空值。4,492 个业务键均唯一且属于 2026-11-27，沪 2,019、深 2,119、北 354。按排序键计算的摘要与前期同日源样本一致，文件指纹与本次物化一致，两项 check 均对应物化记录 `8464515` 并通过。汇总和明细的四条 sensor 复核均为 `STOPPED`。 [正式运行](http://127.0.0.1:3000/runs/04873033-afbe-4270-995a-6cb0c2847894)
 
 2026-11-30 晚分别只读查询 `600000.SH`、`000001.SZ`、`920992.BJ` 的当日明细，三个请求均为空。正式日历记载 12 月 1 日为 11 月 30 日之后的首个开市日，按源说明次晨约 08:30 开始观察。此次验收期间未登记或运行 11 月 30 日分区。 [Tushare 发布时间](https://tushare.pro/document/2?doc_id=59)
+
+## 8. 正式 sensor 启用
+
+管理员批准启用融资融券交易明细的两条 sensor，按[接入方案第 6 节](dagster-market-margin-raw-onboarding-plan-v1.md#6-启用汇总和明细的四条-sensor)的原生入口执行。启用预检在最近已验收的 11 月 27 日正式 Raw 中复核沪深北三个探测样本，各有一条。下一开市日 12 月 1 日北京时间 08:30 起探测 11 月 30 日的样本，齐备后由原 job 完整分页。
+
+北京时间 20:42 启用后读回两条均为 `RUNNING`。首次自然检查中分区已登记，更新检查处于探测窗口之外。盘点时 DG Raw 和正式分区登记均只有 2026-11-27 一天。
+
+## 9. 历史回补范围
+
+管理员确认从 2013-01-04 开始，衔接已正式验收的 2026-11-27，当前历史缺口 3,374 个开市日。2013-01-04 的源明细有 276 个唯一键，沪 180、深 96，显式 `name` 列均为空。2023-02-13 的北交所样本 `835185.BJ` 已取到。同日完整分页、唯一证券键和物理 11 列仍按本资产合同验收，并按北交所启动日分段校验应有市场。现有代码仍要求沪深北齐备，分段校验及正式批量方案未实施。 [历史范围与源样本](dagster-market-margin-raw-onboarding-plan-v1.md#7-两融历史回补起点)
