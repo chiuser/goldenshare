@@ -2,7 +2,7 @@
 
 状态为正式 Raw 历史初始化已完成，包含正式小样本和剩余全量发布，证据见 §14。隔离验收见 §10，公共 HTTP 双期、分页和隔离文件对账见 §11，实际发送限频修正后相同样本的 19 个相邻发送间隔均达标，见 §12。Raw 历史范围纳入退市 A 股，北交所改码证券用新代码。自动日更沿用上游股票清单的检查结果，按股票和报告期做差集。同一只股票同时缺年报和一季报时合并请求，已入库后的已知更正由运营指定股票和报告期刷新。披露窗口延长 15 个自然日，截止日已发出首个源请求的作业跨零点完成。失败后按冻结的完整请求清单人工重跑。逐文件发布前保存候选摘要，发布中断时用正式文件核对。每分钟 260 次是 Raw 作业运行上限。§14 正式历史验收时更新 sensor 为 `STOPPED`。
 
-Silver 的业务规则已确认，生成方案见 §16，低层设计和验收见 §17。低层设计待评审。
+Silver 生成方案见 §16，低层设计见 §17。步骤 1 已完成开发与隔离验收，结果见 §18。
 
 ## 1. 目标与范围
 
@@ -292,7 +292,7 @@ Silver 为每只股票每个季度提供一份有效的流通股东名单。首�
 
 步骤 1 先按 §15 已核对的 Raw 字段和名单证据构造隔离样本，验证同一期好坏名单分别处理、已发布名单变更先报错，以及人工确认后读回新名单。步骤 2 再用获准的正式 Raw 样本逐项对账，结果写隔离目录。正式小样本、历史处理范围和启用自动触发分别按阶段确认。
 
-## 17. Silver 低层设计（待评审）
+## 17. Silver 低层设计
 
 ### 17.1 作业、范围与读写边界
 
@@ -304,6 +304,8 @@ Silver 为每只股票每个季度提供一份有效的流通股东名单。首�
 | 正式和候选路径 | 正式文件为 `/Volumes/datasource/data_lake/silver/stock_top10_floatholders/report_period=YYYY-MM-DD/part-000.parquet`。候选和运行证据在 `/Volumes/datasource/data_lake_staging/top10_floatholders_silver/<run_id>/`。Silver 资产是唯一正式写入入口，候选文件通过同文件系统逐期原子替换。 |
 | 依赖与并发 | `raw_top10_floatholders_path` 定位输入，读取 Raw 当前物理文件的九字段、行数及内容摘要。当前正式 `QueuedRunCoordinator` 的全局并发是 1。Raw、Silver 及人工重跑均走该队列，单次作业内串行。正式执行前复核同样的队列和挂载边界。 |
 | 实现落点 | 在 `defs/assets`、`defs/jobs`、`defs/checks` 各登记本 Silver 资产、作业和检查。`defs/run_contracts` 定义本层运行输入及列契约，`defs/io` 放本数据集 SQL、候选与发布。`defs/paths.py` 增加 Silver 及 staging 路径。`LAKE_ASSET_CATALOG` 用 `DERIVED_FROM_ASSETS` 登记资产、报告期文件布局、字段、检查、发布与性能合同。 |
+
+资产登记使用数据集 `stock_top10_floatholders`（前十大流通股东 Silver）、`silver/basic_data` 层及领域、`basic` 组、`derived` 来源和 `stock_top10_floatholders_effective_list` 派生合同。字段见 §17.2，路径见本节。登记非分区报告期文件模型、派生构建与初始化来源、阻断检查 `silver_stock_top10_floatholders_contract_check`、单报告期逐文件原子替换和仅 Dagster 运行事件。运行不访问外部源，性能范围见 §17.6。
 
 代码核查已覆盖 Raw 作业、资产、物理检查和文件发布调用链，以及 schema、路径和目录登记。Raw 当前按 `ts_code + end_date` 替换本批收到的行，以 `UNION ALL` 保留源记录，因此版本选择在 Silver 计算内完成。SQL 复用现有 DuckDB 连接、`COPY` 和安全文件辅助函数。共用期末日期的验证规则。历史只读和业务侧消费范围均以正式 Parquet 为准。 [Raw 输入和发布代码](../../orchestrator/src/orchestrator/defs/io/top10_floatholders.py) · [文件辅助函数](../../orchestrator/src/orchestrator/defs/io/stock_period_raw.py) · [资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py) · [Dagster 资产依赖](https://docs.dagster.io/guides/build/assets)
 
@@ -343,6 +345,8 @@ Silver 为每只股票每个季度提供一份有效的流通股东名单。首�
 
 人工核验以公司原报告或更正公告为依据，登记股票、报告期、有效披露范围、公告日期与链接、核验人、选择依据、当前 Raw 规范记录组摘要、原正式组摘要及准许保留的 Raw 行摘要。Raw 行摘要在九字段中以归一化账户名代替名称原文，由固定列顺序和显式 NULL 表示生成。组摘要对去重后的有序行摘要计算。若源缺少公告里的正确行，先通过原 Raw 指定期入口刷新，再按新的源记录核验。运营通过版本化的逐期核验清单维护证据，建议沿用工程已有 `seeds` 目录管理来源明确的人工数据，放在本数据集专属 `seeds/basic/top10_floatholders_reviews/`，作业只读取本期受控清单，将所用版本写入 `range.json`。同一组已核验且再次读到相同源时复用。Raw 规范记录组变化，或正式旧组与核验时不同且未等于已批准的目标结果时，该确认失效，差异重新提交人工。 [现有人工数据的版本化参考](../../orchestrator/src/orchestrator/seeds/quote/stk_mins_price_corrections.py)
 
+核验清单文件名为 `YYYY-MM-DD.json`，顶层为 `report_period` 和 `reviews`。每项包含 `ts_code`、`raw_group_sha`、`old_group_sha`、`selected_raw_rows`、`disclosure_date`、`disclosure_url`、`disclosure_scope`、`reviewer` 和 `reason`。从 `result.json` 取组摘要，从 `exceptions.parquet` 的 Raw 行取 `row_sha`，将整份有效名单的行摘要放在 `selected_raw_rows`。首次生成时 `old_group_sha` 为 JSON 的 `null`。运营核验公告并提交版本后，用同一个 Silver 作业传入报告期和该股票代码。 [核验输入与执行](../../orchestrator/src/orchestrator/defs/io/top10_floatholders_silver.py)
+
 ### 17.5 候选校验、发布与失败恢复
 
 1. 作业在 `range.json` 记录报告期、股票范围、Raw 摘要、已有正式 Silver 摘要及所用核验清单版本，逐项保存本期处理结果。使用 DuckDB 分组和 `COPY` 生成一个候选文件。没有新增或获准替换的组时记录处理结果，跳过文件替换。
@@ -381,3 +385,26 @@ Silver 为每只股票每个季度提供一份有效的流通股东名单。首�
 | 放行证据 | 提供新增 Silver 测试、现有 Raw 定向回归、资产与运行合同静态检查及文档核对结果。步骤 1 的验收材料只报告隔离证据。 |
 
 开工审计已核对 Raw 合同、发布辅助函数、隔离测试入口和注册边界。项目 `.venv` 的 Dagster、DuckDB、pytest 和 Ruff 均可用。当前核对支持进入步骤 1 的开发与隔离验证，实际执行以设计和步骤 1 的授权为准。
+
+## 18. Silver 步骤 1 实现与隔离验收
+
+本阶段交付了单报告期的手工作业、Silver 资产及其物理检查，和 Raw Parquet 的关系只读。新增的列、路径和检查已纳入 DG 资产目录及合同检查。CodeGraph 核对了 Raw 作业、资产、文件合同、发布辅助函数和 catalog 注册边界，完成后索引已同步。 [Silver 作业](../../orchestrator/src/orchestrator/defs/jobs/top10_floatholders_silver.py) · [名单转换 SQL](../../orchestrator/src/orchestrator/defs/io/top10_floatholders_silver_sql.py) · [发布检查](../../orchestrator/src/orchestrator/defs/checks/top10_floatholders_silver_checks.py)
+
+| 已确认口径 | 隔离证据 |
+| --- | --- |
+| 行去重与名单版本 | 浦发银行形状的 14 行归为 10 行，两个不同保险账户均保留。两个公告日名单相同则合并，数值差异列出待核验。鸣志电器形状的同日 18 行待核验，人工提交证据后发布 10 行。气派科技和拉卡拉按各自公告口径选取。 |
+| 条数与部分发布 | 9 条时报出该股票，同期 10 条的名单发布。维远股份形状的 24 条并列名单全保留，立中集团形状的 20 条扩展名单经人工确认后全保留。 |
+| 已有名单 | 新候选变化时列出具体字段，按原值读回旧名单，其他符合条件的股票同时发布。只重算指定股票并提交人工核验记录后，目标名单更新。新版 Raw 变更后旧核验记录失效。 |
+| 同一运行与文件保护 | 无差异或全数待核验时没有新的物化或通过事件。有发布时由同一运行的阻断检查读回。候选物理错误时旧文件保留，替换前可重建，替换后可按摘要补记，遇到第三版结果拒绝覆盖。 |
+
+前十大流通股东 Silver 和 Raw 的 42 项测试通过，其中 Silver 16 项、Raw 26 项。资产目录、检查治理、运行合同和项目定义加载的 132 项受保护回归通过。初次普通 pytest 误纳入一项要求专用启动器的治理用例，已改用仓库现有受保护运行器复验。Ruff 全项目致命错误基线及改动文件规则均通过。 [Silver 隔离用例](../../orchestrator/tests/test_top10_floatholders_silver.py)
+
+按照目前最大单期行数构造的隔离输入为 55,959 行，使用 128 MB DuckDB 内存上限、2 线程、禁止溢写。55,950 行通过并发布到临时 Lake，另一个仅有 9 行的股票报错。生成作业主体约 0.291 秒，当次临时 staging 约 1,987,088 字节，输出 Parquet 为 59,408 字节。同输入重刷约 0.258 秒。模拟替换前中断后，重新读取、计算和校验候选合计约 0.299 秒。模拟替换后中断，恢复时核对并补写发布记录约 0.031 秒。这些计时和字节数适用于本次生成的隔离数据，步骤 2 使用正式 Raw 代表样本核对成员、字段与性能。
+
+### 18.1 提交前对照 LLD 复验
+
+提交前审计发现两处缺口。候选生成和原校验共用同一条合并查询，漏掉整组股票后仍能通过。现已分别从已发布旧名单和获准新名单构建预期集合，对候选做双向差集。故意让候选少掉一组应保留的旧名单或一组获准的新名单，两种情况均在替换前失败，原文件摘要不变。
+
+差异明细原先会把同一账户的多个候选版本写成「候选缺少」。现已列明该账户有多个版本，保留两个 Raw 股数和 Silver 旧值，字段差异只在可逐项比较时给出。两个问题先用三个隔离反例复现，再修正和复验。还补验了两份不完整名单不得拼成一份、原正式组摘要失效和数值精度分别拦截。
+
+复验共通过 46 项，其中 Silver 20 项、Raw 26 项。资产目录、检查治理、运行合同和项目定义加载的 132 项受保护回归复验通过。相同 55,959 行规模的隔离样本首次生成约 0.310 秒，替换前中断后重算约 0.275 秒，替换后核对补记约 0.033 秒。授权范围为本地隔离开发和测试。 [发布校验](../../orchestrator/src/orchestrator/defs/io/top10_floatholders_silver.py) · [差异与验收用例](../../orchestrator/tests/test_top10_floatholders_silver.py)

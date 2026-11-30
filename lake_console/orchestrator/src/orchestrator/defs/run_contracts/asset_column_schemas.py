@@ -42,6 +42,19 @@ RAW_TOP10_FLOAT_HOLDERS_SCHEMA = tuple(
     for field in TOP10_FLOAT_HOLDERS_CONTRACT.fields
 )
 
+SILVER_STOCK_TOP10_FLOATHOLDERS_SCHEMA = (
+    ColumnContract("ts_code", "VARCHAR", "源股票代码"),
+    ColumnContract("end_date", "DATE", "自然季度末报告期"),
+    ColumnContract("ann_date", "DATE", "源公告日期，可为空"),
+    ColumnContract("holder_name", "VARCHAR", "入选记录的源股东名称"),
+    ColumnContract("holder_name_key", "VARCHAR", "仅统一全角连字符的完整股东名称"),
+    ColumnContract("hold_amount", "BIGINT", "流通股持股股数"),
+    ColumnContract("hold_ratio", "DECIMAL(10,4)", "占总股本比例（%），可为空"),
+    ColumnContract("hold_float_ratio", "DECIMAL(10,4)", "占流通股本比例（%），可为空"),
+    ColumnContract("hold_change", "BIGINT", "源持股变动值，可为空"),
+    ColumnContract("holder_type", "VARCHAR", "源股东类型，可为空"),
+)
+
 RAW_INDEX_WEEKLY_SCHEMA = tuple(
     ColumnContract(
         field.name,

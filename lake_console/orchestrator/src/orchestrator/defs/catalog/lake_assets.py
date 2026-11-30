@@ -97,6 +97,7 @@ from orchestrator.defs.paths import (
     silver_stock_nineturn_daily_path,
     silver_stock_suspend_confirmed_path,
     silver_stock_suspend_daily_path,
+    silver_stock_top10_floatholders_path,
     silver_trade_calendar_path,
 )
 from orchestrator.defs.run_contracts.asset_column_schemas import (
@@ -194,6 +195,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_STOCK_NINETURN_DAILY_SCHEMA,
     SILVER_STOCK_SUSPEND_CONFIRMED_SCHEMA,
     SILVER_STOCK_SUSPEND_DAILY_SCHEMA,
+    SILVER_STOCK_TOP10_FLOATHOLDERS_SCHEMA,
     SILVER_TRADE_CALENDAR_SCHEMA,
 )
 from orchestrator.defs.run_contracts.asset_tags import AssetLayer, DataDomain
@@ -299,6 +301,12 @@ from orchestrator.defs.run_contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_ASSET,
     TOP10_FLOAT_HOLDERS_CHECK,
 )
+from orchestrator.defs.run_contracts.top10_floatholders_silver import (
+    SILVER_TOP10_FLOATHOLDERS_ASSET,
+    SILVER_TOP10_FLOATHOLDERS_CHECK,
+    SILVER_TOP10_FLOATHOLDERS_CONTRACT,
+    SILVER_TOP10_FLOATHOLDERS_DATASET,
+)
 from orchestrator.tushare_download.contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_DATASET,
     TOP10_FLOAT_HOLDERS_SOURCE_DOC,
@@ -366,6 +374,9 @@ class PartitionModel(str, Enum):
     ANN_DATE_PARTITION_RAW_ANNS_D = "ann_date_partition_raw_anns_d"
     NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD = (
         "non_partitioned_raw_top10_floatholders_by_report_period"
+    )
+    NON_PARTITIONED_SILVER_STOCK_TOP10_FLOATHOLDERS_BY_REPORT_PERIOD = (
+        "non_partitioned_silver_stock_top10_floatholders_by_report_period"
     )
     WEEK_END_PARTITION_RAW_STK_PERIOD_BAR_ADJ_WEEK = "week_end_partition_raw_stk_period_bar_adj_week"
     FULL_FILE_SILVER_STOCK_SUSPEND_CONFIRMED = "full_file_silver_stock_suspend_confirmed"
@@ -899,6 +910,12 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModelFamily.NON_PARTITIONED, AssetLayer.RAW, TOP10_FLOAT_HOLDERS_DATASET,
         None, PartitionPhysicalLayout.PARTITION_FILE,
         notes="无 Dagster 分区；按源 end_date 写 report_period 目录。",
+    ),
+    _model(
+        PartitionModel.NON_PARTITIONED_SILVER_STOCK_TOP10_FLOATHOLDERS_BY_REPORT_PERIOD,
+        PartitionModelFamily.NON_PARTITIONED, AssetLayer.SILVER, SILVER_TOP10_FLOATHOLDERS_DATASET,
+        None, PartitionPhysicalLayout.PARTITION_FILE,
+        notes="无 Dagster 分区；逐自然季末发布有效股东名单。",
     ),
     _model(
         PartitionModel.FULL_FILE_SILVER_STOCK_SUSPEND_CONFIRMED,
@@ -2002,6 +2019,26 @@ LAKE_ASSET_CATALOG = (
             source_request_policy="up to 1000 rows/page; per-run approved rate, request and time limits",
             notes="自然日披露窗口；按股票与报告期补缺；双期合并；逐页暂存和逐期原子提升。",
         ),
+    ),
+    _derived_entry(
+        asset_key=SILVER_TOP10_FLOATHOLDERS_ASSET,
+        dataset_id=SILVER_TOP10_FLOATHOLDERS_DATASET,
+        layer=AssetLayer.SILVER,
+        data_domain=DataDomain.BASIC_DATA,
+        group_name="basic",
+        data_contract=SILVER_TOP10_FLOATHOLDERS_CONTRACT,
+        column_schema=SILVER_STOCK_TOP10_FLOATHOLDERS_SCHEMA,
+        path_template=lake_path_template(silver_stock_top10_floatholders_path(
+            PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY,
+        )),
+        partition_model=(
+            PartitionModel.NON_PARTITIONED_SILVER_STOCK_TOP10_FLOATHOLDERS_BY_REPORT_PERIOD
+        ),
+        blocking_check_names=(SILVER_TOP10_FLOATHOLDERS_CHECK,),
+        batch_grain="one report_period per run",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
+        notes="只读 Raw 季末文件；按股票核验变化；写单期有效名单。",
     ),
     _tushare_raw_entry(
         asset_key=DAILY_BASIC_ASSET,
