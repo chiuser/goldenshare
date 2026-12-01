@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测 LLD v1
 
-**两项技术决定已确认，尚未开发。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义新增功能。原成交额及行情字段的已验收规则见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。下面是实施设计。
+**第 1 阶段本机后端与 API 已完成并通过独立审计，待管理员确认。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义新增功能。原成交额及行情字段的已验收规则见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。本阶段实际结果见[§8](#major-etf-net-subscription-phase-1-audit)。
 
 ## 1. 代码落点和读写边界
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | App | 复用 `src/app/api/v1/router.py` 的 `_include_local_etf_activity`、`require_quote_access`、现有异常工厂及 `no-store`。`APP_ENV` 须显式为 `dev` 或 `local`，`GOLDENSHARE_LAKE_ROOT` 解析后只接受 `/Volumes/datasource/data_lake`。保留现行 Wealth 本地构建入口。非本地返回 404。 |
 | Foundation | `src/foundation/clients/local_lake/etf_daily_reader.py` 的 `EtfDailyLakeReader` 增加 ETF 份额规模正式分区路径枚举，复用文件类型、路径约束和截止时间的已有做法。批量读复用 `query_parquet` 的字段、类型、根目录和读取截止检查。日历复用该 reader 已装配的 `LakeTradeCalendarReader.range_rows`。此层不决定 ETF 名单、方向和加总。 |
-| Biz | `src/biz/queries/wealth/market/major_etf_monitor/major_etf_monitor_query.py` 编排原行情查询和本次份额查询，复用唯一的有序 `_WATCH_CODES` 及 `months_before`。本模块的份额 SQL 与 DTO 负责缺数、覆盖、汇总和表格合并。人工核实的份额单位变更计划登记在同目录 `share_unit_events.py`，随应用版本生效。 |
+| Biz | `src/biz/queries/wealth/market/major_etf_monitor/major_etf_monitor_query.py` 编排原行情查询和同目录 `major_etf_net_subscription_query.py` 的份额查询，两者复用唯一的有序 `_WATCH_CODES` 及 `months_before`。份额 SQL 与 DTO 负责缺数、覆盖、汇总和表格合并。人工核实的份额单位变更登记在同目录 `share_unit_events.py`，随应用版本生效。 |
 | HTTP | `src/biz/api/wealth/market/major_etf_monitor.py` 的 `get_major_etf_monitor` 复用现有路由和北京时间入参。扩展 `src/biz/schemas/wealth/market/major_etf_monitor.py` 中现有响应。 |
 | Wealth | `wealth/src/features/wealth-exploration/major-etf-monitor/` 下的 API 类型、`useMajorEtfMonitor`、`MajorEtfMonitor`、`MajorEtfTurnoverChart`、`MajorEtfQuotes` 配套迁移。新增同模块净申购图和金额 formatter。切换状态由 `MajorEtfMonitor` 管理。上方全市场图表共享组件的默认高度、刻度和交互维持原行为。 |
 
@@ -128,7 +128,7 @@ CodeGraph 用 `codegraph_explore` 核对了 App 装配、Biz API/query/DTO、Fou
 | A6 非本地构建、性能和回退 | 默认构建和 `local-dg` 构建分别核对入口。记录两模块同页首次及重试的分段耗时、状态、文件数和 5 秒时限。验证成套回退后五列表、成交额和共享客户端回归。 |
 | A7 疑似筛查及人工确认 | 用方案 §4.1 的已知拆分样本，分别验证复权因子在下一开市日才变化、暂缺因子时仍可出疑似记录。验证普通波动、仅有份额大增和输入无效的反例。复核实际固定名单的历史样本并记录阈值依据。疑似记录不改变 API 金额或方向；同代码确认后只改变 DG 跨单位那一天。核对名单外记录不进正式结果。 |
 
-后端阶段在隔离测试环境使用 `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider tests/web/test_wealth_market_major_etf_monitor_api.py tests/web/test_wealth_market_etf_activity_api.py`。前端阶段使用 `npm --prefix wealth run typecheck`、`npm --prefix wealth run test`，并用 `npm --prefix wealth run build -- --outDir <本任务临时目录>/dist-default` 和 `npm --prefix wealth run build -- --mode local-dg --outDir <本任务临时目录>/dist-local` 验证两种构建。测试数据、报告和输出使用本任务在 `/private/tmp` 的目录。本轮只完成文档与证据核对。
+后端阶段在隔离测试环境使用 `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider tests/web/test_wealth_market_major_etf_monitor_api.py tests/web/test_wealth_market_etf_activity_api.py`。本机依照 `scripts/local-build-and-run.sh` 从仓库加载技术指标包源码。前端阶段使用 `npm --prefix wealth run typecheck`、`npm --prefix wealth run test`，并用 `npm --prefix wealth run build -- --outDir <本任务临时目录>/dist-default` 和 `npm --prefix wealth run build -- --mode local-dg --outDir <本任务临时目录>/dist-local` 验证两种构建。测试数据、报告和输出使用本任务在 `/private/tmp` 的目录。
 
 ## 7. 编码门禁矩阵
 
@@ -153,4 +153,19 @@ CodeGraph 用 `codegraph_explore` 核对了 App 装配、Biz API/query/DTO、Fou
 | 2.17 核心真实用例 | 适用。§3 字段和 §6 A4/A5 分别走真实 API 与真实页面消费。 |
 | 2.18 八项原则 | 全部适用。事实统一 §2/A2，契约 §3/A4，配置 §1/A4/A6，默认 §3–4/A1/A5，排序与筛选 §2/A2/A4，预算 §5/A6，可观测和异常 §3/A4/A6，用户可见结果 §4/A5。 |
 
-**后续验证。** 方案 §6 的接口增量、每日筛查和人工核实后展示规则已确认。筛查阈值待用真实样本校准，本机验收前核对固定名单的适用事件，并以 A1–A7 的实际结果更新验收记录。
+**后续验证。** 每日筛查阈值待用真实样本校准。本机整体验收前核对固定名单的适用事件，并以 A5–A7 的实际结果更新验收记录。
+
+<a id="major-etf-net-subscription-phase-1-audit"></a>
+
+## 8. 第 1 阶段独立审计记录
+
+2026-12-02，用实际 App 路由注册方式在进程内请求本机接口。使用正式 DG Parquet 和真实的同日 DG ETF 基础信息引用。在本次验证中隔离账户数据库，网络访问限制为本机 `127.0.0.1:3000`，两次请求各读取一次同日元数据。用独立 DuckDB 读取和 Python 十进制公式计算预期，逐项比对返回数据。
+
+| 项目 | 实测及结论 |
+| --- | --- |
+| A1 日期与路径范围 | 行情日 2026-12-01，1 个月起日 11-01。份额日 2026-11-30，1 个月起日 10-30 共 22 个开市日，3 个月共 60 个开市日、854 条名单内原始行（含 08-28 的前值基准）。实测查询打开 61 个份额文件、60 个日线文件、1 个 ETF 基础信息文件及 1 份交易日历。份额文件体积合计 4,460,065 字节，日线与基础信息文件体积合计 3,326,079 字节。行情与份额日期各自取值。 |
+| A2 固定名单与数字 | 60 个净申购点（840 个单只日差）、60 个成交额点以及 14 行最新数据逐项一致。11-30 当日 −143.32 亿元，近 5 个交易日 +680.03 亿元，申购／赎回／持平 3／11／0，金额和份额变化均覆盖 14／14。10-29 历史点 +108.80 亿元，方向 6／8／0。510300.SH 的 11-30 净申购估值 −82.74 亿元，与 12-01 行情共列。 |
+| A3 缺数与已确认事件 | 隔离临时 Parquet 验证缺日、坏日期、重复键、无效净值、真实零、极小非零值和整窗无可算金额。缺当日净值时金额覆盖 13／14、份额变化 14／14、累计有效 4／5 天。隔离的公告确认记录只影响对应代码跨新旧单位那天，后续同单位比较恢复。固定 14 只的版本记录目前为空，名单外示例未登记为正式产品事件。 |
+| A4 真路由和隔离 | 两组 API 回归共 63 项通过，覆盖鉴权、非本地 404、来源路径限制、原行情 503、份额失败时保留行情和重试恢复。独立实测首次请求 558.20 毫秒、重试 127.19 毫秒。真实 DG 基础信息引用分别 56.52、22.54 毫秒。份额目录枚举分别 41.4、41.4 毫秒，日历分别 6.6、5.5 毫秒，份额 Parquet 核对与查询分别约 41.2、21.7 毫秒。两次响应均在 5 秒预算内。这里记录的是进程内 API 实测，浏览器端到端性能在本机整体验收时测量。 |
+
+Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API，桌面接入、每日筛查和真实浏览器验收留待对应阶段。

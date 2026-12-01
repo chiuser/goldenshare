@@ -11,11 +11,16 @@ from time import monotonic
 import duckdb
 import httpx
 
-from src.foundation.clients.local_lake.reference_data_reader import LakeTradeCalendarReader
+from src.foundation.clients.local_lake.reference_data_reader import (
+    TRADE_CALENDAR_LOCATION,
+    LakeTradeCalendarReader,
+)
+from src.foundation.clients.reference_data import TradeCalendarRow
 
 _DUCKDB_CONFIG = {"threads": "1", "max_temp_directory_size": "0B"}
 _DAILY_DIRECTORY = "silver/quote/etf_daily"
 _BASIC_DIRECTORY = "silver/basic/etf_basic"
+_SHARE_DIRECTORY = "raw/tushare/etf_share_size"
 _PART_FILE = "part-000.parquet"
 _DG_GRAPHQL_URL = "http://127.0.0.1:3000/graphql"
 _MATERIALIZATION = """
@@ -54,13 +59,35 @@ class EtfDailyLakeReader:
         self.calendar = LakeTradeCalendarReader(root, connection_config=_DUCKDB_CONFIG)
 
     def daily_files(self, *, through: date, deadline: float, require_directory: bool = False) -> dict[date, Path]:
+        return self._trade_date_files(
+            _DAILY_DIRECTORY, through=through, deadline=deadline, require_directory=require_directory,
+        )
+
+    def share_files(self, *, through: date, deadline: float) -> dict[date, Path]:
+        return self._trade_date_files(
+            _SHARE_DIRECTORY, through=through, deadline=deadline, require_directory=True, confine_files=True,
+        )
+
+    def share_calendar(self, *, start: date, end: date, deadline: float) -> tuple[TradeCalendarRow, ...]:
+        root = self.root
+        if root is None or not (root / TRADE_CALENDAR_LOCATION / "full" / _PART_FILE).resolve().is_relative_to(root):
+            raise EtfDailyReadError("ETF 份额计算的交易日历不在正式 DG 根目录")
+        return self.calendar.range_rows(
+            exchange="SSE", start=start, end=end, timeout_seconds=remaining_etf_read_seconds(deadline),
+        )
+
+    def _trade_date_files(
+        self, location: str, *, through: date, deadline: float, require_directory: bool,
+        confine_files: bool = False,
+    ) -> dict[date, Path]:
         root = self.root
         if root is None:
             raise EtfDailyReadError("ETF 动态未配置正式 DG 根目录")
-        directory = root / _DAILY_DIRECTORY
+        directory = root / location
         try:
-            if not directory.resolve().is_relative_to(root):
-                raise EtfDailyReadError("ETF 日线目录不在正式 DG 根目录")
+            resolved = directory.resolve()
+            if not resolved.is_relative_to(root) or (confine_files and resolved != directory):
+                raise EtfDailyReadError(f"ETF 数据目录不在正式 DG 位置：{location}")
             try:
                 partitions = list(directory.iterdir())
             except FileNotFoundError:
@@ -82,12 +109,15 @@ class EtfDailyLakeReader:
                 path = partition / _PART_FILE
                 try:
                     if S_ISREG(path.stat().st_mode):
+                        if confine_files and not path.resolve().is_relative_to(directory):
+                            raise EtfDailyReadError("ETF 份额文件不在正式 ETF 份额目录")
                         files[day] = path
                 except FileNotFoundError:
                     continue
+            remaining_etf_read_seconds(deadline)
             return files
         except OSError as exc:
-            raise EtfDailyReadError("无法枚举本地 DG ETF 日线分区") from exc
+            raise EtfDailyReadError(f"无法枚举本地 DG ETF 数据分区：{location}") from exc
 
     def basic_file(self, *, day: date, daily_file: Path, deadline: float) -> Path:
         # `daily_file` was located under root by daily_files for this same request.

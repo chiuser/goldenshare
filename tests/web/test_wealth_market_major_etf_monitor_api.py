@@ -1,6 +1,6 @@
 """Exercise the registered monitor route with DG-shaped Parquet and isolated auth/metadata."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import importlib
 import json
 from types import SimpleNamespace
@@ -14,6 +14,7 @@ import pytest
 from src.app.dependencies import get_db_session
 from src.app.exceptions import install_exception_handlers
 from src.app.web.middleware import RequestIdMiddleware
+from src.biz.queries.wealth.market.major_etf_monitor import share_unit_events
 from src.foundation.clients.local_lake import etf_daily_reader
 from src.foundation.clients.local_lake.reference_data_reader import LakeTradeCalendarReader
 from src.foundation.config.settings import Settings, get_settings
@@ -27,12 +28,21 @@ _CODES = (
 )
 _OUTSIDER = "511360.SH"
 _SNAPSHOT = "a" * 64
-_EMPTY = {"status": "empty", "tradeDate": None, "oneMonthStartDate": None, "trend": [], "quotes": []}
+_EMPTY_NET = {"status": "empty", "shareTradeDate": None, "oneMonthStartDate": None, "trend": [], "latest": None}
+_NO_SHARE = {"netSubscriptionAmountYuan": None, "netSubscriptionMissingReason": None}
+_EMPTY = {
+    "status": "empty", "tradeDate": None, "oneMonthStartDate": None, "trend": [], "quotes": [],
+    "netSubscription": _EMPTY_NET,
+}
 _UNAVAILABLE = "MAJOR_ETF_MONITOR_SOURCE_UNAVAILABLE"
 
 
 def _daily_path(root, day):
     return root / "silver" / "quote" / "etf_daily" / f"trade_date={day}" / "part-000.parquet"
+
+
+def _share_path(root, day):
+    return root / "raw" / "tushare" / "etf_share_size" / f"trade_date={day}" / "part-000.parquet"
 
 
 def _write_parquet(db, path, table):
@@ -59,6 +69,26 @@ def _write_names(path, rows):
         db.execute("CREATE TABLE basic (ts_code VARCHAR, csname VARCHAR, extname VARCHAR, cname VARCHAR)")
         db.executemany("INSERT INTO basic VALUES (?, ?, ?, ?)", rows)
         _write_parquet(db, path, "basic")
+
+
+def _write_shares(path, rows, *, nav_type="DECIMAL(18,8)"):
+    # Physical DG RAW_ETF_SHARE_SIZE_SCHEMA preserves source dates and DECIMAL precisions.
+    with duckdb.connect(":memory:") as db:
+        db.execute(f"""CREATE TABLE shares (
+            trade_date VARCHAR, ts_code VARCHAR, total_share DECIMAL(24,6), nav {nav_type}
+        )""")
+        if rows:
+            db.executemany("INSERT INTO shares VALUES (?, ?, ?, ?)", rows)
+        _write_parquet(db, path, "shares")
+
+
+def _write_calendar(root, rows):
+    # DG Silver calendar carries natural days, including closed days and the SSE prior-session link.
+    with duckdb.connect(":memory:") as db:
+        db.execute("CREATE TABLE calendar (exchange VARCHAR, trade_date DATE, is_open BOOLEAN, pretrade_date DATE)")
+        db.executemany("INSERT INTO calendar VALUES (?, ?, ?, ?)", rows)
+        path = root / "silver" / "calendar" / "trade_calendar" / "full" / "part-000.parquet"
+        _write_parquet(db, path, "calendar")
 
 
 def _rows(codes, *, amount=100):
@@ -95,6 +125,7 @@ def lake(tmp_path):
         path.parent.mkdir(parents=True)
         path.write_text("out of range")
     (current.parent.parent / "trade_date=20260330").mkdir()
+    _share_path(root, _TODAY).parent.parent.mkdir(parents=True)
     return SimpleNamespace(root=root, current=current, basic=basic, daily_dir=current.parent.parent)
 
 
@@ -137,8 +168,17 @@ def request_api(wiring, lake, monkeypatch):
     def forbidden(*_args, **_kwargs):
         pytest.fail("The monitor route may not read the trade calendar")
 
-    for method in ("latest_open_among", "recent_open_rows", "range_rows"):
+    for method in ("latest_open_among", "recent_open_rows"):
         monkeypatch.setattr(LakeTradeCalendarReader, method, forbidden)
+
+    calendar_reads = []
+    range_rows = LakeTradeCalendarReader.range_rows
+
+    def read_calendar(self, **kwargs):
+        calendar_reads.append(kwargs)
+        return range_rows(self, **kwargs)
+
+    monkeypatch.setattr(LakeTradeCalendarReader, "range_rows", read_calendar)
 
     requests = []
     reference = {"day": _TODAY.isoformat(), "daily": str(lake.current), "basic": str(lake.basic), "available": True}
@@ -180,7 +220,7 @@ def request_api(wiring, lake, monkeypatch):
     monkeypatch.setattr(etf_daily_reader.EtfDailyLakeReader, "query_parquet", read)
     return SimpleNamespace(
         client=_client(wiring, APP_ENV="local", GOLDENSHARE_LAKE_ROOT=str(lake.root)),
-        requests=requests, reference=reference, reads=reads,
+        requests=requests, reference=reference, reads=reads, calendar_reads=calendar_reads,
     )
 
 
@@ -200,6 +240,7 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
     data = response.json()
     assert data == {
         "status": "ready", "tradeDate": "2026-03-31", "oneMonthStartDate": "2026-02-28",
+        "netSubscription": _EMPTY_NET,
         "trend": [
             {"tradeDate": "2025-12-31", "amountYuan": 1_400_000.0},
             {"tradeDate": "2026-01-05", "amountYuan": None},
@@ -209,12 +250,12 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
         ],
         "quotes": [
             {"tsCode": _CODES[0], "name": "沪深300ETF", "closePrice": 4.125, "priceChangePct": -0.28,
-             "amountYuan": 234_500.0},
+             "amountYuan": 234_500.0, **_NO_SHARE},
             {"tsCode": _CODES[1], "name": "扩位简称", "closePrice": 4.0, "priceChangePct": 0.0,
-             "amountYuan": 0.0},
+             "amountYuan": 0.0, **_NO_SHARE},
             *[
                 {"tsCode": code, "name": "基金全称" if code == _CODES[2] else None,
-                 "closePrice": 4.0, "priceChangePct": 0.0, "amountYuan": 100_000.0}
+                 "closePrice": 4.0, "priceChangePct": 0.0, "amountYuan": 100_000.0, **_NO_SHARE}
                 for code in _CODES[2:]
             ],
         ],
@@ -222,6 +263,7 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
     assert request_api.requests == [{"day": "2026-03-31"}]
     days = [date(2025, 12, 31), date(2026, 1, 5), date(2026, 2, 27), date(2026, 3, 2), _TODAY]
     assert request_api.reads == [(*(_daily_path(lake.root, day) for day in days), lake.basic)]
+    assert request_api.calendar_reads == []
 
 
 def test_partial_latest_keeps_all_14_rows_and_does_not_report_a_partial_sum(request_api, lake):
@@ -232,6 +274,7 @@ def test_partial_latest_keeps_all_14_rows_and_does_not_report_a_partial_sum(requ
     assert [quote["tsCode"] for quote in data["quotes"]] == list(_CODES)
     assert data["quotes"][0] == {
         "tsCode": _CODES[0], "name": "沪深300ETF", "closePrice": None, "priceChangePct": None, "amountYuan": None,
+        **_NO_SHARE,
     }
     assert data["quotes"][1]["amountYuan"] == 0.0
 
@@ -337,3 +380,279 @@ def test_local_mode_rejects_nonformal_root_before_any_metadata_read(wiring, tmp_
     monkeypatch.setattr(etf_daily_reader.EtfDailyLakeReader, "basic_file", forbidden)
     client = _client(wiring, APP_ENV="dev", GOLDENSHARE_LAKE_ROOT=str(tmp_path / "other"))
     _assert_unavailable(client.get(_PATH))
+
+
+_TEST_SHARE_DAYS = tuple(date(2026, 3, day) for day in (24, 25, 26, 27, 30, 31))
+
+
+@pytest.fixture
+def share_history(lake):
+    days = []
+    start = date(2025, 12, 30)
+    previous = date(2025, 12, 29)
+    for offset in range((_TODAY - start).days + 1):
+        day = start + timedelta(days=offset)
+        # Weekday fixture with an explicit New Year's closure.
+        opened = day.weekday() < 5 and day != date(2026, 1, 1)
+        days.append(("SSE", day, opened, previous))
+        if opened:
+            previous = day
+    _write_calendar(lake.root, days)
+    inputs = {}
+    for i, day in enumerate(_TEST_SHARE_DAYS):
+        raw_date = day.strftime("%Y%m%d")
+        rows = [
+            (raw_date, code, 100 + 2 * i if n == 0 else 100 - i if n == 1 else 100, 4 if n == 0 else 2)
+            for n, code in enumerate(_CODES)
+        ]
+        inputs[day] = rows
+        _write_shares(_share_path(lake.root, day), [*reversed(rows), (raw_date, _OUTSIDER, 10_000 * (i + 1), 1000)])
+    for excluded in (date(2025, 12, 28), date(2026, 3, 29), date(2026, 4, 1)):
+        path = _share_path(lake.root, excluded)
+        path.parent.mkdir(parents=True)
+        path.write_text("out of range or closed day")
+    return SimpleNamespace(inputs=inputs, calendar=days)
+
+
+def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, share_history):
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    assert data["tradeDate"] == net["shareTradeDate"] == "2026-03-31"
+    assert net["status"] == "ready" and net["oneMonthStartDate"] == "2026-02-28"
+    assert data["oneMonthStartDate"] == "2026-02-28"
+    assert [point["tradeDate"] for point in net["trend"]] == [
+        row[1].isoformat() for row in share_history.calendar if row[2] and row[1] >= _START
+    ]
+    assert len(net["trend"]) < len(share_history.calendar)
+    assert net["trend"][-6]["netSubscriptionAmountYuan"] is None
+    assert net["latest"] == {
+        "tradeDate": "2026-03-31", "netSubscriptionAmountYuan": 60_000.0,
+        "amountCoverageCount": 14, "shareChangeCoverageCount": 14, "subscriptionCount": 1, "redemptionCount": 1,
+        "unchangedCount": 12, "fiveTradeDayNetSubscriptionAmountYuan": 300_000.0, "fiveTradeDayCoverageCount": 5,
+    }
+    assert net["trend"][-5] == {
+        key: value for key, value in net["latest"].items() if not key.startswith("fiveTradeDay")
+    } | {"tradeDate": "2026-03-25"}
+    assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
+    assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 12)]
+    assert [row["netSubscriptionMissingReason"] for row in data["quotes"]] == [None] * 14
+    assert request_api.reads[-1] == tuple(_share_path(lake.root, day) for day in _TEST_SHARE_DAYS)
+    assert request_api.requests == [{"day": "2026-03-31"}]
+    [calendar] = request_api.calendar_reads
+    assert (calendar["exchange"], calendar["start"], calendar["end"]) == ("SSE", _START, _TODAY)
+    assert calendar["timeout_seconds"] <= 5
+
+
+@pytest.mark.parametrize("later", ["quote", "share"])
+def test_quote_and_share_dates_are_independent(request_api, lake, share_history, later):
+    if later == "quote":
+        _share_path(lake.root, _TODAY).unlink()
+    else:
+        latest_quote = date(2026, 3, 30)
+        earlier = _daily_path(lake.root, latest_quote)
+        _write_daily(earlier, latest_quote, _latest_rows())
+        # This fixture file is in range when the quote date moves one day earlier.
+        _write_daily(_daily_path(lake.root, date(2025, 12, 30)), date(2025, 12, 30), _rows(_CODES))
+        lake.current.unlink()
+        request_api.reference.update(day=latest_quote.isoformat(), daily=str(earlier))
+    result = request_api.client.get(_PATH)
+    assert result.status_code == 200
+    data = result.json()
+    assert data["tradeDate"] == ("2026-03-31" if later == "quote" else "2026-03-30")
+    assert data["netSubscription"]["shareTradeDate"] == ("2026-03-30" if later == "quote" else "2026-03-31")
+    assert len(data["quotes"]) == 14
+
+
+@pytest.mark.parametrize("keep_snapshot", [False, True])
+def test_share_only_returns_fixed_quotes_and_existing_names_if_available(request_api, lake, share_history, keep_snapshot):
+    if keep_snapshot:
+        _write_daily(lake.current, _TODAY, _rows([_OUTSIDER]))
+    else:
+        lake.daily_dir.rename(lake.daily_dir.with_name("isolated"))
+        lake.daily_dir.mkdir()
+    result = request_api.client.get(_PATH)
+    assert result.status_code == 200
+    data = result.json()
+    assert data["status"] == "ready" and data["netSubscription"]["status"] == "ready"
+    assert data["tradeDate"] == (_TODAY.isoformat() if keep_snapshot else None)
+    assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
+    assert all(row["amountYuan"] is None and row["closePrice"] is None for row in data["quotes"])
+    assert data["quotes"][0]["name"] == ("沪深300ETF" if keep_snapshot else None)
+    assert data["quotes"][0]["netSubscriptionAmountYuan"] == 80_000.0
+
+
+@pytest.mark.parametrize(("fault", "reason", "direction_coverage"), [
+    ("missing", "shareUnavailable", 13), ("duplicate", "shareUnavailable", 13),
+    ("bad_date", "shareUnavailable", 13), ("date_mismatch", "shareUnavailable", 13),
+    ("zero_share", "shareUnavailable", 13), ("missing_nav", "navUnavailable", 14), ("zero_nav", "navUnavailable", 14),
+])
+def test_invalid_one_share_row_keeps_latest_day_and_masks_totals(
+    request_api, lake, share_history, caplog, fault, reason, direction_coverage,
+):
+    first, *remaining = share_history.inputs[_TODAY]
+    raw_day, code, share, nav = first
+    replacement = {
+        "missing": [], "duplicate": [first, first],
+        "bad_date": [("2026-03-31", code, share, nav)],
+        "date_mismatch": [("20260330", code, share, nav)],
+        "zero_share": [(raw_day, code, 0, nav)],
+        "missing_nav": [(raw_day, code, share, None)],
+        "zero_nav": [(raw_day, code, share, 0)],
+    }[fault]
+    _write_shares(_share_path(lake.root, _TODAY), [*replacement, *remaining])
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    assert net["status"] == "ready" and net["shareTradeDate"] == _TODAY.isoformat()
+    assert net["latest"]["amountCoverageCount"] == 13
+    assert net["latest"]["shareChangeCoverageCount"] == direction_coverage
+    assert net["latest"]["netSubscriptionAmountYuan"] is None
+    assert net["latest"]["fiveTradeDayNetSubscriptionAmountYuan"] is None
+    assert net["latest"]["fiveTradeDayCoverageCount"] == 4
+    assert data["quotes"][0]["netSubscriptionAmountYuan"] is None
+    assert data["quotes"][0]["netSubscriptionMissingReason"] == reason
+    assert data["quotes"][1]["netSubscriptionAmountYuan"] == -20_000.0
+    assert data["quotes"][0]["closePrice"] == 4.125
+    if fault == "duplicate":
+        assert "重复键=1" in caplog.text
+    if fault in ("bad_date", "date_mismatch"):
+        assert "日期无效键=1" in caplog.text
+
+
+def test_missing_previous_open_partition_never_compares_to_earlier_record(request_api, lake, share_history):
+    _share_path(lake.root, date(2026, 3, 30)).unlink()
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    assert net["status"] == "ready" and net["shareTradeDate"] == _TODAY.isoformat()
+    missing_day, latest = net["trend"][-2:]
+    assert missing_day["tradeDate"] == "2026-03-30"
+    assert missing_day["netSubscriptionAmountYuan"] is latest["netSubscriptionAmountYuan"] is None
+    assert missing_day["shareChangeCoverageCount"] == latest["shareChangeCoverageCount"] == 0
+    assert net["latest"]["fiveTradeDayCoverageCount"] == 3
+    assert all(row["netSubscriptionMissingReason"] == "shareUnavailable" for row in data["quotes"])
+
+
+def test_published_share_partition_with_no_target_rows_is_ready_with_empty_amounts(
+    request_api, lake, share_history,
+):
+    for day in _TEST_SHARE_DAYS:
+        _share_path(lake.root, day).unlink()
+    _write_shares(_share_path(lake.root, _TODAY), [("20260331", _OUTSIDER, 100, 1)])
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    assert net["status"] == "ready" and net["shareTradeDate"] == _TODAY.isoformat()
+    assert net["trend"] and all(point["netSubscriptionAmountYuan"] is None for point in net["trend"])
+    assert net["latest"]["amountCoverageCount"] == net["latest"]["shareChangeCoverageCount"] == 0
+    assert net["latest"]["fiveTradeDayCoverageCount"] == 0
+    assert all(row["netSubscriptionMissingReason"] == "shareUnavailable" for row in data["quotes"])
+
+
+def test_prior_nav_not_required_and_true_zero_is_not_missing(request_api, lake, share_history):
+    prev, latest = _TEST_SHARE_DAYS[-2:]
+    pday, pcode, pshare, _ = share_history.inputs[prev][0]
+    _write_shares(_share_path(lake.root, prev), [(pday, pcode, pshare, None), *share_history.inputs[prev][1:]])
+    day, code, _, _ = share_history.inputs[latest][0]
+    _write_shares(_share_path(lake.root, latest), [(day, code, pshare + 1, 2), *share_history.inputs[latest][1:]])
+    data = request_api.client.get(_PATH).json()
+    assert data["netSubscription"]["latest"]["amountCoverageCount"] == 14
+    assert data["netSubscription"]["latest"]["netSubscriptionAmountYuan"] == 0
+    assert data["netSubscription"]["latest"]["fiveTradeDayCoverageCount"] == 4
+    assert data["quotes"][0]["netSubscriptionAmountYuan"] == 20_000.0
+
+
+def test_first_open_date_reads_its_seed_and_small_nonzero_amount_keeps_direction(request_api, lake, share_history):
+    seed = date(2025, 12, 30)
+    _write_shares(_share_path(lake.root, seed), [(seed.strftime("%Y%m%d"), code, 100, 2) for code in _CODES])
+    _write_shares(_share_path(lake.root, _START), [
+        (_START.strftime("%Y%m%d"), code, "100.000001" if i == 0 else 100, 2)
+        for i, code in enumerate(_CODES)
+    ])
+    net = request_api.client.get(_PATH).json()["netSubscription"]
+    assert net["trend"][0] == {
+        "tradeDate": _START.isoformat(), "netSubscriptionAmountYuan": 0.02,
+        "amountCoverageCount": 14, "shareChangeCoverageCount": 14, "subscriptionCount": 1,
+        "redemptionCount": 0, "unchangedCount": 13,
+    }
+    assert request_api.reads[-1][:2] == (_share_path(lake.root, seed), _share_path(lake.root, _START))
+
+
+def test_share_deadline_does_not_discard_successful_quote_query(request_api, monkeypatch):
+    def time_out(*_args, **_kwargs):
+        raise TimeoutError("test share deadline")
+
+    monkeypatch.setattr(etf_daily_reader.EtfDailyLakeReader, "share_files", time_out)
+    response = request_api.client.get(_PATH)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["netSubscription"] == {**_EMPTY_NET, "status": "unavailable"}
+    assert data["quotes"][0]["closePrice"] == 4.125
+
+
+def test_confirmed_event_affects_only_the_cross_unit_comparison(request_api, lake, share_history, monkeypatch):
+    event = _TEST_SHARE_DAYS[-2]
+    previous_rows = share_history.inputs[event]
+    current_rows = share_history.inputs[_TODAY]
+    _write_shares(_share_path(lake.root, event), [(previous_rows[0][0], _CODES[0], 1_000, 1), *previous_rows[1:]])
+    _write_shares(_share_path(lake.root, _TODAY), [(current_rows[0][0], _CODES[0], 1_002, 1), *current_rows[1:]])
+    original = request_api.client.get(_PATH).json()
+    assert original["netSubscription"]["trend"][-2]["netSubscriptionAmountYuan"] == 8_920_000.0
+    record = share_unit_events.ShareUnitChange(_CODES[0], event, "https://example.test/disclosure", _TODAY)
+    outsider = share_unit_events.ShareUnitChange(_OUTSIDER, _TODAY, "https://example.test/outsider", _TODAY)
+    monkeypatch.setattr(share_unit_events, "CONFIRMED_SHARE_UNIT_CHANGES", (record, outsider))
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    masked = net["trend"][-2]
+    assert masked["netSubscriptionAmountYuan"] is None
+    assert masked["amountCoverageCount"] == masked["shareChangeCoverageCount"] == 13
+    assert masked["subscriptionCount"] == 0
+    assert net["latest"]["netSubscriptionAmountYuan"] == 0.0
+    assert net["latest"]["fiveTradeDayCoverageCount"] == 4
+    assert data["quotes"][0]["netSubscriptionAmountYuan"] == 20_000.0
+    assert data["quotes"][0]["netSubscriptionMissingReason"] is None
+
+    latest_record = share_unit_events.ShareUnitChange(_CODES[0], _TODAY, record.announcement_url, event)
+    monkeypatch.setattr(share_unit_events, "CONFIRMED_SHARE_UNIT_CHANGES", (latest_record,))
+    _write_shares(_share_path(lake.root, _TODAY), current_rows[1:])
+    data = request_api.client.get(_PATH).json()
+    assert data["quotes"][0]["netSubscriptionMissingReason"] == "shareUnitChange"
+
+
+@pytest.mark.parametrize("problem", ["dir", "schema", "calendar_gap", "closed_latest", "prior_link", "path_escape"])
+def test_share_source_error_preserves_original_quotes_and_retry_recovers(request_api, lake, share_history, caplog, problem):
+    raw_file = _share_path(lake.root, _TODAY)
+    original_raw = raw_file.read_bytes()
+    if problem == "dir":
+        directory = raw_file.parent.parent
+        directory.rename(directory.with_name("isolated-share"))
+    elif problem == "schema":
+        _write_shares(raw_file, share_history.inputs[_TODAY], nav_type="DOUBLE")
+    elif problem == "path_escape":
+        target = lake.root / "other-source.parquet"
+        target.write_bytes(original_raw)
+        raw_file.unlink()
+        raw_file.symlink_to(target)
+    else:
+        rows = share_history.calendar
+        if problem == "calendar_gap":
+            rows = rows[:-2] + rows[-1:]
+        elif problem == "closed_latest":
+            rows = rows[:-1] + [("SSE", _TODAY, False, date(2026, 3, 30))]
+        else:
+            rows = rows[:-1] + [("SSE", _TODAY, True, date(2026, 3, 27))]
+        _write_calendar(lake.root, rows)
+    response = request_api.client.get(_PATH)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "ready" and data["tradeDate"] == _TODAY.isoformat()
+    assert data["netSubscription"] == {**_EMPTY_NET, "status": "unavailable"}
+    assert data["quotes"][0]["closePrice"] == 4.125
+    assert all(row["netSubscriptionMissingReason"] is None for row in data["quotes"])
+    assert response.headers["x-request-id"] in caplog.text
+
+    if problem == "dir":
+        directory.with_name("isolated-share").rename(directory)
+    elif problem in ("schema", "path_escape"):
+        raw_file.unlink()
+        raw_file.write_bytes(original_raw)
+    else:
+        _write_calendar(lake.root, share_history.calendar)
+    assert request_api.client.get(_PATH).json()["netSubscription"]["status"] == "ready"
