@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**本机桌面页和 API 已验收。每日自动筛查已完成开发与隔离审计，待正式 DG 接续验证。** 本机页面验收和筛查审计分别见[第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance)与[每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit)。
+**开发与本机验收阶段已收尾。** 本机桌面页和 API 已验收，每日自动筛查已完成开发与隔离审计。正式 DG 自动接续待试运行验证。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [阶段性收尾](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-stage-closeout)
 
 ## 1. 目标和范围
 
