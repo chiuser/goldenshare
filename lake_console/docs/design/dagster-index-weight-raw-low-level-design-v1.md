@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 详细设计 v1
 
-更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 隔离验收、[阶段 2 五个正式样本](#index-weight-phase-two-formal-acceptance)和[阶段 3 首批正式补录](#index-weight-phase-three-first-acceptance)均已通过。2020 年及以后月份的剩余历史待后续批次。阶段 4 月更和 7 天补查已确认，见 §7。
+更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 隔离验收、[阶段 2 五个正式样本](#index-weight-phase-two-formal-acceptance)、[阶段 3 首批正式补录](#index-weight-phase-three-first-acceptance)及 [2020 年全年补录](#index-weight-phase-three-2020-acceptance)均已通过。2021 年及以后月份的剩余历史待后续批次。阶段 4 月更和 7 天补查已确认，见 §7。
 
 ## 1. 分区、清单和代码落点
 
@@ -144,6 +144,45 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B -m o
 | 创业板指 `399006.SZ__2019-12` | 100 | 1 | 2,042 | [193bd396](http://127.0.0.1:3000/runs/193bd396-66e8-4fcf-906d-4fce2e66d28c) |
 
 独立验收读回七份正式 Raw，逐份对照物理列、批次日期、行数、唯一键、页账和文件指纹。七份均只有 `2019-12-31` 批次，共 3,988 行。七个分区各对应一条成功运行、一条物化及绑定该物化的两项通过检查，合计 14 项。六个新分区的物化与已提升候选检查点一致。发布和验收均无新增源请求。首批通过，保留阶段 2 的全部样本和本批正式记录，2020 年及以后没有新增补录。
+
+<a id="index-weight-phase-three-2020"></a>
+
+### 4.5 阶段 3 的 2020 年批次
+
+管理员已批准补录 2020 年度。`through` 固定为 `2020-12`。上证综指、上证 50、沪深 300、中证 1000、中证 500、深证成指和创业板指各取 2020-01 至 2020-12，共 84 个分区。科创 50 只取 2020-08 至 2020-12，共 5 个分区，2020-07 沿用 [阶段 2 正式验收](#index-weight-phase-two-formal-acceptance)中既有文件和事件。预演应生成 89 个待补分区、8 个单指数连续区间，合计覆盖 2020 年的 90 个应交付分区。
+
+| 项目 | 执行与预算 |
+| --- | --- |
+| 源请求 | 8 个区间，末月截至 `20201231`。沿用 7,000 行页长和满页继续的规则。按 §4 的实测密度估算，上证综指 4 页、中证 1000 为 2 页，其余六只各 1 页，预计 12 次首发。每页最多三次同页重试，全批累计最多 **48 次实际发送**，含首发、翻页、重试和续跑重取。到上限且需要下一次发送时停发。 |
+| 准备和发布 | 一次仅在内存处理一个指数区间，按实际 `trade_date` 分月写候选。最多新增 89 份候选、89 份正式 Raw、89 条物化和 178 条通过检查记录。正式文件经候选检查点和指纹复核后逐文件原子提升。用原单月作业先发布上证综指 2020-01，核对用的是年度候选、两项检查与本次物化对应。其余已验证的分区按指数组提交到原队列，每个分区单独运行一次，沿用正式并发 1、`dagster/priority=-1` 和 `dagster/max_retries=0`。提交时记录每个 Run ID，队列与其他任务共用。按首批实测，89 次作业运行累计约 8–10 分钟，排队、候选准备和验收另计。发布不请求 Tushare。 |
+| 中断与空月 | 每轮启动前记额度、保留独立日志和退出状态，按 §4.2 的实发或保守扣减规则重算余额，此处总额为 48。准备被中断时沿用冻结清单和批次号，跳过已合格候选。完整区间返回空月时，只对该缺口按原批次和余额做一轮有界补查，合格候选不重取。余额不足、再查仍为空或文件、事件不一致时，保留现场并列明缺口。只提交通过校验的候选，已发布的分区继续复用。提交结果不明时按精确分区查 Run ID，既有运行按原状态接续。 |
+| 独立验收 | 对 90 个目标按集合核对正式文件、物化和绑定该物化的两项检查，逐分区核对候选与正式指纹、批次日期和行数。首次发布抽读上证综指 1 月；最终物理明细按每只指数新增的首末月份做有界抽读，另核对异常分区，不重跑已通过的作业。每个源区间的请求和页数按 `source_download_id` 去重。验收为零次源请求。90 个目标均交付、实际发送不超 48 且两项检查通过后，本年度通过。 |
+
+使用 §4.3 的正式工作目录、`DAGSTER_HOME`、Lake 根和 API。清单和每次进度记录放在 `/private/tmp` 的本任务目录。预演应与开工审计的批次号 `9c122682c41509672e65b7289424e8f9d826b6c0123b241733dedcdd7d551678` 一致。准备前复核代码位置、正式队列、凭据、同设备和 89 份目标文件及在途运行。首次 `weight_request_budget=48`，准备命令的完整参数如下。已经通过的 2020-07 科创 50 只纳入读回验收。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B -m orchestrator.defs.bootstrap.index_weight_history --lake-root /Volumes/datasource/data_lake --partition-file "$weight_partition_file" --through 2020-12
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B -m orchestrator.defs.bootstrap.index_weight_history --lake-root /Volumes/datasource/data_lake --partition-file "$weight_partition_file" --through 2020-12 --prepare --batch-id "$weight_batch_id" --max-requests "$weight_request_budget" > "$weight_attempt_log" 2>&1
+```
+
+发布通过正式 `orchestrator/__repository__` 的原 GraphQL 入口。动态分区集合为 `index_weight_index_months`，`ops.raw_tushare_index_weight.config.history_batch_id` 固定为该候选所属批次。按指数组读取有限运行状态和物化、检查记录，收尾以全年集合统一对账。2021 年及以后留到后续批准的年度批次。
+
+本轮临时控制入口为 `/private/tmp/gs-index-weight-2020.FI8o4BFX/control.py`。`preflight` 执行正式环境只读核对及离线预演，`prepare` 按上面的参数、额度和日志规则启动现有 CLI。正式发布和只读验收使用以下命令，临时控制文件在完成后清理。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/gs-index-weight-2020.FI8o4BFX/control.py publish
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/gs-index-weight-2020.FI8o4BFX/control.py audit
+```
+
+<a id="index-weight-phase-three-2020-acceptance"></a>
+
+### 4.6 2020 年正式补录与独立验收
+
+2026-12-02，预演冻结的 89 个待补分区和 8 个查询区间与计划一致。正式准备一次完成，耗时 14.690 秒，共实发 11 次、返回 11 页、写出 47,993 行。上证综指 3 页，中证 1000 为 2 页，其余六只各 1 页。没有重试、续跑或空缺分区，48 次额度余 37 次。2020 年 7 月科创 50 的原样本仍为 50 行，全年合计 48,043 行。
+
+89 个新分区原生作业全部成功。首个从 [上证综指 1 月](http://127.0.0.1:3000/runs/9b4cc783-35c1-4f1b-a6f1-342a15d545af)开始，最后完成 [创业板指 12 月](http://127.0.0.1:3000/runs/277a1488-d8a1-44d5-bc84-961cb1a87225)。从首次提交到末次结束共 937.494 秒，其中作业累计执行 475.744 秒，单作业中位耗时 5.256 秒。其余为正式队列等待、启动与组间提交等耗时。发布没有新增源请求。
+
+独立验收用时 2.114 秒。对 90 份正式 Raw 和对应物化核对了文件指纹、批次日与行数，新增分区再与各自的已提升候选检查点核对。按各指数补录首末月份及科创 50 原样本共抽读 17 份，物理四列和唯一键均通过。90 条物化绑定的 180 项检查全部通过，正式文件共 478,068 字节，没有缺口。按 §4 的 2026 年 10 月测算截点剩余 631 个计划分区，2021 年及以后的批次待确认。
 
 ## 5. 分阶段验收对账
 

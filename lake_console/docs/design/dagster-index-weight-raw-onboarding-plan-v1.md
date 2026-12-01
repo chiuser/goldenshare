@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 接入方案 v1
 
-更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。阶段 2 五个正式样本全部通过，共 5 次 Tushare 请求、3,138 行、5 份 Raw、5 条物化和 10 项检查通过记录。阶段 3 首批已通过，新增六份 2019 年 12 月 Raw，沿用上证综指原样本，七只均有 12 月 31 日批次。2020 年及以后月份的剩余历史待后续批次。阶段 4 月更规则已确认，待开发。见 [阶段 2 正式验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)和[阶段 3 首批验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-first-acceptance)。
+更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。[阶段 2 五个正式样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)、[阶段 3 的 2019 年 12 月首批](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-first-acceptance)和 [2020 年全年补录](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-2020-acceptance)均已通过。2021 年及以后月份的剩余历史待后续批次。阶段 4 月更规则已确认，待开发。
 
 ## 1. 目标和范围
 
@@ -39,5 +39,7 @@
 阶段 2 之前要核验正式版本、队列、源凭据及同设备 staging。各阶段保持独立审批与证据，执行细节见 [LLD](dagster-index-weight-raw-low-level-design-v1.md)。[DG 接入模板](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
 
 阶段 3 首批每只指数预计一个短页，合计预计 6 次。24 次是全批上限，依据为六个逻辑页各一次首发和最多三次同页重试。首批续跑先按日志和检查点核算余额。若上一轮实际发送数无法确认，按该轮启动时分配的上限扣减，已核对的候选和正式文件仍可复用。预算耗尽后暂停新增源请求，追加预算须另行批准。[续跑及预算规则](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-first-batch)
+
+阶段 3 的 2020 年批次，七只老指数各补 12 个月，科创 50 补 8–12 月，7 月直接复用原样本。8 个源区间实际发送 11 次，全批上限为 48 次。89 个新分区发布后，与 7 月原样本一起验收 90 份正式 Raw、90 条物化和 180 项检查，全部通过。发布和独立验收没有新增源请求。[2020 年执行 LLD](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-2020) · [正式验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-2020-acceptance)
 
 2026-12-02 只读核对 Prod 调度和十只主要指数的批次入库记录。Prod 按北京时间自然月末 19:00 查当月。2026 年 8 月只有四只在当晚入库，9 月、11 月的月末作业各取到 0 行但显示成功。10 月的十只在月末当晚入库。DG 以每只指数的完整下载、文件、物化和两项检查判断完成。7 天是管理员确定的补查窗口，Prod 入库记录只证明当时取到了数据，无法确定源端的具体发布时间。
