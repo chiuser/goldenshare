@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 详细设计 v1
 
-更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 已通过隔离验收。真实源端区间分页此前已核验，正式 Lake 文件和 Dagster 事件待阶段 2 验收。阶段 4 月更和 7 天补查已确认，见 §7。
+更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 隔离验收和 [阶段 2 五个正式样本](#index-weight-phase-two-formal-acceptance)均已通过。阶段 3 历史回补待批准。阶段 4 月更和 7 天补查已确认，见 §7。
 
 ## 1. 分区、清单和代码落点
 
@@ -110,11 +110,43 @@
 | `defs/assets/index_weight.py` 与 `defs/io/index_weight_raw.py` | 在 `IndexWeightConfig` 增加可选正整数 `max_source_requests`。经 `publish_index_weight_month()`、`download_index_weight_month()` 传给 `download_index_weight_range()`。移动历史入口已有的计数与发送前取消判断到该下载函数，单月与历史共用。未设置时沿用原分页和重试规则。历史入口仍为每段传入剩余总预算。 |
 | `tests/test_index_weight_raw.py` | 使用已有的替身传输和隔离单月作业实测发送。三次重试后第 4 次短页可发布。第 4 次满页还需查下一页，或第 4 次失败还需要重试时，均阻止第 5 次发送。验收核对发送计数、目标文件、物化和两项检查；回归默认分页、历史区间预算和候选恢复。 |
 
-每个已完成样本最多提升一份 Raw 文件，记录一条物化和两项通过检查。逐个样本用当次下载的页账、批次日期和指纹读回，无额外 Tushare 对账请求。中断后有合格 checkpoint 时，按原运行恢复可零请求发布。未取齐且需重新向源请求时，先核对已用次数及剩余总预算，五个样本的首次执行预算不包含自动补跑，追加发送须单独批准。正式发起前检查代码位置加载的新配置、队列和在途分区、凭据存在性，以及正式目录和候选目录同设备。暂未执行正式样本。
+每个已完成样本最多提升一份 Raw 文件，记录一条物化和两项通过检查。逐个样本用当次下载的页账、批次日期和指纹读回，无额外 Tushare 对账请求。中断后有合格 checkpoint 时，按原运行恢复可零请求发布。未取齐且需重新向源请求时，先核对已用次数及剩余总预算，五个样本的首次执行预算不包含自动补跑，追加发送须单独批准。正式发起前检查代码位置加载的新配置、队列和在途分区、凭据存在性，以及正式目录和候选目录同设备。
 
 单次发送沿用下载器默认的 45 秒请求超时。4 次预算下，请求本身累计至多 180 秒，另计队列、退避等待、候选写入、目标文件及两项检查。默认同页退避为 1、2、4 秒，源端返回更长的 `Retry-After` 时等待可能增加。正式样本分别记录这些耗时；阶段 2 的 20 次限制约束发送次数。[下载器配置](../../orchestrator/src/orchestrator/tushare_download/configuration.py) · [退避规则](../../orchestrator/src/orchestrator/tushare_download/retry_policy.py)
 
-2026-12-02 隔离验收验证了第 4 次短页成功、预算内空尾页成功、需要第 5 次翻页或重试时停发、历史候选恢复和默认分页。指数成分权重与下载器相关回归 52 项、受保护资产目录回归 12 项均通过。正式作业仍待重新加载和核对配置后提交。
+2026-12-02 隔离验收验证了第 4 次短页成功、预算内空尾页成功、需要第 5 次翻页或重试时停发、历史候选恢复和默认分页。指数成分权重与下载器相关回归 52 项、受保护资产目录回归 12 项均通过。
+
+### 6.1 正式样本的提交与读回
+
+管理员已批准阶段 2 并完成重载。工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`。以下为本轮临时控制命令，目标为正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，仅调用 `http://127.0.0.1:3000/graphql` 的 `orchestrator/__repository__`。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-index-weight-stage2.3QE7vLlL/control.py preflight
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-index-weight-stage2.3QE7vLlL/control.py submit <index_month>
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-index-weight-stage2.3QE7vLlL/control.py verify <index_month> <run_id>
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-index-weight-stage2.3QE7vLlL/control.py remaining <first_run_id>
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-index-weight-stage2.3QE7vLlL/control.py summary
+```
+
+顺序为 `000001.SH__2019-12`、`000688.SH__2020-07`、`899050.BJ__2022-11`、`000510.SH__2024-09`、`000852.SH__2026-10`。逐个确认正式分区无既有运行或文件，按需登记一个分区，取原生分区配置和标签，再提交一次 `raw_tushare_index_weight_update_job`，明确设置 `max_source_requests=4`。使用历史验收作业的队列优先级 `-1`，该次运行禁止 Dagster 自动重试。首个样本通过后，`remaining` 按同一规则逐个提交和读回后续四个样本。当前样本通过后才提交下一个。若响应不明，先查目标分区的运行记录。失败保留原运行和已通过样本，按 §6 恢复。读回每份文件仅检查 schema、批次日期、行数、唯一键和指纹，再对照对应物化及其两项检查，额外 Tushare 请求为零。
+
+<a id="index-weight-phase-two-formal-acceptance"></a>
+
+### 6.2 阶段 2 正式验收结果
+
+2026-12-02 管理员重载后，正式代码位置为 `LOADED`，验证通过 `d227ad146` 引入的 `max_source_requests=4`。执行前五个目标分区均无登记、运行或 Raw 文件。正式 Raw 和候选目录同设备、可写，正式队列并发为 1，已确认 DG 进程配置 Tushare 凭据。
+
+| 指数月 | 实际批次日 | 行数 | 请求／页数 | 提交到开跑（秒） | 作业耗时（秒） | 正式运行 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 上证综指 `000001.SH__2019-12` | 2019-12-31 | 1,538 | 1／1 | 10.277 | 7.673 | [b05704c3](http://127.0.0.1:3000/runs/b05704c3-56c4-4d07-a1f5-4556702acf39) |
+| 科创 50 `000688.SH__2020-07` | 2020-07-31 | 50 | 1／1 | 4.858 | 5.685 | [5fbd1eab](http://127.0.0.1:3000/runs/5fbd1eab-79c1-4fbf-a1fd-00d8a419e669) |
+| 北证 50 `899050.BJ__2022-11` | 2022-11-30 | 50 | 1／1 | 4.282 | 5.247 | [af601955](http://127.0.0.1:3000/runs/af601955-506c-458d-bf15-c6446bc36da3) |
+| 中证 A500 `000510.SH__2024-09` | 2024-09-30 | 500 | 1／1 | 4.105 | 5.594 | [7dc04264](http://127.0.0.1:3000/runs/7dc04264-3c53-43f6-ade8-f309ae587e89) |
+| 中证 1000 `000852.SH__2026-10` | 2026-10-30 | 1,000 | 1／1 | 14.009 | 5.582 | [b6c1e146](http://127.0.0.1:3000/runs/b6c1e146-b51e-463b-ba85-71eed3af1b34) |
+
+五个分区各有且仅有一条成功运行，实际配置均为 4 次上限。五个样本均在首个短页结束，合计 5 次发送、5 页、3,138 行、5 份正式 Parquet（合计 28,020 字节）。候选写入时逐值比较四列与当次下载内容。独立读回另核对物理列、唯一键、目标指数、月份、实际批次日、页账行数和文件 SHA-256，均与物化相符。10 条通过的检查分别绑定各自分区本次物化。独立读回没有追加源请求。第 4 次取齐与阻断第 5 次继续由隔离验收覆盖。
+
+Dagster 记录的单次 Raw 步骤含下载、核对候选和发布，实测 0.183–0.821 秒。两项检查所在步骤实测 0.117–0.135 秒。五次运行均无重试，单次 HTTP 和候选写入耗时在现有事件中合并于 Raw 步骤。阶段 2 通过。正式历史回补、自动化开发与启用按相应阶段继续。
 
 ## 7. 阶段 4 月更 Sensor 与 7 天补查
 
