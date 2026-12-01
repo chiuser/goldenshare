@@ -2,20 +2,27 @@
 
 from decimal import Decimal
 
+import dagster as dg
 import pytest
 
 from orchestrator.defs.bootstrap import etf_share_size_history as history
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet
 from orchestrator.defs.etf_share_size_contract import EtfShareSizeError
 from orchestrator.defs.io import etf_share_size_raw as raw
+from orchestrator.defs.jobs.etf_share_size_history_publish import (
+    raw_tushare_etf_share_size_history_publish_job,
+)
 from orchestrator.defs.paths import (
     etf_share_size_staging_root,
     raw_etf_share_size_path,
     silver_trade_calendar_path,
 )
+from orchestrator.defs.resources import LakeRootResource
 from orchestrator.tushare_download import DownloadCancelled
 from tests import test_etf_share_size_raw as raw_fixtures
 from tests.test_etf_share_size_raw import (
+    ASSET,
+    CHECKS,
     PARTITIONS,
     assert_checks,
     row,
@@ -95,6 +102,200 @@ def register(historical, batch):
         lake_root=historical["lake_root"],
         batch_id=batch,
     )
+
+
+def run_year(historical, batch, year=2020):
+    return raw_tushare_etf_share_size_history_publish_job.execute_in_process(
+        instance=historical["instance"],
+        resources={
+            "lake_root": LakeRootResource(root_path=str(historical["lake_root"])),
+            "duckdb": historical["duckdb"],
+        },
+        run_config={
+            "ops": {
+                "etf_share_size_history_publish_op": {
+                    "config": {"history_batch_id": batch, "year": year}
+                }
+            }
+        },
+        raise_on_error=False,
+    )
+
+
+def annual_evidence(result, instance, days):
+    assert result.success, [
+        event.event_specific_data.error.to_string()
+        for event in result.get_step_failure_events()
+    ]
+    materials = result.get_asset_materialization_events()
+    assert all(event.asset_key == dg.AssetKey(ASSET) for event in materials)
+    assert {event.partition for event in materials} == set(days)
+    assert len(materials) == len(days)
+    checks = result.get_asset_check_evaluations()
+    assert len(checks) == len(days) * 2
+    assert {(check.partition, check.check_name) for check in checks} == {
+        (day, name) for day in days for name in CHECKS
+    }
+    if not days:
+        return
+    records = instance.fetch_materializations(
+        dg.AssetRecordsFilter(
+            asset_key=dg.AssetKey(ASSET), asset_partitions=list(days)
+        ),
+        limit=len(days),
+    ).records
+    assert {record.run_id for record in records} == {result.run_id}
+    materialization_ids = {
+        record.partition_key: record.storage_id for record in records
+    }
+    assert all(
+        check.passed
+        and check.target_materialization_data.run_id == result.run_id
+        and check.target_materialization_data.storage_id
+        == materialization_ids[check.partition]
+        for check in checks
+    )
+
+
+def test_annual_publish_includes_already_ready_dates_without_republishing(
+    historical, isolated, install_source
+):
+    calls = install_source(lambda params, _: source_rows(params))
+    sample_batch, _ = freeze(historical, targets=(FIRST,))
+    prepare(historical, sample_batch)
+    register(historical, sample_batch)
+    assert_checks(run_day(isolated, FIRST, batch=sample_batch), isolated, FIRST)
+    lake = historical["lake_root"]
+    sample_path = raw_etf_share_size_path(lake, FIRST)
+    sample_version = raw.stat_version(sample_path)
+
+    batch, plan = freeze(historical, EARLY_DAYS[-1])
+    assert FIRST in plan["requested"]
+    assert FIRST not in [
+        day for window in plan["windows"].values() for day in window["targets"]
+    ]
+    prepare(historical, batch)
+    register(historical, batch)
+    assert len(calls) == 3
+    assert status(historical, batch)[FIRST]["state"] == "ready"
+
+    instance = historical["instance"]
+    prior_runs = instance.get_runs_count()
+    result = run_year(historical, batch)
+    annual_evidence(result, instance, EARLY_DAYS[1:])
+    assert instance.get_runs_count() == prior_runs + 1
+    assert raw.stat_version(sample_path) == sample_version
+    assert {day: item["state"] for day, item in status(historical, batch).items()} == {
+        day: "ready" for day in EARLY_DAYS
+    }
+    annual_evidence(run_year(historical, batch), instance, ())
+    assert len(calls) == 3
+
+
+def test_annual_preflight_refuses_unsealed_unregistered_and_wrong_year(
+    historical, install_source
+):
+    calls = install_source(lambda params, _: source_rows(params))
+    batch, _ = freeze(historical, EARLY_DAYS[-1])
+    lake = historical["lake_root"]
+    assert not run_year(historical, batch, 2021).success
+    assert not run_year(historical, batch).success
+    assert not calls
+
+    register(historical, batch)
+    assert not run_year(historical, batch).success
+    assert not calls
+    assert not any(raw_etf_share_size_path(lake, day).exists() for day in EARLY_DAYS)
+
+
+def test_annual_publish_selects_one_year_from_sealed_plan(historical, install_source):
+    later = ("2021-01-04", "2021-01-05")
+    dates = (*EARLY_DAYS, *later)
+    calendar = silver_trade_calendar_path(historical["lake_root"])
+    values = ", ".join(f"('SSE', DATE '{day}', true)" for day in dates)
+    with historical["duckdb"].connect() as connection:
+        connection.execute(
+            copy_query_to_parquet(
+                f"SELECT * FROM (VALUES {values}) t(exchange, trade_date, is_open)",
+                calendar,
+            )
+        )
+    calls = install_source(
+        lambda params, _: [
+            row(day.replace("-", ""))
+            for day in dates
+            if params["start_date"] <= day.replace("-", "") <= params["end_date"]
+        ]
+    )
+    batch, _ = freeze(historical, later[-1])
+    prepare(historical, batch)
+    register(historical, batch)
+    annual_evidence(run_year(historical, batch), historical["instance"], EARLY_DAYS)
+    assert all(status(historical, batch)[day]["state"] == "prepared" for day in later)
+    annual_evidence(run_year(historical, batch, 2021), historical["instance"], later)
+    assert all(item["state"] == "ready" for item in status(historical, batch).values())
+    assert len(calls) == 3
+
+
+def test_annual_preflight_blocks_late_conflict_before_first_promotion(
+    historical, install_source
+):
+    calls = install_source(lambda params, _: source_rows(params))
+    batch, _ = freeze(historical, EARLY_DAYS[-1])
+    prepare(historical, batch)
+    register(historical, batch)
+    lake = historical["lake_root"]
+    collision = raw_etf_share_size_path(lake, EARLY_DAYS[-1])
+    collision.parent.mkdir(parents=True)
+    collision.write_bytes(b"unapproved existing data")
+    result = run_year(historical, batch)
+    assert not result.success and not result.get_asset_materialization_events()
+    assert collision.read_bytes() == b"unapproved existing data"
+    assert not raw_etf_share_size_path(lake, FIRST).exists()
+    assert len(calls) == 2
+
+
+def test_annual_interrupted_after_promotion_resumes_without_rewriting(
+    historical, install_source, monkeypatch
+):
+    calls = install_source(lambda params, _: source_rows(params))
+    batch, _ = freeze(historical, EARLY_DAYS[-1])
+    prepare(historical, batch)
+    register(historical, batch)
+    lake = historical["lake_root"]
+    stopped_day = EARLY_DAYS[4]
+    save = raw._write_json
+
+    def interrupt(path, data):
+        if path.name == "checkpoint.json" and data["day"] == stopped_day:
+            raise OSError("interrupted after the first promotion in the second window")
+        save(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(raw, "_write_json", interrupt)
+        failed = run_year(historical, batch)
+    assert not failed.success
+    assert len(failed.get_asset_check_evaluations()) == 8
+    before = status(historical, batch)
+    assert [item["state"] for item in before.values()] == [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "awaiting_checks",
+        "prepared",
+    ]
+    versions = {
+        day: raw.stat_version(raw_etf_share_size_path(lake, day))
+        for day in EARLY_DAYS[:5]
+    }
+    resumed = run_year(historical, batch)
+    annual_evidence(resumed, historical["instance"], EARLY_DAYS[4:])
+    assert versions == {
+        day: raw.stat_version(raw_etf_share_size_path(lake, day)) for day in versions
+    }
+    assert all(item["state"] == "ready" for item in status(historical, batch).values())
+    assert len(calls) == 2
 
 
 def test_preview_freeze_prepare_register_and_publish(

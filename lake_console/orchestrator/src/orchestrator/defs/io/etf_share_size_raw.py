@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from operator import itemgetter
@@ -375,14 +376,30 @@ def _history_delivery(connection, calendar, staging, day, batch_id):
     if (
         content_digest(plan) != batch_id
         or plan["contract_version"] != _VERSION
-        or not 2 <= len(days) <= 5
-        or tuple(sorted(set(days))) != days
+        or not days
         or not ETF_SHARE_SIZE_HISTORY_START <= plan["start_date"] <= days[0]
         or not days[-1] <= plan["end_date"]
+    ):
+        raise EtfShareSizeError("ETF 份额规模历史批次与窗口不一致")
+    validate_history_delivery(delivery, batch_id, window_id, window, marker, day)
+    if (
+        load_open_day_keys_through_today(connection, calendar, days[-1], days[0])
+        != days
+    ):
+        raise EtfShareSizeError("ETF 份额规模历史窗口与 SSE 连续开市日不符")
+    return directory, delivery
+
+
+def validate_history_delivery(delivery, batch_id, window_id, window, marker, day):
+    days = tuple(window["days"])
+    if (
+        not 2 <= len(days) <= 5
+        or tuple(sorted(set(days))) != days
         or day not in days
         or day not in window["targets"]
         or delivery["day"] != day
         or delivery["history_batch_id"] != batch_id
+        or delivery["window_id"] != window_id
         or marker["history_batch_id"] != batch_id
         or marker["window_id"] != window_id
         or marker["day_evidence"].get(day) != content_digest(delivery)
@@ -391,12 +408,6 @@ def _history_delivery(connection, calendar, staging, day, batch_id):
     validate_etf_share_size_receipt(
         delivery["source"], days, mode=DownloadMode.BY_RANGE
     )
-    if (
-        load_open_day_keys_through_today(connection, calendar, days[-1], days[0])
-        != days
-    ):
-        raise EtfShareSizeError("ETF 份额规模历史窗口与 SSE 连续开市日不符")
-    return directory, delivery
 
 
 def verify_etf_share_size_file(connection, path, day, source):
@@ -417,6 +428,18 @@ def verify_etf_share_size_file(connection, path, day, source):
     return file
 
 
+@contextmanager
+def etf_share_size_day_lock(staging, day):
+    lock_path = staging / "locks" / f"{day}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise EtfShareSizeError(f"{day} ETF 份额规模已有发布作业") from error
+        yield
+
+
 def publish_etf_share_size_day(
     *,
     duckdb,
@@ -434,13 +457,7 @@ def publish_etf_share_size_day(
         raise EtfShareSizeError(f"{day} ETF 份额规模历史分区必须提供 history_batch_id")
     target = raw_etf_share_size_path(lake_root, day)
     staging = etf_share_size_staging_root(lake_root)
-    lock_path = staging / "locks" / f"{day}.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as lock, duckdb.connect() as connection:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise EtfShareSizeError(f"{day} ETF 份额规模已有发布作业") from error
+    with etf_share_size_day_lock(staging, day), duckdb.connect() as connection:
         calendar = silver_trade_calendar_path(lake_root)
         if history_batch_id is not None:
             checkpoint_dir, delivery = _history_delivery(
@@ -486,59 +503,71 @@ def publish_etf_share_size_day(
             )
             _write_json(checkpoint_dir / "delivery.json", delivery)
 
-        source = delivery["source"]
-        candidate_exists = candidate.is_file()
-        if candidate_exists:
-            verify_etf_share_size_file(connection, candidate, day, source)
-            if etf_share_size_file_sha256(candidate) != delivery["file_sha256"]:
-                raise EtfShareSizeError(f"{day} ETF 份额规模候选文件指纹不符")
-        if target.exists():
-            try:
-                file = verify_etf_share_size_file(connection, target, day, source)
-            except EtfShareSizeError as error:
-                raise EtfShareSizeError(
-                    f"{day} ETF 份额规模正式文件冲突：{error}"
-                ) from error
-            target_hash = etf_share_size_file_sha256(target)
-            if not candidate_exists and target_hash != delivery["file_sha256"]:
-                raise EtfShareSizeError(f"{day} ETF 份额规模恢复时正式文件指纹不符")
-            log.info("%s ETF 份额规模复用已发布文件", day)
-        else:
-            if not candidate_exists:
-                raise EtfShareSizeError(f"{day} ETF 份额规模候选文件缺失")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if candidate.stat().st_dev != target.parent.stat().st_dev:
-                raise EtfShareSizeError("ETF 份额规模候选与正式目标不在同一文件系统")
-            os.replace(candidate, target)
-            target_hash = etf_share_size_file_sha256(target)
-            if target_hash != delivery["file_sha256"]:
-                raise EtfShareSizeError(f"{day} ETF 份额规模正式文件提升后指纹不符")
+        metadata, _ = publish_etf_share_size_delivery(
+            connection, checkpoint_dir, candidate, target, delivery, run_id, log
+        )
+        return metadata
+
+
+def publish_etf_share_size_delivery(
+    connection, checkpoint_dir, candidate, target, delivery, run_id, log
+):
+    day = delivery["day"]
+    history_batch_id = delivery["history_batch_id"]
+    source = delivery["source"]
+    candidate_exists = candidate.is_file()
+    if candidate_exists:
+        verify_etf_share_size_file(connection, candidate, day, source)
+        if etf_share_size_file_sha256(candidate) != delivery["file_sha256"]:
+            raise EtfShareSizeError(f"{day} ETF 份额规模候选文件指纹不符")
+    if target.exists():
+        try:
             file = verify_etf_share_size_file(connection, target, day, source)
-            log.info("%s ETF 份额规模发布 %s 行至 %s", day, file.row_count, target)
-        file_version = stat_version(target)
-        _write_json(
-            checkpoint_dir / "checkpoint.json",
-            {
-                "day": day,
-                "file_sha256": target_hash,
-                "source_digest": file.source_digest,
-                "file_version": file_version,
-                "run_id": run_id,
-            },
-        )
-        return build_materialization_metadata(
-            uri=target,
-            row_count=file.row_count,
-            observed_columns=ETF_SHARE_SIZE_FIELDS,
-            extra_metadata={
-                "trade_date": day,
-                "source": source,
-                "file_sha256": target_hash,
-                "audit_file_version": file_version,
-                **(
-                    {"history_batch_id": history_batch_id}
-                    if history_batch_id is not None
-                    else {}
-                ),
-            },
-        )
+        except EtfShareSizeError as error:
+            raise EtfShareSizeError(
+                f"{day} ETF 份额规模正式文件冲突：{error}"
+            ) from error
+        target_hash = etf_share_size_file_sha256(target)
+        if not candidate_exists and target_hash != delivery["file_sha256"]:
+            raise EtfShareSizeError(f"{day} ETF 份额规模恢复时正式文件指纹不符")
+        log.info("%s ETF 份额规模复用已发布文件", day)
+    else:
+        if not candidate_exists:
+            raise EtfShareSizeError(f"{day} ETF 份额规模候选文件缺失")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if candidate.stat().st_dev != target.parent.stat().st_dev:
+            raise EtfShareSizeError("ETF 份额规模候选与正式目标不在同一文件系统")
+        os.replace(candidate, target)
+        target_hash = etf_share_size_file_sha256(target)
+        if target_hash != delivery["file_sha256"]:
+            raise EtfShareSizeError(f"{day} ETF 份额规模正式文件提升后指纹不符")
+        file = verify_etf_share_size_file(connection, target, day, source)
+        log.info("%s ETF 份额规模发布 %s 行至 %s", day, file.row_count, target)
+    file_version = stat_version(target)
+    _write_json(
+        checkpoint_dir / "checkpoint.json",
+        {
+            "day": day,
+            "file_sha256": target_hash,
+            "source_digest": file.source_digest,
+            "file_version": file_version,
+            "run_id": run_id,
+        },
+    )
+    metadata = build_materialization_metadata(
+        uri=target,
+        row_count=file.row_count,
+        observed_columns=ETF_SHARE_SIZE_FIELDS,
+        extra_metadata={
+            "trade_date": day,
+            "source": source,
+            "file_sha256": target_hash,
+            "audit_file_version": file_version,
+            **(
+                {"history_batch_id": history_batch_id}
+                if history_batch_id is not None
+                else {}
+            ),
+        },
+    )
+    return metadata, file

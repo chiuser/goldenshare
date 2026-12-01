@@ -27,16 +27,19 @@ _DESCRIPTIONS = (
 )
 
 
-def _coverage_reason(context, path, day, file):
+def _latest_run_materialization(context):
     records = context.instance.get_records_for_run(
         context.run.run_id,
         of_type=dg.DagsterEventType.ASSET_MATERIALIZATION,
         limit=1,
         ascending=False,
     ).records
-    if not records:
+    return records[0].asset_materialization if records else None
+
+
+def _coverage_reason(path, day, file, materialization, file_sha256):
+    if materialization is None:
         return "本运行没有同日物化证据"
-    materialization = records[0].event_log_entry.asset_materialization
     if materialization.asset_key != _ASSET or materialization.partition != day:
         return "物化证据资产或分区不符"
     metadata = {key: value.value for key, value in materialization.metadata.items()}
@@ -67,13 +70,37 @@ def _coverage_reason(context, path, day, file):
             )
             and file.source_digest == source["source_digest"]
             and stat_version(path) == metadata.get("goldenshare/audit_file_version")
-            and etf_share_size_file_sha256(path)
+            and (
+                file_sha256
+                if file_sha256 is not None
+                else etf_share_size_file_sha256(path)
+            )
             == metadata.get("goldenshare/file_sha256")
         ):
             return None
     except (EtfShareSizeError, KeyError, TypeError, OSError) as error:
         return f"来源或文件证据不完整：{error}"
     return "正式文件与物化记录的日期、源行数、内容或文件指纹不符"
+
+
+def etf_share_size_check_result(
+    *, name, path, day, file, materialization=None, file_sha256=None, schema_reason=None
+):
+    reconciliation = name == ETF_SHARE_SIZE_CHECKS[1]
+    reason = schema_reason
+    if reconciliation and file is not None:
+        reason = _coverage_reason(path, day, file, materialization, file_sha256)
+    return dg.AssetCheckResult(
+        asset_key=_ASSET,
+        check_name=name,
+        passed=reason is None,
+        metadata=build_check_metadata(
+            check_scope="reconciliation" if reconciliation else "schema",
+            file_path=path,
+            checked_row_count=None if file is None else file.row_count,
+            extra_metadata={"summary": reason or "核对通过"},
+        ),
+    )
 
 
 @dg.multi_asset_check(
@@ -105,21 +132,18 @@ def etf_share_size_raw_checks(
     except (EtfShareSizeError, duckdb_package.Error, OSError) as error:
         schema_reason = str(error)
 
-    for name, scope in zip(
-        ETF_SHARE_SIZE_CHECKS, ("schema", "reconciliation"), strict=True
-    ):
+    for name in ETF_SHARE_SIZE_CHECKS:
         if name in selected:
-            reason = schema_reason
-            if scope == "reconciliation" and file is not None:
-                reason = _coverage_reason(context, path, day, file)
-            yield dg.AssetCheckResult(
-                asset_key=_ASSET,
-                check_name=name,
-                passed=reason is None,
-                metadata=build_check_metadata(
-                    check_scope=scope,
-                    file_path=path,
-                    checked_row_count=None if file is None else file.row_count,
-                    extra_metadata={"summary": reason or "核对通过"},
-                ),
+            materialization = (
+                _latest_run_materialization(context)
+                if name == ETF_SHARE_SIZE_CHECKS[1] and file is not None
+                else None
+            )
+            yield etf_share_size_check_result(
+                name=name,
+                path=path,
+                day=day,
+                file=file,
+                materialization=materialization,
+                schema_reason=schema_reason,
             )

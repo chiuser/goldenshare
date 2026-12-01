@@ -39,6 +39,7 @@ from orchestrator.defs.io.etf_share_size_raw import (
     etf_share_size_rows_digest,
     inspect_etf_share_size_file,
     validate_etf_share_size_receipt,
+    validate_history_delivery,
     verify_etf_share_size_file,
     write_etf_share_size_candidate,
 )
@@ -373,8 +374,7 @@ def _completed_window(connection, root, lake_root, batch_id, window_id, window, 
     for day in marker["day_evidence"]:
         directory = root / f"trade_date={day}"
         delivery = _read_json(directory / "delivery.json")
-        if marker["day_evidence"][day] != content_digest(delivery):
-            raise EtfShareSizeError(f"{day} 封存的日交付记录已变化")
+        validate_history_delivery(delivery, batch_id, window_id, window, marker, day)
         candidate = directory / "part-000.parquet"
         target = raw_etf_share_size_path(lake_root, day)
         if states[day] == "ready" and _checkpoint_current(directory, target, delivery):
@@ -390,6 +390,65 @@ def _completed_window(connection, root, lake_root, batch_id, window_id, window, 
         if target.is_file() and saved != target:
             verify_etf_share_size_file(connection, target, day, delivery["source"])
     return {**marker, "ready": confirmed}
+
+
+def preflight_etf_share_size_history_year(
+    *, instance, connection, lake_root, root, batch_id, plan, year
+):
+    start = max(plan["start_date"], f"{year:04d}-01-01")
+    end = min(plan["end_date"], f"{year:04d}-12-31")
+    requested = [day for day in plan["requested"] if start <= day <= end]
+    if not requested:
+        raise EtfShareSizeError(f"{year} 不在获批历史清单内")
+
+    calendar_days = load_open_day_keys_through_today(
+        connection, silver_trade_calendar_path(lake_root), end, start
+    )
+    open_days = set(calendar_days)
+    requested_set = set(requested)
+    if not requested_set <= open_days:
+        raise EtfShareSizeError(f"{year} 获批日期和 SSE 开市日不一致")
+    registered = set(instance.get_dynamic_partitions(ETF_SHARE_SIZE_PARTITIONS))
+    missing = sorted(requested_set - registered)
+    if missing:
+        raise EtfShareSizeError(f"ETF 份额规模分区尚未登记：{', '.join(missing)}")
+
+    states = _delivery_states(instance, lake_root, requested)
+    selected_windows = {
+        name: window
+        for name, window in plan["windows"].items()
+        if any(start <= day <= end for day in window["targets"])
+    }
+    targeted = {
+        day for window in selected_windows.values() for day in window["targets"]
+    }
+    stale = [day for day in requested if day not in targeted and states[day] != "ready"]
+    if stale:
+        raise EtfShareSizeError(f"预演时已验收的日期发生变化：{', '.join(stale)}")
+
+    pending = []
+    for window_id, window in selected_windows.items():
+        days = window["days"]
+        if (
+            not start <= days[0] <= days[-1] <= end
+            or tuple(days)
+            != tuple(day for day in calendar_days if days[0] <= day <= days[-1])
+            or not set(window["targets"]) <= requested_set
+        ):
+            raise EtfShareSizeError(f"{window_id} 超出本年度批准范围或 SSE 开市日不符")
+        marker = _completed_window(
+            connection, root, lake_root, batch_id, window_id, window, states
+        )
+        if marker is None:
+            raise EtfShareSizeError(f"{window_id} 还没有封存候选或源为空证据")
+        remaining = tuple(
+            day
+            for day in window["targets"]
+            if day not in marker["ready"] and day not in marker["empty_days"]
+        )
+        if remaining:
+            pending.append((window_id, window, marker, remaining))
+    return pending
 
 
 def _seal_day(connection, root, day, rows, receipt, batch_id, window_id):
@@ -731,10 +790,18 @@ def accept_etf_share_size_empty_day(
 def etf_share_size_history_status(*, instance, duckdb, lake_root, batch_id):
     root = _batch_path(lake_root, batch_id)
     plan = _load_plan(root, batch_id)
-    dates = _target_days(plan)
+    dates = plan["requested"]
     physical = _delivery_states(instance, lake_root, dates)
     registered = set(instance.get_dynamic_partitions(ETF_SHARE_SIZE_PARTITIONS))
-    by_day = {}
+    by_day = {
+        day: {
+            "state": physical[day],
+            "registered": day in registered,
+            "window": None,
+            "checkpoint_exists": False,
+        }
+        for day in dates
+    }
     with duckdb.connect() as connection:
         for window_id, window in plan["windows"].items():
             marker = _completed_window(
