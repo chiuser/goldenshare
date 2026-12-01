@@ -457,8 +457,8 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
 
 1. 用 `CN_A_SENSOR_TIMEZONE` 得到北京时间。18:30 之前直接返回等待。当日已有本 Sensor 已提交、已完成或休市的结论时，用同日 cursor 跳过。采用现行指数 Sensor 已使用的 60 秒最小评估间隔。评估间隔用于降低轮询开销，作业启动时间以实际记录为准。 [现有指数 Sensor 的间隔](../../orchestrator/src/orchestrator/defs/sensors/index_global_sensor.py#L203)
 2. 复用 `index_daily_basic_open_days()`，起止均传今天，只读正式 `silver_trade_calendar` 的 SSE 当日记录。休市零提交。日历缺失或未覆盖今天时留明原因，本轮零提交，之后仍可评估同一天。日历依据独立于分区登记状态。
-3. 仅核对本作业和当天分区。当天已有排队或运行中的单日作业时等待。用 `partition_dataset_readiness_status_from_latest_checks()` 核对当天最新物化和绑定该物化的两项通过检查，再用 `raw_index_daily_basic_path()` 查当天的正式文件是否存在。已有文件并已通过检查则跳过。已有文件但物化或检查未齐，或物化与文件存在状态不一致时，记录原因交运营核对。 [按分区读取检查状态](../../orchestrator/src/orchestrator/defs/sensors/readiness.py#L808)
-4. 当天尚未交付时，用 `instance.has_dynamic_partition()` 检查当天。分区不存在时，在同一个 `SensorResult` 中返回 `dynamic_partitions_requests=[cn_a_index_daily_basic_trade_days.build_add_request([day])]` 和一条 `RunRequest(partition_key=day, …)`。分区已存在时只返回作业请求。Dagster 先登记，再提交作业。登记失败时该次评估在提交前停止。用 `build_asset_update_run_key(subject=INDEX_DAILY_BASIC_ASSET, unit_id=day)` 生成同日去重键。cursor 复用现有构造函数，仅记评估时间、目标日和决定摘要。
+3. 仅核对本作业和当天分区。`index_daily_basic_update_in_flight(instance, day)` 查到当天已有排队或运行中的单日作业时，Sensor 等待，查询范围见 §6.4。用 `partition_dataset_readiness_status_from_latest_checks()` 核对当天最新物化和绑定该物化的两项通过检查，再用 `raw_index_daily_basic_path()` 查当天的正式文件是否存在。已有文件并已通过检查则跳过。已有文件但物化或检查未齐，或物化与文件存在状态不一致时，记录原因交运营核对。 [按分区读取检查状态](../../orchestrator/src/orchestrator/defs/sensors/readiness.py#L808)
+4. 当天尚未交付时，用 `instance.has_dynamic_partition()` 检查当天。单日作业请求用 `build_run_request(run_key=build_asset_update_run_key(subject=INDEX_DAILY_BASIC_ASSET, unit_id=day), partition_key=day)` 构造。分区不存在时，在同一个 `SensorResult` 中返回作业请求和 `cn_a_index_daily_basic_trade_days.build_add_request([day])`。分区已存在时只返回作业请求。Dagster 先登记，再提交作业。登记失败时该次评估在提交前停止。cursor 复用现有构造函数，仅记评估时间、目标日和决定摘要。 [运行请求构造](../../orchestrator/src/orchestrator/defs/run_contracts/requests.py#L9)
 5. 若分区登记成功但作业尚未提交，同日恢复时复用该分区，继续提交原日期。登记成功本身不记为作业已提交。Dagster 以同日运行键接续已创建但尚未启动的运行记录。若作业已提交，按当天作业状态、cursor 和同日运行键跳过重复提交。过了午夜之后，错过的日期由原单日入口处理。
 6. 现有单日作业负责取数和保存。网络瞬时错误沿用下载器重试规则。空回包触发现有作业失败并留日志，零份新文件发布。运营在源恢复后可用现有单日作业重跑。Sensor 每天只自动提交一次。
 
@@ -480,3 +480,24 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
    - 用隔离 instance 重现分区已登记但作业未提交的状态，验证下一次同日评估只提交作业。提交成功后重复评估，分区和作业仍各一条。
 2. 用现有单日作业回归 14/15 行合法结果、空回包和原子提升，核对 `trade_date`、12 列、实际代码、物化及两项检查。用已验收源样本构造隔离响应，保留同一合同。回归原历史作业和手动单日入口。
 3. Sensor 定义初始为 `STOPPED`。隔离验收通过后，正式加载与启用另行批准。启用前核对代码位置、daemon、运行队列、日历覆盖和当日分区状态。获批后观察一个开市日的自动运行，核对 18:30 后的评估与触发时间、`trade_date`、源实际页数和行数、当日 Raw、物化和两项检查。源为空时记录实际情况，运营使用原单日入口处理。撤回自动触发时关闭该 Sensor，已提交作业按运行状态处理，已发布数据留存。
+
+<a id="index-daily-basic-sensor-contract"></a>
+
+### 6.4 Sensor 分类、同步文件和静态验收
+
+`raw_tushare_index_daily_basic_update_job_sensor` 的定义分类以 [指数每日指标资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py#L2169) 为依据。一次评估可能登记分区，分类仍按该 Sensor 直接提交的 Raw 更新作业填写。
+
+| DG Automation 定义标签 | 值 | Python 枚举 |
+| --- | --- | --- |
+| `goldenshare/sensor_domain` | `quote_data` | `SensorDomain.QUOTE_DATA` |
+| `goldenshare/sensor_target_layer` | `raw` | `SensorTargetLayer.RAW` |
+| `goldenshare/sensor_role` | `asset_update` | `SensorRole.ASSET_UPDATE` |
+
+| 阶段 4 开发时同步的位置 | 修改和验收内容 |
+| --- | --- |
+| `defs/sensors/index_daily_basic_sensor.py` | 在 `@dg.sensor` 的 `tags` 中用 `build_sensor_tags(...)` 生成上述分类。分区和日期通过 `build_run_request()` 的 `partition_key` 传递。运行键只用于去重，cursor 继续使用 `build_sensor_cursor()` 和 `build_cursor_details()` 记录短摘要。定义标签只含静态分类，作业请求沿用 Dagster 自带运行标签。 |
+| `defs/io/index_daily_basic_raw.py` | 新增 `index_daily_basic_update_in_flight(instance, day)`，调用 `instance.get_runs()`，按 `INDEX_DAILY_BASIC_JOB`、`PARTITION_NAME_TAG=day` 和 `QUEUED`、`STARTING`、`STARTED`、`CANCELING` 筛选，`limit=1`。已创建但尚未启动的 `NOT_STARTED` 仍由 Dagster 通过同日运行键接续。复用原有 Dagster 查询接口，保留 §6.2 的一次作业状态查询预算。 |
+| [《运行合同治理》§5.2](dagster-run-contract-governance.html) | 在 Sensor 定义分类段增加这一个 Sensor。记录三项定义标签、`STOPPED`、同日去重键、一次评估最多一个当日作业请求，以及通过统一构造函数生成分类、运行请求和 cursor。依实际代码记录状态。 |
+| [《资产与任务拓扑》§1](../architecture/dagster-asset-job-topology.html) | 在代码事实快照补上 `silver_trade_calendar` 只读判断 SSE 开市日 → Sensor 按需登记 `cn_a_index_daily_basic_trade_days` → `raw_tushare_index_daily_basic_update_job` → 当日 Raw 加两项检查。注明北京时间 18:30 起、定义默认停止，正式启用状态以验收记录为准。 |
+| [test_run_contract_static_gates.py](../../orchestrator/tests/test_run_contract_static_gates.py#L3203) | 在 `EXPECTED_SENSOR_DEFINITION_IDS` 增加 `sensors/index_daily_basic_sensor.py:raw_tushare_index_daily_basic_update_job_sensor`。执行 `test_sensor_definitions_use_registered_definition_tags` 和 `test_sensor_files_use_run_contract_helpers`，核对定义无遗漏或重复、分类由 `build_sensor_tags()` 生成、作业请求和运行键沿用统一构造函数。新 Sensor 按现行规则通过，静态门禁的例外名单沿用原范围。 |
+| `tests/test_index_daily_basic_sensor.py` | 用实际 Definitions 断言只新增一个指向现有单日作业的 Sensor，三个标签的键值均匹配，默认 `STOPPED`。在 §6.3 的隔离验收中补验同日已有 `NOT_STARTED` 记录时接续原记录，已入队时零重复提交，另一个日期的运行记录不用于判断当日状态。 |

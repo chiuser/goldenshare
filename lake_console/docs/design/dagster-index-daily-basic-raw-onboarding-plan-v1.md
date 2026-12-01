@@ -41,7 +41,7 @@
 | 1. 独立 Raw 开发及隔离验收 | 完成单日和年度下载、独立清单、单日发布作业及两项检查。覆盖发布日边界、满页续取、缺页、代码或日期错误、重复键、按日合并及中断接续。验证发布候选的源请求为零，在临时 DG 和临时 Lake 读回 12 列并核对物化和检查。 |
 | 2. 正式样本验收 | 用独立作业依次验 2020-01-02、2020-12-31、2026-11-27。每个样本最多发送 4 次，包括源重试，合计最多 12 次。核对 14、15、15 行、实际代码和各列值，每日保留一条物化和两项通过检查。异常即停，复核本次运行证据后再处理。科创 50 首日及年度、单日取值一致性使用已有源端实测。 |
 | 3. 年度正式补录 | 2020 至 2025 全年及 2026 年截至 12 月 1 日均已通过独立验收。年度执行按获批截止日冻结，正常每年一个作业，通常 15 次源请求，首轮最多 60 次，含重试。 |
-| 4. 自动日更 | 接入一个 Sensor，按 SSE 交易日历从北京时间 18:30 起提交当日单日作业。隔离验收覆盖交易日、休市、未到点、重复评估和源端空回包。启用后以首个获批交易日的自动作业验证实际取数日期、正式文件、物化及两项检查。 |
+| 4. 自动日更 | 接入一个 Sensor，按 SSE 交易日历从北京时间 18:30 起提交当日单日作业。开发时同步运行合同、资产与任务拓扑及 Sensor 静态测试。隔离验收覆盖交易日、休市、未到点、重复评估和源端空回包。启用后以首个获批交易日的自动作业验证实际取数日期、正式文件、物化及两项检查。 |
 
 首次正式样本之前须核对当前 Tushare 凭据可用、正式 Dagster 加载的版本、队列并发和两处文件系统。实际登记、正式样本、历史回补由运营分别批准。实施落点、隔离与正式验收的证据要求见 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md)。[DG 接入模板](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
 
@@ -72,3 +72,5 @@
 管理员已确认每个交易日北京时间 **18:30** 更新当天。18:30 是允许提交的时间，实际提交在到点后的第一次可用评估，执行受 DG 队列影响。Tushare 官网未公布这个接口的具体出数时刻，首个正式交易日验证 18:30 后能否取得当日数据。 [Tushare 指数每日指标](https://tushare.pro/document/2?doc_id=128)
 
 接入设计待确认。Sensor 按现有 SSE 交易日历判断当天是否开市，缺少当日分区时随作业请求登记。已有文件及两项通过检查的日期跳过，文件或事件不一致时交给运营核对。同日只自动提交一次。空回包不发布，作业失败保留日志，运营在源恢复后用现有单日入口重跑当日。恢复服务后只看当前自然日，错过的交易日仍由现有单日入口处理。 [详细设计和验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-daily-sensor)
+
+`raw_tushare_index_daily_basic_update_job_sensor` 在 DG Automation 的定义分类为 `goldenshare/sensor_domain=quote_data`、`goldenshare/sensor_target_layer=raw`、`goldenshare/sensor_role=asset_update`。行情数据域沿用资产目录，分类按最终触发的 Raw 更新作业确定。开发时由统一构造函数生成分类标签，将新定义、默认停止状态和运行约定同步到《运行合同治理》，将交易日历、当日分区、单日作业和两项检查的关系同步到《资产与任务拓扑》，在静态测试中登记新 Sensor 并核对标签及运行请求构造方式。 [运行合同治理](dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html) · [LLD 变更和验收清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-contract)
