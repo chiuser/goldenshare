@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 接入方案 v1
 
-**第 3 阶段 2025 年完整年度试运行和独立审计已完成，其他年份待管理员确认。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
+**第 3 阶段首轮历史回补和独立审计已完成，日更待第 4 阶段验收。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
 
 实现口径见 [DG ETF 份额规模 Raw LLD](./dagster-etf-share-size-raw-low-level-design-v1.md)。
 
@@ -117,3 +117,5 @@ Parquet 只含八个业务字段，运行来源、取数时间、页账和摘要
 第 3 阶段已完成按年合并发布、243 日负载、断点续跑和终验的隔离验证。正式小样本用两次年度作业交付四个交易日、4,436 行，8 项检查通过。首个完整年度试运行单独批准。 [第 3 阶段隔离验收](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance) · [正式小样本验收](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-formal-samples)
 
 2025 年完整年度试运行通过。一项年度作业交付 243 份日文件、294,149 行和 486 项通过检查，独立对账无缺失或差异。实测计时环节合计 92.68 秒。其他年份待管理员确认后按年推进。 [2025 完整年度试运行](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-year-2025-trial)
+
+管理员确认后，2020–2024 年及 2026 年截至 11 月 30 日分六次年度作业补齐。首轮正式覆盖 1,674 个交易日、1,479,996 行和 3,348 项通过检查，独立审计通过。 [剩余年度补录和独立终验](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-remaining-years)
