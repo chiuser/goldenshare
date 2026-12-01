@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测 LLD v1
 
-**本机桌面页和 API 已验收。每日自动筛查单独推进。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。本机验收见[§10](#major-etf-net-subscription-page-acceptance)。
+**本机桌面页和 API 已验收。每日自动筛查已通过开发审计，待正式 DG 接续验证。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。本机验收见[§10](#major-etf-net-subscription-page-acceptance)，筛查开发审计见[§12](#major-etf-share-unit-screening-audit)。
 
 ## 1. 代码落点和读写边界
 
@@ -199,9 +199,9 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 
 <a id="major-etf-share-unit-daily-screening"></a>
 
-## 11. 每日自动筛查实施 LLD，待评审
+## 11. 每日自动筛查实施 LLD
 
-本步使运营在 DG 每次完成一个新交易日的 ETF 份额规模 Raw 发布后，能查看固定 14 只中的疑似拆分或折算，以及无法比较的原因。筛查自动读取范围限于 DG 正式文件和该资产的交付证据。筛查结果只供复核，影响页面计算的依据仍是公告和 DG 换单位日期均已核实的版本记录。页面和 API 验收已按 §10 收尾。
+2026-12-02，管理员确认方案。本步使运营在 DG 每次完成一个新交易日的 ETF 份额规模 Raw 发布后，能查看固定 14 只中的疑似拆分或折算，以及无法比较的原因。筛查自动读取范围限于 DG 正式文件和该资产的交付证据。筛查结果只供复核，影响页面计算的依据仍是公告和 DG 换单位日期均已核实的版本记录。页面和 API 验收已按 §10 收尾。
 
 ### 11.1 首版条件和样本依据
 
@@ -231,7 +231,7 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 | 步骤 | 代码落点与约束 |
 | --- | --- |
 | 固定名单 | 现有有序名单在 `major_etf_monitor_query.py` 的 `_WATCH_CODES`。实施时迁到单一版本文件 `config/wealth/major-etf-monitor-codes.json`，保留原 14 行顺序。Wealth 的本地模块和 DG 筛查从各自源码位置解析同一个仓库文件，复用本机以源码运行的方式。两边启动或执行时校验内容为 14 个唯一交易所后缀代码，测试从仓库外的工作目录启动，另核对页面和作业各自读到同一组代码。配置随本机代码版本生效，由运营随版本管理。 |
-| 自动入口 | 在 `lake_console/orchestrator/src/orchestrator/defs/sensors/major_etf_share_unit_screening_sensor.py` 定义同名 `run_status_sensor`，监听本仓库 `raw_tushare_etf_share_size_update_job` 的 `SUCCESS`，默认停用，沿用该类 sensor 的默认评估间隔，分类为 `quote_data / platform / run_status_notification`。该单日作业已选择 ETF 份额规模 Raw 资产及两项 blocking check。取该运行的原生 `dagster/partition` 为目标日期，缺失或无效时带原因跳过。用现有 `build_upstream_triggered_run_key` 以筛查作业名和上游运行 ID 组成自动执行键，用 `build_run_request` 向筛查作业传日期和上游运行 ID。自动触发只覆盖单日 Raw 作业成功的交易日。 |
+| 自动入口 | 在 `lake_console/orchestrator/src/orchestrator/defs/sensors/major_etf_share_unit_screening_sensor.py` 定义同名 `run_status_sensor`，监听本仓库 `raw_tushare_etf_share_size_update_job` 的 `SUCCESS`，默认停用，沿用该类 sensor 的默认评估间隔，分类为 `quote_data / platform / run_status_notification`。目标日期来自该运行的原生 `dagster/partition`；运行已有的选择和步骤信息用于确认包含 Raw 发布及两项检查。无效日期或手工只选部分步骤时带原因跳过。用现有 `build_upstream_triggered_run_key` 以筛查作业名和上游运行 ID 组成自动执行键，以 `build_run_request` 和同一类型配置传日期及上游运行 ID。 |
 | 手动入口 | 在 `defs/jobs/major_etf_share_unit_screening.py` 定义 `major_etf_share_unit_screening_job` 与一个筛查 op。单次 `trade_date` 为必填 ISO 日期，人工从同一作业界面运行。自动执行额外携带 `source_run_id` 作为触发依据。读取现有 SSE 日历确定相邻开市日与有效日期；沿用现有 ETF 份额规模 Raw 分区日期，不注册分区。 |
 | 正式发布核对 | 筛查 op 先记录目标日和前一开市日的 `stat_version`，再用 `etf_share_size_delivery_states` 一批核对现有物化、两个检查及文件身份。目标日未就绪报失败并留运行原因。前一开市日未就绪时记录当日 14 只均无法比较及具体原因，之后可以补跑。两日均就绪时读取前后两文件，并将读取后的文件身份与核对前的记录比较，变化则终止本次并按同日重试。 |
 | 筛查与证据 | `defs/io/major_etf_share_unit_screening.py` 复用 `lake_root`、`DuckDBResource` 及现有 `raw_etf_share_size_path`、`silver_trade_calendar_path`、`silver_etf_adj_factor_path`。份额用 `hive_partitioning=false` 单次投影 `trade_date`、`ts_code`、`total_share`、`nav`，按已读文件日和固定代码核对主键。先算疑似，再从前一、当日及后一开市日中已存在的 ETF 复权因子文件读取疑似代码及日期，每个因子须唯一、日期匹配且值有效。某日因子文件缺失时继续读其余日期，批量因子查询报错时记录辅助证据不可读及错误。疑似结果在两种情况下均保留。 |
@@ -263,3 +263,26 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 | 触发和缺数 | 隔离实例验证原 Raw 作业检查失败不触发、单日成功触发、复跑去重、初始化与停机后的后续行为。覆盖缺前日、周五与长假跨日、重复键、错日期、无效净值、文件身份变化和辅助因子错误。通过 DG 的真实资源组装路径验证默认停用、一个目标作业及运行日志格式。 |
 | 人工复核和页面回归 | 复读日志里的疑似日期、份额、净值、倍率和因子日期。用 §10 中已确认事件的隔离用例证明仅跨单位的那一天留空，下一同单位日恢复。新增筛查作业既不自动登记事件，也不改页面结果。迁名单后重跑两模块路由、固定列表顺序和共享客户端回归。 |
 | 正式接续 | 在获批样本日实测上游发布、两项检查、事件触发、筛查完成的实际时刻，核对 14 只计数和异常时的补跑。正式启用按 §11.3 的试运行顺序留证。 |
+
+<a id="major-etf-share-unit-screening-audit"></a>
+
+## 12. 每日筛查开发独立审计
+
+2026-12-02，开发审计通过。使用 CodeGraph 的 `codegraph_explore` 和当前源码核对了 Wealth 本地接口、原份额计算、单日 Raw 作业、两项检查与交付状态读取。配置只共享有序名单，两个 Python 工程各自读取同一仓库文件。自动入口沿用 Dagster 的运行成功事件，检查该次运行已有的任务选择，筛查作业再按目标日读正式交付证据。[Dagster 运行状态 sensor](https://dagster.io/docs/guides/automate/sensors/run-status-sensors)
+
+| 已确认口径 | 开发与证据 |
+| --- | --- |
+| 固定 14 只和页面口径 | `config/wealth/major-etf-monitor-codes.json` 为唯一名单。分别从仓库外启动 Wealth 和 DG 读取，代码及顺序与原名单相同。前端 66 项、后端 ETF 两路由 63 项回归通过。使用真实本机 DG 文件和同日 ETF 基础信息引用再跑已注册的监测接口，14 行及两个 60 点窗口与独立复算一致，接口首次与再次请求分别为 558.01 和 132.56 毫秒。仅登记的人工确认事件参与页面计算，名单外样本与筛查日志无页面消费者。 |
+| 精度、真实样本和边界 | 用新实现读取已验收窗口内 61 个份额文件、名单内 854 行，并用独立分数运算复算 840 个相邻开市日比较。实现与复算逐项一致，两者均命中 0 条。名单外 `512810.SH` 实测命中，2025-06-20 规模比约 0.989089，因子序列 `1.0／1.0／1.9983`。隔离测试覆盖反向折算、1.05 倍及 ±5% 两侧边界、大额同向申购。实际未修改正式文件。 |
+| 自动触发和补跑 | 临时 SQLite Dagster 中执行真实 Raw 作业和两项检查，Tushare 用隔离回包。完整成功后实际 sensor tick 返回一个同日筛查请求，同一上游事件重放得到相同运行键，推进 cursor 后为 0 个请求。Raw 检查失败以及手工仅选部分资产、检查或步骤均不提交筛查。按同日重跑补回后一个开市日因子。项目定义校验通过，筛查 sensor 默认停用。 |
+| 缺数与输出 | 未通过交付核对的目标日失败，缺前一日时输出全部无法比较。有效 Raw 中单只净值为空时，其余 13 只照常筛查。测试核对重复键、错日期、无效输入、读取期间文件变更、因子不可读。作业只在运行日志输出一条筛查结果，未产生资产物化或业务文件。 |
+| 回归与范围 | Dagster 筛查、ETF 份额规模 Raw、日更传感器及运行合同静态门禁共 184 项通过，另有 5 个子测试通过。Ruff、`dg check defs`、文档完整性和差异检查通过。正式 DG 操作仍为 §11.3 所述的获批样本运行及接续验证。 |
+
+性能使用临时 SQLite、临时 Lake、已安装的 Dagster 1.13.26。每组预热 3 次、计量 20 次。作业业务段从打开 DuckDB 连接起计，含实际读取临时 DG 交付状态与 SQL，故障计时至抛出明确的未就绪错误。完整样本作业从进程内调用至读回日志用时 132–150 毫秒。正式队列及独立进程启动耗时留待试运行记录。
+
+| 隔离场景 | Sensor P95／最大值（毫秒） | 作业业务段 P95／最大值（毫秒） | 业务 SQL 数 |
+| --- | ---: | ---: | ---: |
+| 正常触发与三份因子齐全 | 4.673／61.221 | 30.128／30.705 | 3 |
+| 缺前一开市日份额 | 1.346／1.426 | 26.910／27.037 | 1 |
+| Raw 交付检查失败 | 1.475／2.570 | 25.886／26.058 | 1 |
+| 同日恢复与补读因子 | 4.073／4.248 | 29.316／30.114 | 3 |

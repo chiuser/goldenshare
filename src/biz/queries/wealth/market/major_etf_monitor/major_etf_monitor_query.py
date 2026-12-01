@@ -1,11 +1,16 @@
 """Build the monitored ETF turnover and closing quotes from the same DG daily rows."""
 
-from datetime import date
+import json
 import logging
+import re
+from datetime import date
+from pathlib import Path
 from time import monotonic
 
 from src.biz.queries.wealth.market.date_windows import months_before
-from src.biz.queries.wealth.market.major_etf_monitor.major_etf_net_subscription_query import query_net_subscription
+from src.biz.queries.wealth.market.major_etf_monitor.major_etf_net_subscription_query import (
+    query_net_subscription,
+)
 from src.biz.schemas.wealth.market.major_etf_monitor import (
     MajorEtfMonitorResponseDto,
     MajorEtfQuoteDto,
@@ -21,11 +26,22 @@ _logger = logging.getLogger(__name__)
 _REQUEST_SECONDS = 5
 _DAILY_COLUMNS = {"trade_date": "DATE", "ts_code": "VARCHAR", "amount": "DOUBLE", "close": "DOUBLE", "pct_chg": "DOUBLE"}
 _BASIC_COLUMNS = {"ts_code": "VARCHAR", "csname": "VARCHAR", "extname": "VARCHAR", "cname": "VARCHAR"}
-_WATCH_CODES = (
-    "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH",
-    "510500.SH", "512500.SH", "512100.SH", "159845.SZ", "560010.SH",
-    "159629.SZ", "159915.SZ", "159977.SZ", "588000.SH",
-)
+
+
+def _load_watch_codes() -> tuple[str, ...]:
+    source = Path(__file__).resolve().parents[6] / "config/wealth/major-etf-monitor-codes.json"
+    codes = json.loads(source.read_text(encoding="utf-8"))
+    if (
+        not isinstance(codes, list)
+        or len(codes) != 14
+        or any(not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}\.(SH|SZ)", code) for code in codes)
+        or len(set(codes)) != 14
+    ):
+        raise ValueError("主要 ETF 名单必须包含 14 个不重复的场内代码")
+    return tuple(codes)
+
+
+_WATCH_CODES = _load_watch_codes()
 
 _MONITOR_SQL = """
 WITH watchlist AS (
