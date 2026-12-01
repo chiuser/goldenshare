@@ -25,6 +25,7 @@ from orchestrator.defs.assets.clickhouse_serving import (
     prod_ch_share_fact_market_breadth_daily,
 )
 from orchestrator.defs.assets.daily_basic import raw_tushare_daily_basic
+from orchestrator.defs.assets.daily_info import raw_tushare_daily_info
 from orchestrator.defs.assets.dc_daily_technical_serving import (
     ch_dc_daily_technical,
     prod_ch_dc_daily_technical,
@@ -336,6 +337,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_stk_period_bar_adj_week,
     raw_tushare_daily_basic,
     raw_tushare_margin,
+    raw_tushare_daily_info,
     raw_tushare_margin_detail,
     raw_tushare_trade_calendar,
     silver_trade_calendar,

@@ -15,6 +15,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "daily": "A股日线行情",
         "daily_basic": "股票每日指标",
         "margin": "融资融券交易汇总",
+        "daily_info": "沪深市场每日交易统计",
         "margin_detail": "融资融券交易明细",
         "anns_d": "上市公司公告",
         "top10_floatholders": "前十大流通股东",

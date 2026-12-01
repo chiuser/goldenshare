@@ -3,6 +3,7 @@
 No existing dataset is migrated or declared verified by the component's tests.
 """
 
+from .daily_info import DAILY_INFO_CONTRACT, DAILY_INFO_HISTORY_CONTRACT
 from .dc_board_review import DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT
 from .etf_share_size import ETF_SHARE_SIZE_CONTRACT
 from .index_daily_basic import INDEX_DAILY_BASIC_CONTRACT
@@ -24,6 +25,8 @@ CONTRACTS = (
     INDEX_DAILY_BASIC_CONTRACT,
     INDEX_WEIGHT_CONTRACT,
     MARGIN_CONTRACT,
+    DAILY_INFO_CONTRACT,
+    DAILY_INFO_HISTORY_CONTRACT,
     MARGIN_DETAIL_CONTRACT,
     MARGIN_DETAIL_HISTORY_CONTRACT,
 )

@@ -13,6 +13,13 @@ from orchestrator.defs.daily_basic_contract import (
     DAILY_BASIC_ASSET,
     DAILY_BASIC_CHECKS,
 )
+from orchestrator.defs.daily_info_contract import (
+    DAILY_INFO_ASSET,
+    DAILY_INFO_CHECKS,
+    DAILY_INFO_DATA_CONTRACT,
+    DAILY_INFO_SOURCE_DOC,
+    RAW_DAILY_INFO_SCHEMA,
+)
 from orchestrator.defs.etf_share_size_contract import (
     ETF_SHARE_SIZE_ASSET,
     ETF_SHARE_SIZE_CHECKS,
@@ -73,6 +80,7 @@ from orchestrator.defs.paths import (
     raw_adj_factor_path,
     raw_anns_d_path,
     raw_daily_basic_path,
+    raw_daily_info_path,
     raw_dc_daily_path,
     raw_dc_index_path,
     raw_dc_member_path,
@@ -445,6 +453,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_RAW_STOCK_DAILY = "trade_date_partition_raw_stock_daily"
     TRADE_DATE_PARTITION_RAW_DAILY_BASIC = "trade_date_partition_raw_daily_basic"
     TRADE_DATE_PARTITION_RAW_MARGIN = "trade_date_partition_raw_margin"
+    TRADE_DATE_PARTITION_RAW_DAILY_INFO = "trade_date_partition_raw_daily_info"
     TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL = "trade_date_partition_raw_margin_detail"
     TRADE_DATE_PARTITION_SILVER_STOCK_DAILY = "trade_date_partition_silver_stock_daily"
     TRADE_DATE_PARTITION_RAW_STK_NINETURN = "trade_date_partition_raw_stk_nineturn"
@@ -1102,6 +1111,14 @@ PARTITION_MODEL_DEFINITIONS = (
         None,
         PartitionPhysicalLayout.SINGLE_FILE,
         notes="每次 materialization 指向与 Raw snapshot_id 对齐的不可变单文件版本。",
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_DAILY_INFO,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.RAW,
+        "daily_info",
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL,
@@ -2186,6 +2203,22 @@ LAKE_ASSET_CATALOG = (
         bootstrap_sources=(IngestionSource.TUSHARE_API,),
         source_request_policy="one index and up to twelve months, 7,000 rows/page",
         performance_notes="历史与单月使用同一下载契约。历史区间取齐后分月准备候选，发布时复用。",
+    ),
+    _tushare_raw_entry(
+        asset_key=DAILY_INFO_ASSET,
+        dataset_id="daily_info",
+        group_name="quote",
+        data_domain=DataDomain.QUOTE_DATA,
+        data_contract=DAILY_INFO_DATA_CONTRACT,
+        column_schema=RAW_DAILY_INFO_SCHEMA,
+        path_template=lake_path_template(raw_daily_info_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_DAILY_INFO,
+        source_api="daily_info",
+        source_doc=DAILY_INFO_SOURCE_DOC,
+        blocking_check_names=DAILY_INFO_CHECKS,
+        batch_grain="trade_date",
+        source_request_policy="shared downloader, 4,000 rows/page for daily; one response per history quarter",
+        performance_notes="季度完整校验后按日发原生物化及检查，事件按窗口批量读回。",
     ),
     _tushare_raw_entry(
         asset_key=MARGIN_DETAIL_ASSET,
