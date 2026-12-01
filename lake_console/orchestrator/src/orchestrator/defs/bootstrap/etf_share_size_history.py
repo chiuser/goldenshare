@@ -23,14 +23,13 @@ from orchestrator.defs.duckdb_connection import (
 )
 from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.etf_share_size_contract import (
-    ETF_SHARE_SIZE_ASSET,
-    ETF_SHARE_SIZE_CHECKS,
     ETF_SHARE_SIZE_FIELDS,
     ETF_SHARE_SIZE_HISTORY_START,
     ETF_SHARE_SIZE_PARTITIONS,
     EtfShareSizeError,
     etf_share_size_iso_day,
 )
+from orchestrator.defs.io.etf_share_size_delivery import etf_share_size_delivery_states
 from orchestrator.defs.io.etf_share_size_raw import (
     _read_json,
     _write_json,
@@ -65,9 +64,6 @@ from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_DATASET,
 )
 
-_ASSET = dg.AssetKey(ETF_SHARE_SIZE_ASSET)
-_CHECKS = [dg.AssetCheckKey(_ASSET, name) for name in ETF_SHARE_SIZE_CHECKS]
-
 
 def _windows(open_days, *, targets=None):
     for year, dates in groupby(open_days, key=lambda day: day[:4]):
@@ -83,55 +79,6 @@ def _windows(open_days, *, targets=None):
             tail = chunks[-2] + chunks[-1]
             chunks[-2:] = [tail[:4], tail[4:]]
         yield from chunks
-
-
-def _delivery_states(instance, lake_root, days):
-    if not days:
-        return {}
-    ids = instance.event_log_storage.get_latest_storage_id_by_partition(
-        _ASSET,
-        dg.DagsterEventType.ASSET_MATERIALIZATION,
-        partitions=set(days),
-    )
-    materializations = {}
-    checks = {}
-    if ids:
-        records = instance.fetch_materializations(
-            dg.AssetRecordsFilter(asset_key=_ASSET, storage_ids=list(ids.values())),
-            limit=len(ids),
-        ).records
-        materializations = {record.partition_key: record for record in records}
-        for info in instance.event_log_storage.get_asset_check_partition_info(
-            _CHECKS, partition_keys=list(ids)
-        ):
-            event = materializations.get(info.partition_key)
-            if (
-                event is not None
-                and info.latest_execution_status.value == "SUCCEEDED"
-                and info.latest_target_materialization_storage_id == event.storage_id
-                and info.latest_planned_run_id == event.run_id
-            ):
-                checks.setdefault(info.partition_key, set()).add(info.check_key)
-    states = {}
-    for day in days:
-        path = raw_etf_share_size_path(lake_root, day)
-        version = stat_version(path)
-        event = materializations.get(day)
-        if event is not None and checks.get(day) == set(_CHECKS):
-            metadata = event.asset_materialization.metadata
-            recorded = metadata.get("goldenshare/audit_file_version")
-            uri = metadata.get("dagster/uri")
-            if (
-                version is not None
-                and recorded
-                and recorded.value == version
-                and uri
-                and uri.value == str(path)
-            ):
-                states[day] = "ready"
-                continue
-        states[day] = "conflict" if path.exists() or day in ids else "missing"
-    return states
 
 
 def _target_days(plan):
@@ -168,7 +115,7 @@ def plan_etf_share_size_history(
     ):
         raise EtfShareSizeError("申报的目标日期必须为范围内不重复的 SSE 开市日")
     requested.sort()
-    states = _delivery_states(instance, lake_root, requested)
+    states = etf_share_size_delivery_states(instance, lake_root, requested)
     missing = {day for day, state in states.items() if state == "missing"}
     windows = {}
     if missing:
@@ -413,7 +360,7 @@ def preflight_etf_share_size_history_year(
     if missing:
         raise EtfShareSizeError(f"ETF 份额规模分区尚未登记：{', '.join(missing)}")
 
-    states = _delivery_states(instance, lake_root, requested)
+    states = etf_share_size_delivery_states(instance, lake_root, requested)
     selected_windows = {
         name: window
         for name, window in plan["windows"].items()
@@ -635,7 +582,7 @@ def prepare_etf_share_size_history(
         {day for window in plan["windows"].values() for day in window["days"]}
     )
     with _batch_lock(root), duckdb.connect() as connection:
-        states = _delivery_states(instance, lake_root, all_days)
+        states = etf_share_size_delivery_states(instance, lake_root, all_days)
         for window_id, window in plan["windows"].items():
             _assert_active(is_cancelled)
             started = monotonic()
@@ -791,7 +738,7 @@ def etf_share_size_history_status(*, instance, duckdb, lake_root, batch_id):
     root = _batch_path(lake_root, batch_id)
     plan = _load_plan(root, batch_id)
     dates = plan["requested"]
-    physical = _delivery_states(instance, lake_root, dates)
+    physical = etf_share_size_delivery_states(instance, lake_root, dates)
     registered = set(instance.get_dynamic_partitions(ETF_SHARE_SIZE_PARTITIONS))
     by_day = {
         day: {

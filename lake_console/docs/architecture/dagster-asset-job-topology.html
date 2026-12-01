@@ -343,7 +343,7 @@
       <a href="../design/dagster-stock-suspend-confirmed-facts-low-level-design-v1.md#s5-final-closeout">完成与保留项对账见S5收尾记录</a>。
     </div>
     <div class="callout">
-      ETF 份额规模 Raw 第 4 阶段计划新增两个默认 <code>STOPPED</code> 的 sensor。
+      ETF 份额规模 Raw 第 4 阶段已在项目代码接入两个默认 <code>STOPPED</code> 的 sensor，正式日更待试采和发布验收。
       <code>etf_share_size_trade_day_sensor</code> 读取 <code>silver_trade_calendar</code>，只登记
       <code>cn_a_etf_share_size_trade_days</code>，分类为 <code>quote_data / partition / partition_registration</code>。
       <code>raw_tushare_etf_share_size_update_job_sensor</code> 检查已登记日期和交付状态，只提交现有单日

@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 低层设计 v1
 
-**第 3 阶段首轮历史回补和独立审计已完成，日更待第 4 阶段验收。** 依据 [DG ETF 份额规模 Raw 接入方案](./dagster-etf-share-size-raw-onboarding-plan-v1.md)。本项目交付 Tushare 全市场 ETF 份额规模的 DG Raw 资产、历史补录、日更和检查。首批历史为 **2020-01-02 至 2026-11-30**，含两端。依赖 DG 现有沪深 A 股交易日历，只向 Tushare 取源。交付范围止于 DG Raw，Silver、Gold、Prod、财势探查指标、API 和页面属于后续工作。
+**第 3 阶段首轮历史回补和独立审计已完成。第 4 阶段本机实现和隔离回归已通过，正式日更待试采和发布验收。** 依据 [DG ETF 份额规模 Raw 接入方案](./dagster-etf-share-size-raw-onboarding-plan-v1.md)。本项目交付 Tushare 全市场 ETF 份额规模的 DG Raw 资产、历史补录、日更和检查。首批历史为 **2020-01-02 至 2026-11-30**，含两端。依赖 DG 现有沪深 A 股交易日历，只向 Tushare 取源。交付范围止于 DG Raw，Silver、Gold、Prod、财势探查指标、API 和页面属于后续工作。
 
 ## 1. 数据集、分区和作业
 
@@ -119,14 +119,14 @@
 
 ## 6. 分区注册、日更时间和诊断
 
-阶段 4 从已通过历史验收的 2026-11-30 接续，下一 SSE 开市日为 2026-12-01。登记和日更是两个 sensor，分别沿用现有分区集合和单日 Raw 作业。以下是待实现的定义，两者默认 `DefaultSensorStatus.STOPPED`。
+阶段 4 从已通过历史验收的 2026-11-30 接续，下一 SSE 开市日为 2026-12-01。登记和日更是两个 sensor，分别沿用现有分区集合和单日 Raw 作业。两条定义已接入项目代码，默认 `DefaultSensorStatus.STOPPED`。
 
 | 定义 | 时间与职责 | Sensor 定义分类 |
 | --- | --- | --- |
 | `etf_share_size_trade_day_sensor` | 登记 `cn_a_etf_share_size_trade_days`。北京时间 **16:00** 起可登记当日开市日，每次最多登记最早两个缺失日期。16:00 和最小评估间隔 600 秒沿用共享交易日登记 sensor。 | `quote_data / partition / partition_registration` |
 | `raw_tushare_etf_share_size_update_job_sensor` | 每次最多向 `raw_tushare_etf_share_size_update_job` 提交一个日期。以北京时间 **T+1 自然日 08:35** 作为试运行门槛，最小评估间隔沿用同类 Raw sensor 的 300 秒。正式放行时间以试采为依据。 | `quote_data / raw / asset_update` |
 
-分类的三项依次对应 `goldenshare/sensor_domain`、`goldenshare/sensor_target_layer`、`goldenshare/sensor_role`。两个定义放在 `defs/sensors/` 对应同名文件内，用 `build_sensor_tags` 和现有枚举构建定义标签。实现时在 `tests/test_etf_share_size_sensors.py` 通过实际 Definitions 断言默认状态、分类、目标作业和分区集合，并通过 `tests/test_run_contract_static_gates.py` 的统一标签门禁。 [运行合同治理](./dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html) · [同类日更的评估间隔](../../orchestrator/src/orchestrator/defs/margin_detail_contract.py)
+分类的三项依次对应 `goldenshare/sensor_domain`、`goldenshare/sensor_target_layer`、`goldenshare/sensor_role`。两个定义放在 `defs/sensors/` 对应同名文件内，用 `build_sensor_tags` 和现有枚举构建定义标签。`tests/test_etf_share_size_sensors.py` 从项目 Definitions 核对默认状态、分类、目标作业和分区集合。`tests/test_run_contract_static_gates.py` 对照实际定义验证标签和清单。 [运行合同治理](./dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html) · [同类日更的评估间隔](../../orchestrator/src/orchestrator/defs/margin_detail_contract.py)
 
 ### 6.1 日更查询和提交
 
@@ -135,7 +135,7 @@
 3. **核对文件和交付。** 对选定日期一次读取分区集合。沿用历史状态读取的核对条件，先用 `get_latest_storage_id_by_partition(..., partitions=set(days))` 找各分区的最新物化 ID，再用 `fetch_materializations` 精确取证。两次调用各返回至多 10 条。一次 `get_asset_check_partition_info(..., partition_keys=...)` 获取两个正式检查，只有两项都通过且绑定该日最新物化 ID 和运行，正式路径和文件身份 `stat_version` 也一致，才判为就绪。同一日重复物化仍按日取得最新一条。
 4. **查询选中日的运行。** 按最早的未就绪日期判断，只对选中的已登记日读取运行。按单日作业名、`dagster/partition=<日期>` 和 Dagster 非终态列表过滤，`instance.get_runs(..., limit=1)` 查是否有在途尝试。有在途则等待。无在途时，用同一作业和日期再取最新一条运行判断首次、失败或已成功但证据不全。两次查询分别在数据库限制最多一条。现有 `get_run_partition_data` 会先读完匹配运行才按日期去重，因此这里不用它查询历史尝试。只对首次到期、未见运行且没有交付冲突的日期使用 `build_asset_update_run_key(subject="raw_tushare_etf_share_size", unit_id=day)` 和 `build_run_request`。
 
-两条 sensor 评估只读日历、分区、必要的运行和事件及文件身份，Tushare 和业务 Parquet 内容读取均为零。cursor 使用现有构建器，记录评估时间、选中或阻塞日期、数量、小样本、原因与下一动作。隔离回归需在较长日历上核对登记输出上限，在重复运行较多的日期核对 SQL 查询已带行数限制、返回行数正常，并记录实际查询量。 [现有分区登记](../../orchestrator/src/orchestrator/defs/sensors/cn_a_trade_day_sensor.py) · [批量交付状态](../../orchestrator/src/orchestrator/defs/bootstrap/etf_share_size_history.py) · [现有单日状态查询](../../orchestrator/src/orchestrator/defs/io/daily_info_delivery.py) · [运行请求](../../orchestrator/src/orchestrator/defs/run_contracts/requests.py)
+两条 sensor 评估只读日历、分区、必要的运行和事件及文件身份，Tushare 和业务 Parquet 内容读取均为零。cursor 使用现有构建器，记录评估时间、选中或阻塞日期、数量、小样本、原因与下一动作。日更与历史补录共用批量交付判定。隔离回归用长日历核对登记 SQL 的返回量，并在重复运行场景核对运行查询的数据库限额。 [分区登记](../../orchestrator/src/orchestrator/defs/sensors/etf_share_size_trade_day_sensor.py) · [日更提交判断](../../orchestrator/src/orchestrator/defs/sensors/raw_tushare_etf_share_size_update_job_sensor.py) · [交付状态和运行查询](../../orchestrator/src/orchestrator/defs/io/etf_share_size_delivery.py) · [运行请求](../../orchestrator/src/orchestrator/defs/run_contracts/requests.py)
 
 ### 6.2 人工补跑
 
@@ -208,7 +208,7 @@
 
 登记跨年样本从历史截止日查到 2027-12-31，旧日历查询返回 284 个开市日，其中 274 个尚未登记，受限查询返回最早的 2 个。日更完整路径读取 10 个日期，SQLite 查询由 1 次分区集合、交付状态读取内实际 12 次 `SELECT` 和 0 至 2 次运行查询组成。同日冲突样本包含该日两次物化的运行及 1,674 条合成失败记录，两次运行查询均带 SQL `LIMIT 1`。另加较早在途和较新终态两条记录时，首查识别在途、跳过第二次。日历业务 SQL 最慢 2.32 毫秒，SQLite 单条 `SELECT` 最慢 2.47 毫秒，为冲突场景查最新运行。10 个目标路径实测最多 21 次文件状态调用，单次评估中累计最多 0.143 毫秒。计时路径取源、业务 Parquet 内容扫描、文件写入和 DuckDB 磁盘溢写均为零。
 
-**耗时预算与验收。** 隔离测算的稳态参考是登记约 13 毫秒、日更约 29 至 32 毫秒。普通缺口、证据冲突及在途等待仍按同一个查询上限，实测异常场景 P95 也在上述量级。拟采用两条 sensor 正常及可判定异常场景均 **P95 小于 5,000 毫秒** 的工程验收目标，依据是同一 DG 中股票日线趋势通道 10 日评估的现有门槛。实现后重跑七组场景，每组 3 次预热、20 次计量，共 161 次。按上表各组实测最大值乘各自 23 次，隔离查询部分约 3.64 秒，样本准备和测试进程启动单列计时。正式试运行前对同范围的真实只读依赖复测，记录最大值、查询次数、返回行数和最慢阶段。 [同类 DG sensor 的性能门槛](./dagster-stock-daily-trend-channel-dataset-onboarding-low-level-design-v1.md#123-sensor-热路径预算) · [DG 性能治理](./dagster-data-pipeline-performance-governance.md)
+**耗时预算与验收。** 隔离测算的稳态参考是登记约 13 毫秒、日更约 29 至 32 毫秒。普通缺口、证据冲突及在途等待仍按同一个查询上限，实测异常场景 P95 也在上述量级。两条 sensor 正常及可判定异常场景的工程验收目标均为 **P95 小于 5,000 毫秒**，依据是同一 DG 中股票日线趋势通道 10 日评估的现有门槛。实现后重跑七组场景，每组 3 次预热、20 次计量，共 161 次。按上表各组实测最大值乘各自 23 次，隔离查询部分约 3.64 秒，样本准备和测试进程启动单列计时。正式试运行前对同范围的真实只读依赖复测，记录最大值、查询次数、返回行数和最慢阶段。 [同类 DG sensor 的性能门槛](./dagster-stock-daily-trend-channel-dataset-onboarding-low-level-design-v1.md#123-sensor-热路径预算) · [DG 性能治理](./dagster-data-pipeline-performance-governance.md)
 
 **超预算与恢复。** 验收超预算时暂缓正式启用，分开定位日历、Dagster 状态查询和磁盘等待，缩小排查范围后复测。运行期依赖查询出错或未在 Dagster 现有限期内返回时，该次评估失败并保留已有错误记录，未取得完整证据时不返回登记或运行请求。Dagster 1.13.26 在无覆盖时的评估调用期限是 60 秒，正式试运行前核对实际配置。5 秒只用于性能验收，沿用 Dagster 现有超时。评估中断后的下一次评估依据实际分区和运行状态重算，最多付出一次同范围查询成本，无历史扫描、额外源请求或文件恢复。若候选作业已被发出，按 §6.1 识别在途或已完成运行。
 
@@ -422,3 +422,18 @@ export DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home
 六年合计 289 个窗口、341 次实际源请求，无重试或异常回包。新增 1,427 份 Raw、1,181,411 行、1,427 条物化及 2,854 项通过检查。取数与候选准备合计 206.83 秒，DG 入队到启动 45.94 秒，年度作业运行 169.88 秒，逐年终验 2.53 秒，首轮汇总终验 1.25 秒。批次控制全程 13 分 41 秒，其中提交前等其他 DG 日常作业释放队列约 6 分 22 秒。
 
 正式 SSE 日历、Raw 文件和最新有效检查覆盖相同的 1,674 个交易日，缺日、额外分区与未通过检查均为 0。首轮合计 1,479,996 行和 3,348 项通过检查。新增年度逐日对照封存回包行数、正式文件页脚、物化和工作记录，两项检查均指向对应日的有效物化；每年按首日、中间日、末日及最高行数日抽查八列和文件指纹。已有的 247 份 Raw 文件身份全部保持一致。首轮截至 2026-11-30；下一开市日 2026-12-01 由第 4 阶段日更接续。
+
+<a id="etf-share-size-phase-4-isolated-acceptance"></a>
+
+### 9.7 第 4 阶段本机实现与隔离验收
+
+2026-12-01 在临时 Lake 和临时 SQLite Dagster instance 验证。ETF 份额规模 Raw、历史补录、sensor 和运行合同静态门禁通过 164 项及 5 个子测试。项目 `dg check defs` 和 Ruff 检查通过。 [ETF 份额规模 sensor 回归](../../orchestrator/tests/test_etf_share_size_sensors.py)
+
+| 对照项 | 隔离验收证据 |
+| --- | --- |
+| 分区登记 | SSE 日历、历史截止日和北京时间 16:00 边界按方案执行。长日历在 SQL 内去重、排除已登记分区并返回最早两个缺口。登记定义只返回该数据集的分区请求。 |
+| 日更窗口与交付 | 周五开市日于周六 08:35 接续。候选来自最近 10 个已到期 SSE 开市日，窗口内最早未登记或待核日期阻止推进。重复物化可保持其他日期的检查归属，旧物化的检查不能为新物化放行。Dagster 按原单日作业解析目标分区和自动提交键。 |
+| 在途与人工重执行 | 同日 1,676 条运行时两次查询均带 `LIMIT 1`。最新运行已失败但较早运行仍在途时，首查识别并等待。用 Dagster 与界面相同的 `ALL_STEPS` 运行创建路径验证保留分区和父运行，源空失败后按同日取数并通过两项检查。既有回归覆盖封存候选和已提升文件的零源请求恢复。 |
+| 性能 | 实现后按 §7.2 跑 7 组、每组预热 3 次和计量 20 次。登记 P95 为 13.13 至 13.17 毫秒，最长 13.49 毫秒。日更完整 10 日路径 P95 为 29.06 至 32.41 毫秒，最长 33.96 毫秒。日历可用时每次执行 1 条有界日历查询。日更完整窗口核对 10 个目标文件路径，SQLite 执行 13 至 15 次 `SELECT`。最慢日历 SQL 2.12 毫秒，最慢 SQLite 查询 1.61 毫秒。评估期间源请求为零。 |
+
+本机项目的两条定义默认停用。正式 DG 尚待重载和试运行授权。样本日期、次日 08:35 与晚间回包对账、正式依赖的只读性能复核、单日发布和历史接续验收按 §6.3 与 §7.2 执行。

@@ -706,10 +706,10 @@
       不保存完整窗口报告，不写自定义 run tags 或 run config。
     </p>
     <p>
-      ETF 份额规模 Raw 第 4 阶段待实现的两个 sensor 定义中，
+      ETF 份额规模 Raw 第 4 阶段的两个 sensor 已接入项目定义。
       <code>etf_share_size_trade_day_sensor</code> 分类为 <code>quote_data / partition / partition_registration</code>，
       <code>raw_tushare_etf_share_size_update_job_sensor</code> 分类为 <code>quote_data / raw / asset_update</code>。
-      两者默认 <code>STOPPED</code>，实现时由实际 Definitions 和统一静态门禁验证分类。
+      两者默认 <code>STOPPED</code>，分类经实际 Definitions 和统一静态门禁验证。
       首次自动提交按交易日期去重，人工补跑使用原单日作业的完整重执行。
       <a href="dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial">试采、正式试运行与启用</a>按阶段授权。
     </p>
