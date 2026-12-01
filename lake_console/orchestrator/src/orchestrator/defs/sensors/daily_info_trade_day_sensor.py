@@ -29,7 +29,7 @@ from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 
 def load_daily_info_sensor_window(context, now):
     if now.time() < DAILY_INFO_PROBE_START:
-        return (), "before_start", "等待北京时间 08:30。"
+        return (), "before_start", "等待北京时间 19:00。"
     start = daily_info_daily_start()
     if start is None:
         return (
@@ -43,20 +43,20 @@ def load_daily_info_sensor_window(context, now):
     with context.resources.duckdb.connect() as connection:
         rows = connection.execute(
             """WITH calendar AS (
-                   SELECT trade_date, pretrade_date
+                   SELECT trade_date
                    FROM read_parquet(?, hive_partitioning=false)
                    WHERE exchange = 'SSE' AND is_open
                )
                SELECT DISTINCT CAST(trade_date AS VARCHAR) AS day
                FROM calendar
                WHERE trade_date BETWEEN ? AND (
-                   SELECT pretrade_date FROM calendar WHERE trade_date = ?
+                   SELECT trade_date FROM calendar WHERE trade_date = ?
                )
                ORDER BY day DESC LIMIT ?""",
             [str(path), start, now.date(), DEFAULT_CONTINUITY_WINDOW_LIMIT],
         ).fetchall()
     if not rows:
-        return (), "no_target", "今天没有获批的上一交易日目标。"
+        return (), "no_target", "今天没有符合日更条件的交易日。"
     return tuple(row[0] for row in reversed(rows)), None, None
 
 
@@ -102,7 +102,7 @@ def evaluate_daily_info_partition_registration(context, now):
     default_status=dg.DefaultSensorStatus.STOPPED,
     minimum_interval_seconds=DAILY_INFO_INTERVAL_SECONDS,
     required_resource_keys={"lake_root", "duckdb"},
-    description="开市日 08:30 起登记沪深市场每日交易统计分区。",
+    description="开市日 19:00 起登记含当天在内的沪深市场每日交易统计分区。",
     tags=build_sensor_tags(
         sensor_domain=SensorDomain.QUOTE_DATA,
         target_layer=SensorTargetLayer.PARTITION,

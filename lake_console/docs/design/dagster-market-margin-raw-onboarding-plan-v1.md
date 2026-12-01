@@ -63,7 +63,7 @@
 ### 3. 下载、日更和写入
 
 1. **共享下载器。** 四份契约分别登记到 `orchestrator.tushare_download.contracts` 的 `CONTRACTS`，四个传输绑定登记到 `BINDINGS`。拟使用既有公共 HTTP 绑定，逐接口验证成功后冻结。资产将单日任务交给 `TushareDownloader.download(...)`，按完整 `UnitResult` 消费。请求构造、分页、限频、有限重试、取消和页级统计由下载器处理。权限、凭据和地址走 DG 现行配置。资产负责校验、候选文件和发布。`exchange_id`、`exchange`、`ts_code` 等可选源参数先用于拟定的有界验证；日更下载以该数据集完整日期为目标，运营单日入口只接受已登记的日期。
-2. **触发和日期。** 已确认两融接口从北京时间每个交易日 08:30 开始检查。两个市场统计接口拟各自在同一时点开始，四个资产独立执行。只读现有 `silver_trade_calendar` 的已校验 `SSE` 日历，使用当天的 `pretrade_date`，周一或节后取前一个开市日。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间按各自源站自然发布时间和请求成本冻结，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
+2. **触发和日期。** 各资产独立执行，使用已校验的 `silver_trade_calendar` 的 `SSE` 日历。两融接口从北京时间开市日 08:30 开始检查上一交易日，按当天的 `pretrade_date` 确定日期。沪深市场每日交易统计按下文的晚间方案执行。深圳市场每日交易概况的正式窗口在该数据集的设计中核定。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间按各自源站自然发布时间和请求成本冻结，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
 3. **源端是否齐备。** Tushare 公告写明两融汇总约 08:30 起有数据、最晚 09:05 更新完，深市和北交所周五数据在下周一上午更新。明细没有同一项 09:05 完成承诺。汇总按目标日应有交易所检查唯一键和覆盖。明细用分市场有界样本辨认是否开始发布，再核对完整单日分页和源端覆盖证据。样本有行与各市场已齐备分开判断。市场统计按对应接口的目标日分类覆盖核对，源端合法缺失的分类和数值仍按已核实合同处理。源端未齐、分页失败、强制字段缺失、错日和重复业务键都没有可提升的候选。交易所汇总会保留已调出标的的未结余额，汇总与明细余额相等不能用作强制检查。 [汇总发布时间](https://tushare.pro/document/2?doc_id=58) · [明细发布时间](https://tushare.pro/document/2?doc_id=59) · [上交所汇总与明细说明](https://www.sse.com.cn/market/othersdata/margin/detail/index.shtml)
 4. **写入与续跑。** 路径和可用空间预检后，在 `/Volumes/datasource/data_lake_staging/<接口名>/run_id=<run_id>/trade_date=<日期>/` 写本资产的候选和 checkpoint。用 DuckDB 核对物理 schema、日期、业务键和源端交付行数，按同文件系统逐文件原子提升并读回正式文件。下载或候选阶段中断，从该接口该日第一页续跑。提升后中断时先核对本文件 checkpoint 和正式文件指纹，匹配时复用文件并补齐本作业正常记录。原结果发生变化或检查失败时，由运营确认后通过对应 job 有界重跑。正式事件和检查结果按对应资产、日期和本次 materialization 记录。
 
@@ -77,6 +77,8 @@
 | `raw_tushare_margin_detail` | `cn_a_margin_detail_trade_days` / `margin_detail_trade_day_sensor` | `raw_tushare_margin_detail_update_job` / `raw_tushare_margin_detail_update_job_sensor` |
 | `raw_tushare_daily_info` | `cn_a_daily_info_trade_days` / `daily_info_trade_day_sensor` | `raw_tushare_daily_info_update_job` / `raw_tushare_daily_info_update_job_sensor` |
 | `raw_tushare_sz_daily_info` | `cn_a_sz_daily_info_trade_days` / `sz_daily_info_trade_day_sensor` | `raw_tushare_sz_daily_info_update_job` / `raw_tushare_sz_daily_info_update_job_sensor` |
+
+沪深市场每日交易统计（`daily_info`）的晚间更新已开发并通过隔离验收。重载 DG 后按北京时间开市日 19:00 起检查当日数据。具体触发、沪深齐备的条件及正式验收见[晚间更新](dagster-daily-info-raw-low-level-design-v1.md#daily-info-evening-update-plan)。
 
 #### 拟定的八项阻断检查
 
@@ -120,7 +122,7 @@
 
 1. **来源核验。** 复用已获批的单日样本作为独立对账依据。各 LLD 在获批范围内以隔离入口验证 DG 共享下载器的完整字段、物理类型、过滤和分页行为。正式 DG 凭据和正式湖不得作为隔离测试资源。校验更多自然发布时点和分页前先明确日期、请求与开销，不复做已经取得的 MCP 全日对账。市场统计的覆盖范围和互斥分类分别按该接口复核。
 2. **隔离验收。** 用真实样本作输入依据，覆盖同日成功、休市及节后日期、每个必需市场或分类分批到达、整页与短页、缺列、错日期、重复键、合法空值、取消、原子提升前后中断和幂等续跑。缺列反例须覆盖产品当前用不到的字段，例如 `margin_detail.rqchl`。合法样本须证明 `name=NULL`、八十亿级 `vol` 和带小数的融券余额均可按原值读回。通过下载器隔离集成、Dagster 定义以及 Catalog 静态门禁。断言交付范围为这四个 Raw，每个 job 独立选择资产，运行时使用共享下载器。
-3. **最小正式验收。** 获准后选一个正常交易日和一个覆盖周五到周一的发布样本，核对目标日、各接口的行数及覆盖、实测分页、每个分区的 materialization 和 blocking checks，以及 08:30 开始检查与实际到齐时间。用 `hive_partitioning=false` 读回四个正式 Parquet 文件，分别核对全部 9、11、14、9 个物理列，并按业务键将所有字段值与同次下载的记录逐列对账。记录正常执行、中断续跑和最终复核各自开销。更大历史范围需要另列日期、预计请求数、文件数和分批计划。
+3. **最小正式验收。** 获准后选一个正常交易日和一个覆盖周五到周一的发布样本，核对目标日、各接口的行数及覆盖、实测分页、每个分区的 materialization 和 blocking checks，以及各接口约定的检查起点与实际到齐时间。用 `hive_partitioning=false` 读回四个正式 Parquet 文件，分别核对全部 9、11、14、9 个物理列，并按业务键将所有字段值与同次下载的记录逐列对账。记录正常执行、中断续跑和最终复核各自开销。更大历史范围需要另列日期、预计请求数、文件数和分批计划。
 
 ### 6. 启用汇总和明细的四条 sensor
 

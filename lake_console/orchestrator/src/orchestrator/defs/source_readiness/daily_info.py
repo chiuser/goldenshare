@@ -1,10 +1,9 @@
-"""Validate complete point, probe and quarterly downloads before any lake write."""
+"""Validate complete single-day and quarterly downloads before any lake write."""
 
 from collections import defaultdict
 
 from orchestrator.defs.daily_info_contract import (
     DAILY_INFO_FIELDS,
-    DAILY_INFO_MARKET_PROBES,
     daily_info_categories_cover_day,
     daily_info_source_day,
 )
@@ -67,33 +66,6 @@ def _short_point_response(rows, pages, offset):
     )
 
 
-def _download_point(downloader, day, *, exchange=None, code=None, control=None):
-    params = {"trade_date": daily_info_source_day(day)}
-    if code is not None:
-        params.update(exchange=exchange, ts_code=code)
-    unit = _download(
-        downloader,
-        DownloadTask(
-            DAILY_INFO_CONTRACT.contract_name,
-            DownloadMode.BY_POINT if code is None else DownloadMode.BY_OBJECT_POINT,
-            points=(day,),
-            objects=None if code is None else (code,),
-            filters=None if code is None else {"exchange": exchange},
-        ),
-        params,
-        control=control,
-    )
-    pages = unit.statistics.accepted_page_count
-    offset = unit.termination.last_position.offset
-    if not _short_point_response(len(unit.records), pages, offset):
-        raise DailyInfoValidationError("单日统计未按 offset/limit 完整交付")
-    return unit, {
-        "source_page_count": pages,
-        "last_offset": offset,
-        "source_request_count": unit.statistics.request_count,
-    }
-
-
 def _group_rows(records, dates):
     by_source_day = {daily_info_source_day(day): day for day in dates}
     rows_by_day = defaultdict(list)
@@ -114,27 +86,24 @@ def _group_rows(records, dates):
     return rows_by_day
 
 
-def download_daily_info_day(day):
-    unit, evidence = _download_point(TushareDownloader.load(), day)
-    return _group_rows(unit.records, (day,))[day], evidence
-
-
-def probe_daily_info(day, *, control):
-    downloader = TushareDownloader.load()
-    ready_codes = []
-    for exchange, code in DAILY_INFO_MARKET_PROBES:
-        unit, _ = _download_point(
-            downloader, day, exchange=exchange, code=code, control=control
-        )
-        row = unit.records[0].as_mapping() if len(unit.records) == 1 else {}
-        if (row.get("trade_date"), row.get("exchange"), row.get("ts_code")) != (
-            daily_info_source_day(day),
-            exchange,
-            code,
-        ):
-            return ready_codes, code
-        ready_codes.append(code)
-    return ready_codes, None
+def download_daily_info_day(day, *, control=None):
+    unit = _download(
+        TushareDownloader.load(),
+        DownloadTask(
+            DAILY_INFO_CONTRACT.contract_name, DownloadMode.BY_POINT, points=(day,)
+        ),
+        {"trade_date": daily_info_source_day(day)},
+        control=control,
+    )
+    pages = unit.statistics.accepted_page_count
+    offset = unit.termination.last_position.offset
+    if not _short_point_response(len(unit.records), pages, offset):
+        raise DailyInfoValidationError("单日统计未按 offset/limit 完整交付")
+    return _group_rows(unit.records, (day,))[day], {
+        "source_page_count": pages,
+        "last_offset": offset,
+        "source_request_count": unit.statistics.request_count,
+    }
 
 
 def download_daily_info_window(downloader, start, end, dates):

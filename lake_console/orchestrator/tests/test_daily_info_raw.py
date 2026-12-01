@@ -492,7 +492,7 @@ def test_history_rejects_out_of_scope_targets_and_conflicting_file(
     assert not source[0]
 
 
-def test_sensor_gates_previous_date_and_requests_only_two_market_samples(
+def test_sensors_start_at_1900_and_request_the_same_trade_date(
     isolated, source, monkeypatch
 ):
     calendar(isolated, (NOV26, NOV27, "2026-11-30"), closed=("2026-11-29",))
@@ -506,13 +506,22 @@ def test_sensor_gates_previous_date_and_requests_only_two_market_samples(
         )
 
     with dg.build_sensor_context(instance=instance, resources=resources) as context:
-        now = tick(30, "08:30")
+        now = tick(27, "19:00")
         assert not evaluate_daily_info_partition_registration(
             context, now
         ).dynamic_partitions_requests
+        assert not evaluate_daily_info_update(context, now).run_requests
         monkeypatch.setenv("DG_DAILY_INFO_DAILY_START", NOV27)
-        assert not evaluate_daily_info_update(context, tick(30, "08:29")).run_requests
-        assert not evaluate_daily_info_update(context, tick(29, "08:30")).run_requests
+        for blocked_at in (
+            tick(26, "19:00"),
+            tick(27, "18:59"),
+            tick(29, "19:00"),
+            tick(30, "00:00"),
+        ):
+            assert not evaluate_daily_info_partition_registration(
+                context, blocked_at
+            ).dynamic_partitions_requests
+            assert not evaluate_daily_info_update(context, blocked_at).run_requests
         assert not evaluate_daily_info_update(context, now).run_requests
         assert not calls
         registration = evaluate_daily_info_partition_registration(
@@ -524,47 +533,78 @@ def test_sensor_gates_previous_date_and_requests_only_two_market_samples(
         assert len(result.run_requests) == 1
         assert result.run_requests[0].run_key == f"raw_tushare_daily_info:{NOV27}"
         assert result.run_requests[0].partition_key == NOV27
-        assert [dict(call.params) for call in calls] == [
-            {
-                "trade_date": "20261127",
-                "ts_code": "SH_MARKET",
-                "exchange": "SH",
-                "limit": 4000,
-                "offset": 0,
-            },
-            {
-                "trade_date": "20261127",
-                "ts_code": "SZ_MARKET",
-                "exchange": "SZ",
-                "limit": 4000,
-                "offset": 0,
-            },
-        ]
-        assert run_daily(isolated, NOV27).success
+        params = {"trade_date": "20261127", "limit": 4000, "offset": 0}
+        assert [dict(call.params) for call in calls] == [params]
+        assert not raw_path(isolated, NOV27).exists()
+        run = run_daily(isolated, NOV27)
+        assert run.success
+        assert [dict(call.params) for call in calls] == [params, params]
+        assert_raw(isolated, NOV27, rows)
+        assert_bound_events(isolated, run, (NOV27,))
         calls.clear()
         assert not evaluate_daily_info_update(context, now).run_requests
         assert not calls
 
 
-def test_sensor_missing_market_and_active_run_do_not_submit(
-    isolated, source, monkeypatch
+@pytest.mark.parametrize(
+    "missing_codes", [("SZ_MARKET", "SZ_MAIN", "SZ_GEM"), ("SZ_GEM",)]
+)
+def test_sensor_waits_for_required_market_and_categories(
+    isolated, source, monkeypatch, missing_codes
 ):
-    calendar(isolated, (NOV26, NOV27, "2026-11-30"))
+    calendar(isolated, (NOV26, NOV27))
     monkeypatch.setenv("DG_DAILY_INFO_DAILY_START", NOV27)
     calls, rows, _ = source
-    rows.extend(item for item in examples(NOV27) if item[1] != "SZ_MARKET")
-    _, resources, definitions, instance = isolated
-    now = datetime(2026, 11, 30, 8, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+    rows.extend(item for item in examples(NOV27) if item[1] not in missing_codes)
+    _, resources, _, instance = isolated
+    now = datetime(2026, 11, 27, 19, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     instance.add_dynamic_partitions(PARTITIONS, [NOV27])
     with dg.build_sensor_context(instance=instance, resources=resources) as context:
-        assert not evaluate_daily_info_update(context, now).run_requests
-        assert len(calls) == 2
+        result = evaluate_daily_info_update(context, now)
+        assert not result.run_requests
+        assert "适用的统计分类缺失" in result.skip_reason.skip_message
+        params = {"trade_date": "20261127", "limit": 4000, "offset": 0}
+        assert [dict(call.params) for call in calls] == [params]
+        assert not raw_path(isolated, NOV27).exists()
+
+        rows[:] = examples(NOV27)
+        result = evaluate_daily_info_update(context, now + timedelta(minutes=5))
+        assert [request.partition_key for request in result.run_requests] == [NOV27]
+        assert [dict(call.params) for call in calls] == [params, params]
+
+
+def test_sensors_prioritize_an_earlier_gap_and_skip_an_active_run(
+    isolated, source, monkeypatch
+):
+    monday = "2026-11-30"
+    calendar(isolated, (NOV26, NOV27, monday))
+    monkeypatch.setenv("DG_DAILY_INFO_DAILY_START", NOV27)
+    calls, rows, _ = source
+    rows.extend((*examples(NOV27), *examples(monday)))
+    _, resources, definitions, instance = isolated
+    now = datetime(2026, 11, 30, 19, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+    with dg.build_sensor_context(instance=instance, resources=resources) as context:
+        for day in (NOV27, monday):
+            result = evaluate_daily_info_partition_registration(context, now)
+            assert [
+                request.partition_keys for request in result.dynamic_partitions_requests
+            ] == [[day]]
+            instance.add_dynamic_partitions(PARTITIONS, [day])
+        result = evaluate_daily_info_update(context, now)
+        assert [request.partition_key for request in result.run_requests] == [NOV27]
+        assert [dict(call.params)["trade_date"] for call in calls] == ["20261127"]
+        assert run_daily(isolated, NOV27).success
         calls.clear()
+        result = evaluate_daily_info_update(context, now)
+        assert [request.partition_key for request in result.run_requests] == [monday]
+        assert [dict(call.params)["trade_date"] for call in calls] == ["20261130"]
+
         instance.create_run_for_job(
             definitions.resolve_job_def("raw_tushare_daily_info_update_job"),
             status=dg.DagsterRunStatus.STARTED,
-            tags={"dagster/partition": NOV27},
+            tags={"dagster/partition": monday},
         )
+        calls.clear()
         assert not evaluate_daily_info_update(context, now).run_requests
         assert not calls
 

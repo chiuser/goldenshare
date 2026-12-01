@@ -33,7 +33,7 @@ from orchestrator.defs.sensors.daily_info_trade_day_sensor import (
 from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 from orchestrator.defs.source_readiness.daily_info import (
     DailyInfoValidationError,
-    probe_daily_info,
+    download_daily_info_day,
 )
 from orchestrator.tushare_download.configuration import ConfigurationLoader
 from orchestrator.tushare_download.download_errors import DownloadError
@@ -115,25 +115,15 @@ def evaluate_daily_info_update(context, now):
     try:
         timeout = ConfigurationLoader.load_configuration().request_timeout_seconds
         deadline = started + default_sensor_grpc_timeout() - timeout
-        ready_codes, blocked_code = probe_daily_info(
+        download_daily_info_day(
             day,
             control=DownloadControl(is_cancelled=lambda: monotonic() >= deadline),
         )
     except (DownloadError, DailyInfoValidationError) as error:
         return result(
             "source_not_ready",
-            f"{day} 的市场样本未就绪。{error}",
+            f"{day} 的沪深市场统计未就绪。{error}",
             "下一轮重查。",
-            day=day,
-            observation=observation,
-        )
-    observation["ready_codes"] = ready_codes
-    if blocked_code is not None:
-        observation["blocked_code"] = blocked_code
-        return result(
-            "source_not_ready",
-            f"{day} 的 {blocked_code} 样本尚未发布。",
-            "等待下轮源端检查。",
             day=day,
             observation=observation,
         )
@@ -144,7 +134,7 @@ def evaluate_daily_info_update(context, now):
     )
     return result(
         "request_run",
-        f"{day} 沪深市场样本均已返回。",
+        f"{day} 沪深市场及适用统计分类已齐备。",
         "执行单日沪深市场每日交易统计。",
         day=day,
         request=request,
@@ -157,7 +147,7 @@ def evaluate_daily_info_update(context, now):
     default_status=dg.DefaultSensorStatus.STOPPED,
     minimum_interval_seconds=DAILY_INFO_INTERVAL_SECONDS,
     required_resource_keys={"lake_root", "duckdb"},
-    description="开市日 08:30 起探测沪深市场样本，齐备后提交本数据集 Raw 作业。",
+    description="开市日 19:00 起探测沪深市场统计，齐备后提交本数据集 Raw 作业。",
     tags=build_sensor_tags(
         sensor_domain=SensorDomain.QUOTE_DATA,
         target_layer=SensorTargetLayer.RAW,

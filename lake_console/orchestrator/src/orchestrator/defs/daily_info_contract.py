@@ -17,8 +17,7 @@ DAILY_INFO_CHECKS = (
     "raw_tushare_daily_info_source_contract_check",
     "raw_tushare_daily_info_partition_coverage_check",
 )
-DAILY_INFO_MARKET_PROBES = (("SH", "SH_MARKET"), ("SZ", "SZ_MARKET"))
-DAILY_INFO_PROBE_START = time(8, 30)
+DAILY_INFO_PROBE_START = time(19, 0)
 DAILY_INFO_INTERVAL_SECONDS = 300
 DAILY_INFO_DAILY_START_ENV = "DG_DAILY_INFO_DAILY_START"
 
