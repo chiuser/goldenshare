@@ -13,6 +13,11 @@ from orchestrator.defs.daily_basic_contract import (
     DAILY_BASIC_ASSET,
     DAILY_BASIC_CHECKS,
 )
+from orchestrator.defs.etf_share_size_contract import (
+    ETF_SHARE_SIZE_ASSET,
+    ETF_SHARE_SIZE_CHECKS,
+    ETF_SHARE_SIZE_DATA_CONTRACT,
+)
 from orchestrator.defs.index_daily_basic_contract import (
     INDEX_DAILY_BASIC_ASSET,
     INDEX_DAILY_BASIC_CHECKS,
@@ -73,6 +78,7 @@ from orchestrator.defs.paths import (
     raw_dc_member_path,
     raw_etf_basic_snapshot_path,
     raw_etf_mins_path,
+    raw_etf_share_size_path,
     raw_fund_adj_path,
     raw_fund_daily_path,
     raw_idx_factor_pro_path,
@@ -158,6 +164,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_ANNS_D_SCHEMA,
     RAW_DAILY_BASIC_SCHEMA,
     RAW_ETF_MINS_SCHEMA,
+    RAW_ETF_SHARE_SIZE_SCHEMA,
     RAW_INDEX_DAILY_BASIC_SCHEMA,
     RAW_INDEX_DAILY_SCHEMA,
     RAW_INDEX_GLOBAL_SCHEMA,
@@ -337,6 +344,10 @@ from orchestrator.defs.run_contracts.top10_floatholders_silver import (
     SILVER_TOP10_FLOATHOLDERS_CONTRACT,
     SILVER_TOP10_FLOATHOLDERS_DATASET,
 )
+from orchestrator.tushare_download.contracts.etf_share_size import (
+    ETF_SHARE_SIZE_DATASET,
+    ETF_SHARE_SIZE_SOURCE_DOC,
+)
 from orchestrator.tushare_download.contracts.index_daily_basic import (
     INDEX_DAILY_BASIC_SOURCE_DOC,
 )
@@ -390,6 +401,7 @@ class PartitionModel(str, Enum):
     MONTH_PARTITION_RAW_INDEX_MONTHLY_FULL_FILE = "month_partition_raw_index_monthly_full_file"
     INDEX_CODE_MONTH_PARTITION_RAW_INDEX_WEIGHT = "index_code_month_partition_raw_index_weight"
     TRADE_DATE_PARTITION_RAW_INDEX_DAILY_BASIC = "trade_date_partition_raw_index_daily_basic"
+    TRADE_DATE_PARTITION_RAW_ETF_SHARE_SIZE = "trade_date_partition_raw_etf_share_size"
     WEEK_END_PARTITION_SILVER_STOCK_WEEKLY = "week_end_partition_silver_stock_weekly"
     MONTH_PARTITION_SILVER_STOCK_MONTHLY = "month_partition_silver_stock_monthly"
     TRADE_DATE_PARTITION_RAW_MONEYFLOW = "trade_date_partition_raw_moneyflow"
@@ -858,6 +870,14 @@ def _model(
 
 
 PARTITION_MODEL_DEFINITIONS = (
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_ETF_SHARE_SIZE,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.RAW,
+        ETF_SHARE_SIZE_DATASET,
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_RAW_INDEX_DAILY_BASIC,
         PartitionModelFamily.TRADE_DATE_PARTITION,
@@ -2109,6 +2129,25 @@ LAKE_ASSET_CATALOG = (
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="只读 Raw 季末文件；按股票核验变化；写单期有效名单。",
+    ),
+    _tushare_raw_entry(
+        asset_key=ETF_SHARE_SIZE_ASSET,
+        dataset_id=ETF_SHARE_SIZE_DATASET,
+        group_name="quote",
+        data_domain=DataDomain.QUOTE_DATA,
+        data_contract=ETF_SHARE_SIZE_DATA_CONTRACT,
+        column_schema=RAW_ETF_SHARE_SIZE_SCHEMA,
+        path_template=lake_path_template(
+            raw_etf_share_size_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+        ),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_ETF_SHARE_SIZE,
+        source_api=ETF_SHARE_SIZE_DATASET,
+        source_doc=ETF_SHARE_SIZE_SOURCE_DOC,
+        blocking_check_names=ETF_SHARE_SIZE_CHECKS,
+        batch_grain="trade_date",
+        bootstrap_sources=(IngestionSource.TUSHARE_API,),
+        source_request_policy="one trade date or 2–5 open days per window, 5,000 rows/page",
+        performance_notes="按日写一份已对账候选，发布历史候选时不重复请求源。",
     ),
     _tushare_raw_entry(
         asset_key=INDEX_DAILY_BASIC_ASSET,

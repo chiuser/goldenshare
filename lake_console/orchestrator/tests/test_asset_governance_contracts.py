@@ -37,6 +37,7 @@ from orchestrator.defs.assets.etf_daily import (
     silver_etf_adj_factor,
     silver_etf_daily,
 )
+from orchestrator.defs.assets.etf_share_size import raw_tushare_etf_share_size
 from orchestrator.defs.assets.idx_factor_pro_raw import raw_tushare_idx_factor_pro
 from orchestrator.defs.assets.idx_factor_pro_silver import silver_index_factor_pro
 from orchestrator.defs.assets.index_basic import (
@@ -340,6 +341,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_trade_calendar,
     raw_tushare_etf_basic,
     silver_etf_basic,
+    raw_tushare_etf_share_size,
     raw_tushare_stock_basic,
     silver_stock_basic,
     silver_stock_lifecycle,

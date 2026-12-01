@@ -133,6 +133,23 @@ def lake_path_template(path: Path) -> str:
     return path.as_posix()
 
 
+def raw_etf_share_size_path(root: Path, partition_key: str) -> Path:
+    from orchestrator.defs.etf_share_size_contract import etf_share_size_iso_day
+
+    if partition_key != PATH_TEMPLATE_PARTITION_KEY:
+        etf_share_size_iso_day(partition_key)
+    return lake_path(
+        root, RAW, "tushare", "etf_share_size",
+        f"trade_date={partition_key}", "part-000.parquet",
+    )
+
+
+def etf_share_size_staging_root(root: Path) -> Path:
+    if root == Path(DEFAULT_LAKE_ROOT):
+        return Path(DEFAULT_LAKE_STAGING_ROOT) / "etf_share_size"
+    return root.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name / "etf_share_size"
+
+
 def raw_index_daily_basic_path(root: Path, partition_key: str) -> Path:
     from orchestrator.defs.index_daily_basic_contract import index_daily_basic_iso_day
 

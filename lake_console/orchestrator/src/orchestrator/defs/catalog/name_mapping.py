@@ -44,6 +44,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "etf_basic": "ETF 基础信息",
         "fund_daily": "基金日线行情",
         "etf_daily": "ETF 日线行情",
+        "etf_share_size": "ETF 份额规模",
         "fund_adj": "基金复权因子",
         "etf_adj_factor": "ETF 复权因子",
         "etf_mins": "ETF 历史分钟行情",

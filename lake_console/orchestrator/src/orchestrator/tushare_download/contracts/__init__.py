@@ -4,6 +4,7 @@ No existing dataset is migrated or declared verified by the component's tests.
 """
 
 from .dc_board_review import DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT
+from .etf_share_size import ETF_SHARE_SIZE_CONTRACT
 from .index_daily_basic import INDEX_DAILY_BASIC_CONTRACT
 from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
@@ -15,6 +16,7 @@ from .stk_factor_pro import STK_FACTOR_PRO_CONTRACT
 from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
 
 CONTRACTS = (
+    ETF_SHARE_SIZE_CONTRACT,
     STK_FACTOR_PRO_CONTRACT, MONEYFLOW_THS_CONTRACT,
     INDEX_WEEKLY_CONTRACT, INDEX_MONTHLY_CONTRACT,
     DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT,

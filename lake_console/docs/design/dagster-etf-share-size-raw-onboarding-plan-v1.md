@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 接入方案 v1
 
-**待评审。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
+**第 1 阶段已实现，隔离验收通过。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
 
 实现口径见 [DG ETF 份额规模 Raw LLD](./dagster-etf-share-size-raw-low-level-design-v1.md)。
 
@@ -109,3 +109,5 @@ Parquet 只含八个业务字段，运行来源、取数时间、页账和摘要
 ## 8. 评审事项
 
 按管理员确认的边界实施设计。**历史从 2020-01-02 开始，每窗最多五个开市日，使用公共下载器按分页契约读到终点。** 首轮计划截至 2026-11-30，Raw 逐日保存完整八列，日更按单交易日。LLD 写明窗口规划、回包校验、分区登记、作业参数、写入恢复、日更时点实测以及正式批次预算。
+
+首轮开发交付 Raw 定义、公共下载契约登记、单日作业、已封存历史候选的发布接口和两项检查。测试使用临时 Lake、隔离 Dagster instance 和 Tushare 回包替身。[第 1 阶段独立审计](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-1-audit)已完成。随后分别推进历史准备与有界真源对账、正式历史回补、日更自动化与试运行。

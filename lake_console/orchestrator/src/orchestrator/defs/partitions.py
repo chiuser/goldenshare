@@ -1,5 +1,6 @@
 import dagster as dg
 
+from orchestrator.defs.etf_share_size_contract import ETF_SHARE_SIZE_PARTITIONS
 from orchestrator.defs.index_daily_basic_contract import INDEX_DAILY_BASIC_PARTITIONS
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_PARTITIONS
 from orchestrator.defs.run_contracts.index_period import (
@@ -11,6 +12,7 @@ cn_a_index_week_ends = dg.DynamicPartitionsDefinition(name=INDEX_WEEK_PARTITIONS
 cn_a_index_months = dg.DynamicPartitionsDefinition(name=INDEX_MONTH_PARTITIONS)
 cn_a_index_daily_basic_trade_days = dg.DynamicPartitionsDefinition(name=INDEX_DAILY_BASIC_PARTITIONS)
 index_weight_index_months = dg.DynamicPartitionsDefinition(name=INDEX_WEIGHT_PARTITIONS)
+cn_a_etf_share_size_trade_days = dg.DynamicPartitionsDefinition(name=ETF_SHARE_SIZE_PARTITIONS)
 
 from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_PARTITIONS,

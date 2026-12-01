@@ -27,6 +27,9 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     StockWeeklySource,
     weekly_column_specs,
 )
+from orchestrator.tushare_download.contracts.etf_share_size import (
+    ETF_SHARE_SIZE_CONTRACT,
+)
 from orchestrator.tushare_download.contracts.index_daily_basic import (
     INDEX_DAILY_BASIC_CONTRACT,
 )
@@ -98,6 +101,16 @@ SILVER_STOCK_FACTOR_PRO_SCHEMA = tuple(
 )
 
 RAW_DAILY_BASIC_SCHEMA = tuple(ColumnContract(*spec) for spec in DAILY_BASIC_COLUMN_SPECS)
+
+RAW_ETF_SHARE_SIZE_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(
+        ETF_SHARE_SIZE_CONTRACT.fields,
+        ("VARCHAR", "VARCHAR", "VARCHAR", "DECIMAL(24,6)", "DECIMAL(24,6)",
+         "DECIMAL(18,8)", "DECIMAL(18,8)", "VARCHAR"),
+        strict=True,
+    )
+)
 
 RAW_INDEX_DAILY_BASIC_SCHEMA = tuple(
     ColumnContract(
