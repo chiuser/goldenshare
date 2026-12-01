@@ -25,6 +25,7 @@ from orchestrator.defs.io.index_daily_basic_raw import (
     download_index_daily_basic_units,
     index_daily_basic_evidence_matches,
     index_daily_basic_file_sha,
+    index_daily_basic_history_delivery_codes,
     index_daily_basic_history_identity,
     index_daily_basic_open_days,
     index_daily_basic_receipt_complete,
@@ -106,6 +107,7 @@ def _delivery_status(instance, requested, lake_root, indices):
                 metadata,
                 day,
                 [code for code, listed in indices.items() if listed <= day],
+                historical=True,
             )
             and index_daily_basic_file_sha(target)
             == metadata["goldenshare/file_sha256"].value
@@ -348,6 +350,7 @@ def prepare_index_daily_basic_history(
     batch_id,
     max_requests,
     gap_days=(),
+    confirmed_source_gaps=None,
     is_cancelled=None,
     on_progress=None,
 ):
@@ -382,6 +385,17 @@ def prepare_index_daily_basic_history(
         raise IndexDailyBasicError(f"冻结范围有冲突：{plan['conflicts']}")
     if not set(gap_days).issubset(plan["dates"]):
         raise IndexDailyBasicError("缺口复核日期必须属于冻结的待补清单")
+    confirmed_source_gaps = confirmed_source_gaps or {}
+    for day, codes in confirmed_source_gaps.items():
+        expected = plan["expected_codes"].get(day, [])
+        if (
+            day in gap_days
+            or len(codes) != len(set(codes))
+            or not set() < set(codes) < set(expected)
+        ):
+            raise IndexDailyBasicError(
+                f"{day} 已确认缺口不属于冻结清单或与单日复核冲突"
+            )
 
     if resuming:
         indices = index_daily_basic_history_indices()
@@ -393,6 +407,7 @@ def prepare_index_daily_basic_history(
                     metadata,
                     day,
                     [code for code, listed in indices.items() if listed <= day],
+                    historical=True,
                 )
                 or index_daily_basic_file_sha(target)
                 != metadata["goldenshare/file_sha256"].value
@@ -409,7 +424,12 @@ def prepare_index_daily_basic_history(
         verify_index_daily_basic_staging(lake_root, staging, target)
         if candidate.with_name("checkpoint.json").is_file():
             facts = read_index_daily_basic_checkpoint(
-                candidate, target, day, batch_id, history_plan=plan
+                candidate,
+                target,
+                day,
+                batch_id,
+                history_plan=plan,
+                confirmed_missing_codes=sorted(confirmed_source_gaps.get(day, [])),
             )
             target_sha = index_daily_basic_file_sha(target)
             if target_sha == facts["file_sha256"]:
@@ -469,6 +489,7 @@ def prepare_index_daily_basic_history(
         rows = by_day[index_daily_basic_source_day(day)]
         expected = plan["expected_codes"][day]
         missing = set(expected) - rows.keys()
+        confirmed = sorted(confirmed_source_gaps.get(day, []))
         gap_receipts = []
         if missing:
             gap_receipts, gap_sends = _complete_gap(
@@ -481,8 +502,19 @@ def prepare_index_daily_basic_history(
                 is_cancelled,
             )
             sends += gap_sends
-        if set(expected) != rows.keys():
-            pending[day] = sorted(set(expected) - rows.keys())
+        required = expected
+        if confirmed:
+            required = index_daily_basic_history_delivery_codes(
+                day,
+                expected,
+                {"confirmed_missing_codes": confirmed, "gap_receipts": gap_receipts},
+            )
+            if required is None or set(required) != rows.keys():
+                raise IndexDailyBasicError(
+                    f"{day} 已确认缺口与年度源数据或单日复核证据不符"
+                )
+        if set(required) != rows.keys():
+            pending[day] = sorted(set(required) - rows.keys())
         else:
             source = {
                 "units": {
@@ -504,6 +536,8 @@ def prepare_index_daily_basic_history(
             }
             if gap_receipts:
                 source["gap_receipts"] = gap_receipts
+            if confirmed:
+                source["confirmed_missing_codes"] = confirmed
             prepared[day] = write_index_daily_basic_candidate(
                 duckdb,
                 connection,

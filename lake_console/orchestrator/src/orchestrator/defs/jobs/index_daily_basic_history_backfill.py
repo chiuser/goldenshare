@@ -31,6 +31,7 @@ from orchestrator.defs.io.index_daily_basic_raw import (
     audit_index_daily_basic_file,
     index_daily_basic_delivery_metadata,
     index_daily_basic_evidence_matches,
+    index_daily_basic_history_delivery_codes,
     index_daily_basic_staging_root,
     promote_index_daily_basic_candidate,
 )
@@ -47,6 +48,7 @@ class IndexDailyBasicHistoryConfig(dg.Config):
     history_batch_id: str
     max_source_requests: int = Field(ge=0)
     gap_days: list[str] = Field(default_factory=list)
+    confirmed_source_gaps: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def _monthly_checks(context, published):
@@ -102,16 +104,26 @@ def _audit_year(context, connection, lake, result, published_days):
         samples.update((published_days[0], published_days[-1]))
     units, gap_receipts = {}, []
     total_rows = 0
+    confirmed_gap_count = 0
     indices = index_daily_basic_history_indices()
     for day in days:
         target = raw_index_daily_basic_path(lake, day)
         delivery = facts.get(day)
-        codes = [code for code, listed in indices.items() if listed <= day]
-        if not target.is_file() or not index_daily_basic_evidence_matches(
-            checked[day], day, codes, delivery["file_sha256"] if delivery else None
+        metadata = checked[day]
+        source = metadata["goldenshare/source"].value
+        expected = [code for code, listed in indices.items() if listed <= day]
+        codes = index_daily_basic_history_delivery_codes(day, expected, source)
+        if (
+            codes is None
+            or not target.is_file()
+            or (delivery and codes != delivery["codes"])
+            or not index_daily_basic_evidence_matches(
+                metadata, day, codes, delivery["file_sha256"] if delivery else None
+            )
         ):
             raise IndexDailyBasicError(f"{day} Raw 文件和年度交付证据不符")
         total_rows += len(codes)
+        confirmed_gap_count += len(source.get("confirmed_missing_codes", []))
         if delivery:
             source = delivery["source"]
             for code, receipt in source["units"].items():
@@ -132,7 +144,7 @@ def _audit_year(context, connection, lake, result, published_days):
     saved_sends = sum(
         item["request_count"] for item in (*units.values(), *gap_receipts)
     )
-    return total_rows, len(samples), saved_sends
+    return total_rows, len(samples), saved_sends, confirmed_gap_count
 
 
 @dg.op(required_resource_keys={"duckdb", "lake_root"}, out={})
@@ -159,6 +171,7 @@ def index_daily_basic_history_backfill_op(
             batch_id=batch,
             max_requests=config.max_source_requests,
             gap_days=config.gap_days,
+            confirmed_source_gaps=config.confirmed_source_gaps,
             on_progress=lambda facts: context.log.info(
                 json.dumps(facts, ensure_ascii=False)
             ),
@@ -198,10 +211,7 @@ def index_daily_basic_history_backfill_op(
                     candidate, target, day, facts, context.log
                 )
                 physical = audit_index_daily_basic_file(connection, target, day)
-                if (
-                    not all(physical[:2])
-                    or physical[2] != planned["expected_codes"][day]
-                ):
+                if not all(physical[:2]) or physical[2] != facts["codes"]:
                     raise IndexDailyBasicError(f"{day} 提升后的 Raw 文件校验失败")
                 delivered[day] = (target, physical, sha)
                 yield dg.AssetMaterialization(
@@ -221,11 +231,12 @@ def index_daily_basic_history_backfill_op(
                 f"累计已验收 {checked_days}/{len(planned['requested_dates'])} 日"
             )
         audit_started = monotonic()
-        rows, samples, saved_sends = _audit_year(
+        rows, samples, saved_sends, gap_count = _audit_year(
             context, connection, lake, result, todo
         )
         context.log.info(
             f"{config.year} 终验通过，{checked_days} 日、{rows} 行，抽读 {samples} 日，"
+            f"已确认缺口 {gap_count} 条，"
             f"已接受页账 {saved_sends} 次发送，本次新增 {result['sends']} 次，"
             f"终验 {monotonic() - audit_started:.3f} 秒，总计 {monotonic() - started:.3f} 秒"
         )

@@ -270,7 +270,9 @@ def prepare(options, plan, max_requests=15, **kwargs):
         )
 
 
-def run_year(options, plan, max_requests=15, *, job=None, gap_days=()):
+def run_year(
+    options, plan, max_requests=15, *, job=None, gap_days=(), confirmed_source_gaps=None
+):
     if job is None:
         job = annual.raw_tushare_index_daily_basic_history_backfill_job
     return job.execute_in_process(
@@ -289,6 +291,7 @@ def run_year(options, plan, max_requests=15, *, job=None, gap_days=()):
                         "history_batch_id": content_digest(plan),
                         "max_source_requests": max_requests,
                         "gap_days": list(gap_days),
+                        "confirmed_source_gaps": confirmed_source_gaps or {},
                     }
                 }
             }
@@ -788,6 +791,76 @@ def test_gap_is_per_day_and_explicitly_approved(isolated, install_source):
     ].value
     assert len(facts["gap_receipts"]) == 2
     assert published_rows(isolated, FIRST) == list(daily_rows("20200723"))
+
+
+def test_confirmed_source_gaps_use_saved_receipts_and_publish_only_source_rows(
+    isolated, install_source
+):
+    days = (BEFORE, FIRST, LATER)
+    missing_days = ("20200723", "20200724")
+    approved = {day: [STAR] for day in (FIRST, LATER)}
+    options, plan = plan_for(isolated, days)
+    annual_calls = install_source(
+        lambda params, _: tuple(
+            row
+            for row in year_rows(params)
+            if not (row[0] == STAR and row[1] in missing_days)
+        )
+    )
+    initial = run_year(options, plan)
+    assert not initial.success and not initial.get_asset_materialization_events()
+    assert len(annual_calls) == 15
+    assert not run_year(options, plan, 0, confirmed_source_gaps=approved).success
+    assert len(annual_calls) == 15
+
+    daily_calls = install_source(
+        lambda params, _: tuple(
+            row for row in daily_rows(params["trade_date"]) if row[0] != STAR
+        )
+    )
+    checked = run_year(options, plan, 2, gap_days=(FIRST, LATER))
+    assert not checked.success and not checked.get_asset_materialization_events()
+    assert [dict(call.params)["trade_date"] for call in daily_calls] == list(
+        missing_days
+    )
+    mismatch = run_year(options, plan, 0, confirmed_source_gaps={FIRST: [MAIN]})
+    assert not mismatch.success and not mismatch.get_asset_materialization_events()
+
+    released = run_year(options, plan, 0, confirmed_source_gaps=approved)
+    assert released.success and len(daily_calls) == 2 and len(annual_calls) == 15
+    materializations = {
+        event.event_specific_data.materialization.partition: event.event_specific_data.materialization.metadata
+        for event in released.get_asset_materialization_events()
+    }
+    assert set(materializations) == set(days)
+    assert all(
+        meta["dagster/row_count"].value == 14 for meta in materializations.values()
+    )
+    source_for = {
+        day: meta["goldenshare/source"].value for day, meta in materializations.items()
+    }
+    assert "confirmed_missing_codes" not in source_for[BEFORE]
+    for day in (FIRST, LATER):
+        assert source_for[day]["confirmed_missing_codes"] == [STAR]
+        assert source_for[day]["gap_receipts"][0]["params"] == {
+            "trade_date": day.replace("-", "")
+        }
+        assert published_rows(isolated, day) == [
+            row for row in daily_rows(day.replace("-", "")) if row[0] != STAR
+        ]
+    evaluations = released.get_asset_check_evaluations()
+    assert len(evaluations) == 6 and all(item.passed for item in evaluations)
+    assert {
+        item.partition: item.metadata["goldenshare/confirmed_missing_codes"].value
+        for item in evaluations
+        if "goldenshare/confirmed_missing_codes" in item.metadata
+    } == approved
+
+    replay = run_year(options, plan, 0, confirmed_source_gaps=approved)
+    assert replay.success and not replay.get_asset_materialization_events()
+    assert len(daily_calls) == 2
+    _, new_plan = plan_for(isolated, days)
+    assert new_plan["ready"] == list(days) and not new_plan["conflicts"]
 
 
 def test_budget_preserves_completed_code_units_and_restarts_only_missing(

@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-12-01。2020 和 2021 两年已通过正式对账。2022 年起，指数每日指标历史补录**每个自然年提交一次 Dagster 作业**，在同一次运行内完成取数、候选、发布和年度终验。年度作业已通过全年规模隔离验收，2022 年正式补录待执行。 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history)
+更新日期 2026-12-01。2020 至 2023 年均已通过正式对账。2022 年起，指数每日指标历史补录按自然年提交 Dagster 作业，正常情况下在同一次运行内完成取数、候选、发布和年度终验。2023 年确认两个源端缺口后，用原批次零请求完成发布。2024 年尚未启动。 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history)
 
 ## 1. 目标和范围
 
@@ -40,7 +40,7 @@
 | --- | --- |
 | 1. 独立 Raw 开发及隔离验收 | 完成单日和年度下载、独立清单、单日发布作业及两项检查。覆盖发布日边界、满页续取、缺页、代码或日期错误、重复键、按日合并及中断接续。验证发布候选的源请求为零，在临时 DG 和临时 Lake 读回 12 列并核对物化和检查。 |
 | 2. 正式样本验收 | 用独立作业依次验 2020-01-02、2020-12-31、2026-11-27。每个样本最多发送 4 次，包括源重试，合计最多 12 次。核对 14、15、15 行、实际代码和各列值，每日保留一条物化和两项通过检查。异常即停，复核本次运行证据后再处理。科创 50 首日及年度、单日取值一致性使用已有源端实测。 |
-| 3. 年度正式补录 | 2020、2021 已完成，新年度作业已通过全年规模隔离验收。2022 年作为新作业的首个正式批次，按获批的日历、截止日和请求预算执行。每个自然年一个作业，通常 15 次源请求，首轮最多 60 次，含重试。全年文件、物化和两项检查对齐，运行总耗时符合 5 分钟目标后，再继续后续年份。 |
+| 3. 年度正式补录 | 2020 至 2023 年已通过验收。2022 年从提交到终验用时 48.53 秒，2023 年的正式发布续跑用时 27.74 秒。后续年份逐年审批并冻结执行范围，正常每年一个作业，通常 15 次源请求，首轮最多 60 次，含重试。全年文件、物化、两项检查和耗时验收通过后再继续下一年。 |
 
 首次正式样本之前须核对当前 Tushare 凭据可用、正式 Dagster 加载的版本、队列并发和两处文件系统。实际登记、正式样本、历史回补由运营分别批准。实施落点、隔离与正式验收的证据要求见 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md)。[DG 接入模板](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
 
@@ -50,6 +50,12 @@
 
 阶段 3 的 2020 年首批实际发送 15 次源请求，新增 241 份 Raw 文件、3,483 行。发布和终验的源请求为零。全年 243 个开市日、3,512 行、486 项通过检查已对齐。 [2020 年首批执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-first-batch) · [2020 年首批执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2020-acceptance)
 
-2021 年实际发送 15 次源请求，正式发布 243 日、3,645 行。15 个指数均覆盖全年 243 日，486 项检查通过。发布和终验的源请求为零。2022 年及以后未启动。 [2021 年批次执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021) · [2021 年批次执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021-acceptance)
+2021 年实际发送 15 次源请求，正式发布 243 日、3,645 行。15 个指数均覆盖全年 243 日，486 项检查通过。发布和终验的源请求为零。 [2021 年批次执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021) · [2021 年批次执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021-acceptance)
 
-新年度作业以同等规模完成一次隔离运行，约 10 秒产生 243 份 Raw 文件、243 条物化和 486 项通过检查。取齐后使用零请求额度重放通过，未重复写文件或补记事件。正式 5 分钟目标需用获批批次的实际排队、源取数和交付总耗时验证。 [全年隔离验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-annual-isolated-acceptance)
+新年度作业以同等规模完成一次隔离运行，约 10 秒产生 243 份 Raw 文件、243 条物化和 486 项通过检查。取齐后使用零请求额度重放通过，未重复写文件或补记事件。 [全年隔离验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-annual-isolated-acceptance)
+
+2022 年只提交一次年度作业。15 次源请求取齐 15 个指数，逐日发布 242 份 Raw 文件、3,630 行、242 条物化和 484 项通过检查。发布和终验新增源请求为零。含正式排队的总耗时为 48.53 秒，独立只读验收通过。 [2022 年正式执行与独立验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2022-acceptance)
+
+2023 年年度区间保存 3,628 行。10 月 31 日、11 月 1 日分别以单日方式复核，Tushare 各返回 14 行，均缺中证 500 深圳代码 `399905.SZ`。首轮交付停在正式发布前，保留了 240 份日候选和两笔复核页账。 [2023 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2023)
+
+管理员批准仅对这两个日期按实际 14 行发布，并记录日期、缺失代码和单日复核页账。沿用原年度批次完成发布，新增源请求为零。242 份 Raw、3,628 行、242 条物化及 484 项检查均通过独立验收。未来新缺口仍须逐项复核和批准。 [正式发布与验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2023)

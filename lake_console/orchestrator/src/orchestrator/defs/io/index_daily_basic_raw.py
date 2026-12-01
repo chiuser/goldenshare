@@ -297,7 +297,7 @@ def read_index_daily_basic_history_plan(root: Path, batch_id: str) -> dict:
 
 
 def read_index_daily_basic_checkpoint(
-    candidate, target, day, batch_id, *, history_plan=None
+    candidate, target, day, batch_id, *, history_plan=None, confirmed_missing_codes=()
 ):
     facts = json.loads(
         candidate.with_name("checkpoint.json").read_text(encoding="utf-8")
@@ -317,11 +317,16 @@ def read_index_daily_basic_checkpoint(
             "trade_date": index_daily_basic_source_day(day)
         } and index_daily_basic_receipt_complete(source)
     else:
-        if facts["codes"] != history_plan["expected_codes"].get(day):
+        expected = history_plan["expected_codes"][day]
+        if tuple(source.get("confirmed_missing_codes", ())) != tuple(
+            confirmed_missing_codes
+        ) or facts["codes"] != index_daily_basic_history_delivery_codes(
+            day, expected, source
+        ):
             raise IndexDailyBasicError(f"{day} 指数代码与冻结的历史清单不符")
         units = source["units"]
         complete = (
-            set(units) == set(facts["codes"])
+            set(units) == set(expected)
             and all(
                 unit["file_sha256"]
                 and unit["params"]
@@ -461,13 +466,37 @@ def promote_index_daily_basic_candidate(candidate, target, day, facts, log):
     return current
 
 
-def index_daily_basic_evidence_matches(metadata, day, codes, file_sha=None):
+def index_daily_basic_history_delivery_codes(day, expected, source):
+    missing = source.get("confirmed_missing_codes", [])
+    if not missing:
+        return expected
+    observed = [code for code in expected if code not in missing]
+    receipts = source.get("gap_receipts", [])
+    if (
+        not observed
+        or len(observed) + len(missing) != len(expected)
+        or not receipts
+        or receipts[-1]["params"] != {"trade_date": index_daily_basic_source_day(day)}
+        or not index_daily_basic_receipt_complete(receipts[-1])
+        or sum(rows for _, rows in receipts[-1]["pages"]) != len(observed)
+    ):
+        return None
+    return observed
+
+
+def index_daily_basic_evidence_matches(
+    metadata, day, codes, file_sha=None, *, historical=False
+):
     values = {key: value.value for key, value in metadata.items()}
+    source = values.get("goldenshare/source", {})
+    if historical:
+        codes = index_daily_basic_history_delivery_codes(day, codes, source)
     return (
-        values.get("goldenshare/trade_date") == day
+        codes is not None
+        and values.get("goldenshare/trade_date") == day
         and values.get("goldenshare/codes") == codes
         and values.get("dagster/row_count") == len(codes)
-        and bool(values.get("goldenshare/source"))
+        and bool(source)
         and bool(values.get("goldenshare/file_sha256"))
         and (file_sha is None or values["goldenshare/file_sha256"] == file_sha)
     )
