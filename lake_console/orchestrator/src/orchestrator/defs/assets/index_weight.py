@@ -1,6 +1,7 @@
 """Tushare index constituents and weights by index and calendar month."""
 
 import dagster as dg
+from pydantic import Field
 
 from orchestrator.defs.index_weight_contract import (
     INDEX_WEIGHT_DATA_CONTRACT,
@@ -32,6 +33,7 @@ from orchestrator.tushare_download.contracts.index_weight import INDEX_WEIGHT_SO
 
 class IndexWeightConfig(dg.Config):
     history_batch_id: str | None = None
+    max_source_requests: int | None = Field(default=None, gt=0)
 
 
 @dg.asset(
@@ -71,6 +73,7 @@ def raw_tushare_index_weight(
         run_id=context.run.run_id,
         previous_run_id=context.run.get_parent_run_id(),
         history_batch_id=config.history_batch_id,
+        max_source_requests=config.max_source_requests,
     )
     return dg.MaterializeResult(
         metadata=index_weight_delivery_metadata(target, evidence)

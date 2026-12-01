@@ -36,6 +36,7 @@ from orchestrator.tushare_download import TushareDownloader
 from orchestrator.tushare_download.contracts.index_weight import (
     INDEX_WEIGHT_PAGE_SIZE,
 )
+from orchestrator.tushare_download.download_errors import DownloadCancelled
 from orchestrator.tushare_download.download_models import (
     DownloadControl,
     DownloadMode,
@@ -71,6 +72,7 @@ def _is_source_day(value: str | None) -> bool:
 def download_index_weight_range(
     partitions: tuple[str, ...],
     *,
+    max_source_requests: int | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     on_progress=None,
 ) -> tuple[dict, dict]:
@@ -87,17 +89,36 @@ def download_index_weight_range(
         time_range=TimeRange(start.isoformat(), end.isoformat()),
     )
     page_ledger = []
+    budget_hit = False
 
     def observe(event):
-        if event.event == DownloadProgressEvent.PAGE_COMPLETED and event.page_accepted:
+        nonlocal budget_hit
+        accepted_page = (
+            event.event == DownloadProgressEvent.PAGE_COMPLETED and event.page_accepted
+        )
+        if accepted_page:
             page_ledger.append([event.page_position.offset, event.page_row_count])
+        if max_source_requests is not None and event.request_count >= max_source_requests:
+            retry = event.event == DownloadProgressEvent.RETRY_SCHEDULED
+            full_page = accepted_page and event.page_row_count == INDEX_WEIGHT_PAGE_SIZE
+            budget_hit = budget_hit or retry or full_page
         if on_progress is not None:
             on_progress(event)
 
-    with TushareDownloader.load().download(
-        task, control=DownloadControl(is_cancelled), on_progress=observe
-    ) as session:
-        (unit,) = session
+    def stop_requested():
+        return budget_hit or (is_cancelled is not None and is_cancelled())
+
+    try:
+        with TushareDownloader.load().download(
+            task, control=DownloadControl(stop_requested), on_progress=observe
+        ) as session:
+            (unit,) = session
+    except DownloadCancelled as error:
+        if budget_hit:
+            raise IndexWeightError(
+                f"指数成分权重下载已达到本次请求预算（{max_source_requests} 次）"
+            ) from error
+        raise
     expected = {
         "index_code": index_code,
         "start_date": source_start,
@@ -162,8 +183,12 @@ def download_index_weight_range(
     }
 
 
-def download_index_weight_month(partition: str) -> tuple[list[dict], dict]:
-    partitions, evidence = download_index_weight_range((partition,))
+def download_index_weight_month(
+    partition: str, *, max_source_requests: int | None = None
+) -> tuple[list[dict], dict]:
+    partitions, evidence = download_index_weight_range(
+        (partition,), max_source_requests=max_source_requests
+    )
     if not partitions[partition]:
         raise IndexWeightError(f"{partition} 源端未返回数据，待核对发布情况")
     return partitions[partition], evidence
@@ -389,6 +414,7 @@ def publish_index_weight_month(
     run_id: str,
     previous_run_id: str | None = None,
     history_batch_id: str | None = None,
+    max_source_requests: int | None = None,
 ) -> tuple[Path, dict]:
     staging = index_weight_staging_root(lake_root)
     target = raw_index_weight_path(lake_root, partition)
@@ -417,7 +443,9 @@ def publish_index_weight_month(
             evidence = read_index_weight_checkpoint(candidate, target, partition, None)
         else:
             original_sha = index_weight_file_sha256(target)
-            rows, download = download_index_weight_month(partition)
+            rows, download = download_index_weight_month(
+                partition, max_source_requests=max_source_requests
+            )
             evidence = write_index_weight_candidate(
                 duckdb=duckdb,
                 partition=partition,

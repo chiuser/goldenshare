@@ -28,8 +28,6 @@ from orchestrator.defs.paths import (
     raw_index_weight_path,
 )
 from orchestrator.defs.resources import DuckDBResource
-from orchestrator.tushare_download.contracts.index_weight import INDEX_WEIGHT_PAGE_SIZE
-from orchestrator.tushare_download.download_errors import DownloadCancelled
 from orchestrator.tushare_download.download_models import DownloadProgressEvent
 
 
@@ -50,34 +48,6 @@ def index_weight_history_ranges(partitions):
         previous_code, previous_month = code, ordinal
     if group:
         yield tuple(group)
-
-
-def _download_window(window, request_budget, is_cancelled, report_progress):
-    budget_hit = False
-
-    def observe(event):
-        nonlocal budget_hit
-        accepted_page = (
-            event.event == DownloadProgressEvent.PAGE_COMPLETED and event.page_accepted
-        )
-        retry = event.event == DownloadProgressEvent.RETRY_SCHEDULED
-        budget_hit = (
-            retry or (accepted_page and event.page_row_count == INDEX_WEIGHT_PAGE_SIZE)
-        ) and event.request_count >= request_budget
-        if accepted_page or retry:
-            report_progress(event)
-
-    def stop_requested():
-        return budget_hit or (is_cancelled is not None and is_cancelled())
-
-    try:
-        return download_index_weight_range(
-            window, is_cancelled=stop_requested, on_progress=observe
-        )
-    except DownloadCancelled as error:
-        if budget_hit:
-            raise IndexWeightError("指数成分权重历史下载已达到本次请求预算") from error
-        raise
 
 
 def prepare_index_weight_history(
@@ -137,7 +107,12 @@ def prepare_index_weight_history(
             raise IndexWeightError("指数成分权重历史下载已达到本次请求预算")
 
         def report_progress(event, window=window, sends=sends):
-            if report is not None:
+            accepted_page = (
+                event.event == DownloadProgressEvent.PAGE_COMPLETED and event.page_accepted
+            )
+            if report is not None and (
+                accepted_page or event.event == DownloadProgressEvent.RETRY_SCHEDULED
+            ):
                 report(
                     {
                         "stage": "download",
@@ -150,11 +125,11 @@ def prepare_index_weight_history(
                     }
                 )
 
-        by_partition, download = _download_window(
+        by_partition, download = download_index_weight_range(
             window,
-            max_requests - sends,
-            is_cancelled,
-            report_progress,
+            max_source_requests=max_requests - sends,
+            is_cancelled=is_cancelled,
+            on_progress=report_progress,
         )
         sends += download["source_request_count"]
         for partition, rows in by_partition.items():

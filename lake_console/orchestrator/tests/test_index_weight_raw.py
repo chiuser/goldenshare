@@ -103,9 +103,11 @@ def source(monkeypatch):
     def install(responses, *, fields=FIELDS):
         calls = []
 
-        def respond(request, _attempt):
+        def respond(request, attempt):
             offset = request.position.offset
             rows = responses[offset]
+            if callable(rows):
+                rows = rows(attempt)
             if isinstance(rows, AttemptFailure):
                 return rows
             return SourcePage(
@@ -145,17 +147,17 @@ def prepare(isolated, partitions, *, max_requests=4, **kwargs):
     return batch_id, pending
 
 
-def run_partition(isolated, partition, batch_id=None):
+def run_partition(isolated, partition, batch_id=None, *, max_source_requests=None):
     _, _, job, instance = isolated
-    config = (
-        {"ops": {INDEX_WEIGHT_ASSET: {"config": {"history_batch_id": batch_id}}}}
-        if batch_id
-        else None
-    )
+    config = {}
+    if batch_id is not None:
+        config["history_batch_id"] = batch_id
+    if max_source_requests is not None:
+        config["max_source_requests"] = max_source_requests
     return job.execute_in_process(
         partition_key=partition,
         instance=instance,
-        run_config=config,
+        run_config={"ops": {INDEX_WEIGHT_ASSET: {"config": config}}} if config else None,
         raise_on_error=False,
     )
 
@@ -234,10 +236,13 @@ def test_history_range_paginates_and_reuses_candidates(isolated, source):
     assert rows == list(JAN_ROWS)
 
 
-def test_exact_full_page_uses_empty_tail_and_persists_logical_pages(isolated, source):
+@pytest.mark.parametrize("max_source_requests", [None, 2])
+def test_exact_full_page_uses_empty_tail_and_persists_logical_pages(
+    isolated, source, max_source_requests
+):
     full = tuple((SEED, f"{i:06}.SH", "20191231", None) for i in range(7000))
     calls = source({0: full, 7000: ()})
-    result = run_partition(isolated, DEC)
+    result = run_partition(isolated, DEC, max_source_requests=max_source_requests)
     assert result.success and len(calls) == 2
     (event,) = result.get_asset_materialization_events()
     metadata = event.event_specific_data.materialization.metadata
@@ -265,6 +270,46 @@ def test_invalid_source_preserves_the_prior_target(isolated, source, rows):
     result = run_partition(isolated, DEC)
     assert not result.success and not result.get_asset_materialization_events()
     assert target.read_bytes() == before
+
+
+def test_fourth_sample_request_can_complete_and_publish(isolated, source):
+    transient = AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+    calls = source({0: lambda attempt: transient if attempt < 4 else (SHORT,)})
+
+    result = run_partition(isolated, DEC, max_source_requests=4)
+
+    assert result.success
+    assert [call.position.offset for call in calls] == [0, 0, 0, 0]
+    (event,) = result.get_asset_materialization_events()
+    metadata = event.event_specific_data.materialization.metadata
+    assert metadata["goldenshare/source_request_count"].value == 4
+    assert metadata["goldenshare/pages"].value == [[0, 1]]
+    checks = result.get_asset_check_evaluations()
+    assert len(checks) == 2 and all(check.passed for check in checks)
+    assert raw_index_weight_path(isolated[0], DEC).is_file()
+
+
+@pytest.mark.parametrize("waiting_for_next_page", [True, False])
+def test_sample_budget_stops_before_fifth_send(isolated, source, waiting_for_next_page):
+    full = tuple((SEED, f"{i:06}.SH", "20191231", None) for i in range(7000))
+    transient = AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+    if waiting_for_next_page:
+        calls = source({0: lambda attempt: transient if attempt < 4 else full, 7000: ()})
+        expected_offsets = [0, 0, 0, 0]
+    else:
+        calls = source({0: full, 7000: lambda attempt: transient if attempt < 4 else ()})
+        expected_offsets = [0, 7000, 7000, 7000]
+
+    result = run_partition(isolated, DEC, max_source_requests=4)
+
+    assert not result.success
+    assert [call.position.offset for call in calls] == expected_offsets
+    (failure,) = result.get_step_failure_events()
+    error = failure.event_specific_data.error
+    assert "已达到本次请求预算" in error.to_string()
+    assert not result.get_asset_materialization_events()
+    assert not result.get_asset_check_evaluations()
+    assert not raw_index_weight_path(isolated[0], DEC).exists()
 
 
 def test_resume_after_pagination_failure_or_budget_exhaustion(isolated, source):
