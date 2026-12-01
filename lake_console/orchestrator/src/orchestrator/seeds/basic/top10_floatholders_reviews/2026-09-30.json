@@ -495,6 +495,28 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    },
+    {
+      "ts_code": "920079.BJ",
+      "raw_group_sha": "fb7ff16b14f62b8dcbbbca81be6d31dbb149095a143f1935ecadaf3094e33806",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "0d1d82469572b942ecde8783819c485d2be24b55a8279747896dc6ec128bf3ea",
+        "1813910c4e472ee08b58f8a1d8348c2b3da9d17e543904629c7288a2ab280c9f",
+        "24eccb29324c65d1b30e72e5cedfb4ea57bff8c7bf4a486e3eaa1d362e80fce8",
+        "2734481b79c090802c957a4c9e5ce5c808551199cf208c76e424bdfdc98df937",
+        "49ebc9991e18f9e5a701da40b6bdeac0ed5584d0b7c5b541e8552b840ec89222",
+        "7aba7813e3cc018b6123f67e29e143d30fdfe4f2915a39efefe6e1c0fc1481a6",
+        "9fe5985cfef5c76b6c19c94753dbb4dd55ca7e3729f41655dbb9d16c1386861d",
+        "b608b8f28f799f02d69f237df8e8250525a7f59751c52384283b60f404d9dbe1",
+        "c726ddb8c82d3844218ce3f8ef9562b310af793656c464f002c00c481c51e27a",
+        "f784085a5b79b53f712640495a9282add9b46d52fce22c89ffa7ce2dfdb43730"
+      ],
+      "disclosure_date": "2026-10-28",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-10-28/1225636760.PDF#page=9",
+      "disclosure_scope": "2026 年三季报第 9 页前十名无限售条件股东情况",
+      "reviewer": "管理员",
+      "reason": "报告第9页说明第9位和第10位为两位同名自然人。保留 Raw 原有陈汉杰1（369,975股）、陈汉杰2（367,304股）及表中其他八户。两条无编号行分别与编号行的其他字段一致。"
     }
   ]
 }
