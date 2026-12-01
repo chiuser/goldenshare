@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 低层设计 v1
 
-**第 3 阶段年度发布已实现，隔离验收通过，正式样本待批准。** 依据 [DG ETF 份额规模 Raw 接入方案](./dagster-etf-share-size-raw-onboarding-plan-v1.md)。本项目交付 Tushare 全市场 ETF 份额规模的 DG Raw 资产、历史补录、日更和检查。首批历史为 **2020-01-02 至 2026-11-30**，含两端。依赖 DG 现有沪深 A 股交易日历，只向 Tushare 取源。交付范围止于 DG Raw，Silver、Gold、Prod、财势探查指标、API 和页面属于后续工作。
+**第 3 阶段年度发布已实现，隔离验收和正式小样本通过，完整年度试运行待批准。** 依据 [DG ETF 份额规模 Raw 接入方案](./dagster-etf-share-size-raw-onboarding-plan-v1.md)。本项目交付 Tushare 全市场 ETF 份额规模的 DG Raw 资产、历史补录、日更和检查。首批历史为 **2020-01-02 至 2026-11-30**，含两端。依赖 DG 现有沪深 A 股交易日历，只向 Tushare 取源。交付范围止于 DG Raw，Silver、Gold、Prod、财势探查指标、API 和页面属于后续工作。
 
 ## 1. 数据集、分区和作业
 
@@ -254,3 +254,47 @@ Tushare MCP 在大范围单次调用只返回前 5,000 行。独立核验以沪�
 | 边界与回归 | 已先行验收的日期计入整年终验，重复执行零文件交付。跨年清单每次只发布获批年份。错年、未登记、未封存和后窗目标冲突均在写入前拒绝。ETF Raw 与公共下载器分页、回包和重试共 77 项隔离回归通过。Ruff 和文档完整性检查通过。 |
 
 39.09 秒是本地同规模测量。正式 Tushare 网络、正式磁盘和 DG 队列均未参与。隔离验收完成后依 §7.1 申请正式小样本，再以一个获批年度更新整体回补预算。
+
+<a id="phase-3-formal-samples"></a>
+
+### 9.4 第 3 阶段正式小样本
+
+本次批准范围仅为两个发布批次，2020-01-02 至 03 和 2026-11-27 至 30，实际写入四个 SSE 开市日。2026-11-23 至 27 另外以 5 日、前 2 日和后 3 日取源对账，该对照只写临时目录。预计正式新增 4 份 Raw 文件、4 条物化和 8 项检查；原样本两组估计各 1 页，三组对照估计 2、1、2 页，共 7 个逻辑页。源数据按协议取到终点，计入实际重试和发送次数。以隔离作业和本机同类正式排队的记录为参照，先量出下载、候选、提交到完成及终验各阶段耗时，再用于单年预算。发布和本地终验零源请求。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。控制请求通过本机 `http://127.0.0.1:3000/graphql`，代码位置 `orchestrator`，仓库 `__repository__`。临时请求、预演及对照文件放入本次 `/private/tmp` 目录。先只读查队列、代码位置、源码差异、目标文件、两处设备号及空间；目标冲突或有不明在途运行时停止。若年度作业尚未加载，在空闲时仅对 `orchestrator` 执行 `reloadRepositoryLocation(repositoryLocationName: "orchestrator")`，随后读回作业名称与配置。
+
+```bash
+export DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home
+lake=/Volumes/datasource/data_lake
+/usr/bin/curl -fsS --max-time 45 -H 'Content-Type: application/json' --data-binary @"$etf_work/reload.json" http://127.0.0.1:3000/graphql
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.etf_share_size_history --lake-root "$lake" plan --start "$start" --end "$end" > "$etf_work/plan-$year.json"
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.etf_share_size_history --lake-root "$lake" freeze --preview "$etf_work/plan-$year.json"
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.etf_share_size_history --lake-root "$lake" prepare --batch-id "$batch"
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.etf_share_size_history --lake-root "$lake" register --batch-id "$batch"
+/usr/bin/curl -fsS --max-time 30 -H 'Content-Type: application/json' --data-binary @"$etf_work/launch-$year.json" http://127.0.0.1:3000/graphql
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.etf_share_size_history --lake-root "$lake" status --batch-id "$batch"
+```
+
+按 2020、2026 顺序逐批执行。取源对照使用现有公共下载器的 ETF 份额规模范围入口，逐日计数，按八列做双向 `EXCEPT ALL`。冻结时人工核对两组预演的开市日、待登记和冲突。候选封存且核对通过后才批量登记对应日期。提交使用 `launchPipelineExecution`，作业 `raw_tushare_etf_share_size_history_publish_job`，`goldenshare/operation=<history_batch_id>:<year>`，运行配置为 `{"ops":{"etf_share_size_history_publish_op":{"config":{"history_batch_id":"<history_batch_id>","year":<year>}}}}`。提交结果不明时先查同作业同标签运行。每批成功后读回每个正式文件，核对八列、行数、NULL、唯一键、封存摘要和指纹，两项通过检查必须绑定该日的物化及该批运行。
+
+已完整封存的窗口可按原批次续用。准备中断从未完成窗口重取，发布中断沿用同批次和年份、保留待核文件及逐日 checkpoint。源对照差异、已有文件冲突或检查失败时暂停并报告。完整年度、启用日更和 Prod 操作不在本次范围。
+
+#### 正式执行结果
+
+2026-12-01 北京时间，正式 Dagster 1.13.26 的代码位置最初仅有单日作业。核对队列空闲、正式 Raw 与 staging 同盘、项目源码与年度发布提交 `d1e3ff521` 一致后，只重载 `orchestrator`。年度作业可见，两份样本运行配置验证通过。
+
+| 批次 | 公共下载器与准备 | DG 从入队至结束 | 作业 |
+| --- | --- | --- | --- |
+| 2020-01-02 至 03 | 1 页 949 行，窗口下载、校验并封存 0.417 秒，准备命令全程 1.88 秒 | 7.111 秒，开始前 6.239 秒，运行 0.872 秒 | [2020 年样本](http://127.0.0.1:3000/runs/fb943296-0989-498b-af74-093d936173a3) |
+| 2026-11-27 至 30 | 1 页 3,487 行，窗口下载、校验并封存 0.970 秒，准备命令全程 2.22 秒 | 5.817 秒，开始前 5.450 秒，运行 0.367 秒 | [2026 年样本](http://127.0.0.1:3000/runs/c3b7ea16-b508-4511-9dda-800c18e3ec26) |
+
+| 交易日 | Raw 行数 | `nav` 空值 | Parquet 字节 | 物化 ID | 通过检查 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2020-01-02 | 473 | 1 | 19,430 | 8527237 | 2 |
+| 2020-01-03 | 476 | 1 | 19,399 | 8527239 | 2 |
+| 2026-11-27 | 1,744 | 29 | 74,854 | 8527260 | 2 |
+| 2026-11-30 | 1,743 | 70 | 74,414 | 8527262 | 2 |
+
+正式终验合计 2 次作业、4 个动态分区、4 份 Raw 文件、4,436 行和 8 项通过检查。每份文件的八列、业务键、源摘要、文件指纹、物化与两项检查均通过读回，检查指向同一运行的对应日期物化。分区登记与正式文件日期集合匹配，周末未登记和写入。两个批次重读状态均为 `ready`。
+
+正式公共下载器取 2026-11-23 至 27 得 8,715 行，拆窗分别得 3,484 行和 5,231 行。三次窗口用时 0.958、0.455、0.858 秒，合计 5 次发送、无重试，包含解析与校验。双向 `EXCEPT ALL` 均为 0；已发布的 2026-11-27 对这组独立回包复核也为 0。连同两个发布样本，本次共发送 7 次源请求，年度发布无源请求。正式样本通过后，完整年度性能仍需按 §7.1 单独批准并验证。

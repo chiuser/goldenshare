@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 接入方案 v1
 
-**第 3 阶段年度发布已实现，隔离验收通过，正式样本待批准。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
+**第 3 阶段年度发布已实现，隔离验收和正式小样本通过，完整年度试运行待批准。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。Raw 验收通过后，再评审财势探查的净申赎业务接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
 
 实现口径见 [DG ETF 份额规模 Raw LLD](./dagster-etf-share-size-raw-low-level-design-v1.md)。
 
@@ -114,4 +114,4 @@ Parquet 只含八个业务字段，运行来源、取数时间、页账和摘要
 
 第 2 阶段交付只读预演、冻结范围、生成候选、异常复核和续跑。用真源回包和临时 Dagster instance 通过单日 Raw Job 的隔离发布验收。本阶段只读正式 SSE 日历，正式历史回补与日更按后续阶段审批。 [第 2 阶段执行边界](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-2-boundary) · [第 2 阶段独立审计](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-2-audit)
 
-第 3 阶段已完成按年合并发布、243 日负载、断点续跑和终验的隔离验证。正式样本和首个年度试运行分别批准。 [年度发布设计](./dagster-etf-share-size-raw-low-level-design-v1.md#annual-history-publication) · [第 3 阶段隔离验收](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance)
+第 3 阶段已完成按年合并发布、243 日负载、断点续跑和终验的隔离验证。正式小样本用两次年度作业交付四个交易日、4,436 行，8 项检查通过。首个完整年度试运行单独批准。 [第 3 阶段隔离验收](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance) · [正式小样本验收](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-formal-samples)
