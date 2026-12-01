@@ -287,6 +287,28 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    },
+    {
+      "ts_code": "002012.SZ",
+      "raw_group_sha": "413630e0cfca26bd5c0f8ebb2d8a26e9fd85d0152c46302cff4572d9dadda0fe",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "0501fb7a96496f55be1ecc42c75fc1d3f3affc4f945ad90d63309957993a16ea",
+        "09e5f7541d462595208c7e5ee2f67f27d52c4ff5e81809143895dc1fb5929393",
+        "10c1aba186c8fca7940f92442fafaf786daaa826d9b37cc93e915b07019ccbfd",
+        "22adc050ff755f7109e3ac585a34345f59a77a48c1b3f655acef70a7dffbb08d",
+        "250876670cdd46ac7688e6b445c1e8c443c57b09a979bb8ee01cc56d60d6f50f",
+        "2ce2dad180196f44f91771c7d45d159f0227207ff1194e7c5a36a7d2d968940b",
+        "4ff958310a1e62998b53f71c7b42408c93488f6a8fa47e30fa08a45fafc14c68",
+        "64db7a7abf0f7229d83f3167821b72db76dad794186c3e45f3f324f349255f2a",
+        "748cda36581a3e35c4c1b79c8289b27c0d5bd716a0e61a3556082dd1eb343132",
+        "852b49c8e592bdc93bd8f286e0f2fba85c8ebfdd59541cb0b8cfe6dcb8ae38bc"
+      ],
+      "disclosure_date": "2026-08-25",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-08-25/1225495226.PDF#page=29",
+      "disclosure_scope": "定期报告第 29–30 页前十名无限售条件股东持股情况",
+      "reviewer": "管理员",
+      "reason": "半年报无限售股东表分列两户，按管理员确认保留两条编号 Raw 原行，其他字段与对应无编号行一致。"
     }
   ]
 }

@@ -44,6 +44,28 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    },
+    {
+      "ts_code": "002012.SZ",
+      "raw_group_sha": "fa4c391a6f0c7a2d17af393c979549a1f36f467e17675a80ccc3fe8be7e4e27d",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "3f6d5c9e07dafe45691a94f2ec19f2d70f6941933cab03f827cb2a99ba92545d",
+        "53233e35d8aec569840e472ed4dd267838a79f9b416de163b836f17bf3e8ec6c",
+        "78d4827951d24714dc327141026006560dd602fa287845ba4f5edba5c894835c",
+        "7a6124a7649ac4a34fcf5643e359d2656c3e572864859ae3d926487280a72409",
+        "91272cbf77e3f8d070c1144781a1e3fec7b192ac5560aae3ab74ba9288a97374",
+        "a93c35c5eebe9d7f2928d5a812d806df1166a4498dfc227927742ad92a0fc61f",
+        "bf592987f9058188eb65fe19507e95c0556554d03d2e1632bc81913233642155",
+        "cd97674b7af9a3cf6f93c35eb78c02abccc8be2b06a71ab58afb4694474458b6",
+        "d46fc1bf34619a32b082c1156cbcaa59760e730b35683da7ff06a77b4eb9c0bc",
+        "fc41f1455989af06ed97d8df295461fd2173f587b8ad0c4a685a25fd92dd7e6a"
+      ],
+      "disclosure_date": "2024-10-29",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2024-10-29/1221539495.PDF#page=5",
+      "disclosure_scope": "定期报告第 5 页前十名无限售条件股东持股情况",
+      "reviewer": "管理员",
+      "reason": "三季报无限售股东表分列两户。2024年中报披露2,386,700股及2,359,100股，三季报披露2,380,400股及2,359,100股，同一券商信用账户注释支持后者对应。管理员确认选择两条编号 Raw 原行，其变动分别为减6,300股和0股。"
     }
   ]
 }
