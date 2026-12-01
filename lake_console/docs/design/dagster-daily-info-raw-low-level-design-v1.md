@@ -1,6 +1,6 @@
 # DG 沪深市场每日交易统计 Raw 详细设计 v1
 
-状态：2026-12-01，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收，正式 DG 验收待推进。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-12-01，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收和阶段 2 正式小样本验收。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -90,3 +90,36 @@
 18 项本数据集隔离用例通过。合并融资融券两项 Raw 和共享下载器相关回归共通过 252 项，资产目录治理 12 项与运行契约静态门禁 113 项通过。Ruff 和文档完整性检查通过。
 
 正式历史上下界、正式年度的下载和发布耗时，以及 sensor 的实际触发窗口待后续阶段验收。
+
+## 9. 阶段 2 正式小样本验收
+
+管理员已重载正式 DG 并批准阶段 2 的一个日更分区及一个历史小批次。日更选 2026-11-26，复验近期各分类及 `trans_count` 整列空值。历史选 2013-01-04 和 2013-01-07，比较早期的市场分类、可空整数和单次区间交付。正式 SSE 日历确认这三天开市，历史区间内只有这两个交易日。各日分别读取一份 Tushare 点样本作独立对照，三份合计 62 行，每行 14 列。
+
+正式工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，实例目录为 `/Users/congming/.goldenshare/dagster_home`。执行入口为 `http://127.0.0.1:3000/graphql` 上的 `orchestrator/__repository__` 和正式运行队列。预检确认资产、单日与历史作业、两项阻断检查都加载正常，两个 sensor 均为停止状态，三个分区无正式文件和物化，候选目录与正式 Raw 位于同一文件系统。
+
+先登记 2026-11-26 并提交一个 `raw_tushare_daily_info_update_job`。该日逐列和事件验收通过后，再提交一个 `raw_tushare_daily_info_history_backfill_job`，配置年份 2013、闭区间 2013-01-04 至 01-07、目标日期为两个开市日。历史作业按 LLD 一次登记所需的两个分区，并逐日交付。正式写入限于本资产三个分区的候选、Raw、物化及通过检查。两个 sensor 保持停止。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage2.s1FY4gx0/control.py preflight
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage2.s1FY4gx0/control.py submit-daily
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage2.s1FY4gx0/control.py verify-daily
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage2.s1FY4gx0/control.py submit-history
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage2.s1FY4gx0/control.py verify-history
+```
+
+预计正式作业各发一个逻辑请求，点请求以 12 行短页结束，历史两日预计合计 50 行且一页交付。两个作业共新增三份文件和物化，以及六条检查。终验仅全列读回这三份日文件，共对照 62 行和 868 个字段值，并检查两条结果是否绑定该日物化及该次运行。请求重试会计入实际次数。失败或中断时，先按运行记录、正式文件、候选记录和事件核对已发生的交付，待复核后再决定是否重提，避免重复提交成功的样本。
+
+
+### 正式验收结果
+
+| 日期 | 沪市行数 | 深市行数 | 正式文件大小 | 物化 ID | 通过检查 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2026-11-26 | 9 | 3 | 2,710 字节 | 8539607 | 2 |
+| 2013-01-04 | 8 | 17 | 3,593 字节 | 8539640 | 2 |
+| 2013-01-07 | 8 | 17 | 3,600 字节 | 8539641 | 2 |
+
+三份 Raw 的 14 列及 868 个字段值与三个源端点样本逐值一致。2026-11-26 保留了 `SH_REP` 且 `trans_count` 整列为空。两个早期样本每天均保留 3 个 `com_count` 空值和 8 个非空整数 `trans_count`。三份正式文件的指纹、checkpoint 和物化元数据一致。以只读方式直接查询 DG 事件存储，六条检查都是当前分区的通过结果，分别绑定表中的物化 ID 及对应作业运行。
+
+- 单日作业 `e24dba0f-88e0-46db-af00-1a4a8e5dc7f7` 通过。一次 `trade_date=20261126, limit=4000, offset=0` 请求，12 行。作业运行 5.645 秒，提交到结束 8.660 秒。
+- 年度入口的小批次作业 `f34f1fc7-a318-452f-8781-05d3a961f1fb` 通过。一次 `start_date=20130104, end_date=20130107, limit=4000, offset=0` 请求，50 行完整短页。下载 0.093 秒，两个日期的落盘与事件发布 0.192 秒，最终对账 0.218 秒。作业运行 0.766 秒，提交到结束 7.407 秒。
+- 两个 sensor 在阶段 2 前后均为 `STOPPED`。历史起止范围及代表年度留待阶段 3 确认。
