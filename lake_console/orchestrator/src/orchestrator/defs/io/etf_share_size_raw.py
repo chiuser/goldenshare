@@ -300,7 +300,12 @@ def inspect_etf_share_size_file(connection, path):
     )
 
 
-def _prepare_day(connection, path, day, rows, source, run_id):
+def etf_share_size_rows_digest(rows):
+    return _row_digest(sorted(rows, key=itemgetter(0, 1)))
+
+
+def write_etf_share_size_candidate(connection, path, rows):
+    """Write exact source columns and reconcile the result before sealing it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame.from_records(rows, columns=ETF_SHARE_SIZE_FIELDS)
     connection.register("etf_share_size_source", frame)
@@ -311,7 +316,7 @@ def _prepare_day(connection, path, day, rows, source, run_id):
     expected = f"SELECT {projection} FROM etf_share_size_source"
     ordered = f"{expected} ORDER BY trade_date, ts_code"
     try:
-        source_digest = _row_digest(sorted(rows, key=itemgetter(0, 1)))
+        source_digest = etf_share_size_rows_digest(rows)
         connection.execute(copy_query_to_parquet(ordered, path))
         relation = read_parquet(path, hive_partitioning=False)
         difference = connection.execute(
@@ -326,15 +331,24 @@ def _prepare_day(connection, path, day, rows, source, run_id):
     finally:
         connection.unregister("etf_share_size_source")
     return {
+        "file_sha256": etf_share_size_file_sha256(path),
+        "source_row_count": len(rows),
+        "source_digest": source_digest,
+    }
+
+
+def _prepare_day(connection, path, day, rows, source, run_id):
+    facts = write_etf_share_size_candidate(connection, path, rows)
+    return {
         "day": day,
         "history_batch_id": None,
         "window_id": None,
         "candidate_run_id": run_id,
-        "file_sha256": etf_share_size_file_sha256(path),
+        "file_sha256": facts["file_sha256"],
         "source": {
             **source,
-            "source_row_count": len(rows),
-            "source_digest": source_digest,
+            "source_row_count": facts["source_row_count"],
+            "source_digest": facts["source_digest"],
         },
     }
 
