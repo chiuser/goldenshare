@@ -10,11 +10,8 @@ type EtfTurnoverSeries<Field extends string> = {
 
 // Coordinates use the approved desktop plot as the SVG viewBox.
 const WIDTH = 656;
-const HEIGHT = 354;
 const LEFT = 56;
 const RIGHT = 638;
-const TOP = 11;
-const BOTTOM = 325;
 
 function axisTicks(amounts: (number | null)[]): number[] {
   const maximum = Math.max(0, ...amounts.map((amount) => amount ?? 0));
@@ -43,16 +40,20 @@ interface EtfTurnoverPlotProps<Field extends string> {
   turnoverUnit: string;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
+  compact?: boolean;
 }
 
 export function EtfTurnoverPlot<Field extends string>({
-  points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate,
+  points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate, compact = false,
 }: EtfTurnoverPlotProps<Field>) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
+  const { height, top, bottom, dateLabelY } = compact
+    ? { height: 112, top: 2, bottom: 94, dateLabelY: 109 }
+    : { height: 354, top: 11, bottom: 325, dateLabelY: 345 };
   const ticks = axisTicks(points.flatMap((point) => series.map(({ field }) => point[field])));
   const last = points.length - 1;
   const x = (index: number) => last === 0 ? (LEFT + RIGHT) / 2 : LEFT + index * (RIGHT - LEFT) / last;
-  const plotY = (value: number) => BOTTOM - value * (BOTTOM - TOP) / ticks[ticks.length - 1];
+  const plotY = (value: number) => bottom - value * (bottom - top) / ticks[ticks.length - 1];
   const y = (value: number) => plotY(yuanToYi(value));
   const activeIndex = points.findIndex((point) => point.tradeDate === (hoveredDate ?? selectedDate));
   const active = points[activeIndex];
@@ -80,7 +81,7 @@ export function EtfTurnoverPlot<Field extends string>({
       </div>
       <div className="etf-chart-plot" role="group" tabIndex={0} aria-label={ariaLabel}
         onKeyDown={selectWithKeyboard}>
-        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
+        <svg viewBox={`0 0 ${WIDTH} ${height}`} preserveAspectRatio="none" aria-hidden="true">
           {ticks.map((value) => (
             <g key={value}>
               <line className={value === 0 ? "etf-chart-zero" : "etf-chart-grid"} x1={LEFT} x2={RIGHT} y1={plotY(value)} y2={plotY(value)} />
@@ -89,8 +90,8 @@ export function EtfTurnoverPlot<Field extends string>({
           ))}
           {labels.map((index) => (
             <g key={index}>
-              <line className="etf-chart-grid" x1={x(index)} x2={x(index)} y1={TOP} y2={BOTTOM} />
-              <text textAnchor="middle" x={x(index)} y={345}>{points[index].tradeDate.slice(5)}</text>
+              <line className="etf-chart-grid" x1={x(index)} x2={x(index)} y1={top} y2={bottom} />
+              <text textAnchor="middle" x={x(index)} y={dateLabelY}>{points[index].tradeDate.slice(5)}</text>
             </g>
           ))}
           {series.map(({ field, color }) => {
@@ -102,13 +103,13 @@ export function EtfTurnoverPlot<Field extends string>({
               </g>
             );
           })}
-          {active && <line className="etf-chart-crosshair" x1={x(activeIndex)} x2={x(activeIndex)} y1={TOP} y2={BOTTOM} />}
+          {active && <line className="etf-chart-crosshair" x1={x(activeIndex)} x2={x(activeIndex)} y1={top} y2={bottom} />}
           {series.map(({ field, color }) => {
             const point = active ?? points[last];
             const value = point[field];
             return value !== null && <circle key={field} className={`etf-series-${color}`} cx={x(active ? activeIndex : last)} cy={y(value)} r={3.5} />;
           })}
-          <rect className="etf-chart-hit-area" x={LEFT} y={TOP} width={RIGHT - LEFT} height={BOTTOM - TOP}
+          <rect className="etf-chart-hit-area" x={LEFT} y={top} width={RIGHT - LEFT} height={bottom - top}
             onPointerMove={(event) => setHoveredDate(pointUnderPointer(event)?.tradeDate ?? null)}
             onPointerLeave={() => setHoveredDate(null)}
             onPointerDown={(event) => {

@@ -14,8 +14,17 @@
   pointer-events: none;
 }
 
-.major-etf-trend .etf-chart-plot {
-  max-height: 354px;
+.major-etf-trend > .etf-chart-legend {
+  margin: 0 18px 0 0;
+}
+
+.major-etf-trend > .etf-chart-plot {
+  flex: 0 0 112px;
+  margin-top: 0;
+}
+
+.major-etf-trend > .major-etf-turnover-state {
+  flex: 0 0 120px;
 }
 
 .major-etf-trend .etf-chart-crosshair {
@@ -31,12 +40,92 @@
   line-height: 16px;
 }
 
+.major-etf-subscription {
+  border-top: 1px solid var(--cs-color-border-subtle);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  margin-top: 8px;
+  min-height: 0;
+  padding-top: 8px;
+}
+
+.major-etf-subscription-header,
+.major-etf-subscription-note {
+  align-items: center;
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  font-size: 11px;
+  gap: 8px;
+  justify-content: space-between;
+  line-height: 14px;
+}
+
+.major-etf-subscription-header h3 {
+  color: var(--cs-color-text-primary);
+  font-size: 13px;
+  line-height: 18px;
+  margin: 0;
+}
+
+.major-etf-subscription-summary {
+  --cs-color-market-flat: var(--cs-color-text-secondary);
+  display: grid;
+  grid-template-columns: 22% 25% repeat(3, 9%) 1fr;
+  margin: 5px 0 0;
+  min-height: 46px;
+}
+
+.major-etf-subscription-summary > :last-child {
+  text-align: right;
+}
+
+.major-etf-subscription-summary dt {
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.major-etf-subscription-summary dd {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  margin: 2px 0 0;
+}
+
+.major-etf-incomplete-coverage {
+  color: var(--cs-color-brand);
+}
+
+.major-etf-subscription-plot {
+  margin-top: 0;
+}
+
+.major-etf-subscription-plot .etf-chart-tooltip {
+  top: 8px;
+}
+
+.major-etf-subscription-bar.up { fill: var(--cs-color-market-up); }
+.major-etf-subscription-bar.down { fill: var(--cs-color-market-down); }
+.major-etf-subscription-bar.flat { fill: var(--cs-color-text-secondary); }
+
+.major-etf-subscription-note {
+  margin-top: 5px;
+}
+
 .major-etf-monitor .major-etf-quotes > .section-header {
   margin-bottom: 0;
 }
 
 .major-etf-quotes .etf-rank-dates {
-  margin: 7px 0;
+  gap: 48px;
+  justify-content: flex-start;
+  margin: 7px 0 8px;
+}
+
+.major-etf-quotes .etf-rank-dates time,
+.major-etf-subscription-header time {
+  margin-left: 5px;
 }
 
 .major-etf-quotes-scroll {
@@ -57,10 +146,11 @@
 }
 
 .major-etf-quotes-scroll col:nth-child(1) { width: calc(100% * 120 / 848); }
-.major-etf-quotes-scroll col:nth-child(2) { width: calc(100% * 365 / 848); }
-.major-etf-quotes-scroll col:nth-child(3) { width: calc(100% * 101 / 848); }
-.major-etf-quotes-scroll col:nth-child(4) { width: calc(100% * 112 / 848); }
-.major-etf-quotes-scroll col:nth-child(5) { width: calc(100% * 150 / 848); }
+.major-etf-quotes-scroll col:nth-child(2) { width: calc(100% * 255 / 848); }
+.major-etf-quotes-scroll col:nth-child(3) { width: calc(100% * 97 / 848); }
+.major-etf-quotes-scroll col:nth-child(4) { width: calc(100% * 100 / 848); }
+.major-etf-quotes-scroll col:nth-child(5) { width: calc(100% * 118 / 848); }
+.major-etf-quotes-scroll col:nth-child(6) { width: calc(100% * 158 / 848); }
 
 .major-etf-quotes-scroll :is(th, td) {
   border-bottom: 1px solid var(--cs-color-border-subtle);
@@ -118,7 +208,7 @@
   margin: 0;
 }
 
-.major-etf-quotes-state .tab-btn {
+.major-etf-monitor .etf-state .tab-btn {
   font-size: 12px;
   height: 28px;
 }

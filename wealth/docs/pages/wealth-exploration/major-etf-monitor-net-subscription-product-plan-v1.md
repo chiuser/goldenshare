@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**Figma 与两项技术决定已确认。第 1 阶段本机后端及 API 已完成并通过独立审计，待管理员确认。** 现有成交额趋势和五列行情已验收。本文件定义本次增量，字段、实现位置、用例及本次实测见[净申赎监测 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md)。
+**Figma 与两项技术决定已确认。本机后端、API 和桌面前端已完成，待本机整体验收。** 本文件定义本次增量，字段、实现位置和用例见[净申赎监测 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md)，桌面实测见[第 2 阶段审计记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-phase-2-audit)。
 
 ## 1. 目标和范围
 
@@ -61,8 +61,8 @@
 
 | 阶段 | 可验收结果 |
 | --- | --- |
-| 1. 本机后端与 API | 使用真实模块路由与 DG 正式文件，独立复算 14 只、3 个月逐日金额、近 5 日累计、只数和两个日期，核对失败、缺数及非本地路由边界。首次请求约 558 毫秒，重试约 127 毫秒。结果交管理员确认后进入前端。 [第 1 阶段审计记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-phase-1-audit) |
-| 2. 桌面前端 | 对照 Figma 的 1 个月、3 个月、历史读数和覆盖不足状态。检查固定表头、末行可滚达、两组日期、色彩及精度、切换零请求和右表不跳动。独立复核类型、构建及现有成交额回归。 |
+| 1. 本机后端与 API | 已完成并经管理员确认。使用真实模块路由与 DG 正式文件，独立复算 14 只、3 个月逐日金额、近 5 日累计、只数和两个日期，核对失败、缺数及非本地路由边界。首次请求约 558 毫秒，重试约 127 毫秒。 [第 1 阶段审计记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-phase-1-audit) |
+| 2. 桌面前端 | 已完成。对照 Figma 和真实 DG 结果验证 1 个月、3 个月、历史读数、固定表头与第 14 行、两组日期、切换零请求和右表滚动保留。覆盖不足、份额读取失败和超时用隔离响应回归。 [第 2 阶段审计记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-phase-2-audit) |
 | 3. 本机整体验收 | 用真实 DG 和本机认证的浏览器对照 API、原型和独立复算值。核对固定名单在验收窗口内的疑似与已确认事件，验证已确认事件只影响跨单位那天。用隔离环境验证缺数及错误状态。记录请求、日期、耗时和截图，交管理员验收后收尾。 |
 
 历史对账样本以 2026-11-30 为份额截止日。3 个月覆盖 60 个开市日，另读 2026-08-28 作为首个开市日的前值基准。1 个月覆盖 22 日。固定名单共核对 854 条份额输入、840 个单只日差。样本 60 天金额和份额变化均覆盖 14 只。末日合计 **−143.32 亿元**，近 5 日累计 **+680.03 亿元**，净申购／净赎回／持平 **3／11／0**。历史对账复算了数据、单位和 Figma 示例。基金份额事件是否发生仍以公告为准。

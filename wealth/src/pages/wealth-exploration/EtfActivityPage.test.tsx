@@ -10,7 +10,10 @@ import { EtfActivityPage } from "./EtfActivityPage";
 const API = "/api/v1/wealth/market/etf-activity";
 const HEADERS = ["今日排名", "ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "较前一交易日"];
 const MONITOR_API = "/api/v1/wealth/market/major-etf-monitor";
-const EMPTY_MONITOR = { status: "empty", tradeDate: null, oneMonthStartDate: null, trend: [], quotes: [] };
+const EMPTY_MONITOR = {
+  status: "empty", tradeDate: null, oneMonthStartDate: null, trend: [], quotes: [],
+  netSubscription: { status: "empty", shareTradeDate: null, oneMonthStartDate: null, trend: [], latest: null },
+};
 
 // DTO shape and real sample fields follow the independently checked API in LLD §3 and §8.
 // The artificial gap and zero are deliberate display-only counterexamples.

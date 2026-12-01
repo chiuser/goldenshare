@@ -5,12 +5,37 @@ export interface MajorEtfTrendPoint {
   amountYuan: number | null;
 }
 
+export type NetSubscriptionMissingReason = "shareUnavailable" | "navUnavailable" | "shareUnitChange";
+
 export interface MajorEtfQuote {
   tsCode: string;
   name: string | null;
   closePrice: number | null;
   priceChangePct: number | null;
   amountYuan: number | null;
+  netSubscriptionAmountYuan: number | null;
+  netSubscriptionMissingReason: NetSubscriptionMissingReason | null;
+}
+
+export interface NetSubscriptionDay {
+  tradeDate: string;
+  netSubscriptionAmountYuan: number | null;
+  amountCoverageCount: number;
+  shareChangeCoverageCount: number;
+  subscriptionCount: number;
+  redemptionCount: number;
+  unchangedCount: number;
+}
+
+export interface NetSubscription {
+  status: "ready" | "empty" | "unavailable";
+  shareTradeDate: string | null;
+  oneMonthStartDate: string | null;
+  trend: NetSubscriptionDay[];
+  latest: (NetSubscriptionDay & {
+    fiveTradeDayNetSubscriptionAmountYuan: number | null;
+    fiveTradeDayCoverageCount: number;
+  }) | null;
 }
 
 export interface MajorEtfMonitorResponse {
@@ -19,6 +44,7 @@ export interface MajorEtfMonitorResponse {
   oneMonthStartDate: string | null;
   trend: MajorEtfTrendPoint[];
   quotes: MajorEtfQuote[];
+  netSubscription: NetSubscription;
 }
 
 export async function fetchMajorEtfMonitor(signal: AbortSignal): Promise<MajorEtfMonitorResponse> {

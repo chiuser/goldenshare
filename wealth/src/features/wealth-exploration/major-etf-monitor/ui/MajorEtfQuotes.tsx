@@ -1,14 +1,22 @@
 import { Panel } from "../../../../shared/ui/Panel";
 import { formatEtfPrice, formatEtfPriceChange, formatTurnover } from "../../etf-activity/model/etfActivityFormatters";
-import type { MajorEtfQuote } from "../api/majorEtfMonitorApi";
+import type { MajorEtfQuote, NetSubscriptionMissingReason } from "../api/majorEtfMonitorApi";
+import { formatNetSubscription } from "../model/formatNetSubscription";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
 
 const TITLE = "主要ETF（国家队）行情";
-const COLUMNS = ["ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）"];
+const COLUMNS = ["ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "净申购额（估算，亿元）"];
+const MISSING_REASONS: Record<NetSubscriptionMissingReason, string> = {
+  shareUnavailable: "份额数据不足",
+  navUnavailable: "当日单位净值不可用",
+  shareUnitChange: "份额单位变更",
+};
 
 function QuoteRow({ quote }: { quote: MajorEtfQuote }) {
-  const { tsCode, name, closePrice, priceChangePct, amountYuan } = quote;
+  const { tsCode, name, closePrice, priceChangePct, amountYuan, netSubscriptionMissingReason } = quote;
   const change = priceChangePct === null ? { text: "—", className: "flat" } : formatEtfPriceChange(priceChangePct);
+  const netSubscription = formatNetSubscription(quote.netSubscriptionAmountYuan);
+  const missingReason = netSubscriptionMissingReason === null ? undefined : MISSING_REASONS[netSubscriptionMissingReason];
   return (
     <tr>
       <td className="num etf-code">{tsCode}</td>
@@ -16,6 +24,9 @@ function QuoteRow({ quote }: { quote: MajorEtfQuote }) {
       <td className="num">{closePrice === null ? "—" : formatEtfPrice(closePrice)}</td>
       <td className={`num ${change.className}`}>{change.text}</td>
       <td className="num">{formatTurnover(amountYuan)}</td>
+      <td className={`num ${netSubscription.className}`} title={missingReason} aria-label={missingReason}>
+        {netSubscription.text}
+      </td>
     </tr>
   );
 }
@@ -24,7 +35,8 @@ export function MajorEtfQuotes({ state, onRetry }: { state: MajorEtfMonitorState
   const { data, status } = state;
   const quotes = data?.quotes ?? [];
   const hasQuotes = quotes.length > 0;
-  const tradeDate = hasQuotes ? data?.tradeDate : null;
+  const tradeDate = quotes.some(({ closePrice }) => closePrice !== null) ? data?.tradeDate : null;
+  const shareTradeDate = data?.netSubscription.shareTradeDate;
   const loading = status === "loading";
   const failed = status === "error" || status === "timeout";
   let message = "暂无可用的主要ETF行情";
@@ -36,7 +48,10 @@ export function MajorEtfQuotes({ state, onRetry }: { state: MajorEtfMonitorState
       meta={hasQuotes && <span className="etf-panel-meta">14 只 ETF</span>}>
       <div className="etf-rank-dates" role={loading ? "status" : undefined}>
         {loading ? "正在读取主要ETF行情…" : (
-          <span>日线收盘 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>
+          <>
+            <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>
+            <span>份额数据日 <time className="num" dateTime={shareTradeDate ?? undefined}>{shareTradeDate ?? "—"}</time></span>
+          </>
         )}
       </div>
       <div className="major-etf-quotes-scroll" role="region" aria-label="主要ETF 行情表体"
