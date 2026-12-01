@@ -172,7 +172,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 - **沪深市场每日交易统计的历史范围。** 从 2013 年首个 SSE 交易日 **2013-01-04** 到 **2026-12-01**，包含两端。首个日更数据日为 **2026-12-02**。3,377 个历史交易日已全部回补并通过 DG Raw 正式验收。 [阶段 3 验收](dagster-daily-info-raw-low-level-design-v1.md#daily-info-2013-trial-accepted) · [阶段 4 范围与衔接](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)
 
-- **深圳市场每日交易概况的历史范围和推进顺序。** 阶段 1 已通过共享下载器验证单日分页和整季拆段对账。**2013-01-04** 及下一开市日均有数据，支持以 2013-01-04 为本次历史回补起点。阶段 2 开发和隔离验收已通过，待管理员重载后做正式样本验收。晚间齐备情况在正式启用 sensor 前核验。历史截止日与首个日更日按相邻开市日衔接，正式回补前确认。 [历史回补设计](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [阶段 1 实测](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-one-evidence) · [阶段 2 验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-two-evidence)
+- **深圳市场每日交易概况的历史范围和推进顺序。** 历史回补起点为 **2013-01-04**。阶段 3 已正式验收 2026-11-27 单日及 2013 年全部 238 个开市日。年度作业按季发出 4 次源请求，生成 238 份 Raw 和物化、476 项通过检查，提交至结束 27.688 秒。两个 sensor 保持停止。晚间齐备情况在正式启用前核验，历史截止日与首个日更日按相邻开市日衔接，正式回补前确认。 [历史回补设计](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [阶段 3 正式验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-three-evidence)
 
 已有 ETF 份额规模按年发布的隔离实测，一次作业发布 243 份文件、243 条物化和 486 条检查，用时 11.84 秒。该数据仅用于证明年度发布与事件登记做法可行，两项市场统计分别测量自己的源下载、年度发布和终验耗时后再扩大范围。 [沪深市场每日交易统计 LLD](dagster-daily-info-raw-low-level-design-v1.md#daily-info-history) · [深圳市场每日交易概况 LLD](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [ETF 年度发布实测](dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance)
 
