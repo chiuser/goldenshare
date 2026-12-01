@@ -63,7 +63,7 @@
 ### 3. 下载、日更和写入
 
 1. **共享下载器。** 四份契约分别登记到 `orchestrator.tushare_download.contracts` 的 `CONTRACTS`，四个传输绑定登记到 `BINDINGS`。拟使用既有公共 HTTP 绑定，逐接口验证成功后冻结。资产将单日任务交给 `TushareDownloader.download(...)`，按完整 `UnitResult` 消费。请求构造、分页、限频、有限重试、取消和页级统计由下载器处理。权限、凭据和地址走 DG 现行配置。资产负责校验、候选文件和发布。`exchange_id`、`exchange`、`ts_code` 等可选源参数先用于拟定的有界验证；日更下载以该数据集完整日期为目标，运营单日入口只接受已登记的日期。
-2. **触发和日期。** 各资产独立执行，使用已校验的 `silver_trade_calendar` 的 `SSE` 日历。两融接口从北京时间开市日 08:30 开始检查上一交易日，按当天的 `pretrade_date` 确定日期。沪深市场每日交易统计按下文的晚间方案执行。深圳市场每日交易概况的正式窗口在该数据集的设计中核定。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间按各自源站自然发布时间和请求成本冻结，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
+2. **触发和日期。** 各资产独立执行，使用已校验的 `silver_trade_calendar` 的 `SSE` 日历。两融接口从北京时间开市日 08:30 开始检查上一交易日，按当天的 `pretrade_date` 确定日期。沪深市场每日交易统计按下文的晚间方案执行。深圳市场每日交易概况从开市日 19:00 起只读观察当天报表，根据必需分类齐备时间和请求成本定稿正式日更窗口。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间按各自源站自然发布时间和请求成本冻结，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
 3. **源端是否齐备。** Tushare 公告写明两融汇总约 08:30 起有数据、最晚 09:05 更新完，深市和北交所周五数据在下周一上午更新。明细没有同一项 09:05 完成承诺。汇总按目标日应有交易所检查唯一键和覆盖。明细用分市场有界样本辨认是否开始发布，再核对完整单日分页和源端覆盖证据。样本有行与各市场已齐备分开判断。市场统计按对应接口的目标日分类覆盖核对，源端合法缺失的分类和数值仍按已核实合同处理。源端未齐、分页失败、强制字段缺失、错日和重复业务键都没有可提升的候选。交易所汇总会保留已调出标的的未结余额，汇总与明细余额相等不能用作强制检查。 [汇总发布时间](https://tushare.pro/document/2?doc_id=58) · [明细发布时间](https://tushare.pro/document/2?doc_id=59) · [上交所汇总与明细说明](https://www.sse.com.cn/market/othersdata/margin/detail/index.shtml)
 4. **写入与续跑。** 路径和可用空间预检后，在 `/Volumes/datasource/data_lake_staging/<接口名>/run_id=<run_id>/trade_date=<日期>/` 写本资产的候选和 checkpoint。用 DuckDB 核对物理 schema、日期、业务键和源端交付行数，按同文件系统逐文件原子提升并读回正式文件。下载或候选阶段中断，从该接口该日第一页续跑。提升后中断时先核对本文件 checkpoint 和正式文件指纹，匹配时复用文件并补齐本作业正常记录。原结果发生变化或检查失败时，由运营确认后通过对应 job 有界重跑。正式事件和检查结果按对应资产、日期和本次 materialization 记录。
 
@@ -168,9 +168,11 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 - **分批取数。** 两个数据集各自用共享下载器按闭区间取数。以自然季为验证单位，优先在源端单次回包内取得整窗。2026 年第三季度的 Tushare MCP 实样，各一次请求覆盖正式 SSE 日历的全部 65 个开市日，`daily_info` 得 771 个唯一键，`sz_daily_info` 得 910 个唯一键。2026-11-26 至 11-27 的另两次区间请求分别返回 23 行 14 列和 28 行 9 列，逐日行数与既有单日实样一致。正式区间、页长与历史覆盖以两份 LLD 中的 DG HTTP 对照验收冻结。
 - **年度发布。** 每个数据集每个有缺口的自然年提交一个原生 DG 作业，在作业内完成取数、候选校验和发布。候选在正式 staging，正式 Raw 每日一份 Parquet。发布阶段只处理已通过校验的本批候选。每年将待登记日期一次批量登记，年度作业内按发布组批量读取新物化 ID，逐日记录原生物化和两项检查，检查绑定当天文件、物化 ID 和运行。终验按年度核对日期集合与计数，抽样读文件。两个资产按两份 LLD 所定的 `DAGSTER_RUN_ONLY` 策略登记。
-- **同范围的成本比较。** 用已验收的两融历史日历 2013-01-04 至 2026-11-26 作估算参照，共 3,374 个开市日、14 个自然年、56 个自然季度。若每季在单次响应内完整交付，每个数据集约 56 个逻辑请求、14 个年度作业，生成 3,374 份日文件、3,374 条物化和 6,748 条检查。分窗重取及同请求重试另计。沪深市场每日交易统计（`daily_info`）的历史范围和日更衔接见[阶段 4](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)。深圳市场每日交易概况（`sz_daily_info`）的历史范围另行确认。
+- **同范围的成本比较。** 用已验收的两融历史日历 2013-01-04 至 2026-11-26 作估算参照，共 3,374 个开市日、14 个自然年、56 个自然季度。若每季在单次响应内完整交付，每个数据集约 56 个逻辑请求、14 个年度作业，生成 3,374 份日文件、3,374 条物化和 6,748 条检查。分窗重取及同请求重试另计。沪深市场每日交易统计（`daily_info`）的历史范围和日更衔接见[阶段 4](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)。
 
 - **沪深市场每日交易统计的历史范围。** 从 2013 年首个 SSE 交易日 **2013-01-04** 到 **2026-12-01**，包含两端。首个日更数据日为 **2026-12-02**。3,377 个历史交易日已全部回补并通过 DG Raw 正式验收。 [阶段 3 验收](dagster-daily-info-raw-low-level-design-v1.md#daily-info-2013-trial-accepted) · [阶段 4 范围与衔接](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)
+
+- **深圳市场每日交易概况的历史范围和推进顺序。** 已确认先核实 **2013-01-04** 这个历史候选起点及各时期适用分类，用共享下载器验证单日分页和整季拆段对账。历史截止日与首个日更日按相邻开市日衔接，正式回补前确认。按源接口核验与 LLD 定稿、开发与隔离验收、正式样本验收、历史补齐与日更验收四阶段推进。 [历史回补设计](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [四阶段验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-delivery-stages)
 
 已有 ETF 份额规模按年发布的隔离实测，一次作业发布 243 份文件、243 条物化和 486 条检查，用时 11.84 秒。该数据仅用于证明年度发布与事件登记做法可行，两项市场统计分别测量自己的源下载、年度发布和终验耗时后再扩大范围。 [沪深市场每日交易统计 LLD](dagster-daily-info-raw-low-level-design-v1.md#daily-info-history) · [深圳市场每日交易概况 LLD](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [ETF 年度发布实测](dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance)
 
