@@ -309,6 +309,28 @@
       "disclosure_scope": "定期报告第 29–30 页前十名无限售条件股东持股情况",
       "reviewer": "管理员",
       "reason": "半年报无限售股东表分列两户，按管理员确认保留两条编号 Raw 原行，其他字段与对应无编号行一致。"
+    },
+    {
+      "ts_code": "002743.SZ",
+      "raw_group_sha": "0789f754db000c3cb10fb05dce483783f3c25e5414cc8d58e42420586a9a5c83",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "09e212e76306a36ba1309f6b7f4cb223f57732ae02b1fb18df29b164e3a6678a",
+        "23a3b999de9b11169aa638c3c7127df545429d097395e5ef269d1da0230b4557",
+        "447b926e5db724e00c7a956d500df0c51c38836c9a04e4e6c1d6eb1ecceed452",
+        "588056107afe5c867c771ecf1a1eae6a14bc0a563e7418546d7b39f2a70b66a9",
+        "8d8fc3420ee6778a1c0062694d1945de9679359d85b758a70a25e93171f7c87c",
+        "ad0de37fd035c98491823877835a6619ac3d236e768b596fb5ea38705ed3095a",
+        "b8fab3087135496f01e30e00a3be11bf1aa0ef7156bc2ee65c80c3cac0f4edca",
+        "d52de33000d88f33ea261eba166916e099ec34ed96e34f83e1068dc69fa50f42",
+        "f645d8a49b093b918db1a4355aa0f4eba47ddef48ccd2d03a455fd3e6ae768e2",
+        "f99404713b295df0937c135e21babd70c459f381ee850c16979812e547a83673"
+      ],
+      "disclosure_date": "2026-08-29",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-08-29/1225525437.PDF#page=33",
+      "disclosure_scope": "定期报告第 32–33 页前十名无限售条件股东持股情况和融资融券业务说明",
+      "reviewer": "管理员",
+      "reason": "股东表和两融附注共同确认四户普通账户与信用账户的无限售持股合计，选徐开东7,748,000股、孔庆国5,947,758股、薛金晶3,227,300股、申优天王星2号2,502,900股及公告其余六户的Raw原行。"
     }
   ]
 }
