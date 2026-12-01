@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 接入方案 v1
 
-更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。阶段 2 五个正式样本全部通过，共 5 次 Tushare 请求、3,138 行、5 份 Raw、5 条物化和 10 项检查通过记录。阶段 3 首批范围和预算已确认，正式执行待批准。阶段 4 月更规则已确认，待开发。见 [阶段 2 正式验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)和[阶段 3 首批 LLD](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-first-batch)。
+更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。阶段 2 五个正式样本全部通过，共 5 次 Tushare 请求、3,138 行、5 份 Raw、5 条物化和 10 项检查通过记录。阶段 3 首批已通过，新增六份 2019 年 12 月 Raw，沿用上证综指原样本，七只均有 12 月 31 日批次。2020 年及以后月份的剩余历史待后续批次。阶段 4 月更规则已确认，待开发。见 [阶段 2 正式验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)和[阶段 3 首批验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-first-acceptance)。
 
 ## 1. 目标和范围
 
