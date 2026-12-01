@@ -1,6 +1,6 @@
 # DG 沪深市场每日交易统计 Raw 详细设计 v1
 
-状态：2026-12-01，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收和阶段 2 正式小样本验收。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-12-01，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收、阶段 2 正式小样本验收和[阶段 3 年度试跑](#daily-info-2013-trial-accepted)。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -172,3 +172,23 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage3-audit.vfxlfJHj/control_2013.py wait
 PGOPTIONS='-c default_transaction_read_only=on' DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-daily-info-stage3-audit.vfxlfJHj/control_2013.py verify
 ```
+
+
+<a id="daily-info-2013-trial-accepted"></a>
+
+### 阶段 3 正式验收结果
+
+2013 年的正式年度作业 `1a0df25e-5a56-423d-8f7d-cc3c5c1f4faa` 通过。作业用 4 次季度请求补齐 236 个交易日，新增 5,900 行、236 份正式 Raw、236 条物化和 472 条通过检查。每个请求均在 `limit=4000, offset=0` 的一页内完整返回，全窗共 5,950 行。第一季度保留既有的 2013-01-04 和 2013-01-07，只发布剩余 54 日。
+
+| 请求区间 | 逻辑请求 | 源行数 | 新增分区 | 下载及源校验（秒） | 落盘、物化及检查（秒） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2013-01-04 至 2013-03-31 | 1 | 1,400 | 54 | 0.347 | 5.561 |
+| 2013-04-01 至 2013-06-30 | 1 | 1,425 | 57 | 0.265 | 5.156 |
+| 2013-07-01 至 2013-09-30 | 1 | 1,600 | 64 | 0.320 | 5.131 |
+| 2013-10-01 至 2013-12-31 | 1 | 1,525 | 61 | 0.340 | 4.683 |
+
+作业实际运行 22.347 秒，提交至结束 30.973 秒。四个季度下载及源校验合计 1.272 秒，落盘、物化及检查合计 20.531 秒，其余为运行初始化、分区登记和收尾。作业内年度终验 0.158 秒，作业结束后独立只读审计 0.579 秒。新增正式文件共 849,117 字节，候选记录共 141,836 字节。发布和终验阶段没有额外源请求。
+
+独立终验确认 2013 年全部 238 个交易日的分区、正式文件、物化和 476 条通过检查齐备，缺口为 0。新增 472 条检查均在本次运行中产生，并绑定各日最新物化 ID。抽验各季度首末日及 2013-01-07 的共 9 份历史文件，14 列、日期、沪深覆盖、记录数及指纹符合契约。阶段 2 的三份文件指纹、物化 ID 和检查绑定与试跑前一致。两个 sensor 均为 `STOPPED`。
+
+阶段 4 的历史截止交易日和日更衔接仍待确认。
