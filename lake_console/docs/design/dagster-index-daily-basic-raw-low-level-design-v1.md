@@ -1,24 +1,25 @@
 # DG 指数每日指标 Raw 详细设计 v1
 
-更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。阶段 1 已完成 Raw 开发与隔离验收。阶段 2 的三个正式样本已通过。阶段 3 已通过 2020 和 2021 两年的年度对账，2022 年及以后待执行。
+更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。2020 和 2021 两年已通过正式对账。2022 年起，按本 LLD 设计的单个年度 Dagster 作业补录，待开发和验收。已完成批次的操作和记录保留供追溯。
 
 ## 1. 执行对象和代码落点
 
-唯一正式 Raw 写入作业处理一个交易日。手动日更由它直接下载。历史入口按指数、自然年下载到 staging，按交易日合成候选，再由同一作业发布。下表路径相对于 [orchestrator 工程](../../orchestrator/README.md)。
+日常更新继续使用现行单日作业。年度历史补录新增独立作业，一次运行完成一个自然年的取数、候选、发布和终验。日常与历史共用本资产、两项检查口径及每日 Raw 文件合同。下表路径相对于 [orchestrator 工程](../../orchestrator/README.md)。
 
 | 位置 | 计划改动 |
 | --- | --- |
 | `src/orchestrator/tushare_download/contracts/index_daily_basic.py` | `contract_name="index_daily_basic"`、`version="1"`、`source_api_name="index_dailybasic"`。登记 `BY_POINT` 和 `BY_OBJECT_RANGE`，时间规则按日转换。源参数按模式使用，注册到 `contracts/__init__.py` 和 `dataset_transport_mapping.py` 的 `http_pro` 绑定。 |
 | `src/orchestrator/seeds/market/index_daily_basic_history_indices.csv`、`pyproject.toml` | 用 `ts_code,list_date` 随构建包发布此数据集专用的 15 个历史代码。校验代码唯一、日期合法。计划记录清单内容摘要，运行时按该版本复用。 |
 | `src/orchestrator/defs/index_daily_basic_contract.py` | 定义本数据集身份、键名、历史下限和日期解析。引用源契约的字段顺序和稳定 Parquet 字段定义，生成写入类型映射。 |
-| `src/orchestrator/defs/partitions.py`、`paths.py` | 新增 `cn_a_index_daily_basic_trade_days`，分区键 `YYYY-MM-DD`。新增 `raw_index_daily_basic_path()`、`raw_index_daily_basic_staging_path()`，供单日作业及历史准备使用。 |
-| `src/orchestrator/defs/io/index_daily_basic_raw.py`、`assets/index_daily_basic.py` | 独立的 `download_index_daily_basic_day()`、`audit_index_daily_basic_file()` 和 `publish_index_daily_basic_day()`。资产 `raw_tushare_index_daily_basic` 组织单日下载、校验和发布。 |
-| `src/orchestrator/defs/bootstrap/index_daily_basic_history.py` | 新增手动历史入口 `prepare_index_daily_basic_history()`，为指定自然年、获批截止日和待补交易日生成各代码请求。保存完整区间的证据和行数据，待本年度需用的代码区间取齐后组装日候选，发布仍交给单日作业。 |
-| `src/orchestrator/defs/checks/index_daily_basic_checks.py`、`jobs/index_daily_basic_update.py` | 定义下文两项 blocking check，绑定同一动态分区。 `raw_tushare_index_daily_basic_update_job` 只选本 Raw 资产及两项检查。 |
+| `src/orchestrator/defs/partitions.py`、`paths.py` | 复用 `cn_a_index_daily_basic_trade_days` 和现有日文件路径。年度 staging 由 `index_daily_basic_history_staging_path()` 管理，日候选沿用 `raw_index_daily_basic_staging_path()`。 |
+| `src/orchestrator/defs/io/index_daily_basic_raw.py`、`assets/index_daily_basic.py` | 单日资产继续调用 `download_index_daily_basic_day()`。从 `publish_index_daily_basic_day()` 提取两条入口共用的单文件核验和原子提升逻辑。年度调用传已读年度清单、当日候选和已有连接。与年度作业同批移除单日配置的旧 `history_batch_id` 分支，保留 `max_source_requests` 的单日语义。 |
+| `src/orchestrator/defs/bootstrap/index_daily_basic_history.py` | 现有 CLI 保留只读预演。改造 `plan_index_daily_basic_history()` 和 `prepare_index_daily_basic_history()` 以复用年度作业传入的 DuckDB 连接及已读清单。年度作业调用准备逻辑，复用现有 15 个区间的下载、页账、缺口处理及日候选。与年度作业同批退场旧 CLI 的 `--prepare` 写入口。 |
+| `src/orchestrator/defs/jobs/index_daily_basic_history_backfill.py`、`index_daily_basic_contract.py` | 新增 `raw_tushare_index_daily_basic_history_backfill_job` 及 `index_daily_basic_history_backfill_op()`。一个 `in_process_executor` 原生作业串起当前批次的计划、准备、批量登记、逐日发布、事件和终验。注册独立作业名，继续使用原资产键和分区定义。 |
+| `src/orchestrator/defs/checks/index_daily_basic_checks.py`、`jobs/index_daily_basic_update.py` | 保留两个检查键及单日作业的 asset selection。将 `index_daily_basic_raw_checks()` 中的文件事实和物化证据比对提为共用判定，单日和年度使用同一返回口径。 |
 | `src/orchestrator/defs/catalog/lake_assets.py`、`catalog/name_mapping.py`、`run_contracts/asset_column_schemas.py` | 注册分区模型 `trade_date_partition_raw_index_daily_basic` 和资产条目，中文名「指数每日指标」。登记 Raw、行情分组、Tushare、源契约、物理字段、路径和两项检查。写入策略为 `PARTITION_FILE_ATOMIC_REPLACE`，事件策略为 `DAGSTER_RUN_ONLY`。 |
-| `tests/test_index_daily_basic_raw.py`、`tests/test_asset_governance_contracts.py` | 覆盖实际资产作业、独立分区、检查、临时文件和请求边界。在现有资产清单中追加本资产，验证 Catalog、标签、物理 schema 和检查名称一致。 |
+| `tests/test_index_daily_basic_raw.py`、`tests/test_asset_governance_contracts.py` | 验证实际年度作业、分区事件、全年规模和续跑。保留单日作业和两个检查的回归，覆盖退场后的入口和 Catalog 一致性。 |
 
-日历依赖为 `silver_trade_calendar`，使用 `paths.silver_trade_calendar_path()`。单日作业只选择本 Raw 资产和两个检查。历史计划按年度一次读取日历，发布候选时使用冻结的开市日清单核对分区。复用 `TushareDownloader`、`DuckDBResource` 和 `tushare_api_io.write_verified_tushare_raw_candidate()`。物理文件读取的 `read_parquet()` 来自 `defs/duckdb_sql.py`。CodeGraph 和源码已核对下载调用、候选写入和同类作业。股票每日指标、指数成分权重、指数详情的 Prod 查询维持各自现有入口。 [下载器 API](../../orchestrator/src/orchestrator/tushare_download/download_api.py#L16) · [候选写入](../../orchestrator/src/orchestrator/defs/tushare_api_io.py#L644) · [物理文件读取](../../orchestrator/src/orchestrator/defs/duckdb_sql.py#L149) · [单日作业范例](../../orchestrator/src/orchestrator/defs/jobs/margin_update.py#L8)
+CodeGraph 和源码已核对现行历史入口、发布函数、两项检查和融资融券明细原生作业。现行日作业选择本 Raw 资产和两个检查，历史模式逐日读取同一年度清单。新年度作业参考融资融券明细作业的同进程执行、按分区发事件和绑定物化的方式。取数继续使用本数据集自己的 `BY_OBJECT_RANGE` 契约与 `TushareDownloader`。使用 `silver_trade_calendar`、`DuckDBResource`、已有候选写入和文件校验。 [现行单日作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_update.py#L8) · [现行历史准备](../../orchestrator/src/orchestrator/defs/bootstrap/index_daily_basic_history.py#L327) · [同进程原生作业](../../orchestrator/src/orchestrator/defs/jobs/margin_detail_history_backfill.py#L228)
 
 ## 2. 下载合同和物理字段
 
@@ -87,24 +88,40 @@
 
 ## 3. 发布、检查和失败恢复
 
-正式文件为 `/Volumes/datasource/data_lake/raw/tushare/index_daily_basic/trade_date=<YYYY-MM-DD>/part-000.parquet`。候选和 checkpoint 放在 `/Volumes/datasource/data_lake_staging/index_daily_basic/run_id=<run_id>/trade_date=<YYYY-MM-DD>/`。隔离验收采用同结构的临时根和临时 instance。
+正式文件为 `/Volumes/datasource/data_lake/raw/tushare/index_daily_basic/trade_date=<YYYY-MM-DD>/part-000.parquet`。单日候选和 checkpoint 放在 `/Volumes/datasource/data_lake_staging/index_daily_basic/run_id=<run_id>/trade_date=<YYYY-MM-DD>/`。年度使用 `/Volumes/datasource/data_lake_staging/index_daily_basic/history_batch_id=<history_batch_id>/` 保存冻结清单、区间和每日候选及 checkpoint。隔离验收采用同结构的临时根和临时 instance。
 
 <a id="index-daily-basic-year-history"></a>
 
 ### 年度历史补录执行
 
-1. **冻结清单。** 历史入口输入一个自然年、获批截止日和待补日期清单。指定日期必须属于同一年及已覆盖的 SSE 开市日。读取一次年度日历，按候选日期范围批量核对现有物化及两项检查。文件存在、物化和检查已对齐的日期跳过，只有文件或证据冲突的日期先核查。冻结待补日期、各代码有效区间、预期键、上述状态及源契约版本，用内容摘要生成 `history_batch_id`。预演只列计划、日期、请求估算及冲突，无 Tushare 调用、分区登记或文件发布。
-2. **取完整区间。** 历史准备接收冻结批次号及已批准的发送上限。按 `object_ranges` 依次获取缺少完整记录的代码年度区间。一项分页完整并通过字段、代码、日期、键及精度校验后，写入本批 staging 的 `units/<ts_code>/source.parquet` 和完成记录。完成记录包含源区间、页 offset、各页行数、结束原因、请求次数、行数、日期覆盖、文件指纹。完成记录及对应文件通过验证才可续用。一个请求批次若涉及已验收日期，其返回记录仍参与区间基本校验，只有冻结的待补日期进入候选。区间请求在发送新页或重试前受预算约束，已完整接收的区间可核验并保存。
-3. **合成每日候选。** 该年所需区间取齐后，用一个 DuckDB 连接读取本批的区间记录，按 `(ts_code, trade_date)` 对账，并按日组装全部 12 列。日期预期集由开市日和各指数发布日确定，例如 2020-07-22 应有 14 个代码，2020-07-23 应有 15 个。每个日期的键齐备后才写候选。某日漏行时列出缺失代码和日期，其他齐备日仍可准备。同日全代码请求经批准后可作为缺口对照，确认确有记录时保存可追溯的补充源记录并重验。若单日源也没有该键，保留待核状态和证据，等范围确认，本批不把该日列为通过。合法数值空值按源保存。
-4. **发布。** 年度 staging 根是 `/Volumes/datasource/data_lake_staging/index_daily_basic/history_batch_id=<history_batch_id>/`。该根保存冻结清单、区间结果及逐日候选，日期目录仍为 `trade_date=<YYYY-MM-DD>/`。操作者登记已批准分区，再运行 `raw_tushare_index_daily_basic_update_job`，以 `partition_key` 指定日期，通过 `ops.raw_tushare_index_daily_basic.config.history_batch_id` 指定历史批次。作业校验冻结清单、该日覆盖和候选指纹；候选缺失、批次或指纹不符即失败，源请求保持零。日常手动运行未指定批次号时走单日源请求。
+**一个自然年、一次提交、一个 Dagster 运行。** `raw_tushare_index_daily_basic_history_backfill_job` 使用 `in_process_executor`。同一 op 持有一个通过 `DuckDBResource` 获取的连接，依次完成下列步骤。一个日分区仍对应一份 Raw 文件及该日的物化和两项检查。
 
-手动历史入口在 `orchestrator.defs.bootstrap.index_daily_basic_history`。参数为 `--lake-root`、`--year`、`--through`、`--partition-file`，日期文件每行一个 ISO 日期。默认预演输出批次号。准备阶段增加 `--prepare --batch-id <批次号> --max-requests <获批发送次数>`，仅向该批 staging 写入。经批准需要对照缺口时，在准备命令中逐日指定 `--gap-date <YYYY-MM-DD>`，日期必须属于该批冻结的待补清单。只补仍缺的键，实际发送计入同一预算。单日源仍缺该键时保存查询证据并继续待核。进度记录当前年份和代码、已经接受的页及实际发送次数、已完成区间数、已准备日数、待核日数、耗时。第 2 步中断且尚有未完成区间时，组装阶段等待。已证明缺行的完整区间则按第 3 步处理。
+1. **冻结清单。** 只读 CLI `orchestrator.defs.bootstrap.index_daily_basic_history` 接收 `--lake-root`、`--year`、`--through`、`--partition-file`。日期文件每行一个 ISO 日期，清单只覆盖同一年及获批截止日以内的 SSE 开市日。批量比对正式文件、最新物化及两项检查，输出待补、已通过、冲突、各代码有效区间和预期键，计算 `history_batch_id`。预演写出的清单和日志放在 `/private/tmp`。正式运行首次按原输入重验清单，指纹、日期、源契约或范围不符时停止。续跑打开原批次的冻结清单。
+2. **按代码取数。** 复用现有 `_download_year()`，每个待补代码传一次年度区间请求，正常 15 个代码共 15 次。满页按原分页合同取齐，重试计入获批发送上限。完整校验后逐代码留存 `units/<ts_code>/source.parquet` 和 checkpoint，记录区间、页 offset、行数、结束原因、实际发送次数、日期覆盖和文件指纹。通过核验的区间直接复用。已验收日期仍可落在源区间内，正式写入仅选冻结的待补日期。
+3. **准备每日候选。** 一条 DuckDB 查询合并年度区间，按 `(ts_code, trade_date)` 对照预期集合，按交易日生成 12 列候选。使用现有候选写入和逐值校验，保持源端空值和精度。候选缺行时记录日期及代码。候选集合、预期行数、来源和指纹核对齐全后进入发布。单日缺口复核使用另获批准的 `gap_days`，只补该日缺少的键，计入当次发送预算。源端也无该键时保留待核证据。
+4. **登记、发布和检查。** 对冻结清单中尚未登记的待补日一次批量登记。逐日验证候选和原目标状态，原子提升文件，并在同进程内检查正式文件的字段、键、覆盖和指纹。立即记录该日 `AssetMaterialization`，按自然月批量取回这些物化的 ID，将两项 `AssetCheckEvaluation` 绑定到该日物化。检查结果复用同一进程已得到的文件事实。月度分组只用于取物化 ID 和关联检查，全年仍是同一个运行。物化和检查都由年度作业的原生运行产生。
+5. **年度终验。** 复用冻结日期、页账和逐日交付证据，批量对照动态分区、正式目录、最新物化及已绑定的两项检查。按代码与日期核对全年记录数，抽读新增首尾和异常日期。证据齐全后运行才能成功。发布和终验阶段的源请求为零。
+
+正式调用仍从 `/Users/congming/github/goldenshare/lake_console/orchestrator` 操作，现有 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home` 及 Dagster GraphQL 地址沿用阶段 2。采用 `launchPipelineExecution`，代码位置 `orchestrator`、仓库 `__repository__`、作业 `raw_tushare_index_daily_basic_history_backfill_job`，运行标签 `goldenshare/operation` 为年度批次号。提交前核对正式版本、空闲队列、候选和目标设备、日期清单及运行冲突。年度运行配置如下，`requested_dates` 使用预演的完整输入日期序列，正式执行前填入当批真实值。
+
+```yaml
+ops:
+  index_daily_basic_history_backfill_op:
+    config:
+      year: 2022
+      through: "2022-12-31"
+      requested_dates: [<本批预演的 ISO 日期列表>]
+      history_batch_id: "<本批预演的批次号>"
+      max_source_requests: 60
+```
+
+作业每个代码区间和交易日输出进度，记录当前阶段、代码或日期、发送次数、区间数、候选数、已发布与已验收日期、耗时。出现失败时记录所在阶段及最后一个完成单元。正式调用用全年批次号确认原运行，提交超时先读回原运行。单日作业负责日常按交易日请求。隔离验收确认新入口及续跑通过后，同批交付年度作业和旧历史写入口退场。已验收的 2020、2021 年以现有文件和事件为准。
 
 ### 文件发布与接续
 
-1. 两条入口共用 `write_verified_tushare_raw_candidate(..., target_path=candidate_path)` 和物理校验。写前冻结目标存在状态，候选逐列读回，检查物理列时使用 `hive_partitioning=false`。逐日 checkpoint 记录分区、目标原状态、源行数和代码、候选 SHA-256。历史候选引用已完成区间及缺口补充证据。各代码年度请求及重试按其完成记录计数，同一天引用的各区间可追溯，一个区间被多天引用时计一次。
-2. 单日作业核验目标、候选指纹和同设备后用 `os.replace()` 提升。目标与计划记录冲突时保留现有文件。正式文件已等于候选指纹但缺物化或检查时，使用原 checkpoint 接续记录并跑检查。
-3. 中断后使用原批次号。分页途中退出只重取未完整的代码区间，之前已保存的区间照常复用。组装中断优先使用已保存区间重建欠缺的日候选，跳过证据齐全的候选或正式文件。只有普通单日直取在候选形成前中断时才重取该日。历史准备按批次顺序运行，同一日期的日更与历史发布由现有生产队列分开安排。
+1. 两条入口共用 `write_verified_tushare_raw_candidate(..., target_path=candidate_path)` 和物理校验，读取物理字段时用 `hive_partitioning=false`。逐日 checkpoint 记录分区、目标原状态、源行数和代码、候选 SHA-256。历史记录引用已完成的代码年度区间及缺口补充证据，源发送次数按区间和续跑实际发生的请求计数。多个日候选引用同一年度区间时只计一次。
+2. 逐文件核验同设备、候选指纹和原目标状态后使用 `os.replace()`。年度提升后把正式文件的一次指纹核对与字段、键及覆盖检查合并到同一阶段，物化与检查沿用这些结果。目标与冻结状态或本批交付指纹冲突时停止并保留文件。现行队列并发为 1，单日与年度写入共用该队列，以 `trade_date` 为文件冲突维度。
+3. 续跑使用原批次号。未完成的源区间按批准的剩余额度续取，完整区间复用。候选组装中断后复用完整区间和日候选，续跑先批量核对哪些日期已通过。正式文件已提升且匹配 checkpoint、当日物化或检查仍不全时，使用已落盘文件重新核验，接续一条物化及绑定的两项检查。保留原运行记录。已经对齐文件、物化和检查的日期直接跳过。正式文件与 checkpoint 不一致时保留现场，从冲突日期核对。年度恢复期间只有明确批准的未完整区间重取或缺口复核可以产生新源请求。
 
 | Blocking check | 作用 |
 | --- | --- |
@@ -115,16 +132,17 @@
 
 ## 4. 历史和验收预算
 
-正式 SSE 银层交易日历中，2020-01-02 至 2026-11-27 有 **1,673 个不同开市日**。按 7 个自然年、每年 15 个代码测算，完整范围有 **105 个代码年度区间**。正式批次用获批截止日冻结一个自然年的待补日期，扣除已验收日，仅规划仍需要的代码区间。下载使用单个 session 依次处理年度代码区间，发完并读回一项就保存区间证据。正式队列仍按一个日分区一个原生运行发布。
+正式批次按获批截止日冻结一年，扣除已验收日，只规划所需代码区间。每年提交一次作业，作业内按真实日分区写文件和事件。2020-01-02 至 2026-11-27 的 1,673 个开市日和 105 个代码年度区间是此前的全范围估算。各年以各自预演清单和实际预算为准。
 
 | 项目 | 预算与依据 |
 | --- | --- |
-| 正常源请求 | 每代码年度区间每开市日最多 1 个合法键，合法区间最多 366 行，少于 3,000。正常约 105 次源请求，原逐日方案约 1,673 次。代码或重复键异常时停止该区间，分页按真实回包记账。 |
-| 重试和续跑 | 下载器每逻辑页首发加最多 3 次同页瞬时重试。按正常单页计算，一个完整年度 15 个逻辑页、首轮最多发送 60 次。参考范围 7 年首轮最多 420 次。单独批准并计量未完成区间重取、异常缺口对照和终验，已通过区间及候选直接接续。 |
-| 文件、资源和事件 | 一次处理一个年份。日历一次读取，区间 Parquet 最多 15 份，合并最多处理 `15×366=5,490` 个合法键。组装在同一连接读取本批区间文件，再按日写候选，发布单日只使用对应日候选和证据。按参考范围有 1,673 份正式文件、1,673 条物化和 3,346 条检查通过记录。只读预演核对挂载和可用空间，首批分别测量下载、组装、发布排队和抽验的耗时、峰值内存、文件及空间。3.32 秒为既有 2020 年源下载实测，正式发布耗时以正式样本为准。 |
-| 收尾 | 按批核对日历、待补计划、物化、两个通过检查和正式目录集合。每批抽读首尾日及异常日期。最终按日期集合和已验收批次对账，不为收尾重新下载历史。 |
+| 正常源请求 | 每代码每开市日最多 1 个合法键，年度区间最多 366 行，少于 3,000。正常一年 15 个逻辑页和 15 次发送。年度作业使用一个下载 session。仅取尚缺完整记录的代码区间。 |
+| 重试和续跑 | 每逻辑页首发加最多 3 次瞬时重试，正常单页场景首轮上限为 `15×4=60` 次。超出本次授权额度停止发送。中断后先汇总已有页账和实际发送记录，再按获批剩余额度核算未完成区间和异常缺口。完整区间、候选及已验收日期直接复用。已全部取齐时，发布、续跑发布和终验的新增源请求为零。 |
+| 连接、文件和数据量 | 正式作业内复用一条 DuckDB 连接。首次读取本年度日历一次，冻结清单每次运行读取或构建一次。最多 15 份区间 Parquet，合并查询的合法键上界为 `15×366=5,490`。若待补 `N` 日，最多新增 `N` 份日候选及正式文件。逐文件原子提升，逐日保存 checkpoint。2021 年 3,645 行的区间和候选文件实测约 249 KB、793 KB，准备峰值约 422 MiB。新流程记录全年合并、发布时的峰值内存、临时空间、是否发生 spill 和文件大小。 |
+| Dagster 事件 | 一个年度作业、一个资产、每个待补日一条物化、两项检查。正常新增 `N` 条物化和 `2N` 项通过检查。按现有 243 日规模为 243 条和 486 项。一次批量登记缺少的日期。批量查询事件的预算为启动或续跑最多 3 次查询、发布每个有待补日期的自然月最多 1 次查询、终验最多 3 次查询，正常一年合计最多 18 个逻辑查询。候选对应的正式文件逐日检查，终验通过目录和批量证据对账，抽读首尾及异常日期。 |
+| 耗时与验收依据 | 2021 年实际候选准备 8.96 秒，旧发布链路耗时 48 分 13 秒，其中成功作业累计运行约 21 分 33 秒，排队约 21 分 05 秒。抽查日作业的实际写入及检查耗时约 0.23–0.28 秒，按 243 日估算约 56–68 秒。这是原业务操作的估算，年度作业整体耗时须实测。目标为**从提交唯一年度作业到终验通过不超过 5 分钟**，含实际排队、下载、候选、发布、检查及终验。 |
 
-实际使用量超出获批样本或批次预算时暂停核对。通常手动提交单日 job。自动触发需单独确认源发布时刻和重试窗口，当前设计无自动提交入口。
+每个阶段分别记录实际耗时。代表性的正常源回包、空闲正式队列下仍超出 5 分钟时，按记录定位超时环节，性能验收未通过前暂停向后续年份扩展。来源异常或进程中断时按原批次恢复，并记录恢复耗时和增量开销。正式执行仍由操作者提交。
 
 ## 5. 分阶段验收对账
 
@@ -133,10 +151,11 @@
 | 从 2020 开始按开市日取 | 2020-01-02 可运行。前一日、休市、未覆盖日拒绝且源读取零次 | 2020-01-02 有 14 行，2020-12-31 有 15 行且包含科创 50，2026-11-27 有 15 行 |
 | 翻页取齐 | 满页续取、空页结束和短页结束，重复、缺列及途中失败时保留旧目标 | 记录样本每页 offset、行数、键与 12 列读回。批量按应有日历对账 |
 | 源值保留 | 双行情代码、合法空值、负数均保存。错日、重复键、超精度拒绝 | 对照正式样本源数据和 Raw 文件逐列值 |
-| 历史速度与取全 | 断言单日和年度实发参数逐项正确。覆盖跨年拒绝、末年截止、科创 50 生效前后、沪深代码同日存储和满页续取。一个代码缺一天时该日待核，其他齐备日可组装 | 对照 2020 年度取数实测和两个边界日的单日回包。正式首批核对该年有效日期，发布候选时源请求为零 |
-| 独立发布与恢复 | 作业仅选本资产及两检查。覆盖预算到达、分页中断后只重下未完成的代码、日候选中断后复用年度结果、批次不匹配、提升后缺事件和目标冲突 | 物化、检查、文件绑定同一个分区。核对恢复实际发送次数及候选或目标复用 |
+| 历史速度与取全 | 一次真实的隔离 Dagster 年度运行，使用独立的 243 日 × 15 代码数据夹具，通过实际下载器、DuckDB 写入和 Dagster 事件链路。断言实发年度参数、15 次成功单页请求、发布源请求为零，243 份文件、3,645 行及 486 项通过检查。同批只提交一个作业，检查查询和连接数量符合预算 | 2022 年的批准范围预演后执行。以正式记录核对实际日期与代码覆盖、发送次数、全年同一作业、物化和检查绑定，首末日读回 12 列。记录从提交到终验的总用时，验收 5 分钟目标 |
+| 取数边界和恢复 | 覆盖跨年和截止边界、科创 50 生效前后、沪深双代码、满页续取、超预算或缺行、批次不符、候选改变、目标冲突、中断后仅续未完成区间、已提升但检查未齐。恢复测试验证原文件与已通过事件保留，完成的区间和日期跳过 | 核对恢复所用批次号、实际发送次数、候选或目标复用，以及最新物化和两项检查逐日绑定 |
+| 单日回归 | 原单日作业按 `trade_date` 正常更新，检查键、物理字段、分区及发送预算行为一致。验证年度运行配置不会进入单日下载分支 | 复用已验收的单日正式证据，年度改造的单日回归使用隔离测试 |
 
-阶段 1 在现有虚拟环境使用临时 DG 与 Lake 跑数据集测试、下载器注册、Catalog／运行合同回归，并做既有 Ruff 和隔离定义检查。阶段 2 按下文约束执行三个单日样本。阶段 3 先处理 2020 年未通过的交易日，经完整对账后按年推进。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
+年度作业先完成开发、专项回归、隔离定义加载及全年负载验收。隔离使用临时 Dagster 与 Lake，并以正式历史回包所确认的字段与日期构造源传输夹具。隔离通过后，冻结 2022 年实际范围和正式预算，按第 3 节在一次原生作业内正式运行。2022 年的完整性和性能通过后再继续后续年份。下列阶段 2 和阶段 3 已执行的口径与记录用于追溯，2022 年起以第 3 节年度执行方式为准。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
 
 ### 阶段 2 正式样本执行
 
@@ -170,7 +189,9 @@
 
 <a id="index-daily-basic-stage-3-first-batch"></a>
 
-### 阶段 3 首批执行清单
+### 阶段 3 的 2020 年首批执行清单（历史）
+
+本节保留 2020 年实际使用的操作。后续正式年度批次使用 [年度作业](#index-daily-basic-year-history)。
 
 首批只处理 2020-01-02 至 2020-12-31 的指数每日指标 Raw。12 月 1 日的只读审计确认 SSE 银层日历有 243 个开市日，科创 50 发布日起有 110 个。阶段 2 的 2020-01-02、2020-12-31 已有正式文件、物化和两项通过检查，文件指纹与验收记录一致。Dagster 接受历史批次配置，核对时队列并发为 1 且空闲，正式 Raw 和 staging 在同一文件系统，尚无历史批次目录。执行前复核这些前提。
 
@@ -246,7 +267,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home \
 
 <a id="index-daily-basic-stage-3-2021"></a>
 
-#### 2021 年批次执行清单
+#### 2021 年批次执行清单（历史）
 
 本轮只做 2021 年，验完后先汇报。现行 SSE 银层日历确认 2021-01-04 至 2021-12-31 有 243 个开市日，15 个代码均已发布。正式目录和 Dagster 分区中均无 2021 年指数每日指标，历史发布配置和两项检查已加载。
 
