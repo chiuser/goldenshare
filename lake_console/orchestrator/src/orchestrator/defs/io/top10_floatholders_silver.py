@@ -8,7 +8,7 @@ from time import monotonic
 from typing import Annotated
 
 import dagster as dg
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
@@ -58,11 +58,20 @@ class HolderReview(BaseModel):
     raw_group_sha: _Digest
     old_group_sha: _Digest | None
     selected_raw_rows: list[_Digest] = Field(min_length=1)
+    holder_name_suffixes: dict[_Digest, Annotated[int, Field(gt=0, strict=True)]] = Field(
+        default_factory=dict
+    )
     disclosure_date: date
     disclosure_url: Annotated[str, Field(pattern=r"^https?://")]
     disclosure_scope: _RequiredText
     reviewer: _RequiredText
     reason: _RequiredText
+
+    @model_validator(mode="after")
+    def validate_numbered_rows(self):
+        if not self.holder_name_suffixes.keys() <= set(self.selected_raw_rows):
+            raise ValueError("股东编号必须对应已选 Raw 行")
+        return self
 
 
 def _load_reviews(connection, period):
@@ -82,10 +91,12 @@ def _load_reviews(connection, period):
     """)
     connection.execute("""
         CREATE TEMP TABLE holder_review_rows (
-            ts_code VARCHAR, raw_row_sha VARCHAR, PRIMARY KEY (ts_code, raw_row_sha)
+            ts_code VARCHAR, raw_row_sha VARCHAR, holder_suffix VARCHAR,
+            PRIMARY KEY (ts_code, raw_row_sha)
         )
     """)
     for review in reviews:
+        suffixes = {row_sha: str(number) for row_sha, number in review.holder_name_suffixes.items()}
         connection.execute(
             "INSERT INTO holder_reviews VALUES (?, ?, ?, ?)",
             [
@@ -96,8 +107,12 @@ def _load_reviews(connection, period):
             ],
         )
         connection.execute(
-            "INSERT INTO holder_review_rows SELECT ?, unnest(?::VARCHAR[])",
-            [review.ts_code, review.selected_raw_rows],
+            "INSERT INTO holder_review_rows SELECT ?, unnest(?::VARCHAR[]), unnest(?::VARCHAR[])",
+            [
+                review.ts_code,
+                review.selected_raw_rows,
+                [suffixes.get(row_sha) for row_sha in review.selected_raw_rows],
+            ],
         )
     return None if content is None else sha256(content).hexdigest()
 

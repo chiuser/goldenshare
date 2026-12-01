@@ -134,7 +134,9 @@ def select_holder_rows(connection):
         CREATE TEMP TABLE selected_holders AS
         WITH picked AS (
             SELECT raw.*, coalesce(review.raw_group_sha = groups.raw_group_sha, false)
-                       AS reviewed
+                       AS reviewed,
+                   CASE WHEN review.raw_group_sha = groups.raw_group_sha
+                        THEN approved.holder_suffix END AS holder_suffix
             FROM raw_holder_rows raw JOIN holder_source_groups groups USING (ts_code)
             LEFT JOIN holder_reviews review USING (ts_code)
             LEFT JOIN holder_review_rows approved USING (ts_code, raw_row_sha)
@@ -158,7 +160,10 @@ def select_holder_rows(connection):
             SELECT ts_code, try_strptime(end_date, '%Y%m%d')::DATE AS end_date,
                    CASE WHEN regexp_full_match(ann_date, '[0-9]{{8}}')
                         THEN try_strptime(ann_date, '%Y%m%d')::DATE END AS ann_date,
-                   holder_name, holder_name_key, comparison_name, formatted_duplicates,
+                   holder_name || coalesce(holder_suffix, '') AS holder_name,
+                   holder_name_key || coalesce(holder_suffix, '') AS holder_name_key,
+                   comparison_name || coalesce(holder_suffix, '') AS comparison_name,
+                   formatted_duplicates,
                    {_number("hold_amount", 0)} AS hold_amount,
                    {_number("hold_ratio", 4)} AS hold_ratio,
                    {_number("hold_float_ratio", 4)} AS hold_float_ratio,

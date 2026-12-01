@@ -336,6 +336,32 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。"
+    },
+    {
+      "ts_code": "603052.SH",
+      "raw_group_sha": "3b59ca9eea40555932599ebc737ca97a8ee03117ffafb7854956a7f82b26f4b7",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "3794b887e17b8dd54dfe6d1a680b10ea8abfbc448b039f4957e65a306993b362",
+        "49b02fb5bc8e04938c728396b25a9d1afb70eb9e04edba065f18c1ef9c9767fe",
+        "61a666c492afb28fc755af552e22898180ccb032637309edd2d23222e952c26c",
+        "66ee634c7210fb43f7aca05046099b61e3ece1b8d017c9d4c0a4bf11ed08b018",
+        "7743d9bf769efd3fd2844a959ad4c72c7dcb04cc9bc2ad69b0bd416d70d93cf1",
+        "966252c8948de40f75944e550eb661ef2f4173a7dceebe81725097f33b37bb5d",
+        "969449800a191c7f59ef5f859d804d1a1b1c40ed479ee1f98df770522d4025ad",
+        "c3516090c5a8029dafc515fe23c1558e5975fa4ca8521607ecc6738362c3420d",
+        "e341112eb387935e3885b29994c7a486a4722d57d5b3059fe1f102023f3ca5dd",
+        "ea2213432a8b2a427e7e8fdf4f3691c47a69e8338dfba430c5dad4c38733cd5e"
+      ],
+      "disclosure_date": "2025-10-31",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2025-10-31/1224771733.PDF#page=5",
+      "disclosure_scope": "三季报第 5 页无限售条件股东表",
+      "reviewer": "管理员",
+      "reason": "公告在同一无限售表内分列两笔同名持仓。按公告顺序在 Silver 追加 1、2，按各自 Raw 原行保留所有持仓字段。",
+      "holder_name_suffixes": {
+        "966252c8948de40f75944e550eb661ef2f4173a7dceebe81725097f33b37bb5d": 1,
+        "c3516090c5a8029dafc515fe23c1558e5975fa4ca8521607ecc6738362c3420d": 2
+      }
     }
   ]
 }

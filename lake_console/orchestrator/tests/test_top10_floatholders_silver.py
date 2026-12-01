@@ -368,6 +368,58 @@ def test_same_day_mixed_versions_require_review_then_select_disclosed_amount(iso
     assert _result(root, repeated)["error_stocks"] == 0
 
 
+@pytest.mark.parametrize("second_suffix", [2, 1], ids=["publish", "collision"])
+def test_numbered_same_name_review(isolated, second_suffix):
+    root, reviews, run = isolated
+    name = "东吴人寿保险股份有限公司-自有资金"
+    # LLD §32: the issuer lists both holdings under that exact name in one table.
+    rows = _rows(names=[name, name], amounts=[740860, 434480]) + _rows()[:8]
+    path = _write_raw(root, rows)
+    initial = _result(root, run())
+    assert _case(initial)["error"] == "同一名单存在有冲突的账户记录"
+    with duckdb.connect() as connection:
+        reviewed = connection.execute(
+            "SELECT holder_name, hold_amount, row_sha FROM read_parquet(?) WHERE side = 'Raw'",
+            [initial["exceptions_path"]],
+        ).fetchall()
+    by_amount = {int(amount): row_sha for holder, amount, row_sha in reviewed if holder == name}
+    select_all = [row_sha for _, _, row_sha in reviewed]
+    review = {
+        "ts_code": CODE,
+        "raw_group_sha": _case(initial)["raw_group_sha"],
+        "old_group_sha": None,
+        "selected_raw_rows": select_all,
+        "holder_name_suffixes": {by_amount[740860]: 1, by_amount[434480]: second_suffix},
+        "disclosure_date": "2025-10-31",
+        "disclosure_url": "https://static.cninfo.com.cn/finalpage/2025-10-31/1224771733.PDF#page=5",
+        "disclosure_scope": "无限售条件股东表分列两笔持仓",
+        "reviewer": "isolated",
+        "reason": "两条原行均在同一张公告表内",
+    }
+    reviews.mkdir()
+    (reviews / f"{PERIOD}.json").write_text(json.dumps({"report_period": PERIOD, "reviews": [review]}))
+    applied = run(ts_codes=[CODE])
+    assert applied.success
+    assert _case(_result(root, applied))["selected_rows"] == 10
+    if second_suffix == 1:
+        assert _case(_result(root, applied))["error"] == "同一名单存在有冲突的账户记录"
+        assert not silver_stock_top10_floatholders_path(root, PERIOD).exists()
+        return
+
+    output = _read_silver(root)
+    matched = [r[1:4] for r in output if r[1].startswith(name)]
+    assert matched == [(name + "1", name + "1", 740860), (name + "2", name + "2", 434480)]
+    assert len(output) == 10
+    assert applied.get_asset_check_evaluations()[0].passed
+    repeated = run(ts_codes=[CODE])
+    assert repeated.success and not repeated.get_asset_materialization_events()
+    path.unlink()
+    _write_raw(root, [_add_variant(rows[0], amount=740861), *rows[1:]])
+    changed = run(ts_codes=[CODE])
+    assert _case(_result(root, changed))["error"] == "人工核验依据已变化"
+    assert _read_silver(root) == output
+
+
 @pytest.mark.parametrize(
     ("names", "old_amounts", "new_amounts"),
     [

@@ -159,6 +159,50 @@
       "disclosure_scope": "前十名无限售条件股东持股情况",
       "reviewer": "公告复核（管理员已授权落库）",
       "reason": "按已核对的无限售条件股东表选择同名候选，并保留当期名单的其他有效账户。公告明确以万股披露的数量乘以10000后按股匹配，采用公告显示的精度。"
+    },
+    {
+      "ts_code": "600629.SH",
+      "raw_group_sha": "413da47292a93ff59a7b0a604365b11c86b91f3f331c2c21c264cc4d770a9872",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "15569fd6109ca4835d5c91d8383e54c1691849eae20a16b5814acace049c51e1",
+        "32fbe1e22fa971e1731d191f9472e810de1a8fe87e3e4a1d2e58f71dacd0f5e2",
+        "40b185293562240cedae970e86c71f535cbd468656450f061fbcc1a1fc05a6ea",
+        "46282b3abd5e64d04fe30d62730c014a0df42d124f457ecf9c103b63acfb6fd8",
+        "644fea83fdc918aa1a85a2eb86c4ea216a8416bb272a72421c482e927f2a2566",
+        "bb51c547d395fec30042275415e22db4c6e93ad64f5ffe151ba98c5886f1ba69",
+        "c8ddc373e3bc2b7b1c07a4f1a326d1808c0c8dd77943d15935ab8aff58b46b72",
+        "d3fca32ccf129067f694ac0dbe2668f58c897f910b0ce9a42f0ed7174d497081",
+        "d7e2630b455fcf3cef8755aa838212245250fd5ac27ee82b28f2700b41943ca7",
+        "f6c0b6d053c3ce1dcdc8a17977733c971c54eed7d9f1fa2805b8e764203a1da2"
+      ],
+      "disclosure_date": "2026-04-03",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-04-03/1225077186.PDF",
+      "disclosure_scope": "华建集团 2025 年年度资料对应期末，管理员按工作簿选择有效 Raw 行",
+      "reviewer": "管理员",
+      "reason": "管理员在工作簿第 70 行填了「选 B」，取 Raw 明细第 415 行 2,810,000 股及当期其余九户。"
+    },
+    {
+      "ts_code": "600967.SH",
+      "raw_group_sha": "fc4513c8fe8667f4865bfb6c5a039a530845aa81ef55afa30dc5c532189429c3",
+      "old_group_sha": null,
+      "selected_raw_rows": [
+        "3238e9fa3fdfa8ea3dfb864d2bd789b62be8417b94be1563e9b76269bc0d307a",
+        "48eeeb1b9fcb3a1b443c29861f68b0d553e25fe6e4ae6425c6a4c321d3adad43",
+        "4b4bb99445aa6eda784a97dfbe9bb30a1806dc035e14eb9e69fef09b76e089e8",
+        "64b67111e06f332d11f54ddb4eea365243e98e230374a2eeecbe553fbc6f4883",
+        "8408f566dcdd4c1da0ee91e99739d24ed2caa1710e588951c35aa56cc009f391",
+        "8cfca6212fe3a8ee56ae0e4fa520e21d47ac1e99d95381200a413e810014102b",
+        "934b1e238c9aa4cacc1979309366fc8171c60ef5310d1c8b4705b0763d38c358",
+        "c0915847986fc7aef1b0618ffca52c196a3c8fa5769261a89a859e09ff1dc3be",
+        "c3427bb36049e1fb701c495fe0236a3a62f543ece67fe074be3d0c3e0992f703",
+        "e2e571bda86eeddea3d2fccbdd44afe0233c04c8ff35231889a7368f6c70879f"
+      ],
+      "disclosure_date": "2026-04-28",
+      "disclosure_url": "https://static.cninfo.com.cn/finalpage/2026-04-28/1225205290.PDF#page=58",
+      "disclosure_scope": "年报第 58 页无限售条件股东表持有数量列，管理员工作簿选择",
+      "reviewer": "管理员",
+      "reason": "管理员在工作簿第 71 行填了「选 A」，取 Raw 明细第 422 行 30,431,311 股及当期其余九户。"
     }
   ]
 }
