@@ -76,6 +76,8 @@ docs/
 - [ETF Basic 治理 LLD（含旧池退场账本；保留当时 SZ/实时待验证据）](/Users/congming/github/goldenshare/docs/architecture/etf-basic-rebuild-and-downstream-data-audit-cleanup-low-level-design-v1.md)
 - [ETF 历史分钟维护说明（已合并 LLD；Basic 资格、只读 Preview 与 2026-08-29 指定区间验收）](/Users/congming/github/goldenshare/docs/datasets/etf-mins-dataset-development.md)
 - [ETF 日线与复权因子 DG 数据湖接入技术方案 v1（已结案，历史与日常链验收及治理门禁已闭环）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-etf-daily-data-onboarding-plan-v1.md)
+- [ETF 份额规模 DG Raw 接入方案 v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-etf-share-size-raw-onboarding-plan-v1.md)
+- [ETF 份额规模 DG Raw LLD v1（待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-etf-share-size-raw-low-level-design-v1.md)
 - [Prod 股票复权周/月线对齐DG方案（设计已补齐，未开发）](/Users/congming/github/goldenshare/docs/datasets/stock-weekly-adj-refresh-plan-v1.md)
 - [Prod 股票复权周/月线对齐DG详细设计（含同周期源记录选择）](/Users/congming/github/goldenshare/docs/datasets/stock-weekly-adj-refresh-low-level-design-v1.md)
 - [股票周线行情（复权）开发说明（设计已补齐，未实现）](/Users/congming/github/goldenshare/docs/datasets/stk-period-bar-adj-week-dataset-development.md)
