@@ -8029,3 +8029,30 @@ cd /Users/congming/github/goldenshare/lake_console/orchestrator
 | 个股资金流向 | 保留原物化8470704，补检查 `10d2eb08-d37b-4a5a-8083-193d3f09c21d` | `69da2630-0a12-49c7-8410-e3afff5d9e19`，8484381 | 5,581 |
 
 本轮两个 Raw 各请求2次，共4次，实际两轮间隔分别为60.03秒（同花顺概念板块）和61.14秒（东方财富大盘）。个股只运行原检查，文件摘要和物化编号与执行前相同。八份文件共1,184,686压缩字节，验收明细保存于 `/private/tmp/dg-four-moneyflows-recovery-20261130.mLlMMU/acceptance.json`。
+
+<a id="moneyflow-ths-nov27-recovery"></a>
+
+## 87. 2026年11月27日同花顺个股资金流向补齐
+
+### 87.1 范围和执行
+
+仅处理已登记的 `2026-11-27` 分区。12 月 2 日 00:22 的源端两字段原预检应有 5,219 只，返回 5,220 只，集合对账实际缺 1 只，满足缺码少于 25 只。执行前复核现有任务、文件和 Lake、staging 同设备及可用状态。有同日活动任务则跟踪，已有验收结果则复用。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，位置 `orchestrator/__repository__`。沿第85.1节的原提交方式，在本次 `/private/tmp` 目录保存请求及回执。以 `moneyflow_continuation.plan.request_for` 生成 `launchRun` 请求，使用 `/usr/bin/curl --fail-with-body -sS http://127.0.0.1:3000/graphql --max-time 25 -H 'Content-Type: application/json' --data-binary @<请求文件> --output <响应文件>`。先提交 `raw_tushare_moneyflow_ths_update_job`，分区为 11 月 27 日，修复尝试日为 12 月 2 日，空配置。Raw 成功且关联检查通过后，跟踪原成功 sensor 已接续的 `silver_moneyflow_ths_update_job`。若同日尚无 Silver 运行，用同日 Raw 文件摘要构造原 run key 并人工接续。执行边界只含该日两层原任务和检查。
+
+### 87.2 开销、失败处理和验收
+
+源端 5,220 条代码，以原每页 2,000 条估算，两轮各 3 页、预计共 6 个请求。原完整 13 字段、至少 60 秒的稳定间隔和已有采集预算均生效。Raw 重新验证当天股票范围和实际缺码，按原流程验证候选、原子替换；Silver 只读同日已验收 Raw，再经原检查对账。每层新增一份文件和相应原生运行、物化及检查。原 sensor、游标、分区和覆盖门槛保持。
+
+回执不明确时先查原任务、分区与 run key，禁止重复提交。失败保留已有成功层、原运行和业务 staging；从未验收层续跑，Raw 续跑仍承担同日两轮开销，Silver 只承担同日 Raw 的读取、转换和原检查。最终验收两层运行成功、原检查绑定该层同次物化，物理文件行数、日期、唯一键及摘要正确，Silver 引用的 Raw 摘要与实际一致，并记下本次真实源缺码、字段空值和请求数。
+
+### 87.3 11月27日正式执行及验收
+
+北京时间 12 月 2 日 00:26:47 验收通过。两个原任务逐层经正式队列人工提交，各运行一次。Raw 于 00:26:34 成功，Silver 于 00:26:46 成功。正式读回确认日期、主键、行数、文件摘要和各层原检查的物化关联均一致。Silver 记录的 Raw 输入摘要等于实际 Raw 摘要。
+
+| 层 | 正式运行 | 物化编号 | 行数 | 文件字节 |
+| --- | --- | --- | ---: | ---: |
+| Raw | `4cf23347-56ed-4dbf-ad0b-4a850f747306` | 8554446 | 5,220 | 339,581 |
+| Silver | `1531fb26-c18c-4b6e-a824-4c3a325a88fb` | 8554474 | 5,220 | 339,557 |
+
+Raw 实际 6 次源请求，两轮间隔 60.05 秒。原记录缺码为 `002819.SZ`，有记录的股票字段空值名单为空。两层验收明细见 `/private/tmp/dg-moneyflow-ths-20261127-recovery.tIVi9v/acceptance.json`。
