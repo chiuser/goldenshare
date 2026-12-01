@@ -1,4 +1,4 @@
-"""Publish a month of margin details in bounded source date intervals."""
+"""Publish a month of margin details with one source request per trading day."""
 
 from time import monotonic
 
@@ -29,13 +29,13 @@ from orchestrator.defs.paths import raw_margin_detail_path, silver_trade_calenda
 from orchestrator.defs.run_contracts.metadata import build_materialization_metadata
 from orchestrator.defs.source_readiness.margin_detail import (
     MarginDetailValidationError,
-    download_margin_detail_range,
+    download_margin_detail_history_day,
 )
 from orchestrator.tushare_download.download_api import TushareDownloader
 
 _ASSET = dg.AssetKey(MARGIN_DETAIL_ASSET)
 _CHECKS = [dg.AssetCheckKey(_ASSET, name) for name in MARGIN_DETAIL_CHECKS]
-_WINDOW_DAYS = 3
+_PUBLISH_BATCH_DAYS = 3
 
 
 class MarginDetailHistoryConfig(dg.Config):
@@ -111,22 +111,28 @@ def plan_margin_detail_history(instance, root, connection, start, end):
     return dates, tuple(pending), tuple(day for day in pending if day not in registered)
 
 
-def _publish_window(context, connection, root, downloader, dates, targets):
-    bounds = f"{dates[0]} 至 {dates[-1]}"
-    context.log.info(f"开始下载融资融券交易明细区间 {bounds}")
-    started = monotonic()
-    grouped, window = download_margin_detail_range(downloader, dates)
+def _publish_batch(context, connection, root, downloader, dates):
+    downloads = {}
+    for day in dates:
+        context.log.info(f"开始下载融资融券交易明细 {day}")
+        started = monotonic()
+        records, source_window = download_margin_detail_history_day(downloader, day)
+        downloads[day] = (records, source_window)
+        context.log.info(
+            f"{day} 下载完成，{source_window['request_count']} 次请求、"
+            f"{source_window['page_count']} 页、{source_window['row_count']} 行，"
+            f"耗时 {monotonic() - started:.3f} 秒"
+        )
+        del records
     downloaded = monotonic()
-    context.log.info(
-        f"{bounds} 下载完成，{window['request_count']} 次请求、{window['page_count']} 页、"
-        f"{window['row_count']} 行，耗时 {downloaded - started:.3f} 秒"
-    )
     published = {}
-    for day in targets:
+    for day in dates:
+        records, source_window = downloads.pop(day)
         context.log.info(f"发布融资融券交易明细 {day}")
         path, evidence = publish_margin_detail_history_day(
-            connection, root, day, context.run_id, grouped[day], window
+            connection, root, day, context.run_id, records, source_window
         )
+        del records
         published[day] = path
         metadata = build_materialization_metadata(
             uri=path,
@@ -147,11 +153,10 @@ def _publish_window(context, connection, root, downloader, dates, targets):
         yield dg.AssetMaterialization(
             asset_key=_ASSET, partition=day, metadata=metadata
         )
-    del grouped
-
     checking = monotonic()
-    records = _latest_records(context.instance, targets)
-    if set(records) != set(targets) or any(
+    records = _latest_records(context.instance, dates)
+    bounds = f"{dates[0]} 至 {dates[-1]}"
+    if set(records) != set(dates) or any(
         record.run_id != context.run_id for record in records.values()
     ):
         raise MarginDetailValidationError(f"{bounds} 物化日期与本次作业交付不一致")
@@ -184,7 +189,7 @@ def _publish_window(context, connection, root, downloader, dates, targets):
             if not result.passed:
                 raise MarginDetailValidationError(f"{day} {name} 检查未通过")
     context.log.info(
-        f"{bounds} 完成 {len(targets)} 日，写入及物化 {checking - downloaded:.3f} 秒，"
+        f"{bounds} 完成 {len(dates)} 日，写入及物化 {checking - downloaded:.3f} 秒，"
         f"两项检查 {monotonic() - checking:.3f} 秒"
     )
 
@@ -194,7 +199,7 @@ def margin_detail_history_backfill_op(context, config: MarginDetailHistoryConfig
     context.resources.lake_root.ensure_available_for_run()
     root = context.resources.lake_root.root()
     with context.resources.duckdb.connect() as connection:
-        dates, pending, unregistered = plan_margin_detail_history(
+        _, pending, unregistered = plan_margin_detail_history(
             context.instance, root, connection, config.start_date, config.end_date
         )
         if list(pending) != config.target_dates:
@@ -212,26 +217,19 @@ def margin_detail_history_backfill_op(context, config: MarginDetailHistoryConfig
             raw_margin_detail_path(root, pending[0]),
         )
         downloader = TushareDownloader.load()
-        wanted = set(pending)
         completed = 0
-        for offset in range(0, len(dates), _WINDOW_DAYS):
-            window = dates[offset : offset + _WINDOW_DAYS]
-            targets = tuple(day for day in window if day in wanted)
-            if targets:
-                yield from _publish_window(
-                    context, connection, root, downloader, window, targets
-                )
-                completed += len(targets)
-                context.log.info(
-                    f"本次明细历史区间已完成 {completed}/{len(pending)} 日"
-                )
+        for offset in range(0, len(pending), _PUBLISH_BATCH_DAYS):
+            batch = pending[offset : offset + _PUBLISH_BATCH_DAYS]
+            yield from _publish_batch(context, connection, root, downloader, batch)
+            completed += len(batch)
+            context.log.info(f"本次明细历史区间已完成 {completed}/{len(pending)} 日")
 
 
 @dg.job(
     name=MARGIN_DETAIL_HISTORY_JOB,
     executor_def=dg.in_process_executor,
     tags={"dagster/priority": "-1"},
-    description="按日期区间取得融资融券交易明细，在同一个作业中逐日写 Raw 并记录两项检查。",
+    description="按月回补融资融券交易明细，每日单次下载、写 Raw 并记录两项检查。",
 )
 def raw_tushare_margin_detail_history_backfill_job():
     margin_detail_history_backfill_op()

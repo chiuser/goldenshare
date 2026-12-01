@@ -36,7 +36,7 @@ def margin_detail_check_result(path, day, audit, evidence, *, coverage):
             and margin_detail_delivery_complete(day, evidence)
             and evidence.get("file_sha256") == margin_detail_sha256(path)
         ):
-            failed = "正式文件与源端完整分页、行数或指纹不一致"
+            failed = "正式文件与源端交付记录、行数或指纹不一致"
     elif not audit.schema_and_keys_valid:
         failed = "11 个物理字段的名称、顺序、类型或非空证券键不符"
 
@@ -49,7 +49,7 @@ def margin_detail_check_result(path, day, audit, evidence, *, coverage):
             file_path=path,
             extra_metadata={
                 "summary": failed or "核对通过。",
-                "next_action": "查看源端分页和正式发布记录。"
+                "next_action": "查看源端请求和正式发布记录。"
                 if failed
                 else "可继续使用。",
             },
@@ -96,7 +96,7 @@ def raw_tushare_margin_detail_source_contract_check(
     name=MARGIN_DETAIL_CHECKS[1],
     partitions_def=cn_a_margin_detail_trade_days,
     blocking=True,
-    description="核对日期和唯一证券键、当日适用市场、完整分页和文件指纹。",
+    description="核对日期和唯一证券键、当日适用市场、源端交付完整性和文件指纹。",
 )
 def raw_tushare_margin_detail_partition_coverage_check(
     context: dg.AssetCheckExecutionContext,

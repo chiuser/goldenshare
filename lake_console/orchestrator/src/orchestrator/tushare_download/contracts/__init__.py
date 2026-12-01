@@ -9,7 +9,7 @@ from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
 from .index_weight import INDEX_WEIGHT_CONTRACT
 from .margin import MARGIN_CONTRACT
-from .margin_detail import MARGIN_DETAIL_CONTRACT
+from .margin_detail import MARGIN_DETAIL_CONTRACT, MARGIN_DETAIL_HISTORY_CONTRACT
 from .moneyflow_ths import MONEYFLOW_THS_CONTRACT
 from .stk_factor_pro import STK_FACTOR_PRO_CONTRACT
 from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
@@ -23,4 +23,5 @@ CONTRACTS = (
     INDEX_WEIGHT_CONTRACT,
     MARGIN_CONTRACT,
     MARGIN_DETAIL_CONTRACT,
+    MARGIN_DETAIL_HISTORY_CONTRACT,
 )

@@ -85,6 +85,7 @@ FIELDS = (
 SAMPLES = ("600000.SH", "000001.SZ", "920992.BJ")
 FIRST_WEEK = ("2013-01-04", "2013-01-07", "2013-01-08", "2013-01-09")
 MARKET_BOUNDARY = ("2023-02-10", "2023-02-13")
+MARCH_REQUEST_DAYS = ("2023-03-06", "2023-03-07", "2023-03-08")
 
 
 def row(code, name="融资融券标的", day="20261127"):
@@ -165,6 +166,9 @@ def isolated(tmp_path):
                 ('SSE', DATE '2023-02-10', true, DATE '2023-02-09'),
                 ('SSE', DATE '2023-02-11', false, DATE '2023-02-10'),
                 ('SSE', DATE '2023-02-13', true, DATE '2023-02-10'),
+                ('SSE', DATE '2023-03-06', true, DATE '2023-03-03'),
+                ('SSE', DATE '2023-03-07', true, DATE '2023-03-06'),
+                ('SSE', DATE '2023-03-08', true, DATE '2023-03-07'),
                 ('SSE', DATE '2026-11-26', true, DATE '2026-11-25'),
                 ('SSE', DATE '2026-11-27', true, DATE '2026-11-26'),
                 ('SSE', DATE '2026-11-29', false, DATE '2026-11-27'),
@@ -198,7 +202,7 @@ def source_for_rows(
     reorder_last=False,
     clock=None,
     sample_delay=0,
-    wrong_next_offset=None,
+    wrong_date_for=None,
 ):
     config = ConfigurationSnapshot("fixture", "http://127.0.0.1:1")
     clock = clock or FakeClock()
@@ -206,22 +210,23 @@ def source_for_rows(
     def respond(request, _):
         params = dict(request.params)
         code = params.get("ts_code")
+        history_request = params["limit"] == 6000
         if code is None:
             matching = rows
-            if "start_date" in params:
+            if history_request:
                 matching = tuple(
-                    item
-                    for item in rows
-                    if params["start_date"] <= item[0] <= params["end_date"]
+                    item for item in rows if item[0] == params["trade_date"]
                 )
             items = matching[params["offset"] : params["offset"] + params["limit"]]
+            if history_request and params["trade_date"] == wrong_date_for:
+                items = (("20230211", *items[0][1:]), *items[1:])
         else:
             clock.sleep(sample_delay)
             items = tuple(
                 item for item in rows if item[1] == code and code != missing_sample
             )
         fields = FIELDS
-        if params["offset"] == 1000:
+        if params["offset"] == 1000 or history_request:
             if fail_second_page is not None:
                 return fail_second_page
             if missing_column is not None:
@@ -237,7 +242,6 @@ def source_for_rows(
                 SourceRecord(fields, item, request.position.request_input_index)
                 for item in items
             ),
-            next_offset=wrong_next_offset if params["offset"] == 0 else None,
         )
 
     def downloader():
@@ -338,47 +342,68 @@ def assert_history_delivery(isolated, result, days, rows):
                 assert evaluation.target_materialization_data.run_id == result.run_id
 
 
-@pytest.mark.parametrize("counts", ((700, 600), (503, 497)))
-def test_history_range_crosses_dates_and_finishes_on_a_short_or_empty_page(
-    isolated, source, counts
-):
+def test_history_counts_markets_according_to_bse_launch_date(isolated, source):
     # Date and required markets come from the real 2023-02-10 and 2023-02-13 responses.
     _, _, _, instance = isolated
     instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
     rows = (
-        *history_rows(MARKET_BOUNDARY[1], counts[1], bse=True),
-        *history_rows(MARKET_BOUNDARY[0], counts[0]),
+        *history_rows(MARKET_BOUNDARY[1], 3370, bse=True),
+        *history_rows(MARKET_BOUNDARY[0], 3345),
     )
     calls = source(rows, reorder_last=True)
     result = run_history(isolated, MARKET_BOUNDARY)
     assert_history_delivery(isolated, result, MARKET_BOUNDARY, rows)
     assert [dict(request.params) for request in calls] == [
-        {
-            "start_date": "20230210",
-            "end_date": "20230213",
-            "limit": 1000,
-            "offset": offset,
-        }
-        for offset in (0, 1000)
+        {"trade_date": "20230210", "limit": 6000, "offset": 0},
+        {"trade_date": "20230213", "limit": 6000, "offset": 0},
+    ]
+
+
+def test_history_one_request_per_day_at_verified_march_market_counts(isolated, source):
+    # LLD §11.8 supplies the real day and market counts. The individual rows are
+    # synthetic so the regression can run entirely against the isolated transport.
+    _, _, _, instance = isolated
+    instance.add_dynamic_partitions(PARTITIONS, list(MARCH_REQUEST_DAYS))
+    rows = tuple(
+        row(f"{base + index:06d}.{market}", day=day.replace("-", ""))
+        for day, beijing_count in zip(MARCH_REQUEST_DAYS, (54, 53, 53), strict=True)
+        for market, base, count in (
+            ("SH", 600000, 1648),
+            ("SZ", 1, 1703),
+            ("BJ", 430000, beijing_count),
+        )
+        for index in range(count)
+    )
+    calls = source(rows)
+    result = run_history(isolated, MARCH_REQUEST_DAYS)
+    assert_history_delivery(isolated, result, MARCH_REQUEST_DAYS, rows)
+    assert [dict(request.params) for request in calls] == [
+        {"trade_date": "20230306", "limit": 6000, "offset": 0},
+        {"trade_date": "20230307", "limit": 6000, "offset": 0},
+        {"trade_date": "20230308", "limit": 6000, "offset": 0},
     ]
     assert all(request.fields == FIELDS for request in calls)
-    for count, event in zip(
-        counts, result.get_asset_materialization_events(), strict=True
+    for day, count, event in zip(
+        MARCH_REQUEST_DAYS,
+        (3405, 3404, 3404),
+        result.get_asset_materialization_events(),
+        strict=True,
     ):
         metadata = event.materialization.metadata
         assert metadata["goldenshare/source_row_count"].value == count
         assert metadata["goldenshare/source_window"].value == {
-            "start_date": "2023-02-10",
-            "end_date": "2023-02-13",
-            "row_count": sum(counts),
-            "page_count": 2,
-            "last_offset": 1000,
-            "request_count": 2,
+            "start_date": day,
+            "end_date": day,
+            "row_count": count,
+            "page_count": 1,
+            "last_offset": 0,
+            "page_size": 6000,
+            "request_count": 1,
         }
         assert "goldenshare/source_page_count" not in metadata
 
 
-def test_one_history_job_uses_three_day_windows_and_preserves_completed_dates(
+def test_one_history_job_requests_only_missing_days_and_preserves_completed_dates(
     isolated, source
 ):
     root, _, _, instance = isolated
@@ -394,8 +419,9 @@ def test_one_history_job_uses_three_day_windows_and_preserves_completed_dates(
     result = run_history(isolated, FIRST_WEEK, targets=targets)
     assert_history_delivery(isolated, result, targets, rows)
     assert [dict(request.params) for request in calls] == [
-        {"start_date": "20130104", "end_date": "20130108", "limit": 1000, "offset": 0},
-        {"start_date": "20130109", "end_date": "20130109", "limit": 1000, "offset": 0},
+        {"trade_date": "20130104", "limit": 6000, "offset": 0},
+        {"trade_date": "20130108", "limit": 6000, "offset": 0},
+        {"trade_date": "20130109", "limit": 6000, "offset": 0},
     ]
     assert existing_path.read_bytes() == original
     assert (
@@ -409,13 +435,13 @@ def test_one_history_job_uses_three_day_windows_and_preserves_completed_dates(
     (
         "missing_date",
         "missing_bse",
-        "closed_date",
+        "wrong_date",
         "duplicate",
         "missing_name",
-        "offset",
+        "full_response",
     ),
 )
-def test_invalid_history_window_publishes_no_file(isolated, source, fault):
+def test_invalid_history_batch_publishes_no_file(isolated, source, fault):
     root, _, _, instance = isolated
     instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
     previous = history_rows(MARKET_BOUNDARY[0], 500)
@@ -423,26 +449,32 @@ def test_invalid_history_window_publishes_no_file(isolated, source, fault):
     rows = (*launch, *previous)
     arguments = {}
     if fault == "missing_date":
-        rows = launch
+        rows = previous
     elif fault == "missing_bse":
         rows = (*history_rows(MARKET_BOUNDARY[1], 505), *previous)
-    elif fault == "closed_date":
-        rows = (*rows, *history_rows("2023-02-11"))
+    elif fault == "wrong_date":
+        arguments["wrong_date_for"] = "20230213"
     elif fault == "duplicate":
-        rows = (*previous, *launch[1:], previous[0])
+        rows = (*previous, *launch, launch[0])
     elif fault == "missing_name":
         arguments["missing_column"] = "name"
     else:
-        arguments["wrong_next_offset"] = 2000
-    source(rows, **arguments)
+        rows = (*previous, *history_rows(MARKET_BOUNDARY[1], 6000, bse=True))
+    calls = source(rows, **arguments)
     failed = run_history(isolated, MARKET_BOUNDARY, raise_on_error=False)
     assert not failed.success and not failed.get_asset_materialization_events()
+    requested_days = ["20230210"]
+    if fault != "missing_name":
+        requested_days.append("20230213")
+    assert [dict(request.params) for request in calls] == [
+        {"trade_date": day, "limit": 6000, "offset": 0} for day in requested_days
+    ]
     assert all(
         not raw_margin_detail_path(root, day).exists() for day in MARKET_BOUNDARY
     )
 
 
-def test_failed_history_window_leaves_earlier_window_check_results_visible(
+def test_failed_history_batch_leaves_earlier_batch_check_results_visible(
     isolated, source
 ):
     root, _, _, instance = isolated
@@ -450,7 +482,7 @@ def test_failed_history_window_leaves_earlier_window_check_results_visible(
     rows = tuple(item for day in FIRST_WEEK[:3] for item in history_rows(day))
     calls = source(rows)
     failed = run_history(isolated, FIRST_WEEK, raise_on_error=False)
-    assert not failed.success and len(calls) == 2
+    assert not failed.success and len(calls) == 4
     assert [
         event.partition for event in failed.get_asset_materialization_events()
     ] == list(FIRST_WEEK[:3])
@@ -492,7 +524,7 @@ def test_history_preflight_rejects_unregistered_or_out_of_scope_targets(
     assert not calls
 
 
-def test_fully_delivered_window_does_not_request_source_again(isolated, source):
+def test_fully_delivered_days_do_not_request_source_again(isolated, source):
     _, _, _, instance = isolated
     instance.add_dynamic_partitions(PARTITIONS, list(FIRST_WEEK))
     rows = tuple(item for day in FIRST_WEEK for item in history_rows(day))
@@ -502,11 +534,13 @@ def test_fully_delivered_window_does_not_request_source_again(isolated, source):
     result = run_history(isolated, FIRST_WEEK, targets=FIRST_WEEK[-1:])
     assert_history_delivery(isolated, result, FIRST_WEEK[-1:], rows)
     assert [dict(request.params) for request in calls] == [
-        {"start_date": "20130109", "end_date": "20130109", "limit": 1000, "offset": 0}
+        {"trade_date": "20130109", "limit": 6000, "offset": 0}
     ]
 
 
-def test_coverage_check_rejects_daily_rows_in_place_of_window_total(isolated, source):
+def test_coverage_check_accepts_old_window_evidence_and_rejects_wrong_totals(
+    isolated, source
+):
     root, resources, _, instance = isolated
     instance.add_dynamic_partitions(PARTITIONS, list(MARKET_BOUNDARY))
     rows = (
@@ -521,10 +555,38 @@ def test_coverage_check_rejects_daily_rows_in_place_of_window_total(isolated, so
         key.removeprefix("goldenshare/"): value.value
         for key, value in event.asset_materialization.metadata.items()
     }
-    evidence["source_window"] = {**evidence["source_window"], "row_count": 700}
     path = raw_margin_detail_path(root, day)
     with resources["duckdb"].connect() as connection:
         audit = margin_detail_raw.audit_margin_detail_file(connection, path, day)
+    assert margin_detail_check_result(path, day, audit, evidence, coverage=True).passed
+    for change in (
+        {"start_date": "2023-02-09"},
+        {"row_count": 701},
+        {"page_size": 1000},
+        {"page_count": 2},
+        {"last_offset": 6000},
+    ):
+        wrong_evidence = {
+            **evidence,
+            "source_window": {**evidence["source_window"], **change},
+        }
+        assert not margin_detail_check_result(
+            path, day, audit, wrong_evidence, coverage=True
+        ).passed
+
+    # Published historical evidence from the former three-day request format does
+    # not carry page_size, and its page count derives from the whole window.
+    evidence["source_window"] = {
+        "start_date": "2023-02-10",
+        "end_date": "2023-02-13",
+        "row_count": 1300,
+        "page_count": 2,
+        "last_offset": 1000,
+        "request_count": 2,
+    }
+    assert margin_detail_check_result(path, day, audit, evidence, coverage=True).passed
+
+    evidence["source_window"]["row_count"] = 700
     assert not margin_detail_check_result(
         path, day, audit, evidence, coverage=True
     ).passed

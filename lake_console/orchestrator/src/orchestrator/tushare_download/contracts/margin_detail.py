@@ -1,4 +1,6 @@
-"""Margin details, verified against native HTTP pages on 2026-11-27."""
+"""Margin detail contracts for daily pagination and single-request history."""
+
+from dataclasses import replace
 
 from orchestrator.tushare_download.download_models import DownloadMode
 from orchestrator.tushare_download.source_contract import (
@@ -12,6 +14,7 @@ from orchestrator.tushare_download.source_contract import (
 )
 
 MARGIN_DETAIL_PAGE_SIZE = 1000
+MARGIN_DETAIL_HISTORY_REQUEST_LIMIT = 6000
 MARGIN_DETAIL_CONTRACT = SourceDatasetContract(
     contract_name="margin_detail",
     dataset_id="margin_detail",
@@ -70,4 +73,23 @@ MARGIN_DETAIL_CONTRACT = SourceDatasetContract(
         empty_page_ends=True,
     ),
     time_rules=(TimeRule("day", "1", "YYYY-MM-DD", "YYYYMMDD", "trade_date"),),
+)
+
+MARGIN_DETAIL_HISTORY_CONTRACT = replace(
+    MARGIN_DETAIL_CONTRACT,
+    contract_name="margin_detail_history",
+    parameters=(
+        ParameterRule("trade_date", SourceKind.STRING),
+        ParameterRule(
+            "limit",
+            SourceKind.INTEGER,
+            has_default=True,
+            default=MARGIN_DETAIL_HISTORY_REQUEST_LIMIT,
+        ),
+        ParameterRule("offset", SourceKind.INTEGER, has_default=True, default=0),
+    ),
+    modes=(ModeRule(DownloadMode.BY_POINT, point_param="trade_date"),),
+    pagination=PaginationRule(
+        strategy=1, truncation_limit=MARGIN_DETAIL_HISTORY_REQUEST_LIMIT
+    ),
 )

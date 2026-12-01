@@ -9,6 +9,8 @@ from orchestrator.defs.margin_detail_contract import (
 )
 from orchestrator.tushare_download.contracts.margin_detail import (
     MARGIN_DETAIL_CONTRACT,
+    MARGIN_DETAIL_HISTORY_CONTRACT,
+    MARGIN_DETAIL_HISTORY_REQUEST_LIMIT,
     MARGIN_DETAIL_PAGE_SIZE,
 )
 from orchestrator.tushare_download.download_api import TushareDownloader
@@ -18,7 +20,6 @@ from orchestrator.tushare_download.download_models import (
     DownloadMode,
     DownloadStatus,
     DownloadTask,
-    TimeRange,
     UnitResult,
 )
 from orchestrator.tushare_download.source_contract import scalar_matches
@@ -62,18 +63,31 @@ def margin_detail_delivery_complete(day, evidence) -> bool:
         return False
     start, end = window.get("start_date"), window.get("end_date")
     rows, pages = window.get("row_count"), window.get("page_count")
+    offset = window.get("last_offset")
     requests = window.get("request_count")
-    if not isinstance(start, str) or not isinstance(end, str):
+    if not isinstance(start, str) or not isinstance(end, str) or type(day_rows) is not int:
         return False
     try:
         margin_detail_source_day(start)
         margin_detail_source_day(end)
     except ValueError:
         return False
+    if "page_size" in window:
+        return (
+            start == day == end
+            and type(rows) is int
+            and 0 < rows == day_rows < MARGIN_DETAIL_HISTORY_REQUEST_LIMIT
+            and window["page_size"] == MARGIN_DETAIL_HISTORY_REQUEST_LIMIT
+            and type(pages) is int
+            and pages == 1
+            and type(offset) is int
+            and offset == 0
+            and type(requests) is int
+            and requests >= pages
+        )
     return (
         start <= day <= end
-        and margin_detail_pagination_complete(rows, pages, window.get("last_offset"))
-        and type(day_rows) is int
+        and margin_detail_pagination_complete(rows, pages, offset)
         and 0 < day_rows <= rows
         and type(requests) is int
         and requests >= pages
@@ -96,22 +110,25 @@ def _download_detail(
         points=(day,),
         objects=None if code is None else (code,),
     )
-    return _download_detail_unit(downloader, task, expected_params, control)
+    unit = _download_detail_unit(downloader, task, expected_params, control)
+    if not margin_detail_pagination_complete(
+        len(unit.records),
+        unit.statistics.accepted_page_count,
+        unit.termination.last_position.offset,
+    ):
+        raise MarginDetailValidationError("融资融券交易明细分页未完整结束")
+    return unit
 
 
 def _download_detail_unit(downloader, task, expected_params, control):
     with downloader.download(task, control=control) as session:
         (unit,) = session
-    position = unit.termination.last_position
     if not (
         session.summary.status == DownloadStatus.SUCCEEDED
         and unit.termination.all_scopes_complete
         and len(unit.request_inputs) == 1
         and dict(unit.request_inputs[0]) == expected_params
-        and position
-        and margin_detail_pagination_complete(
-            len(unit.records), unit.statistics.accepted_page_count, position.offset
-        )
+        and unit.termination.last_position
     ):
         raise MarginDetailValidationError("融资融券交易明细分页未完整结束")
     field_specs = {field.name: field for field in MARGIN_DETAIL_CONTRACT.fields}
@@ -141,45 +158,49 @@ def download_margin_detail_day(
     return _download_detail(TushareDownloader.load(), day, control=control)
 
 
-def download_margin_detail_range(downloader, days: tuple[str, ...]):
-    bounds = TimeRange(days[0], days[-1])
+def download_margin_detail_history_day(downloader, day: str):
+    source_day = margin_detail_source_day(day)
     unit = _download_detail_unit(
         downloader,
-        DownloadTask("margin_detail", DownloadMode.BY_RANGE, time_range=bounds),
+        DownloadTask(
+            MARGIN_DETAIL_HISTORY_CONTRACT.contract_name,
+            DownloadMode.BY_POINT,
+            points=(day,),
+        ),
         {
-            "start_date": margin_detail_source_day(bounds.start),
-            "end_date": margin_detail_source_day(bounds.end),
+            "trade_date": source_day,
+            "limit": MARGIN_DETAIL_HISTORY_REQUEST_LIMIT,
+            "offset": 0,
         },
         None,
     )
-    by_date = {margin_detail_source_day(day): day for day in days}
-    records = {day: [] for day in days}
-    keys = {day: set() for day in days}
-    markets = {day: set() for day in days}
+    if (
+        unit.statistics.accepted_page_count != 1
+        or not 0 < len(unit.records) < MARGIN_DETAIL_HISTORY_REQUEST_LIMIT
+    ):
+        raise MarginDetailValidationError(f"{day} 融资融券交易明细单次请求未完整交付")
+    keys = set()
+    markets = set()
     for record in unit.records:
         row = record.as_mapping()
-        day = by_date.get(row["trade_date"])
         code = row["ts_code"]
-        if day is None or not code.strip() or code in keys[day]:
+        if row["trade_date"] != source_day or not code.strip() or code in keys:
             raise MarginDetailValidationError(
-                f"区间明细有错日、空证券代码或重复键：{row['trade_date']} {code}"
+                f"历史明细有错日、空证券代码或重复键：{row['trade_date']} {code}"
             )
-        keys[day].add(code)
-        markets[day].add(code.rsplit(".", 1)[-1])
-        records[day].append(record)
-    for day in days:
-        if not records[day]:
-            raise MarginDetailValidationError(f"区间明细缺少开市日 {day}")
-        if missing := margin_detail_markets_for_day(day) - markets[day]:
-            raise MarginDetailValidationError(
-                f"{day} 明细缺少市场：{', '.join(sorted(missing))}"
-            )
-    return records, {
-        "start_date": bounds.start,
-        "end_date": bounds.end,
-        "row_count": unit.statistics.row_count,
-        "page_count": unit.statistics.accepted_page_count,
-        "last_offset": unit.termination.last_position.offset,
+        keys.add(code)
+        markets.add(code.rsplit(".", 1)[-1])
+    if missing := margin_detail_markets_for_day(day) - markets:
+        raise MarginDetailValidationError(
+            f"{day} 明细缺少市场：{', '.join(sorted(missing))}"
+        )
+    return unit.records, {
+        "start_date": day,
+        "end_date": day,
+        "row_count": len(unit.records),
+        "page_count": 1,
+        "last_offset": 0,
+        "page_size": MARGIN_DETAIL_HISTORY_REQUEST_LIMIT,
         "request_count": unit.statistics.request_count,
     }
 
