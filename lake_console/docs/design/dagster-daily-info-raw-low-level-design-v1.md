@@ -1,6 +1,6 @@
 # DG 沪深市场每日交易统计 Raw 详细设计 v1
 
-状态：2026-12-01，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收、阶段 2 正式小样本验收、[阶段 3 年度试跑](#daily-info-2013-trial-accepted)和[阶段 4 历史回补](#daily-info-stage4-accepted)。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+状态：2026-12-02，[开工前源接口核验](#daily-info-source-audit)通过，日更及[年度历史回补](#daily-info-history)已完成阶段 1 隔离验收、阶段 2 正式小样本验收、[阶段 3 年度试跑](#daily-info-2013-trial-accepted)和[阶段 4 历史回补](#daily-info-stage4-accepted)，[两条日更 sensor 已启用](#daily-info-daily-cutover-running)。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -289,3 +289,17 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 ```
 
 首个自动检查窗口为北京时间 2026-12-03 08:30 起，按自然触发验收 2026-12-02 的分区、Raw、物化及两项绑定检查。
+
+
+<a id="daily-info-daily-cutover-running"></a>
+
+### 日更启用结果
+
+管理员重载正式 DG 的 `orchestrator` 代码位置后，读回代码位置为 `LOADED`，项目配置解析为 `DG_DAILY_INFO_DAILY_START=2026-12-02`。通过正式 GraphQL 启用登记分区和提交作业的两个 sensor，启用后再次读回实际状态。
+
+| Sensor | 状态 | 首次自然检查（北京时间） | 结果 |
+| --- | --- | --- | --- |
+| `daily_info_trade_day_sensor` | `RUNNING` | 2026-12-02 00:13:05 | `SKIPPED`，等待 08:30，无运行提交。 |
+| `raw_tushare_daily_info_update_job_sensor` | `RUNNING` | 2026-12-02 00:13:04 | `SKIPPED`，等待 08:30，无运行提交。 |
+
+日更已开通。北京时间 2026-12-03 08:30 起首次处理 2026-12-02 的数据，届时按自然触发核对 Raw、物化和两项绑定检查。
