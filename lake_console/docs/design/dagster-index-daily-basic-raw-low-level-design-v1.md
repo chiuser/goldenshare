@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 详细设计 v1
 
-更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。阶段 1 已完成 Raw 开发与隔离验收。阶段 2 的三个正式样本已通过。阶段 3 年度历史补录待执行。
+更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。阶段 1 已完成 Raw 开发与隔离验收。阶段 2 的三个正式样本已通过。阶段 3 的 2020 年首批已通过年度对账，后续年度待执行。
 
 ## 1. 执行对象和代码落点
 
@@ -167,6 +167,82 @@
 | 2026-11-27 | 15 | 1 | 物化 8484536，2 项通过 | 5.803 秒 | [a1f07657](http://127.0.0.1:3000/runs/a1f07657-a859-4e70-a75b-b9dccc73845c) |
 
 三个运行从北京时间 2026-11-30 23:59 起依次完成，最后一次在 2026-12-01 00:00:08 完成。三次首发都从 offset 0 返回短页，未重试或补发源请求。候选写入逐列核对同次源回包，随后读回三个正式 Parquet，核对 12 列的顺序和类型、交易日、全部 44 个键以及科创 50 覆盖。每个分区的文件指纹同时与本次物化和候选记录一致。六项检查的对象和物化绑定逐条对齐。阶段 2 通过，阶段 3 待独立推进。
+
+<a id="index-daily-basic-stage-3-first-batch"></a>
+
+### 阶段 3 首批执行清单
+
+首批只处理 2020-01-02 至 2020-12-31 的指数每日指标 Raw。12 月 1 日的只读审计确认 SSE 银层日历有 243 个开市日，科创 50 发布日起有 110 个。阶段 2 的 2020-01-02、2020-12-31 已有正式文件、物化和两项通过检查，文件指纹与验收记录一致。Dagster 接受历史批次配置，核对时队列并发为 1 且空闲，正式 Raw 和 staging 在同一文件系统，尚无历史批次目录。执行前复核这些前提。
+
+| 项目 | 首批口径和依据 |
+| --- | --- |
+| 目标日期与记录 | 以 243 个开市日作为规划输入。保留两个已通过日期及其 29 行，待补 241 日。年度源证据为 `14 × 243 + 110 = 3,512` 个键，扣除 29 行后，预计候选及新增正式 Raw 合计 3,483 行。 |
+| 源请求 | 15 个代码各取一个年度闭区间，科创 50 从 2020-07-23 开始。正常预计 15 页和 15 次发送。首轮按 15 页、每页首发加最多 3 次重试，设置 `--max-requests 60`。首轮不指定 `--gap-date`。发布和终验的源请求为零。 |
+| 读写和耗时 | 准备时最多保存 15 份年度区间文件，合并时用一条 DuckDB 查询读取本批区间，写出最多 241 份日候选。正式队列一次提交一个日分区，候选逐文件原子提升。先前年度源下载实测 3.32 秒。用阶段 2 的三次运行平均 5.64 秒推算，241 个作业的运行时间合计约 23 分钟。排队、组装、核对和中断恢复单独记录。 |
+| 可见进度 | 准备时记录当前代码、页 offset、发送次数、年度区间完成数、已准备日和待核日。发布时记录日期、批次号、run ID、状态、已验收日数及耗时。首批收尾分别记录源下载、候选组装、运行、排队和抽验耗时，并记录候选准备峰值内存和文件大小。 |
+
+#### 冻结和准备
+
+1. 工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式实例为 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。准备前用正式 GraphQL 只读核对代码位置、分区、相关已有运行及在途作业。核对 SSE 银层日历、目标冲突、正式挂载、权限和空间。
+2. 在 `/private/tmp` 下建本批临时目录，将下列查询结果按顺序写入 `sse-2020.txt`，每行一个 ISO 日期。清单含两个已通过日期，由现有规划函数核验并跳过。预演前确认正式实例存储和现行 DuckDB 临时目录已存在。若无法确认，先用只读 GraphQL 与下列查询完成核对。预演输出与执行日志都放在该临时目录。
+
+```sql
+SELECT CAST(trade_date AS VARCHAR)
+FROM read_parquet('/Volumes/datasource/data_lake/silver/calendar/trade_calendar/full/part-000.parquet')
+WHERE exchange = 'SSE' AND is_open
+  AND trade_date BETWEEN DATE '2020-01-02' AND DATE '2020-12-31'
+ORDER BY trade_date;
+```
+
+3. 将 `INDEX_DAILY_BASIC_STAGE3_TMP` 指向实际临时目录，使用现有命令预演。验明 `requested_dates` 243 日、`ready` 为 2020-01-02 和 2020-12-31、`dates` 241 日、`requests` 15 和 `conflicts` 为空，再保存本次预演给出的 `batch_id`。退出码为 0 时仍需检查这些字段。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home \
+  .venv/bin/python3 -B -m orchestrator.defs.bootstrap.index_daily_basic_history \
+  --lake-root /Volumes/datasource/data_lake \
+  --year 2020 --through 2020-12-31 \
+  --partition-file "${INDEX_DAILY_BASIC_STAGE3_TMP:?}/sse-2020.txt" \
+  > "${INDEX_DAILY_BASIC_STAGE3_TMP:?}/plan.json"
+```
+
+4. 本批正式执行获批后，把预演返回的批次号填入 `INDEX_DAILY_BASIC_STAGE3_BATCH_ID`，用当前执行环境中的 Tushare 凭据运行准备。准备只写该历史批次的 staging。核对 15 个区间的请求参数、完整页账及各代码日期覆盖。日候选需有 241 个，合计 3,483 行，`pending` 和 `conflicts` 均为空后进入发布。保存准备过程和本次发送次数的输出，续跑沿用同批次号并另存日志。
+
+```bash
+set -o pipefail
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home \
+  /usr/bin/time -l .venv/bin/python3 -B -m orchestrator.defs.bootstrap.index_daily_basic_history \
+  --lake-root /Volumes/datasource/data_lake \
+  --year 2020 --through 2020-12-31 \
+  --partition-file "${INDEX_DAILY_BASIC_STAGE3_TMP:?}/sse-2020.txt" \
+  --prepare --batch-id "${INDEX_DAILY_BASIC_STAGE3_BATCH_ID:?}" --max-requests 60 \
+  2> "${INDEX_DAILY_BASIC_STAGE3_TMP:?}/prepare-stderr.log" \
+  | tee "${INDEX_DAILY_BASIC_STAGE3_TMP:?}/prepare.jsonl"
+```
+
+#### 样本发布与年度对账
+
+1. 先发 2020-07-22 和 2020-07-23。核对两天分别为 14、15 行，第二天含科创 50。对照已核实的源代码范围、候选和正式文件的 12 列、文件指纹及同一物化关联的两项检查。确认两个作业都从本批候选供数，发布阶段发送零次源请求。
+2. 样本通过后，把其余 239 日按日期排序发布，始终使用同一个 `history_batch_id`。沿用阶段 2 的本机 GraphQL 入口和仓库 `__repository__`。用 `addDynamicPartition` 登记本批尚未登记的日期，再用 `launchPipelineExecution` 提交 `raw_tushare_index_daily_basic_update_job`。每次标签 `dagster/partition` 对应该日，`goldenshare/operation` 使用本批次号，`runConfigData` 固定为 `{"ops":{"raw_tushare_index_daily_basic":{"config":{"history_batch_id":"<本批次号>"}}}}`。等待当前日期的作业和两项检查通过后，再提交下一日。提交前核对日期与候选均在冻结清单内。
+3. 源超预算、候选缺行、冲突或发布失败时暂停后续操作，保留本批状态。源准备中断时用原批次号继续，复用已核验的区间或日候选。需要重取未完成区间或用单日接口核验缺口时，按已发送记录核算并另批授权，续跑时传新的获批发送额度。发布提交超时先按批次号和日期找原运行。已通过的日期跳过，已登记的日期保留分区，确需恢复的日期沿用原候选。文件已提升但事件未齐的日期，核对指纹后用原批次号接续物化和检查。
+4. 收尾批量对照 243 个开市日的正式目录与 Dagster 的最新物化、绑定该物化的两项通过检查。预期新增 241 份文件、241 条有效物化、482 项通过检查，合并原有 2 日后，全年有 243 份文件及 3,512 行。统计使用物化行数和已逐日验过的文件记录，抽读新增首尾日期、科创 50 两个样本和需核对的异常日。终验复用本批源页账，按代码年度区间去重统计发送次数。2020 年通过后，再按下一自然年的范围推进。
+
+<a id="index-daily-basic-stage-3-2020-acceptance"></a>
+
+#### 2020 年首批执行记录
+
+本批冻结为 `540e932dd67efbc2a609e91afbfc0719dba73467988332aff7b81ed580f6688d`。预演核对 243 个开市日、2 个已验收日、241 个待补日，冲突为零。年度区间实际发送 15 次，均为首发短页，共 3,512 行。合并后有 241 个候选、3,483 行，缺口与冲突为零。下载及保存 15 个区间用了 4.001 秒，随后合成日候选用了约 3.165 秒。含启动与正式实例读取在内，准备命令耗时 8.82 秒，峰值常驻内存约 416 MiB。年度区间和日候选的 Parquet 分别为 241,690 和 775,247 字节。
+
+| 边界样本 | 正式 Raw 行数 | 物化与检查 | 发布源请求 | 正式 Dagster 运行 |
+| --- | ---: | --- | ---: | --- |
+| 2020-07-22 | 14 | 物化 8486889，两项通过 | 0 | [82356c50](http://127.0.0.1:3000/runs/82356c50-6d96-484d-b117-3952b1e40d53) |
+| 2020-07-23 | 15，含科创 50 | 物化 8486922，两项通过 | 0 | [7961bbc2](http://127.0.0.1:3000/runs/7961bbc2-8c02-40d5-81f8-755535922e49) |
+
+两个样本的正式文件与本批区间结果 12 列逐值一致，指纹与各自的候选记录及物化一致。新增首日 2020-01-03、末日 2020-12-30 也通过同样的抽验。四个样本的文件读回合计用时 0.261 秒。 [2020-01-03 运行](http://127.0.0.1:3000/runs/285c803f-8d60-4c87-ad01-5839899bcf84) · [2020-12-30 运行](http://127.0.0.1:3000/runs/3809d441-9743-46e0-abd4-ecfa5e44f800)
+
+北京时间 2026-12-01 14:36:23 提交首个样本，15:18:57 验完最后一日。发布及随批核对合计约 42 分 34 秒，作业运行累计 21 分 19 秒，排队累计 17 分 50 秒。241 个作业均首次提交通过，发布和验收的源请求为零。
+
+批量对照 SSE 开市日、正式目录、最新物化及检查关联后，本批新增 **241 份 Raw 文件、3,483 行、241 条物化、482 项通过检查**，正式文件共 775,247 字节，两份已有样本保持原文件指纹和物化。全年 **243 个开市日、243 份 Raw 文件、3,512 行、486 项通过检查**。14 个代码各覆盖 243 日，科创 50 覆盖 110 日。缺日、额外分区、文件冲突和检查不通过的日期均为零。2020 年首批通过，2021 年及以后待分年推进。
 
 ### 阶段 1 隔离验收记录
 
