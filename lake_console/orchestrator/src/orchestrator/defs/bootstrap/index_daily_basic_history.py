@@ -1,4 +1,4 @@
-"""Freeze and prepare an index daily-indicator history year for the Raw job."""
+"""Preview the frozen index daily-indicator year and prepare its Raw candidates."""
 
 import argparse
 import json
@@ -23,6 +23,7 @@ from orchestrator.defs.io.index_daily_basic_raw import (
     INDEX_DAILY_BASIC_KEY,
     download_index_daily_basic_day,
     download_index_daily_basic_units,
+    index_daily_basic_evidence_matches,
     index_daily_basic_file_sha,
     index_daily_basic_history_identity,
     index_daily_basic_open_days,
@@ -52,7 +53,7 @@ from orchestrator.tushare_download.download_models import (
 )
 
 
-def _delivery_status(instance, requested, lake_root):
+def index_daily_basic_checked_materializations(instance, requested):
     ids = instance.event_log_storage.get_latest_storage_id_by_partition(
         INDEX_DAILY_BASIC_KEY,
         dg.DagsterEventType.ASSET_MATERIALIZATION,
@@ -78,24 +79,36 @@ def _delivery_status(instance, requested, lake_root):
         for day, names in succeeded.items()
         if names == set(INDEX_DAILY_BASIC_CHECKS)
     ]
-    fingerprints = {}
-    if matching:
-        records = instance.fetch_materializations(
+    records = (
+        instance.fetch_materializations(
             dg.AssetRecordsFilter(
                 asset_key=INDEX_DAILY_BASIC_KEY, storage_ids=matching
             ),
             limit=len(matching),
         ).records
-        for record in records:
-            value = record.asset_materialization.metadata.get("goldenshare/file_sha256")
-            if value:
-                fingerprints[record.partition_key] = value.value
+        if matching
+        else []
+    )
+    return ids, {
+        record.partition_key: record.asset_materialization.metadata
+        for record in records
+    }
+
+
+def _delivery_status(instance, requested, lake_root, indices):
+    ids, checked = index_daily_basic_checked_materializations(instance, requested)
     ready, conflicts, missing = [], [], []
     for day in requested:
         target = raw_index_daily_basic_path(lake_root, day)
+        metadata = checked.get(day, {})
         if (
-            day in fingerprints
-            and index_daily_basic_file_sha(target) == fingerprints[day]
+            index_daily_basic_evidence_matches(
+                metadata,
+                day,
+                [code for code, listed in indices.items() if listed <= day],
+            )
+            and index_daily_basic_file_sha(target)
+            == metadata["goldenshare/file_sha256"].value
         ):
             ready.append(day)
         elif target.exists() or day in ids:
@@ -106,7 +119,7 @@ def _delivery_status(instance, requested, lake_root):
 
 
 def plan_index_daily_basic_history(
-    *, instance, duckdb, lake_root, year, through, partitions
+    *, instance, connection, lake_root, year, through, partitions
 ):
     through = index_daily_basic_iso_day(through)
     if type(year) is not int or not 2020 <= year <= 9999:
@@ -120,12 +133,11 @@ def plan_index_daily_basic_history(
         raise IndexDailyBasicError("年度补录日期清单必须非空且无重复")
     if not start <= requested[0] <= requested[-1] <= end:
         raise IndexDailyBasicError("待补日期不能跨年或超出获批截止日")
-    with duckdb.connect() as connection:
-        open_days = index_daily_basic_open_days(connection, lake_root, start, end)
+    open_days = index_daily_basic_open_days(connection, lake_root, start, end)
     if not set(requested).issubset(open_days):
         raise IndexDailyBasicError("历史计划包含非开市日")
-    ready, conflicts, dates = _delivery_status(instance, requested, lake_root)
     indices = index_daily_basic_history_indices()
+    ready, conflicts, dates = _delivery_status(instance, requested, lake_root, indices)
     expected = {
         day: [code for code, listed in indices.items() if listed <= day]
         for day in dates
@@ -328,6 +340,7 @@ def prepare_index_daily_basic_history(
     *,
     instance,
     duckdb,
+    connection,
     lake_root,
     year,
     through,
@@ -338,12 +351,11 @@ def prepare_index_daily_basic_history(
     is_cancelled=None,
     on_progress=None,
 ):
-    if max_requests < 1:
-        raise IndexDailyBasicError("历史准备需要已批准的正整数请求预算")
     staging = index_daily_basic_staging_root(lake_root)
     root = index_daily_basic_history_staging_path(staging, batch_id)
     plan_path = root / "plan.json"
-    if plan_path.is_file():
+    resuming = plan_path.is_file()
+    if resuming:
         plan = read_index_daily_basic_history_plan(root, batch_id)
         if (plan["year"], plan["through"], plan["requested_dates"]) != (
             year,
@@ -351,10 +363,13 @@ def prepare_index_daily_basic_history(
             sorted(partitions),
         ):
             raise IndexDailyBasicError("输入和原历史计划不符")
+        ids, checked = index_daily_basic_checked_materializations(
+            instance, plan["requested_dates"]
+        )
     else:
         plan = plan_index_daily_basic_history(
             instance=instance,
-            duckdb=duckdb,
+            connection=connection,
             lake_root=lake_root,
             year=year,
             through=through,
@@ -362,10 +377,30 @@ def prepare_index_daily_basic_history(
         )
         if content_digest(plan) != batch_id:
             raise IndexDailyBasicError("历史批次号与冻结清单不符")
+        ids, checked = {}, {}
+    if plan["conflicts"]:
+        raise IndexDailyBasicError(f"冻结范围有冲突：{plan['conflicts']}")
     if not set(gap_days).issubset(plan["dates"]):
         raise IndexDailyBasicError("缺口复核日期必须属于冻结的待补清单")
 
-    prepared = []
+    if resuming:
+        indices = index_daily_basic_history_indices()
+        for day in plan["ready"]:
+            metadata = checked.get(day, {})
+            target = raw_index_daily_basic_path(lake_root, day)
+            if (
+                not index_daily_basic_evidence_matches(
+                    metadata,
+                    day,
+                    [code for code, listed in indices.items() if listed <= day],
+                )
+                or index_daily_basic_file_sha(target)
+                != metadata["goldenshare/file_sha256"].value
+            ):
+                raise IndexDailyBasicError(f"{day} 已验收文件或物化检查发生变化")
+    prepared = {}
+    completed = set()
+    recovered = set()
     for day in plan["dates"]:
         target = raw_index_daily_basic_path(lake_root, day)
         candidate = raw_index_daily_basic_staging_path(
@@ -376,28 +411,28 @@ def prepare_index_daily_basic_history(
             facts = read_index_daily_basic_checkpoint(
                 candidate, target, day, batch_id, history_plan=plan
             )
-            if index_daily_basic_file_sha(target) == facts["file_sha256"] or (
-                not facts["published"]
-                and not target.exists()
-                and index_daily_basic_file_sha(candidate) == facts["file_sha256"]
+            target_sha = index_daily_basic_file_sha(target)
+            if target_sha == facts["file_sha256"]:
+                metadata = checked.get(day, {})
+                if index_daily_basic_evidence_matches(
+                    metadata, day, facts["codes"], target_sha
+                ):
+                    completed.add(day)
+                else:
+                    recovered.add(day)
+            elif (
+                day in ids
+                or facts["published"]
+                or target_sha is not None
+                or index_daily_basic_file_sha(candidate) != facts["file_sha256"]
             ):
-                prepared.append(day)
-                continue
-            raise IndexDailyBasicError(f"{day} 已保存候选或正式文件发生变化")
-        if target.exists():
+                raise IndexDailyBasicError(f"{day} 已保存候选或正式文件发生变化")
+            prepared[day] = facts
+        elif target.exists() or day in ids:
             raise IndexDailyBasicError(f"{day} 已出现 Raw 文件，须先核对目标")
-    if not plan_path.is_file():
+    if not resuming:
         save_index_daily_basic_record(plan_path, plan)
     remaining = [day for day in plan["dates"] if day not in prepared]
-    if not remaining:
-        return {
-            "batch_id": batch_id,
-            "prepared": prepared,
-            "pending": {},
-            "conflicts": plan["conflicts"],
-            "sends": 0,
-        }
-
     started = monotonic()
 
     def report(stage, **facts):
@@ -411,9 +446,11 @@ def prepare_index_daily_basic_history(
                 }
             )
 
-    sources = _load_sources(root, plan)
+    sends = 0
+    sources = {}
     pending = {}
-    with duckdb.connect() as connection:
+    if remaining:
+        sources = _load_sources(root, plan)
         sends = _download_year(
             connection,
             duckdb,
@@ -424,137 +461,118 @@ def prepare_index_daily_basic_history(
             is_cancelled,
             report,
         )
-        by_day = _annual_rows(connection, remaining, sources)
-        for day in remaining:
-            if is_cancelled is not None and is_cancelled():
-                raise IndexDailyBasicError("指数每日指标历史准备已取消")
-            rows = by_day[index_daily_basic_source_day(day)]
-            expected = plan["expected_codes"][day]
-            missing = set(expected) - rows.keys()
-            gap_receipts = []
-            if missing:
-                gap_receipts, gap_sends = _complete_gap(
-                    root,
-                    day,
-                    rows,
-                    missing,
-                    day in gap_days,
-                    max_requests - sends,
-                    is_cancelled,
-                )
-                sends += gap_sends
-            if set(expected) != rows.keys():
-                pending[day] = sorted(set(expected) - rows.keys())
-            else:
-                source = {
-                    "units": {
-                        code: {
-                            key: sources[code][1][key]
-                            for key in (
-                                "download_id",
-                                "unit_id",
-                                "params",
-                                "file_sha256",
-                                "pages",
-                                "page_count",
-                                "request_count",
-                                "termination",
-                            )
-                        }
-                        for code in expected
-                    }
-                }
-                if gap_receipts:
-                    source["gap_receipts"] = gap_receipts
-                write_index_daily_basic_candidate(
-                    duckdb,
-                    connection,
-                    raw_index_daily_basic_staging_path(
-                        staging, day, history_batch_id=batch_id
-                    ),
-                    raw_index_daily_basic_path(lake_root, day),
-                    day,
-                    list(rows.values()),
-                    source,
-                    original_sha=plan["original_targets"][day],
-                    batch_id=batch_id,
-                )
-                prepared.append(day)
-            report(
-                "staging",
-                date=day,
-                prepared=len(prepared),
-                total=len(plan["dates"]),
-                pending=len(pending),
-                sends=sends,
-                completed_units=len(sources),
+        report("download_complete", sends=sends, completed_units=len(sources))
+    by_day = _annual_rows(connection, remaining, sources)
+    for day in remaining:
+        if is_cancelled is not None and is_cancelled():
+            raise IndexDailyBasicError("指数每日指标历史准备已取消")
+        rows = by_day[index_daily_basic_source_day(day)]
+        expected = plan["expected_codes"][day]
+        missing = set(expected) - rows.keys()
+        gap_receipts = []
+        if missing:
+            gap_receipts, gap_sends = _complete_gap(
+                root,
+                day,
+                rows,
+                missing,
+                day in gap_days,
+                max_requests - sends,
+                is_cancelled,
             )
+            sends += gap_sends
+        if set(expected) != rows.keys():
+            pending[day] = sorted(set(expected) - rows.keys())
+        else:
+            source = {
+                "units": {
+                    code: {
+                        key: sources[code][1][key]
+                        for key in (
+                            "download_id",
+                            "unit_id",
+                            "params",
+                            "file_sha256",
+                            "pages",
+                            "page_count",
+                            "request_count",
+                            "termination",
+                        )
+                    }
+                    for code in expected
+                }
+            }
+            if gap_receipts:
+                source["gap_receipts"] = gap_receipts
+            prepared[day] = write_index_daily_basic_candidate(
+                duckdb,
+                connection,
+                raw_index_daily_basic_staging_path(
+                    staging, day, history_batch_id=batch_id
+                ),
+                raw_index_daily_basic_path(lake_root, day),
+                day,
+                list(rows.values()),
+                source,
+                original_sha=plan["original_targets"][day],
+                batch_id=batch_id,
+            )
+        report(
+            "staging",
+            date=day,
+            prepared=len(prepared),
+            total=len(plan["dates"]),
+            pending=len(pending),
+            sends=sends,
+            completed_units=len(sources),
+        )
+    if remaining:
+        report(
+            "staging_complete",
+            prepared=len(prepared),
+            pending=len(pending),
+            sends=sends,
+        )
     return {
-        "batch_id": batch_id,
-        "prepared": sorted(prepared),
+        "plan": plan,
+        "facts": prepared,
+        "completed": completed,
+        "recovered": recovered,
         "pending": pending,
-        "conflicts": plan["conflicts"],
         "sends": sends,
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="只读预演指数每日指标年度补录清单。")
     parser.add_argument("--lake-root", type=Path, required=True)
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--through", required=True)
     parser.add_argument("--partition-file", type=Path, required=True)
-    parser.add_argument("--prepare", action="store_true")
-    parser.add_argument("--batch-id")
-    parser.add_argument("--max-requests", type=int)
-    parser.add_argument("--gap-date", action="append", default=[])
     args = parser.parse_args()
     if not args.lake_root.is_absolute():
         parser.error("--lake-root 必须为绝对路径")
-    if args.prepare and (args.batch_id is None or args.max_requests is None):
-        parser.error("--prepare 需要 --batch-id 和 --max-requests")
-    if not args.prepare and (
-        args.batch_id is not None or args.max_requests is not None or args.gap_date
-    ):
-        parser.error("批次号、请求预算和缺口复核日期只能用于 --prepare")
     days = tuple(
         value
         for line in args.partition_file.read_text(encoding="utf-8").splitlines()
         if (value := line.strip())
     )
-    with dg.DagsterInstance.get() as instance:
-        options = {
-            "instance": instance,
-            "duckdb": DuckDBResource(),
-            "lake_root": args.lake_root,
-            "year": args.year,
-            "through": args.through,
-            "partitions": days,
-        }
-        if not args.prepare:
-            plan = plan_index_daily_basic_history(**options)
-            print(
-                json.dumps(
-                    {
-                        "batch_id": content_digest(plan),
-                        "requests": len(plan["ranges"]),
-                        **plan,
-                    },
-                    ensure_ascii=False,
-                )
-            )
-            return 0
-        result = prepare_index_daily_basic_history(
-            **options,
-            batch_id=args.batch_id,
-            max_requests=args.max_requests,
-            gap_days=args.gap_date,
-            on_progress=lambda facts: print(
-                json.dumps(facts, ensure_ascii=False), flush=True
-            ),
+    with dg.DagsterInstance.get() as instance, DuckDBResource().connect() as connection:
+        plan = plan_index_daily_basic_history(
+            instance=instance,
+            connection=connection,
+            lake_root=args.lake_root,
+            year=args.year,
+            through=args.through,
+            partitions=days,
         )
-        print(json.dumps(result, ensure_ascii=False))
-        return 2 if result["pending"] or result["conflicts"] else 0
+    print(
+        json.dumps(
+            {"batch_id": content_digest(plan), "requests": len(plan["ranges"]), **plan},
+            ensure_ascii=False,
+        )
+    )
+    return 0
 
 
 if __name__ == "__main__":

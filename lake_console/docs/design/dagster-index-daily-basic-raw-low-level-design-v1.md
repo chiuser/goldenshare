@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 详细设计 v1
 
-更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。2020 和 2021 两年已通过正式对账。2022 年起，按本 LLD 设计的单个年度 Dagster 作业补录，待开发和验收。已完成批次的操作和记录保留供追溯。
+更新日期 2026-12-01。配套 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md)。2020 和 2021 两年已通过正式对账。单个年度 Dagster 作业已完成开发和全年规模隔离验收，2022 年正式补录待执行。已完成批次的操作和记录保留供追溯。
 
 ## 1. 执行对象和代码落点
 
@@ -19,7 +19,7 @@
 | `src/orchestrator/defs/catalog/lake_assets.py`、`catalog/name_mapping.py`、`run_contracts/asset_column_schemas.py` | 注册分区模型 `trade_date_partition_raw_index_daily_basic` 和资产条目，中文名「指数每日指标」。登记 Raw、行情分组、Tushare、源契约、物理字段、路径和两项检查。写入策略为 `PARTITION_FILE_ATOMIC_REPLACE`，事件策略为 `DAGSTER_RUN_ONLY`。 |
 | `tests/test_index_daily_basic_raw.py`、`tests/test_asset_governance_contracts.py` | 验证实际年度作业、分区事件、全年规模和续跑。保留单日作业和两个检查的回归，覆盖退场后的入口和 Catalog 一致性。 |
 
-CodeGraph 和源码已核对现行历史入口、发布函数、两项检查和融资融券明细原生作业。现行日作业选择本 Raw 资产和两个检查，历史模式逐日读取同一年度清单。新年度作业参考融资融券明细作业的同进程执行、按分区发事件和绑定物化的方式。取数继续使用本数据集自己的 `BY_OBJECT_RANGE` 契约与 `TushareDownloader`。使用 `silver_trade_calendar`、`DuckDBResource`、已有候选写入和文件校验。 [现行单日作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_update.py#L8) · [现行历史准备](../../orchestrator/src/orchestrator/defs/bootstrap/index_daily_basic_history.py#L327) · [同进程原生作业](../../orchestrator/src/orchestrator/defs/jobs/margin_detail_history_backfill.py#L228)
+使用 CodeGraph 的 `codegraph_explore` 和源码核对历史入口、发布函数、两项检查和同进程原生作业示例。日作业选择本 Raw 资产和两项检查，按单个交易日从源更新。年度作业使用同进程执行、按分区发事件并绑定物化的方式。取数使用本数据集自己的 `BY_OBJECT_RANGE` 契约与 `TushareDownloader`，共用 `silver_trade_calendar`、`DuckDBResource`、候选写入及文件校验。 [单日作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_update.py) · [年度历史准备](../../orchestrator/src/orchestrator/defs/bootstrap/index_daily_basic_history.py) · [年度作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_history_backfill.py)
 
 ## 2. 下载合同和物理字段
 
@@ -156,6 +156,22 @@ ops:
 | 单日回归 | 原单日作业按 `trade_date` 正常更新，检查键、物理字段、分区及发送预算行为一致。验证年度运行配置不会进入单日下载分支 | 复用已验收的单日正式证据，年度改造的单日回归使用隔离测试 |
 
 年度作业先完成开发、专项回归、隔离定义加载及全年负载验收。隔离使用临时 Dagster 与 Lake，并以正式历史回包所确认的字段与日期构造源传输夹具。隔离通过后，冻结 2022 年实际范围和正式预算，按第 3 节在一次原生作业内正式运行。2022 年的完整性和性能通过后再继续后续年份。下列阶段 2 和阶段 3 已执行的口径与记录用于追溯，2022 年起以第 3 节年度执行方式为准。 [DG 接入 7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget) · [历史回补规范](../templates/dagster-dataset-onboarding-template.html#backfill)
+
+<a id="index-daily-basic-annual-isolated-acceptance"></a>
+
+### 年度作业全年规模隔离验收
+
+2026-12-01，使用临时 Dagster instance、临时 Lake 和按 2021 年已验证规模构造的 243 个开市日、15 个指数。测试替换源传输，实际执行下载器、年度作业、DuckDB 写入和持久化 Dagster 事件。验收用例由工程的 Definitions 解析年度作业。 [全年验收与恢复测试](../../orchestrator/tests/test_index_daily_basic_raw.py)
+
+| 核对点 | 结果 |
+| --- | --- |
+| 年度作业与取数 | 首次仅发起 1 次年度运行，15 个年度区间请求均为首发单页，发布和终验新增源请求为零。只建立 1 条 DuckDB 连接，日历读取 1 次，缺少的 243 个动态分区一次登记。 |
+| 文件和事件 | 243 份 Raw 文件、3,645 行，12 列逐值与夹具一致。243 条物化和 486 项通过检查来自同一年度运行，两项检查都绑定到对应交易日的物化。 |
+| 读取和空间 | 首次运行 16 次逻辑事件读取，预检 1 次、12 个自然月各 1 次、终验 3 次。年度合并一次读取 15 份区间文件。隔离 Raw 约 0.57 MiB，区间文件约 78 KiB，含检查点的隔离 staging 约 1.73 MiB。DuckDB 禁用磁盘溢写的条件下通过，本次回归测试进程峰值约 447 MiB。 |
+| 零请求续跑 | 全年重放使用 `max_source_requests=0`，新增请求、文件、物化、检查均为零。候选组装中断后复用已取齐区间。模拟文件已提升、物化缺失和已有物化但检查未齐，续跑保留原文件及已验收月份，接续尚未完成的日期，源请求为零。已有日常作业的有效物化也保留。 |
+| 耗时 | 本机从调用隔离年度作业到运行结束 9.63 秒，其中计划、下载及日候选准备 4.87 秒，逐日发布及物化 1.95 秒，检查 2.61 秒，终验 0.07 秒，余下为运行初始化和收尾。零额度重放 0.28 秒。正式执行从提交到终验的计时还包含正式队列和 Tushare 网络耗时，留到获批的 2022 年批次实测。 |
+
+独立复核直接读取隔离 SQLite 运行和事件表，将 486 项检查按物化 ID 与分区逐项关联，并将 243 个 Parquet 文件的 SHA-256 与检查点和物化记录对照。旧 CLI 的写入选项和单日作业的历史批次配置均已移除，单日更新仍可按交易日运行。指数每日指标、指数成分权重与无网络的下载器回归共 186 项通过，隔离定义加载和静态检查通过。正式 Dagster、正式 Lake 和 Tushare 均未用于本轮验收。
 
 ### 阶段 2 正式样本执行
 

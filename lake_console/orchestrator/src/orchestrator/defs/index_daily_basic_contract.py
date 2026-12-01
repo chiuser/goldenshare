@@ -14,6 +14,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
 
 INDEX_DAILY_BASIC_ASSET = "raw_tushare_index_daily_basic"
 INDEX_DAILY_BASIC_JOB = "raw_tushare_index_daily_basic_update_job"
+INDEX_DAILY_BASIC_HISTORY_JOB = "raw_tushare_index_daily_basic_history_backfill_job"
 INDEX_DAILY_BASIC_PARTITIONS = "cn_a_index_daily_basic_trade_days"
 INDEX_DAILY_BASIC_CHECKS = (
     "raw_tushare_index_daily_basic_source_contract_check",

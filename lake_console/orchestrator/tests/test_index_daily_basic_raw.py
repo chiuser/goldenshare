@@ -1,8 +1,13 @@
 """Isolated Raw tests based on doc 128 and the 2020 listing-boundary source sample."""
 
 import json
+import re
+import resource
+import sys
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic
 
 import dagster as dg
 import pytest
@@ -21,12 +26,14 @@ from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
 from orchestrator.defs.index_daily_basic_contract import (
     INDEX_DAILY_BASIC_ASSET,
     INDEX_DAILY_BASIC_CHECKS,
+    INDEX_DAILY_BASIC_HISTORY_JOB,
     INDEX_DAILY_BASIC_JOB,
     INDEX_DAILY_BASIC_PARTITIONS,
     IndexDailyBasicError,
     index_daily_basic_history_indices,
 )
 from orchestrator.defs.io import index_daily_basic_raw as raw
+from orchestrator.defs.jobs import index_daily_basic_history_backfill as annual
 from orchestrator.defs.jobs.index_daily_basic_update import (
     raw_tushare_index_daily_basic_update_job,
 )
@@ -143,10 +150,14 @@ def row_for(code, day):
 
 class IsolatedDuckDB(DuckDBResource):
     directory: str
+    temp_limit: str = "512GB"
 
     def connect(self):
         return connect_configured_duckdb(
-            DuckDBConnectionSettings(temp_directory=Path(self.directory))
+            DuckDBConnectionSettings(
+                temp_directory=Path(self.directory),
+                max_temp_directory_size=self.temp_limit,
+            )
         )
 
 
@@ -240,23 +251,55 @@ def plan_for(isolated, days=(BEFORE, FIRST), *, year=2020, through="2020-12-31")
         "through": through,
         "partitions": days,
     }
-    return options, history.plan_index_daily_basic_history(**options)
+    with duckdb.connect() as connection:
+        plan = history.plan_index_daily_basic_history(
+            **{key: value for key, value in options.items() if key != "duckdb"},
+            connection=connection,
+        )
+    return options, plan
 
 
 def prepare(options, plan, max_requests=15, **kwargs):
-    return history.prepare_index_daily_basic_history(
-        **options,
-        batch_id=content_digest(plan),
-        max_requests=max_requests,
-        **kwargs,
+    with options["duckdb"].connect() as connection:
+        return history.prepare_index_daily_basic_history(
+            **options,
+            connection=connection,
+            batch_id=content_digest(plan),
+            max_requests=max_requests,
+            **kwargs,
+        )
+
+
+def run_year(options, plan, max_requests=15, *, job=None, gap_days=()):
+    if job is None:
+        job = annual.raw_tushare_index_daily_basic_history_backfill_job
+    return job.execute_in_process(
+        instance=options["instance"],
+        resources={
+            "duckdb": options["duckdb"],
+            "lake_root": LakeRootResource(root_path=str(options["lake_root"])),
+        },
+        run_config={
+            "ops": {
+                "index_daily_basic_history_backfill_op": {
+                    "config": {
+                        "year": options["year"],
+                        "through": options["through"],
+                        "requested_dates": list(options["partitions"]),
+                        "history_batch_id": content_digest(plan),
+                        "max_source_requests": max_requests,
+                        "gap_days": list(gap_days),
+                    }
+                }
+            }
+        },
+        raise_on_error=False,
     )
 
 
-def run_day(isolated, day, batch=None, *, max_source_requests=None):
+def run_day(isolated, day, *, max_source_requests=None):
     _, _, job, instance = isolated
     asset_config = {}
-    if batch is not None:
-        asset_config["history_batch_id"] = batch
     if max_source_requests is not None:
         asset_config["max_source_requests"] = max_source_requests
     return job.execute_in_process(
@@ -329,10 +372,29 @@ def test_first_open_day_keeps_all_14_rows(isolated, install_source):
 def test_annual_prepare_and_published_candidate_use_same_14_and_15_rows(
     isolated, install_source
 ):
+    calls = install_source(lambda *_: daily_rows("20200102"))
+    daily = run_day(isolated, EARLY)
+    assert daily.success and len(calls) == 1
+    existing = raw_index_daily_basic_path(isolated[0], EARLY)
+    inode = existing.stat().st_ino
     calls = install_source(lambda params, _: year_rows(params))
-    options, plan = plan_for(isolated, (BEFORE, FIRST))
-    result = prepare(options, plan)
-    assert result["sends"] == 15 and not result["pending"]
+    options, plan = plan_for(isolated, (EARLY, BEFORE, FIRST))
+    assert plan["ready"] == [EARLY] and plan["dates"] == [BEFORE, FIRST]
+    output = run_year(options, plan)
+    assert output.success and len(output.get_asset_check_evaluations()) == 4
+    assert all(entry.passed for entry in output.get_asset_check_evaluations())
+    assert existing.stat().st_ino == inode
+    records = (
+        isolated[3]
+        .fetch_materializations(
+            dg.AssetRecordsFilter(
+                asset_key=raw.INDEX_DAILY_BASIC_KEY, asset_partitions=[EARLY]
+            ),
+            limit=2,
+        )
+        .records
+    )
+    assert [record.run_id for record in records] == [daily.run_id]
     assert [dict(call.params) for call in calls] == [
         {
             "ts_code": code,
@@ -343,19 +405,289 @@ def test_annual_prepare_and_published_candidate_use_same_14_and_15_rows(
         }
         for code in CODES
     ]
-    lake, _, _, _ = isolated
-    assert not raw_index_daily_basic_path(lake, FIRST).exists()
     for day, count in ((BEFORE, 14), (FIRST, 15)):
-        output = run_day(isolated, day, result["batch_id"])
-        assert output.success and all(
-            entry.passed for entry in output.get_asset_check_evaluations()
-        )
         assert len(published_rows(isolated, day)) == count
         assert published_rows(isolated, day) == list(daily_rows(day.replace("-", "")))
-    assert run_day(isolated, FIRST, result["batch_id"]).success and len(calls) == 15
-    assert prepare(options, plan)["sends"] == 0
-    _, current = plan_for(isolated, (BEFORE, FIRST))
-    assert current["ready"] == [BEFORE, FIRST] and not current["ranges"]
+    replay = run_year(options, plan, max_requests=0)
+    assert replay.success and not replay.get_asset_materialization_events()
+    assert not replay.get_asset_check_evaluations() and len(calls) == 15
+    _, current = plan_for(isolated, (EARLY, BEFORE, FIRST))
+    assert current["ready"] == [EARLY, BEFORE, FIRST] and not current["ranges"]
+
+
+def test_full_calendar_year_one_dagster_run(tmp_path, install_source, monkeypatch):
+    from orchestrator.definitions import defs
+
+    lake = tmp_path / "data_lake"
+    for layer in ("raw", "silver", "gold"):
+        (lake / layer).mkdir(parents=True)
+    duckdb = IsolatedDuckDB(directory=str(tmp_path / "duckdb"), temp_limit="0B")
+    calendar = silver_trade_calendar_path(lake)
+    calendar.parent.mkdir(parents=True)
+    # Match the documented 2021 volume without reading the formal calendar.
+    start, end = date(2021, 1, 4), date(2021, 12, 31)
+    weekdays = [
+        day
+        for offset in range((end - start).days + 1)
+        if (day := start + timedelta(days=offset)).weekday() < 5
+    ]
+    days = [
+        day for i, day in enumerate(weekdays) if not (0 < i <= 17 * 15 and i % 15 == 0)
+    ]
+    assert len(days) == 243 and days[0] == start and days[-1] == end
+    with duckdb.connect() as connection:
+        connection.execute("CREATE TABLE open_days(day DATE)")
+        connection.executemany(
+            "INSERT INTO open_days VALUES (?)", [(day,) for day in days]
+        )
+        connection.execute(
+            copy_query_to_parquet(
+                """SELECT 'SSE' AS exchange, cast(day as date) AS trade_date,
+                      cast(day as date) IN (SELECT day FROM open_days) AS is_open,
+                      cast(NULL as date) AS pretrade_date
+               FROM generate_series(DATE '2021-01-01', DATE '2021-12-31', INTERVAL 1 DAY) t(day)""",
+                calendar,
+            )
+        )
+    source_days = [day.strftime("%Y%m%d") for day in days]
+
+    def source_row(code, day):
+        row = row_for(code, day)
+        # Make values differ across dates/codes so a misaligned slice cannot pass.
+        return (*row[:2], Decimal(day) + CODES.index(code), *row[3:])
+
+    calls = install_source(
+        lambda params, _: tuple(
+            source_row(params["ts_code"], day) for day in source_days
+        )
+    )
+    job = defs().resolve_job_def(INDEX_DAILY_BASIC_HISTORY_JOB)
+    instance_root = tmp_path / "instance"
+    instance_root.mkdir()
+    with dg.DagsterInstance.local_temp(
+        str(instance_root), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        options, plan = plan_for(
+            (lake, duckdb, None, instance),
+            tuple(day.isoformat() for day in days),
+            year=2021,
+            through=end.isoformat(),
+        )
+        counters = {
+            "duckdb": 0,
+            "calendar": 0,
+            "plan_loaded": 0,
+            "latest_ids": 0,
+            "checks": 0,
+            "fetch": 0,
+        }
+        additions = []
+        connection_factory = IsolatedDuckDB.connect
+        read_calendar = history.index_daily_basic_open_days
+        read_plan = history.read_index_daily_basic_history_plan
+        latest_ids = instance.event_log_storage.get_latest_storage_id_by_partition
+        partition_checks = instance.event_log_storage.get_asset_check_partition_info
+        fetch = instance.fetch_materializations
+        add = instance.add_dynamic_partitions
+        promote = annual.promote_index_daily_basic_candidate
+
+        def count(key, original):
+            def counted(*args, **kwargs):
+                counters[key] += 1
+                return original(*args, **kwargs)
+
+            return counted
+
+        def add_once(name, partitions):
+            additions.append((name, list(partitions)))
+            return add(name, partitions)
+
+        def after_source(*args, **kwargs):
+            assert len(calls) == 15
+            return promote(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                IsolatedDuckDB, "connect", count("duckdb", connection_factory)
+            )
+            patch.setattr(
+                history, "index_daily_basic_open_days", count("calendar", read_calendar)
+            )
+            patch.setattr(
+                history,
+                "read_index_daily_basic_history_plan",
+                count("plan_loaded", read_plan),
+            )
+            patch.setattr(
+                instance.event_log_storage,
+                "get_latest_storage_id_by_partition",
+                count("latest_ids", latest_ids),
+            )
+            patch.setattr(
+                instance.event_log_storage,
+                "get_asset_check_partition_info",
+                count("checks", partition_checks),
+            )
+            patch.setattr(instance, "fetch_materializations", count("fetch", fetch))
+            patch.setattr(instance, "add_dynamic_partitions", add_once)
+            patch.setattr(annual, "promote_index_daily_basic_candidate", after_source)
+            started = monotonic()
+            result = run_year(options, plan, max_requests=60, job=job)
+            elapsed = monotonic() - started
+            primary_counts = counters.copy()
+            assert result.success and elapsed <= 300
+            assert len(instance.get_runs()) == 1
+            assert primary_counts == {
+                "duckdb": 1,
+                "calendar": 1,
+                "plan_loaded": 0,
+                "latest_ids": 2,
+                "checks": 1,
+                "fetch": 13,
+            }
+            assert additions == [
+                (INDEX_DAILY_BASIC_PARTITIONS, list(options["partitions"]))
+            ]
+            assert [dict(call.params) for call in calls] == [
+                {
+                    "ts_code": code,
+                    "start_date": "20210101",
+                    "end_date": "20211231",
+                    "limit": 3000,
+                    "offset": 0,
+                }
+                for code in CODES
+            ]
+            assert all(call.fields == FIELDS for call in calls)
+            assert len(result.get_asset_materialization_events()) == 243
+            evaluations = result.get_asset_check_evaluations()
+            assert len(evaluations) == 486
+            materializations = fetch(
+                dg.AssetRecordsFilter(asset_key=raw.INDEX_DAILY_BASIC_KEY), limit=244
+            ).records
+            by_day = {
+                record.partition_key: record.storage_id for record in materializations
+            }
+            assert (
+                set(by_day) == set(options["partitions"])
+                and len(materializations) == 243
+            )
+            assert all(record.run_id == result.run_id for record in materializations)
+            assert all(
+                event.passed
+                and event.blocking
+                and event.target_materialization_data.storage_id
+                == by_day[event.partition]
+                and event.target_materialization_data.run_id == result.run_id
+                for event in evaluations
+            )
+            assert {(event.partition, event.check_name) for event in evaluations} == {
+                (day, name)
+                for day in options["partitions"]
+                for name in INDEX_DAILY_BASIC_CHECKS
+            }
+            started = monotonic()
+            replay = run_year(options, plan, max_requests=0, job=job)
+            replay_elapsed = monotonic() - started
+            assert replay.success and len(calls) == 15 and len(additions) == 1
+            assert not replay.get_asset_materialization_events()
+            assert not replay.get_asset_check_evaluations()
+            assert counters["calendar"] == 1 and counters["plan_loaded"] == 1
+            assert counters["duckdb"] == 2
+            assert (
+                sum(
+                    counters[key] - primary_counts[key]
+                    for key in ("latest_ids", "checks", "fetch")
+                )
+                == 6
+            )
+
+        messages = [event.user_message for event in instance.all_logs(result.run_id)]
+        prepared = next(
+            message for message in messages if message.startswith("年度准备 ")
+        )
+        final = next(message for message in messages if "终验通过，243 日" in message)
+        monthly = [
+            (float(published), float(checked))
+            for message in messages
+            for published, checked in re.findall(
+                r"文件与物化 ([0-9.]+) 秒，检查 ([0-9.]+) 秒", message
+            )
+        ]
+        assert len(monthly) == 12
+
+    paths = sorted((lake / "raw/tushare/index_daily_basic").glob("*/part-000.parquet"))
+    assert [path.parent.name for path in paths] == [
+        f"trade_date={day}" for day in options["partitions"]
+    ]
+    with duckdb.connect() as connection:
+        query = connection.execute(
+            "SELECT * FROM read_parquet(?, hive_partitioning=false) ORDER BY trade_date, ts_code",
+            [[str(path) for path in paths]],
+        )
+        assert tuple(column[0] for column in query.description) == FIELDS
+        assert query.fetchall() == [
+            source_row(code, day) for day in source_days for code in CODES
+        ]
+    staging = raw.index_daily_basic_staging_root(lake)
+    batch = index_daily_basic_history_staging_path(staging, content_digest(plan))
+    checkpoints = list(batch.glob("trade_date=*/checkpoint.json"))
+    receipts = list(batch.glob("units/*/source.parquet"))
+    assert len(checkpoints) == 243 and len(receipts) == 15
+    assert all(json.loads(path.read_text())["published"] for path in checkpoints)
+    spill_bytes = sum(
+        path.stat().st_size
+        for path in (tmp_path / "duckdb").rglob("*")
+        if path.is_file()
+    )
+    print(
+        f"annual={elapsed:.3f}s replay={replay_elapsed:.3f}s event_queries=16 "
+        f"raw_bytes={sum(path.stat().st_size for path in paths)} "
+        f"source_bytes={sum(path.stat().st_size for path in receipts)} "
+        f"staging_bytes={sum(path.stat().st_size for path in batch.rglob('*') if path.is_file())} "
+        f"spill_bytes_after_run={spill_bytes}"
+    )
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak_bytes = peak_rss if sys.platform == "darwin" else peak_rss * 1024
+    print(
+        f"{prepared}\n{final}\n"
+        f"publish={sum(item[0] for item in monthly):.3f}s "
+        f"checks={sum(item[1] for item in monthly):.3f}s "
+        f"peak_process_rss_bytes={peak_bytes}"
+    )
+
+
+def test_retired_history_entry_points(isolated, monkeypatch, capsys):
+    _, _, job, instance = isolated
+    with pytest.raises(dg.DagsterInvalidConfigError, match="history_batch_id"):
+        job.execute_in_process(
+            instance=instance,
+            partition_key=FIRST,
+            run_config={
+                "ops": {INDEX_DAILY_BASIC_ASSET: {"config": {"history_batch_id": "x"}}}
+            },
+        )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "preview",
+            "--lake-root",
+            str(isolated[0]),
+            "--year",
+            "2020",
+            "--through",
+            "2020-12-31",
+            "--partition-file",
+            "unused",
+            "--prepare",
+        ],
+    )
+    with pytest.raises(SystemExit) as error:
+        history.main()
+    assert (
+        error.value.code == 2
+        and "unrecognized arguments: --prepare" in capsys.readouterr().err
+    )
 
 
 def test_full_page_and_empty_tail(isolated, install_source):
@@ -434,9 +766,13 @@ def test_gap_is_per_day_and_explicitly_approved(isolated, install_source):
     )
     options, plan = plan_for(isolated)
     result = prepare(options, plan)
-    assert len(calls) == 15 and result["prepared"] == [BEFORE]
+    assert len(calls) == 15 and list(result["facts"]) == [BEFORE]
     assert result["pending"] == {FIRST: [STAR]}
-    assert not run_day(isolated, FIRST, result["batch_id"]).success and len(calls) == 15
+    assert not run_year(options, plan, max_requests=0).success and len(calls) == 15
+    assert all(
+        not raw_index_daily_basic_path(isolated[0], day).exists()
+        for day in (BEFORE, FIRST)
+    )
     calls = install_source(
         lambda *_: tuple(row for row in daily_rows("20200723") if row[0] != STAR)
     )
@@ -444,11 +780,9 @@ def test_gap_is_per_day_and_explicitly_approved(isolated, install_source):
     assert len(calls) == 1 and confirmed_missing["pending"] == {FIRST: [STAR]}
     assert prepare(options, plan, max_requests=1)["sends"] == 0 and len(calls) == 1
     calls = install_source(lambda *_: daily_rows("20200723"))
-    corrected = prepare(options, plan, max_requests=1, gap_days=(FIRST,))
-    assert not corrected["pending"] and corrected["sends"] == 1
-    published = run_day(isolated, FIRST, result["batch_id"])
+    published = run_year(options, plan, max_requests=1, gap_days=(FIRST,))
     assert published.success and len(calls) == 1
-    (event,) = published.get_asset_materialization_events()
+    event = published.get_asset_materialization_events()[-1]
     facts = event.event_specific_data.materialization.metadata[
         "goldenshare/source"
     ].value
@@ -461,6 +795,9 @@ def test_budget_preserves_completed_code_units_and_restarts_only_missing(
 ):
     calls = install_source(lambda params, _: year_rows(params))
     options, plan = plan_for(isolated)
+    with pytest.raises(IndexDailyBasicError, match="达到本次请求预算"):
+        prepare(options, plan, max_requests=0)
+    assert not calls
     with pytest.raises(IndexDailyBasicError, match="达到本次请求预算"):
         prepare(options, plan, max_requests=2)
     assert [dict(call.params)["ts_code"] for call in calls] == list(CODES[:2])
@@ -492,7 +829,7 @@ def test_resume_after_day_candidate_and_after_rename_without_event(
     isolated, install_source, monkeypatch
 ):
     calls = install_source(lambda params, _: year_rows(params))
-    options, plan = plan_for(isolated)
+    options, plan = plan_for(isolated, (EARLY, BEFORE, FIRST))
     write = history.write_index_daily_basic_candidate
 
     def stop_on_first_day(*args, **kwargs):
@@ -504,22 +841,55 @@ def test_resume_after_day_candidate_and_after_rename_without_event(
         patch.setattr(history, "write_index_daily_basic_candidate", stop_on_first_day)
         with pytest.raises(OSError, match="interrupted"):
             prepare(options, plan)
-    result = prepare(options, plan)
+    result = prepare(options, plan, max_requests=0)
     assert result["sends"] == 0 and len(calls) == 15
     save = raw.save_index_daily_basic_record
 
     def stop_after_rename(path, facts):
-        if facts["published"]:
+        if facts["published"] and facts["date"] == FIRST:
             raise OSError("promoted but no event")
         save(path, facts)
 
     with monkeypatch.context() as patch:
         patch.setattr(raw, "save_index_daily_basic_record", stop_after_rename)
-        interrupted = run_day(isolated, FIRST, result["batch_id"])
+        interrupted = run_year(options, plan, max_requests=0)
+    target = raw_index_daily_basic_path(isolated[0], FIRST)
+    inode, sha = target.stat().st_ino, raw.index_daily_basic_file_sha(target)
+    assert not interrupted.success
+    assert [
+        event.event_specific_data.materialization.partition
+        for event in interrupted.get_asset_materialization_events()
+    ] == [EARLY, BEFORE]
+    assert [event.partition for event in interrupted.get_asset_check_evaluations()] == [
+        EARLY,
+        EARLY,
+    ]
+    early_file = raw_index_daily_basic_path(isolated[0], EARLY)
+    early_inode = early_file.stat().st_ino
+    resumed = run_year(options, plan, max_requests=0)
+    assert resumed.success and len(calls) == 15
     assert (
-        not interrupted.success and not interrupted.get_asset_materialization_events()
+        target.stat().st_ino == inode and raw.index_daily_basic_file_sha(target) == sha
     )
-    assert run_day(isolated, FIRST, result["batch_id"]).success and len(calls) == 15
+    assert early_file.stat().st_ino == early_inode
+    assert len(resumed.get_asset_materialization_events()) == 2
+    assert [event.partition for event in resumed.get_asset_check_evaluations()] == [
+        BEFORE,
+        BEFORE,
+        FIRST,
+        FIRST,
+    ]
+    records = (
+        isolated[3]
+        .fetch_materializations(
+            dg.AssetRecordsFilter(
+                asset_key=raw.INDEX_DAILY_BASIC_KEY, asset_partitions=[EARLY]
+            ),
+            limit=2,
+        )
+        .records
+    )
+    assert [record.run_id for record in records] == [interrupted.run_id]
 
 
 def test_target_conflict_and_missing_batch_keep_source_and_raw_untouched(
@@ -527,12 +897,12 @@ def test_target_conflict_and_missing_batch_keep_source_and_raw_untouched(
 ):
     calls = install_source(lambda params, _: year_rows(params))
     options, plan = plan_for(isolated)
-    result = prepare(options, plan)
+    prepare(options, plan)
     target = raw_index_daily_basic_path(isolated[0], FIRST)
     target.parent.mkdir(parents=True)
     target.write_bytes(b"independent existing file")
-    assert not run_day(isolated, FIRST, result["batch_id"]).success
-    assert not run_day(isolated, BEFORE, "0" * 64).success
+    assert not run_year(options, plan, max_requests=0).success
+    assert not run_year(options, {**plan, "identity": {}}).success
     assert target.read_bytes() == b"independent existing file" and len(calls) == 15
     _, conflicted = plan_for(isolated)
     assert conflicted["conflicts"] == [FIRST]
@@ -541,18 +911,18 @@ def test_target_conflict_and_missing_batch_keep_source_and_raw_untouched(
 def test_changed_source_interval_cannot_publish_or_resume(isolated, install_source):
     calls = install_source(lambda params, _: year_rows(params))
     options, plan = plan_for(isolated)
-    result = prepare(options, plan)
+    prepare(options, plan)
     lake = isolated[0]
     candidate = raw_index_daily_basic_staging_path(
         raw.index_daily_basic_staging_root(lake),
         FIRST,
-        history_batch_id=result["batch_id"],
+        history_batch_id=content_digest(plan),
     )
     checkpoint = candidate.with_name("checkpoint.json")
     facts = json.loads(checkpoint.read_text(encoding="utf-8"))
     facts["source"]["units"][STAR]["params"]["start_date"] = "20200722"
     raw.save_index_daily_basic_record(checkpoint, facts)
-    assert not run_day(isolated, FIRST, result["batch_id"]).success
+    assert not run_year(options, plan, max_requests=0).success
     with pytest.raises(IndexDailyBasicError, match="源请求区间或分页记录不符"):
         prepare(options, plan)
     assert not raw_index_daily_basic_path(lake, FIRST).exists() and len(calls) == 15

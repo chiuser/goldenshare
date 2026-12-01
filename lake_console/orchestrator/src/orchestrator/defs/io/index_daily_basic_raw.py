@@ -28,7 +28,6 @@ from orchestrator.defs.index_daily_basic_contract import (
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
-    index_daily_basic_history_staging_path,
     raw_index_daily_basic_path,
     raw_index_daily_basic_staging_path,
     silver_trade_calendar_path,
@@ -394,58 +393,52 @@ def publish_index_daily_basic_day(
     run_id: str,
     log,
     previous_run_id: str | None = None,
-    history_batch_id: str | None = None,
     max_source_requests: int | None = None,
 ):
     target = raw_index_daily_basic_path(lake_root, day)
     staging = index_daily_basic_staging_root(lake_root)
     verify_index_daily_basic_staging(lake_root, staging, target)
-    if history_batch_id is not None:
-        root = index_daily_basic_history_staging_path(staging, history_batch_id)
-        plan = read_index_daily_basic_history_plan(root, history_batch_id)
-        candidate = raw_index_daily_basic_staging_path(
-            staging, day, history_batch_id=history_batch_id
-        )
-        facts = read_index_daily_basic_checkpoint(
-            candidate, target, day, history_batch_id, history_plan=plan
-        )
-    else:
-        with duckdb.connect() as connection:
-            if not index_daily_basic_open_days(connection, lake_root, day, day):
-                raise IndexDailyBasicError(f"{day} 为休市日")
-            candidate = raw_index_daily_basic_staging_path(staging, day, run_id=run_id)
-            if previous_run_id and not candidate.with_name("checkpoint.json").is_file():
-                previous = raw_index_daily_basic_staging_path(
-                    staging, day, run_id=previous_run_id
-                )
-                if previous.with_name("checkpoint.json").is_file():
-                    candidate = previous
-            if candidate.with_name("checkpoint.json").is_file():
-                facts = read_index_daily_basic_checkpoint(candidate, target, day, None)
-            else:
-                original_sha = index_daily_basic_file_sha(target)
-                rows, receipt = download_index_daily_basic_day(
-                    day, max_requests=max_source_requests
-                )
-                log.info(
-                    "指数每日指标 %s 源返回 %d 行，接受 %d 页，发送 %d 次",
-                    day,
-                    len(rows),
-                    receipt["page_count"],
-                    receipt["request_count"],
-                )
-                facts = write_index_daily_basic_candidate(
-                    duckdb,
-                    connection,
-                    candidate,
-                    target,
-                    day,
-                    rows,
-                    receipt,
-                    original_sha=original_sha,
-                    batch_id=None,
-                )
+    with duckdb.connect() as connection:
+        if not index_daily_basic_open_days(connection, lake_root, day, day):
+            raise IndexDailyBasicError(f"{day} 为休市日")
+        candidate = raw_index_daily_basic_staging_path(staging, day, run_id=run_id)
+        if previous_run_id and not candidate.with_name("checkpoint.json").is_file():
+            previous = raw_index_daily_basic_staging_path(
+                staging, day, run_id=previous_run_id
+            )
+            if previous.with_name("checkpoint.json").is_file():
+                candidate = previous
+        if candidate.with_name("checkpoint.json").is_file():
+            facts = read_index_daily_basic_checkpoint(candidate, target, day, None)
+        else:
+            original_sha = index_daily_basic_file_sha(target)
+            rows, receipt = download_index_daily_basic_day(
+                day, max_requests=max_source_requests
+            )
+            log.info(
+                "指数每日指标 %s 源返回 %d 行，接受 %d 页，发送 %d 次",
+                day,
+                len(rows),
+                receipt["page_count"],
+                receipt["request_count"],
+            )
+            facts = write_index_daily_basic_candidate(
+                duckdb,
+                connection,
+                candidate,
+                target,
+                day,
+                rows,
+                receipt,
+                original_sha=original_sha,
+                batch_id=None,
+            )
 
+    promote_index_daily_basic_candidate(candidate, target, day, facts, log)
+    return target, facts
+
+
+def promote_index_daily_basic_candidate(candidate, target, day, facts, log):
     current = index_daily_basic_file_sha(target)
     if current != facts["file_sha256"]:
         if facts["published"] or current != facts["original_sha256"]:
@@ -457,14 +450,27 @@ def publish_index_daily_basic_day(
             raise IndexDailyBasicError("候选文件与 Raw 目标不在同一文件系统")
         log.info("指数每日指标 %s 候选校验通过，提升至 %s", day, target)
         os.replace(candidate, target)
-        if index_daily_basic_file_sha(target) != facts["file_sha256"]:
+        current = index_daily_basic_file_sha(target)
+        if current != facts["file_sha256"]:
             raise IndexDailyBasicError(f"{day} 提升后的文件指纹不符")
     else:
         log.info("指数每日指标 %s 复用已发布文件和原候选记录", day)
     save_index_daily_basic_record(
         candidate.with_name("checkpoint.json"), {**facts, "published": True}
     )
-    return target, facts
+    return current
+
+
+def index_daily_basic_evidence_matches(metadata, day, codes, file_sha=None):
+    values = {key: value.value for key, value in metadata.items()}
+    return (
+        values.get("goldenshare/trade_date") == day
+        and values.get("goldenshare/codes") == codes
+        and values.get("dagster/row_count") == len(codes)
+        and bool(values.get("goldenshare/source"))
+        and bool(values.get("goldenshare/file_sha256"))
+        and (file_sha is None or values["goldenshare/file_sha256"] == file_sha)
+    )
 
 
 def index_daily_basic_delivery_metadata(target, facts):

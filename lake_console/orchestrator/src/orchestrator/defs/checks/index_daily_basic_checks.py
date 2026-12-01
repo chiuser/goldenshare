@@ -10,12 +10,41 @@ from orchestrator.defs.index_daily_basic_contract import (
 from orchestrator.defs.io.index_daily_basic_raw import (
     INDEX_DAILY_BASIC_KEY,
     audit_index_daily_basic_file,
+    index_daily_basic_evidence_matches,
     index_daily_basic_file_sha,
 )
 from orchestrator.defs.partitions import cn_a_index_daily_basic_trade_days
 from orchestrator.defs.paths import raw_index_daily_basic_path
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.metadata import build_check_metadata
+
+
+def index_daily_basic_check_results(path, file_facts, selected, *, day, metadata, sha):
+    schema_valid, coverage_valid, codes = file_facts
+    if INDEX_DAILY_BASIC_CHECKS[1] in selected and coverage_valid:
+        coverage_valid = sha is not None and index_daily_basic_evidence_matches(
+            metadata, day, codes, sha
+        )
+
+    for name, passed, scope, failure in zip(
+        INDEX_DAILY_BASIC_CHECKS,
+        (schema_valid, coverage_valid),
+        ("schema", "reconciliation"),
+        ("十二列、类型或非空主键不符。", "交易日、代码覆盖或文件交付证据不符。"),
+        strict=True,
+    ):
+        if name in selected:
+            yield dg.AssetCheckResult(
+                asset_key=INDEX_DAILY_BASIC_ASSET,
+                check_name=name,
+                passed=passed,
+                metadata=build_check_metadata(
+                    check_scope=scope,
+                    file_path=path,
+                    checked_row_count=len(codes),
+                    extra_metadata={"summary": "核对通过。" if passed else failure},
+                ),
+            )
 
 
 @dg.multi_asset_check(
@@ -44,53 +73,22 @@ def index_daily_basic_raw_checks(
     path = raw_index_daily_basic_path(lake_root.root(), day)
     try:
         with duckdb.connect() as connection:
-            schema_valid, coverage_valid, codes = audit_index_daily_basic_file(
-                connection, path, day
-            )
+            file_facts = audit_index_daily_basic_file(connection, path, day)
     except (duckdb_package.Error, OSError):
-        schema_valid, coverage_valid, codes = False, False, []
+        file_facts = False, False, []
 
     selected = {key.name for key in context.selected_asset_check_keys}
-    if INDEX_DAILY_BASIC_CHECKS[1] in selected and coverage_valid:
+    metadata, sha = {}, None
+    if INDEX_DAILY_BASIC_CHECKS[1] in selected and file_facts[1]:
         records = context.instance.fetch_materializations(
             dg.AssetRecordsFilter(
                 asset_key=INDEX_DAILY_BASIC_KEY, asset_partitions=[day]
             ),
             limit=1,
         ).records
-        evidence = (
-            {
-                key: value.value
-                for key, value in records[0].asset_materialization.metadata.items()
-            }
-            if records
-            else {}
-        )
-        coverage_valid = (
-            evidence.get("goldenshare/trade_date") == day
-            and evidence.get("goldenshare/codes") == codes
-            and evidence.get("dagster/row_count") == len(codes)
-            and evidence.get("goldenshare/file_sha256")
-            == index_daily_basic_file_sha(path)
-            and bool(evidence.get("goldenshare/source"))
-        )
-
-    for name, passed, scope, failure in zip(
-        INDEX_DAILY_BASIC_CHECKS,
-        (schema_valid, coverage_valid),
-        ("schema", "reconciliation"),
-        ("十二列、类型或非空主键不符。", "交易日、代码覆盖或文件交付证据不符。"),
-        strict=True,
-    ):
-        if name in selected:
-            yield dg.AssetCheckResult(
-                asset_key=INDEX_DAILY_BASIC_ASSET,
-                check_name=name,
-                passed=passed,
-                metadata=build_check_metadata(
-                    check_scope=scope,
-                    file_path=path,
-                    checked_row_count=len(codes),
-                    extra_metadata={"summary": "核对通过。" if passed else failure},
-                ),
-            )
+        if records:
+            metadata = records[0].asset_materialization.metadata
+            sha = index_daily_basic_file_sha(path)
+    yield from index_daily_basic_check_results(
+        path, file_facts, selected, day=day, metadata=metadata, sha=sha
+    )

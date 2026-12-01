@@ -34,7 +34,6 @@ from orchestrator.tushare_download.contracts.index_daily_basic import (
 
 
 class IndexDailyBasicConfig(dg.Config):
-    history_batch_id: str | None = None
     max_source_requests: int | None = Field(default=None, gt=0)
 
 
@@ -43,7 +42,7 @@ class IndexDailyBasicConfig(dg.Config):
     tags=build_asset_tags(layer=AssetLayer.RAW, data_domain=DataDomain.QUOTE_DATA),
     partitions_def=cn_a_index_daily_basic_trade_days,
     deps=[dg.AssetKey("silver_trade_calendar")],
-    description="按交易日保存 Tushare 指数每日指标源值，或发布已核验的历史日候选。",
+    description="按交易日下载并保存 Tushare 指数每日指标源值。",
     metadata=build_asset_definition_metadata(
         dataset_id="index_daily_basic",
         source_system=SourceSystem.TUSHARE,
@@ -66,11 +65,7 @@ def raw_tushare_index_daily_basic(
     duckdb: DuckDBResource,
 ) -> dg.MaterializeResult:
     lake_root.ensure_available_for_run()
-    context.log.info(
-        "指数每日指标 %s %s",
-        context.partition_key,
-        "发布历史候选" if config.history_batch_id else "下载单日并发布",
-    )
+    context.log.info("指数每日指标 %s 下载单日并发布", context.partition_key)
     target, facts = publish_index_daily_basic_day(
         duckdb=duckdb,
         lake_root=lake_root.root(),
@@ -78,7 +73,6 @@ def raw_tushare_index_daily_basic(
         run_id=context.run.run_id,
         log=context.log,
         previous_run_id=context.run.get_parent_run_id(),
-        history_batch_id=config.history_batch_id,
         max_source_requests=config.max_source_requests,
     )
     return dg.MaterializeResult(
