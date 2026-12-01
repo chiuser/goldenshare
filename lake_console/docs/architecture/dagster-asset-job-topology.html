@@ -343,6 +343,15 @@
       <a href="../design/dagster-stock-suspend-confirmed-facts-low-level-design-v1.md#s5-final-closeout">完成与保留项对账见S5收尾记录</a>。
     </div>
     <div class="callout">
+      ETF 份额规模 Raw 第 4 阶段计划新增两个默认 <code>STOPPED</code> 的 sensor。
+      <code>etf_share_size_trade_day_sensor</code> 读取 <code>silver_trade_calendar</code>，只登记
+      <code>cn_a_etf_share_size_trade_days</code>，分类为 <code>quote_data / partition / partition_registration</code>。
+      <code>raw_tushare_etf_share_size_update_job_sensor</code> 检查已登记日期和交付状态，只提交现有单日
+      <code>raw_tushare_etf_share_size_update_job</code>。该作业选择 <code>raw_tushare_etf_share_size</code> 和它的两项阻断检查。
+      日更 sensor 分类为 <code>quote_data / raw / asset_update</code>，启用顺序依照
+      <a href="../design/dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial">ETF 份额规模 Raw LLD</a>。
+    </div>
+    <div class="callout">
       当前 code location 使用 <code>load_from_defs_folder</code> 自动加载 <code>defs</code> 下的 assets、checks、jobs、sensors 和 resources。
       当前 active jobs 包括 <code>calendar_update_job</code>、<code>raw_stock_basic_update_job</code>、<code>silver_stock_basic_update_job</code>、<code>raw_namechange_update_job</code>、<code>silver_namechange_update_job</code>、<code>stock_identity_map_update_job</code>、<code>raw_suspend_d_update_job</code>、<code>silver_suspend_d_update_job</code>、<code>raw_stock_daily_update_job</code>、<code>silver_stock_daily_update_job</code>、<code>raw_adj_factor_update_job</code>、<code>silver_adj_factor_update_job</code>、<code>raw_fund_daily_update_job</code>、<code>silver_etf_daily_update_job</code>、<code>raw_fund_adj_update_job</code>、<code>silver_etf_adj_factor_update_job</code>、<code>stock_mins_raw_update_job</code>、<code>stock_mins_raw_update_from_prod_job</code>、<code>stock_mins_silver_update_job</code>、<code>stock_mins_qfq_daily_update_job</code>、<code>stock_mins_qfq_factor_repair_job</code>、<code>gold_stock_daily_qfq_nineturn_update_job</code>、<code>gold_stock_daily_trend_channel_update_job</code>、<code>gold_stk_mins_qfq_nineturn_update_job</code>、<code>gold_stk_mins_qfq_macd_kdj_daily_update_job</code>、<code>gold_stk_mins_qfq_macd_kdj_check_refresh_job</code>、<code>gold_stk_mins_qfq_macd_kdj_repair_job</code>、<code>daily_market_breadth_job</code>、<code>stock_return_distribution_daily_job</code>、<code>index_basic_update_job</code>、<code>raw_index_daily_update_job</code>、<code>silver_index_daily_update_job</code>、<code>market_major_indices_daily_update_job</code>、<code>clickhouse_share_fact_market_breadth_update_job</code>、<code>prod_clickhouse_share_fact_market_breadth_sync_job</code> 和 <code>lake_root_health_check_job</code>。
       <code>gold_market_breadth_daily</code> 与 <code>gold_stock_return_distribution</code> 这两个 derived/gold assets、checks、declarative automation 和各自 gold job 均已存在。
