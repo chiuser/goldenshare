@@ -100,6 +100,8 @@ docs/
 - [财势探查｜ETF 动态低层设计 v1（第 3 阶段验收见 §12）](./pages/wealth-exploration/etf-activity-low-level-design-v1.md)
 - [财势探查｜主要ETF（国家队）监测技术实施方案 v1（第 3 阶段已验收收尾）](./pages/wealth-exploration/major-etf-monitor-implementation-design-v1.md)
 - [财势探查｜主要ETF（国家队）监测低层设计 v1（第 3 阶段验收见 §9）](./pages/wealth-exploration/major-etf-monitor-low-level-design-v1.md)
+- [财势探查｜主要ETF（国家队）净申赎监测方案 v1（Figma 与两项技术决定已确认）](./pages/wealth-exploration/major-etf-monitor-net-subscription-product-plan-v1.md)
+- [财势探查｜主要ETF（国家队）净申赎监测 LLD v1（筛查阈值待校准，尚未开发）](./pages/wealth-exploration/major-etf-monitor-net-subscription-low-level-design-v1.md)
 - [财势探查｜板块雷达产品设计方案 v1（首版研究稿）](./pages/wealth-exploration/sector-radar-product-design-v1.md)
 - [财势探查｜板块雷达数据覆盖审计 v1](./pages/wealth-exploration/sector-radar-data-coverage-audit-v1.md)
 - [市场总览页面基线](./pages/market-overview/market-overview-baseline.md)
