@@ -1,23 +1,23 @@
 # DG 融资融券交易明细 Raw 详细设计 v1
 
-状态：2026-11-30，融资融券交易明细 DG Raw 已完成隔离验收和 2026-11-27 正式单分区验收。两条明细 sensor 已启用，首次自动日更待观察。原始数据范围与业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+**状态：已完成。** 2026-12-01，融资融券交易明细 DG Raw 接入、自动日更和历史回补均已正式验收。历史自 2013-01-04 起，与日更连续衔接至 2026-11-30。当前历史请求规则及终验见[第 11.9 节](#margin-detail-history-single-day-request)，接入范围和业务指标见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
 | 对象 | 设计 |
 | --- | --- |
-| 数据集、资产、分区 | `margin_detail`，`raw_tushare_margin_detail`，`cn_a_margin_detail_trade_days`，`trade_date_partition_raw_margin_detail`。同一交易日内全部证券完成分页后提交一个文件。 |
-| job 和 sensors | `raw_tushare_margin_detail_update_job` 只选本资产与两项 checks。`margin_detail_trade_day_sensor` 注册本分区，`raw_tushare_margin_detail_update_job_sensor` 只调度本 job。 |
-| 代码落点 | 独立的 `tushare_download/contracts/margin_detail.py`、`defs/assets/margin_detail.py`、`defs/io/margin_detail_raw.py`、`defs/checks/margin_detail_checks.py`、`defs/jobs/margin_detail_update.py`、`defs/sensors/margin_detail_trade_day_sensor.py`、`defs/sensors/raw_tushare_margin_detail_update_job_sensor.py` 和 `defs/source_readiness/margin_detail.py`。 |
+| 数据集、资产、分区 | `margin_detail`，`raw_tushare_margin_detail`，`cn_a_margin_detail_trade_days`，`trade_date_partition_raw_margin_detail`。每个交易日的源响应通过校验后提交一个文件。 |
+| job 和 sensors | `raw_tushare_margin_detail_update_job` 只选本资产与两项检查，`raw_tushare_margin_detail_history_backfill_job` 按自然月回补本资产。`margin_detail_trade_day_sensor` 注册日更分区，`raw_tushare_margin_detail_update_job_sensor` 调度日更作业。 |
+| 代码落点 | 独立的 `tushare_download/contracts/margin_detail.py`、`defs/assets/margin_detail.py`、`defs/io/margin_detail_raw.py`、`defs/checks/margin_detail_checks.py`、`defs/jobs/margin_detail_update.py`、`defs/jobs/margin_detail_history_backfill.py`、`defs/sensors/margin_detail_trade_day_sensor.py`、`defs/sensors/raw_tushare_margin_detail_update_job_sensor.py` 和 `defs/source_readiness/margin_detail.py`。 |
 
 登记为行情数据 `quote`、Tushare Raw 源镜像，来源为 Tushare 直取，写入与事件策略分别为 `PARTITION_FILE_ATOMIC_REPLACE`、`DAGSTER_RUN_ONLY`。Catalog、schema metadata、分区和路径在本资产的开发提交内同步登记。注册与更新 sensor 使用 `quote_data/partition/partition_registration`、`quote_data/raw/asset_update` 两组既有 tags。认定明细完成只依赖本接口的源响应、覆盖和本资产记录，汇总 `margin` 和其余两项均无运行依赖。Prod 历史证据只供文档对照。
 
 ## 2. 下载单元与字段合同
 
-使用共享 `TushareDownloader`，登记 `margin_detail` v1 和独立 `http_pro` 绑定。日更单元为 `BY_POINT` + 一个 `YYYY-MM-DD`，实际 `trade_date=YYYYMMDD`。正式更新不按 `ts_code` 筛选，保留现行源端返回的沪深京股票和 ETF 等证券。`ts_code` 只供私有发布样本及获批验证使用，不进入运营补录入口。历史起点见第 9 节，区间下载的只读核验见[第 10 节](#margin-detail-range-probe)。 [Tushare 本地说明 59](../../../docs/sources/tushare/股票数据/两融及转融通/0059_融资融券交易明细.md) · [线上说明](https://tushare.pro/document/2?doc_id=59)
+使用共享 `TushareDownloader` 和同一个 `http_pro` 绑定。日更使用 `margin_detail` v1，历史作业使用 `margin_detail_history` v1。两者均以一个 `YYYY-MM-DD` 日期作为下载单元，实际发送 `trade_date=YYYYMMDD`，保存源端返回的沪深京股票和 ETF 等证券。`ts_code` 只用于日更发布探测及获批验证。历史工作按[第 11.9 节](#margin-detail-history-single-day-request)单日请求。 [Tushare 本地说明 59](../../../docs/sources/tushare/股票数据/两融及转融通/0059_融资融券交易明细.md) · [线上说明](https://tushare.pro/document/2?doc_id=59)
 
 - 字段严格按 `trade_date, ts_code, name, rzye, rqye, rzmre, rqyl, rzche, rqchl, rqmcl, rzrqye` 显式请求。`trade_date` 和 `ts_code` 是非空 `VARCHAR`，`name` 可空 `VARCHAR`。八个可空数值字段采用 `DOUBLE`，保留原单位、合法空值和小数。`rzye`、`rqye`、`rzmre`、`rzche`、`rzrqye` 用元，`rqyl`、`rqchl`、`rqmcl` 保存源数量。`name` 列缺失、`name=NULL` 两种情况分别验收。
-- 分页用 `limit=1000`、`offset` 从 0 递增 1000。该页长已有 [2026-07-30 真实分页对账](../../../docs/datasets/margin-detail-low-level-design-v1.md#7-2026-08-0203-历史证据)。检查 `UnitResult.termination.all_scopes_complete`、已接收页数、末页 offset 和行数。各页必须包含同一组 11 个字段，通过列名映射到固定物理顺序。任何缺列、额外字段或未完成分页的单元均不可发布。真实 11-27 样本覆盖短页，整页后的空页终止由隔离测试验证。
+- 日更分页用 `limit=1000`、`offset` 从 0 递增 1000。该页长已有 [2026-07-30 真实分页对账](../../../docs/datasets/margin-detail-low-level-design-v1.md#7-2026-08-0203-历史证据)。检查 `UnitResult.termination.all_scopes_complete`、已接收页数、末页 offset 和行数。各页必须包含同一组 11 个字段，通过列名映射到固定物理顺序。任何缺列、额外字段或未完成分页的单元均不可发布。真实 11-27 样本覆盖短页，整页后的空页终止由隔离测试验证。
 - 2026-11-27 已获批全日请求返回 4,492 行、4,492 个唯一业务键，沪 2,019、深 2,119、北 354，日期一致、11 列齐全。MCP 文本约 1.01 MB，数值不是 Parquet 字节数或 DG 稳态内存。未分批的一次 MCP 结果不能证明同一日 `limit/offset` 无漏页，当期分页须用该获批样本作为键对账目标。
 - DG 共享下载器对 11-27 实际请求 5 页，offset 为 0、1000、2000、3000、4000，各页为 1000、1000、1000、1000、492 行，同日另一次两列键查询与分页键集完全一致。每页均为同顺序的 11 列，`name` 在该日无空值，`rqye` 和 `rzrqye` 各有 548 个小数，全部源数值的 `DOUBLE` 往返对账无差异。带 Python 分配跟踪的单日下载耗时 2.678 秒，Python 跟踪峰值 20,208,462 字节，以此记录样本，进程总内存及正式时长另测。
 
@@ -83,7 +83,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 ## 9. 历史回补范围
 
-管理员确认从 2013-01-04 开始，衔接已正式验收的 2026-11-27。当前需补至 2026-11-26，共 3,374 个开市日。2013-01-04 的源明细有 276 个唯一键，沪 180、深 96，显式 `name` 列均为空。2023-02-13 的北交所样本 `835185.BJ` 已取到。区间执行和日期分段见[第 11 节](#margin-detail-range-history-backfill)。 [历史范围与源样本](dagster-market-margin-raw-onboarding-plan-v1.md#7-两融历史回补起点)
+获批历史范围为 2013-01-04 至 2026-11-26，共 3,374 个开市日，已全部通过[正式终验](#margin-detail-single-day-history-accepted)。日更从 2026-11-27 衔接。2013-01-04 的源明细有 276 个唯一键，沪 180、深 96，显式 `name` 列均为空。2023-02-13 的北交所源样本为 `835185.BJ`。 [历史范围与源样本](dagster-market-margin-raw-onboarding-plan-v1.md#7-两融历史回补起点)
 
 <a id="margin-detail-range-probe"></a>
 
@@ -106,7 +106,9 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 <a id="margin-detail-range-history-backfill"></a>
 
-## 11. 按日期区间回补融资融券交易明细
+## 11. 融资融券交易明细历史回补
+
+第 11.1 至 11.8 节保留原区间分页方案及其执行记录。现行历史作业的单日请求规则与正式终验见[第 11.9 节](#margin-detail-history-single-day-request)。
 
 ### 11.1 日期、请求和执行单元
 
@@ -272,7 +274,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 | `defs/source_readiness/margin_detail.py`、`defs/jobs/margin_detail_history_backfill.py` | 按实际缺口发单日请求。仍可把最多三个待补日放在同一组批量读取物化和记录检查。每个日请求分别校验 11 列、类型、交易日、唯一证券键和沪深北覆盖，记录本日源行数及实际发送次数。该组全部取数通过后才发布。 |
 | `defs/io/margin_detail_raw.py`、`defs/checks/margin_detail_checks.py` | 继续逐日写候选、校验、原子提升并生成物化及两项检查。在历史物化的 `source_window` 内记录单日首尾、单页、源行数、实际发送次数和 6,000 行请求上限。覆盖检查要求首尾为分区日期、源行数与文件一致、结果小于上限。已交付区间分页的物化与日更物化仍按各自记录作核对。Raw 路径、schema、资产和检查沿用现有定义。 |
 
-当前清单为 45 个月、905 个开市日，预期 905 个正常逻辑请求、905 份文件和物化、1,810 项检查。按共享下载器每逻辑请求最多发送四次，最大发送数为 3,620 次。每组最多三个单日响应，每天最多接收 5,999 行，组内最多 17,997 行，逐日校验并写入一个候选文件。按已验收单日文件 232,177 字节和 905 日同等密度估算，正式文件约 200 MiB，候选及事件另计。正式作业约 10–15 分钟的估计基于三日单次实测、已验收月度写入和检查耗时、以及空闲队列的调度间隔。执行前继续核对挂载、可用空间、队列和源端额度。
+切换前的待补清单为 45 个月、905 个开市日，预期 905 个正常逻辑请求、905 份文件和物化、1,810 项检查。按共享下载器每逻辑请求最多发送四次，最大发送数为 3,620 次。每组最多三个单日响应，每天最多接收 5,999 行，组内最多 17,997 行，逐日校验并写入一个候选文件。按已验收单日文件 232,177 字节和 905 日同等密度估算，正式文件约 200 MiB，候选及事件另计。正式作业约 10–15 分钟的估计基于三日单次实测、已验收月度写入和检查耗时、以及空闲队列的调度间隔。执行前继续核对挂载、可用空间、队列和源端额度。
 
 用已验证三日的行数及键摘要做回归对照，隔离验收应证明三日各只发一个逻辑请求、每个日期按自己的响应写入并得到两项检查，已有日期跳过。反例覆盖空结果、响应达到 6,000 行、重复键、错日、缺市场和缺列，核对失败时该组没有正式输出。回归日更和历史区间物化的两项检查。代码验收后由管理员重载 DG，再通过正式队列验收 3 月 6–8 日。正式样本通过后按本节与第 11.8 节逐月推进。遇到异常保留文件和事件，按当月范围核对缺口和原因。
 
@@ -285,3 +287,26 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 | 2023-03-06 | `49d9763a98cbd318751a7aa5a3076a9cabf54995152d9faaf8bf911eac52b76c` |
 | 2023-03-07 | `2011fa684594dc5a11e440f50f94b348273411762acb8f3ee8621aed29ffb791` |
 | 2023-03-08 | `2011fa684594dc5a11e440f50f94b348273411762acb8f3ee8621aed29ffb791` |
+
+#### 正式样本与剩余月份执行
+
+管理员已重载 DG 并确认继续。工作目录、正式实例及 GraphQL 入口沿用第 11.5 节。先确认正式作业描述为每日单次下载、两个检查和日更定义可读、样本三个待补分区已登记、正式 Lake 与候选目录可用。通过正式队列以优先级 `-1` 仅提交一个 2023-03-06 至 03-08 的样本作业。预期三个单日逻辑请求、三份 11 列的文件、三条物化和六项检查，按上表复核证券键摘要。
+
+```sh
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-detail-singles.WsnYTJgw/control.py preflight
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-margin-detail-singles.WsnYTJgw/control.py run
+```
+
+样本通过后依次提交 2023 年 3 月至 2026 年 11 月仍有缺口的月份，3 月只补样本之后的 17 个待补日。范围合计 902 日，其余成本口径同本节。逐月登记尚未登记的分区，核对物化及检查绑定、文件与单日请求证据，并抽验每月首末新交付文件。按第 11.8 节核对交易日历与完整的历史日期集合及日更衔接。遇到取数、写入或验收异常，当月停止，保留已交付文件与事件并记录原因。
+
+2026-12-01 北京时间 19:00，正式三日样本验收通过。作业发出 3 次请求、取回 3 页 10,213 行，落盘三份 11 列 Parquet。三个文件的证券键摘要均与此前真实源只读结果一致，沪深北数量逐日对齐，六项检查均通过并绑定本次物化。源下载共 1.127 秒，写入及物化 0.195 秒，检查 0.202 秒，作业运行 1.779 秒，从入队到结束 7.769 秒。 [三日样本运行](http://127.0.0.1:3000/runs/4bdc1734-65f4-4eff-9db0-059e300577a2)
+
+<a id="margin-detail-single-day-history-accepted"></a>
+
+#### 历史回补终验
+
+2026-12-01 北京时间 19:17，融资融券交易明细剩余历史回补终验通过。一个样本作业和 45 个月度作业合计完成 905 个交易日。实际发出 905 次 Tushare 请求、收到 905 个单日响应，共 3,632,597 行和 188,348,279 字节，新增 905 份正式文件、905 条物化及 1,810 项通过的检查。作业实际运行时间累计 563.876 秒，其中源下载 438.837 秒、写入及物化 52.158 秒、检查 44.782 秒。各作业从入队到完成累计 939.986 秒，整轮含月度对账和终验耗时 1,011.076 秒。 [最后一个月的正式运行](http://127.0.0.1:3000/runs/e4d93040-ddda-408e-85fc-154dedcbe39c)
+
+按正式 SSE 日历逐日对账，2013-01-04 至 2026-11-26 的 3,374 个开市日全部登记、落盘、物化，6,748 项检查通过且绑定对应物化，历史缺口为 0。抽验了历史起点、2023-02-10 与 02-13 的北交所边界及历史末日的文件。2026-11-27 和 11-30 的日更文件、物化及四项检查均齐，衔接后连续覆盖到 2026-11-30。两条明细 sensor 均为 `RUNNING`。
+
+收尾时对正式 DG 复核确认上述分区、文件、物化和检查计数。2026-11-30 日更由 `raw_tushare_margin_detail_update_job_sensor` 自动提交，作业成功且两项检查均通过。 [自动日更运行](http://127.0.0.1:3000/runs/c38f7458-a1d5-4f99-a3b1-40d110334451)
