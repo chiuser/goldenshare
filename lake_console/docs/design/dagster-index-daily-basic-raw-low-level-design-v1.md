@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 详细设计 v1
 
-更新日期 2026-12-02。2020 至 2025 全年及 2026 年截至 12 月 1 日的历史补录均已通过正式验收。2025 年 24 天 31 条和 2026 年三天七条源端缺口均经单日复核，已按管理员批准的实收行数发布并留证。自动日更时间已确认，Sensor 待开发和启用。 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [自动日更](#index-daily-basic-daily-sensor) · [2022 年正式验收](#index-daily-basic-stage-3-2022-acceptance) · [2023 年运行记录](#index-daily-basic-stage-3-2023) · [2024 年运行记录](#index-daily-basic-stage-3-2024) · [2025 年运行记录](#index-daily-basic-stage-3-2025) · [2026 年运行记录](#index-daily-basic-stage-3-2026)
+更新日期 2026-12-02。2020 至 2025 全年及 2026 年截至 12 月 1 日的历史补录均已通过正式验收。2025 年 24 天 31 条和 2026 年三天七条源端缺口均经单日复核，已按管理员批准的实收行数发布并留证。阶段 4 自动日更开发及隔离验收通过，正式加载与启用待批准。 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [自动日更隔离验收](#index-daily-basic-sensor-isolated-acceptance) · [2022 年正式验收](#index-daily-basic-stage-3-2022-acceptance) · [2023 年运行记录](#index-daily-basic-stage-3-2023) · [2024 年运行记录](#index-daily-basic-stage-3-2024) · [2025 年运行记录](#index-daily-basic-stage-3-2025) · [2026 年运行记录](#index-daily-basic-stage-3-2026)
 
 ## 1. 执行对象和代码落点
 
@@ -449,7 +449,7 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
 
 **已确认口径。** 每个交易日北京时间 `18:30` 更新当日指数每日指标 Raw。18:30 起允许提交作业，实际提交为到点后首次可用的 Sensor 评估，实际执行由 DG 队列安排。Tushare 官网未给出本接口的具体出数时刻，首个正式交易日验收同时核对这个时间的数据可用性。 [Tushare 指数每日指标](https://tushare.pro/document/2?doc_id=128)
 
-**当前代码和拟改位置。** 正式 DG 当前加载了 `raw_tushare_index_daily_basic_update_job`，资产无自动触发。`codegraph_explore` 核对了现有作业、SSE 日历查询、单日下载发布、检查状态和运行键构造。开发新增 `defs/sensors/index_daily_basic_sensor.py`，定义 `raw_tushare_index_daily_basic_update_job_sensor` 并指向原单日作业。原资产 `raw_tushare_index_daily_basic`、分区集合 `cn_a_index_daily_basic_trade_days` 和 `INDEX_DAILY_BASIC_CHECKS` 的两个检查键照常使用。历史补录和页面接入是另外的入口。 [单日作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_update.py) · [日历与单日发布](../../orchestrator/src/orchestrator/defs/io/index_daily_basic_raw.py) · [资产和分区标识](../../orchestrator/src/orchestrator/defs/index_daily_basic_contract.py)
+**代码落点。** 开工前的只读核对显示正式 DG 已加载 `raw_tushare_index_daily_basic_update_job`，资产尚无自动触发。`codegraph_explore` 核对了现有作业、SSE 日历查询、单日下载发布、检查状态和运行键构造。本阶段在项目 Definitions 中加入 `raw_tushare_index_daily_basic_update_job_sensor`，指向原单日作业。原资产 `raw_tushare_index_daily_basic`、分区集合 `cn_a_index_daily_basic_trade_days` 和 `INDEX_DAILY_BASIC_CHECKS` 的两个检查键照常使用。历史补录和页面接入是另外的入口。 [Sensor](../../orchestrator/src/orchestrator/defs/sensors/index_daily_basic_sensor.py) · [单日作业](../../orchestrator/src/orchestrator/defs/jobs/index_daily_basic_update.py) · [日历与单日发布](../../orchestrator/src/orchestrator/defs/io/index_daily_basic_raw.py) · [资产和分区标识](../../orchestrator/src/orchestrator/defs/index_daily_basic_contract.py)
 
 ### 6.1 同日触发和恢复
 
@@ -459,7 +459,7 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
 2. 复用 `index_daily_basic_open_days()`，起止均传今天，只读正式 `silver_trade_calendar` 的 SSE 当日记录。休市零提交。日历缺失或未覆盖今天时留明原因，本轮零提交，之后仍可评估同一天。日历依据独立于分区登记状态。
 3. 仅核对本作业和当天分区。`index_daily_basic_update_in_flight(instance, day)` 查到当天已有排队或运行中的单日作业时，Sensor 等待，查询范围见 §6.4。用 `partition_dataset_readiness_status_from_latest_checks()` 核对当天最新物化和绑定该物化的两项通过检查，再用 `raw_index_daily_basic_path()` 查当天的正式文件是否存在。已有文件并已通过检查则跳过。已有文件但物化或检查未齐，或物化与文件存在状态不一致时，记录原因交运营核对。 [按分区读取检查状态](../../orchestrator/src/orchestrator/defs/sensors/readiness.py#L808)
 4. 当天尚未交付时，用 `instance.has_dynamic_partition()` 检查当天。单日作业请求用 `build_run_request(run_key=build_asset_update_run_key(subject=INDEX_DAILY_BASIC_ASSET, unit_id=day), partition_key=day)` 构造。分区不存在时，在同一个 `SensorResult` 中返回作业请求和 `cn_a_index_daily_basic_trade_days.build_add_request([day])`。分区已存在时只返回作业请求。Dagster 先登记，再提交作业。登记失败时该次评估在提交前停止。cursor 复用现有构造函数，仅记评估时间、目标日和决定摘要。 [运行请求构造](../../orchestrator/src/orchestrator/defs/run_contracts/requests.py#L9)
-5. 若分区登记成功但作业尚未提交，同日恢复时复用该分区，继续提交原日期。登记成功本身不记为作业已提交。Dagster 以同日运行键接续已创建但尚未启动的运行记录。若作业已提交，按当天作业状态、cursor 和同日运行键跳过重复提交。过了午夜之后，错过的日期由原单日入口处理。
+5. 若分区登记成功但作业尚未提交，同日恢复时复用该分区，继续提交原日期。登记成功本身不记为作业已提交。Dagster 以同日运行键接续已创建但尚未启动的运行记录。若作业已提交，按当天作业状态、cursor 和同日运行键跳过重复提交。过了午夜之后，Sensor 不再为前一日新建请求。Dagster 已保存或入队的请求仍按原日期接续，错过且未提交的日期由原单日入口处理。
 6. 现有单日作业负责取数和保存。网络瞬时错误沿用下载器重试规则。空回包触发现有作业失败并留日志，零份新文件发布。运营在源恢复后可用现有单日作业重跑。Sensor 每天只自动提交一次。
 
 ### 6.2 读取和写入预算
@@ -501,3 +501,17 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
 | [《资产与任务拓扑》§1](../architecture/dagster-asset-job-topology.html) | 在代码事实快照补上 `silver_trade_calendar` 只读判断 SSE 开市日 → Sensor 按需登记 `cn_a_index_daily_basic_trade_days` → `raw_tushare_index_daily_basic_update_job` → 当日 Raw 加两项检查。注明北京时间 18:30 起、定义默认停止，正式启用状态以验收记录为准。 |
 | [test_run_contract_static_gates.py](../../orchestrator/tests/test_run_contract_static_gates.py#L3203) | 在 `EXPECTED_SENSOR_DEFINITION_IDS` 增加 `sensors/index_daily_basic_sensor.py:raw_tushare_index_daily_basic_update_job_sensor`。执行 `test_sensor_definitions_use_registered_definition_tags` 和 `test_sensor_files_use_run_contract_helpers`，核对定义无遗漏或重复、分类由 `build_sensor_tags()` 生成、作业请求和运行键沿用统一构造函数。新 Sensor 按现行规则通过，静态门禁的例外名单沿用原范围。 |
 | `tests/test_index_daily_basic_sensor.py` | 用实际 Definitions 断言只新增一个指向现有单日作业的 Sensor，三个标签的键值均匹配，默认 `STOPPED`。在 §6.3 的隔离验收中补验同日已有 `NOT_STARTED` 记录时接续原记录，已入队时零重复提交，另一个日期的运行记录不用于判断当日状态。 |
+
+<a id="index-daily-basic-sensor-isolated-acceptance"></a>
+
+### 6.5 阶段 4 开发与隔离验收记录
+
+2026-12-02，使用临时 Dagster instance、临时 Lake、SSE 测试日历和现有单日源数据夹具验收。隔离验收覆盖一次评估先登记再入队、登记失败无作业、登记后中断沿用原分区、创建运行记录后中断沿用同一个运行 ID，以及同日重复评估保持一条运行记录。隔离运行使用真实 Dagster Sensor 评估、登记和入队流程。测试模拟出队后，以同一个运行 ID 执行现有单日作业，收到一页 15 行，逐值核对 12 列并确认两项阻断检查通过。源传输由夹具替代。 [隔离验收](../../orchestrator/tests/test_index_daily_basic_sensor.py)
+
+| 评估路径 | 交易日历 SQL | Sensor 业务代码的 Dagster 状态读取 | 实测耗时 |
+| --- | ---: | ---: | ---: |
+| 开市日首次到点 | 1 次，范围只含当日 | 3 次，均限当日 | 14.61 毫秒 |
+| 已提交后的同日评估 | 0 次 | 0 次 | 0.05 毫秒 |
+| 休市日到点 | 1 次 | 0 次 | 8.35 毫秒 |
+
+12 项 Sensor 验收和 168 项回归通过，另有 40 个静态子检查通过。回归覆盖原单日 14/15 行、空回包保护和年度补录。独立只读核对五个隔离场景的 SQLite 记录，逐场景确认只有一个分区和一条作业记录，成功交付一条 15 行物化，两项检查均绑定该物化。实际 Definitions 中只有一个日更 Sensor，默认停止，分类与两份治理文档及静态测试登记一致。正式 DG 未加载或启用本阶段代码，未读取正式数据。首个正式交易日的取数时刻与实际行数仍待批准后验收。

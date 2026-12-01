@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import gettempdir
 
 import dagster as dg
+from dagster._core.storage.tags import PARTITION_NAME_TAG
 
 from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.index_daily_basic_contract import (
@@ -17,6 +18,7 @@ from orchestrator.defs.index_daily_basic_contract import (
     INDEX_DAILY_BASIC_ASSET,
     INDEX_DAILY_BASIC_COLUMN_TYPES,
     INDEX_DAILY_BASIC_FIELDS,
+    INDEX_DAILY_BASIC_JOB,
     INDEX_DAILY_BASIC_QUANTUM,
     INDEX_DAILY_BASIC_START,
     IndexDailyBasicError,
@@ -86,6 +88,24 @@ def index_daily_basic_open_days(
     ):
         raise IndexDailyBasicError(f"SSE 日历未完整覆盖 {start} 至 {end}")
     return tuple(day.isoformat() for day, is_open in days if is_open)
+
+
+def index_daily_basic_update_in_flight(instance: dg.DagsterInstance, day: str) -> bool:
+    return bool(
+        instance.get_runs(
+            filters=dg.RunsFilter(
+                job_name=INDEX_DAILY_BASIC_JOB,
+                tags={PARTITION_NAME_TAG: day},
+                statuses=[
+                    dg.DagsterRunStatus.QUEUED,
+                    dg.DagsterRunStatus.STARTING,
+                    dg.DagsterRunStatus.STARTED,
+                    dg.DagsterRunStatus.CANCELING,
+                ],
+            ),
+            limit=1,
+        )
+    )
 
 
 def validate_index_daily_basic_rows(

@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-12-02。指数每日指标 Raw 历史补录已通过正式验收，覆盖 2020 至 2025 全年和 2026 年截至 12 月 1 日。2022 年起按自然年提交 Dagster 作业，正常情况下同一次运行完成取数、候选、发布和年度终验。自动日更时间已确认，Sensor 待开发和启用。 [年度补录 LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history) · [自动日更 LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-daily-sensor) · [2025 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2025) · [2026 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2026)
+更新日期 2026-12-02。指数每日指标 Raw 历史补录已通过正式验收，覆盖 2020 至 2025 全年和 2026 年截至 12 月 1 日。2022 年起按自然年提交 Dagster 作业，正常情况下同一次运行完成取数、候选、发布和年度终验。阶段 4 自动日更开发及隔离验收通过，正式加载与启用待批准。 [年度补录 LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history) · [自动日更隔离验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-isolated-acceptance) · [2025 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2025) · [2026 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2026)
 
 ## 1. 目标和范围
 
@@ -71,6 +71,6 @@
 
 管理员已确认每个交易日北京时间 **18:30** 更新当天。18:30 是允许提交的时间，实际提交在到点后的第一次可用评估，执行受 DG 队列影响。Tushare 官网未公布这个接口的具体出数时刻，首个正式交易日验证 18:30 后能否取得当日数据。 [Tushare 指数每日指标](https://tushare.pro/document/2?doc_id=128)
 
-接入设计待确认。Sensor 按现有 SSE 交易日历判断当天是否开市，缺少当日分区时随作业请求登记。已有文件及两项通过检查的日期跳过，文件或事件不一致时交给运营核对。同日只自动提交一次。空回包不发布，作业失败保留日志，运营在源恢复后用现有单日入口重跑当日。恢复服务后只看当前自然日，错过的交易日仍由现有单日入口处理。 [详细设计和验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-daily-sensor)
+Sensor 按现有 SSE 交易日历判断当天是否开市，缺少当日分区时随作业请求登记。已有文件及两项通过检查的日期跳过，文件或事件不一致时交给运营核对。同日只自动提交一次。空回包不发布，作业失败保留日志，运营在源恢复后用现有单日入口重跑当日。恢复服务后只为当前自然日发起新请求，Dagster 已保存的作业请求沿用原日期接续。错过且未提交的日期由现有单日入口处理。 [详细设计和验收](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-daily-sensor)
 
-`raw_tushare_index_daily_basic_update_job_sensor` 在 DG Automation 的定义分类为 `goldenshare/sensor_domain=quote_data`、`goldenshare/sensor_target_layer=raw`、`goldenshare/sensor_role=asset_update`。行情数据域沿用资产目录，分类按最终触发的 Raw 更新作业确定。开发时由统一构造函数生成分类标签，将新定义、默认停止状态和运行约定同步到《运行合同治理》，将交易日历、当日分区、单日作业和两项检查的关系同步到《资产与任务拓扑》，在静态测试中登记新 Sensor 并核对标签及运行请求构造方式。 [运行合同治理](dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html) · [LLD 变更和验收清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-contract)
+`raw_tushare_index_daily_basic_update_job_sensor` 在 DG Automation 的定义分类为 `goldenshare/sensor_domain=quote_data`、`goldenshare/sensor_target_layer=raw`、`goldenshare/sensor_role=asset_update`。行情数据域沿用资产目录，分类按最终触发的 Raw 更新作业确定。新定义、默认停止状态和运行约定已同步到《运行合同治理》，交易日历、当日分区、单日作业和两项检查的关系已同步到《资产与任务拓扑》，静态测试已登记新 Sensor。 [运行合同治理](dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html) · [LLD 变更和验收清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-contract)

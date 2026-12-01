@@ -714,6 +714,16 @@
       <a href="dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial">试采、正式试运行与启用</a>按阶段授权。
     </p>
 
+    <p>
+      指数每日指标 Raw 的 <code>raw_tushare_index_daily_basic_update_job_sensor</code> 分类为
+      <code>quote_data / raw / asset_update</code>，定义默认 <code>STOPPED</code>。
+      SSE 开市日北京时间 18:30 起只评估当日，一次最多登记一个当日分区并请求一个单日作业。
+      通过 <code>build_sensor_tags()</code> 生成定义标签，<code>build_run_request()</code> 显式传入当日分区，
+      用 <code>build_asset_update_run_key()</code> 按资产和交易日去重。
+      <code>build_sensor_cursor()</code> 及 <code>build_cursor_details()</code> 记录评估时间、目标日期和短摘要。
+      <a href="dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-contract">指数每日指标 Raw LLD</a>。
+    </p>
+
     <div class="note">
       <strong>2026-10-10 同花顺行业资金流调度：</strong>
       <code>cn_a_moneyflow_ind_ths_trade_day_sensor</code> 分类为
