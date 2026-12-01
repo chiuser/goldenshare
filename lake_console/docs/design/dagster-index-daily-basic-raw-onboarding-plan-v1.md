@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-12-01。历史补录按当前日回包中的 15 个代码逐年取数。阶段 1 已完成 Raw 开发与隔离验收，阶段 2 的三个正式样本已通过，阶段 3 的 2020 年首批已通过年度对账。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
+更新日期 2026-12-01。历史补录按当前日回包中的 15 个代码逐年取数。阶段 1 已完成 Raw 开发与隔离验收，阶段 2 的三个正式样本已通过，阶段 3 已通过 2020 和 2021 两年的年度对账。本文及配套 [LLD](dagster-index-daily-basic-raw-low-level-design-v1.md) 记录范围、起点、取数方式及验收。
 
 ## 1. 目标和范围
 
@@ -46,4 +46,6 @@
 
 阶段 2 的三个正式样本各发送一次源请求，共写入 44 行和三份 Raw 文件。三个分区的 12 列核对、物化及六项检查均已通过。 [正式样本验收记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-2-acceptance)
 
-阶段 3 的 2020 年首批实际发送 15 次源请求，新增 241 份 Raw 文件、3,483 行。发布和终验的源请求为零。全年 243 个开市日、3,512 行、486 项通过检查已对齐。2021 年及以后待分年推进。 [2020 年首批执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-first-batch) · [2020 年首批执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2020-acceptance)
+阶段 3 的 2020 年首批实际发送 15 次源请求，新增 241 份 Raw 文件、3,483 行。发布和终验的源请求为零。全年 243 个开市日、3,512 行、486 项通过检查已对齐。 [2020 年首批执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-first-batch) · [2020 年首批执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2020-acceptance)
+
+2021 年实际发送 15 次源请求，正式发布 243 日、3,645 行。15 个指数均覆盖全年 243 日，486 项检查通过。发布和终验的源请求为零。2022 年及以后未启动。 [2021 年批次执行清单](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021) · [2021 年批次执行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2021-acceptance)
