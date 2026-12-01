@@ -31,10 +31,14 @@ from orchestrator.defs.daily_info_contract import DAILY_INFO_PARTITIONS
 from orchestrator.defs.margin_contract import MARGIN_PARTITIONS
 from orchestrator.defs.margin_detail_contract import MARGIN_DETAIL_PARTITIONS
 from orchestrator.defs.run_contracts.stock_weekly import STOCK_WEEKLY_PARTITIONS
+from orchestrator.defs.sz_daily_info_contract import SZ_DAILY_INFO_PARTITIONS
 
 cn_a_daily_basic_trade_days = dg.DynamicPartitionsDefinition(name=DAILY_BASIC_PARTITIONS)
 cn_a_margin_trade_days = dg.DynamicPartitionsDefinition(name=MARGIN_PARTITIONS)
 trade_date_partition_raw_daily_info = dg.DynamicPartitionsDefinition(name=DAILY_INFO_PARTITIONS)
+trade_date_partition_raw_sz_daily_info = dg.DynamicPartitionsDefinition(
+    name=SZ_DAILY_INFO_PARTITIONS
+)
 cn_a_margin_detail_trade_days = dg.DynamicPartitionsDefinition(name=MARGIN_DETAIL_PARTITIONS)
 
 # Full SSE open-day backup partition set. Production daily assets should use

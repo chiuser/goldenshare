@@ -196,6 +196,7 @@ from orchestrator.defs.assets.suspend_d import (
     raw_tushare_suspend_d,
     silver_stock_suspend_daily,
 )
+from orchestrator.defs.assets.sz_daily_info import raw_tushare_sz_daily_info
 from orchestrator.defs.assets.top10_floatholders import raw_tushare_top10_floatholders
 from orchestrator.defs.assets.top10_floatholders_silver import (
     silver_stock_top10_floatholders,
@@ -338,6 +339,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_daily_basic,
     raw_tushare_margin,
     raw_tushare_daily_info,
+    raw_tushare_sz_daily_info,
     raw_tushare_margin_detail,
     raw_tushare_trade_calendar,
     silver_trade_calendar,

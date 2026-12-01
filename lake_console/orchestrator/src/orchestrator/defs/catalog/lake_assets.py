@@ -110,6 +110,7 @@ from orchestrator.defs.paths import (
     raw_stock_basic_path,
     raw_stock_daily_path,
     raw_suspend_d_path,
+    raw_sz_daily_info_path,
     raw_top10_floatholders_path,
     raw_trade_calendar_path,
     silver_adj_factor_path,
@@ -352,6 +353,13 @@ from orchestrator.defs.run_contracts.top10_floatholders_silver import (
     SILVER_TOP10_FLOATHOLDERS_CONTRACT,
     SILVER_TOP10_FLOATHOLDERS_DATASET,
 )
+from orchestrator.defs.sz_daily_info_contract import (
+    RAW_SZ_DAILY_INFO_SCHEMA,
+    SZ_DAILY_INFO_ASSET,
+    SZ_DAILY_INFO_CHECKS,
+    SZ_DAILY_INFO_DATA_CONTRACT,
+    SZ_DAILY_INFO_SOURCE_DOC,
+)
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_DATASET,
     ETF_SHARE_SIZE_SOURCE_DOC,
@@ -454,6 +462,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_RAW_DAILY_BASIC = "trade_date_partition_raw_daily_basic"
     TRADE_DATE_PARTITION_RAW_MARGIN = "trade_date_partition_raw_margin"
     TRADE_DATE_PARTITION_RAW_DAILY_INFO = "trade_date_partition_raw_daily_info"
+    TRADE_DATE_PARTITION_RAW_SZ_DAILY_INFO = "trade_date_partition_raw_sz_daily_info"
     TRADE_DATE_PARTITION_RAW_MARGIN_DETAIL = "trade_date_partition_raw_margin_detail"
     TRADE_DATE_PARTITION_SILVER_STOCK_DAILY = "trade_date_partition_silver_stock_daily"
     TRADE_DATE_PARTITION_RAW_STK_NINETURN = "trade_date_partition_raw_stk_nineturn"
@@ -1117,6 +1126,14 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModelFamily.TRADE_DATE_PARTITION,
         AssetLayer.RAW,
         "daily_info",
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_SZ_DAILY_INFO,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.RAW,
+        "sz_daily_info",
         "trade_date",
         PartitionPhysicalLayout.PARTITION_FILE,
     ),
@@ -2218,6 +2235,22 @@ LAKE_ASSET_CATALOG = (
         blocking_check_names=DAILY_INFO_CHECKS,
         batch_grain="trade_date",
         source_request_policy="shared downloader, 4,000 rows/page for daily; one response per history quarter",
+        performance_notes="季度完整校验后按日发原生物化及检查，事件按窗口批量读回。",
+    ),
+    _tushare_raw_entry(
+        asset_key=SZ_DAILY_INFO_ASSET,
+        dataset_id="sz_daily_info",
+        group_name="quote",
+        data_domain=DataDomain.QUOTE_DATA,
+        data_contract=SZ_DAILY_INFO_DATA_CONTRACT,
+        column_schema=RAW_SZ_DAILY_INFO_SCHEMA,
+        path_template=lake_path_template(raw_sz_daily_info_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_SZ_DAILY_INFO,
+        source_api="sz_daily_info",
+        source_doc=SZ_DAILY_INFO_SOURCE_DOC,
+        blocking_check_names=SZ_DAILY_INFO_CHECKS,
+        batch_grain="trade_date",
+        source_request_policy="shared downloader, 2,000 rows/page for daily; one response per history quarter",
         performance_notes="季度完整校验后按日发原生物化及检查，事件按窗口批量读回。",
     ),
     _tushare_raw_entry(
