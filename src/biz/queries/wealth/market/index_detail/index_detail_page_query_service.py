@@ -6,6 +6,7 @@ from goldenshare_technical_indicators.errors import SourceReadError
 from sqlalchemy.orm import Session
 
 from src.biz.queries.wealth.market.context.market_page_context_query import MarketPageContextQuery
+from src.biz.queries.wealth.market.index_detail.index_detail_dg_constituents import IndexDetailDgConstituents
 from src.biz.queries.wealth.market.index_detail.index_detail_query import IndexDetailQuery
 from src.biz.schemas.wealth.market.index_detail import (
     IndexDetailCapabilitiesDto,
@@ -49,6 +50,7 @@ class IndexDetailPageQueryService:
     def __init__(
         self, *, weekly_monthly_enabled: bool = False, daily_lake: IndexDailyLakeReader | None = None,
         daily_basic_lake: IndexDailyBasicLakeReader | None = None,
+        dg_constituents: IndexDetailDgConstituents | None = None,
     ) -> None:
         self._universe_service = IndexDetailUniverseService()
         self._context_query = MarketPageContextQuery()
@@ -57,6 +59,7 @@ class IndexDetailPageQueryService:
         self._weekly_monthly_enabled = weekly_monthly_enabled
         self._daily_lake = daily_lake
         self._daily_basic_lake = daily_basic_lake
+        self._dg_constituents = dg_constituents
 
     def build_page_init(self, session: Session, *, ts_code: str,
                         trade_date: date | None) -> IndexDetailPageInitResponseDto:
@@ -127,20 +130,31 @@ class IndexDetailPageQueryService:
             else sum(1 for field_name in _DAILY_BASIC_FIELDS if daily_basic_row.get(field_name) is None)
         )
 
-        weight_trade_date = self._query.load_weight_trade_date(
-            session,
-            ts_code=ts_code,
-            contribution_trade_date=as_of_trade_date,
-        )
+        if self._daily_lake is None:
+            weight_trade_date = self._query.load_weight_trade_date(
+                session, ts_code=ts_code, contribution_trade_date=as_of_trade_date,
+            )
+            breadth_counts = self._query.load_breadth(
+                session, ts_code=ts_code, contribution_trade_date=as_of_trade_date,
+                weight_trade_date=weight_trade_date,
+            ) if weight_trade_date is not None else None
+        else:
+            if self._dg_constituents is None:
+                raise IndexDetailQueryError("本机 DG 指数成分来源未配置。")
+            weight_trade_date, constituents = self._dg_constituents.load_dg_constituents(
+                ts_code, trade_date=as_of_trade_date,
+            )
+            changes = [row["pct_chg"] for row in constituents if row["pct_chg"] is not None]
+            breadth_counts = {
+                "total_count": len(constituents),
+                "matched_count": len(changes),
+                "up_count": sum(change > 0 for change in changes),
+                "flat_count": sum(change == 0 for change in changes),
+                "down_count": sum(change < 0 for change in changes),
+            }
         breadth = None
         breadth_missing_count: int | None = None
-        if weight_trade_date is not None:
-            breadth_counts = self._query.load_breadth(
-                session,
-                ts_code=ts_code,
-                contribution_trade_date=as_of_trade_date,
-                weight_trade_date=weight_trade_date,
-            )
+        if weight_trade_date is not None and breadth_counts is not None:
             breadth_missing_count = breadth_counts["total_count"] - breadth_counts["matched_count"]
             if (
                 breadth_counts["up_count"] + breadth_counts["flat_count"] + breadth_counts["down_count"]

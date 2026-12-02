@@ -1,6 +1,6 @@
 # 指数详情页技术实施方案 v1
 
-> 2026-12-02｜本地指数详情阶段 1 已接入 DG 指数每日指标，隔离和历史 DG 只读验收通过。阶段 2 成分数据接入待开工。见[§19](#local-index-detail-dg-facts-plan)和[LLD 阶段 1 验收](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-1-audit)。
+> 2026-12-02｜本地指数详情的指数每日指标、首屏成分统计及成分股页签已接入 DG。两个阶段的隔离和正式 DG 样本只读验收均通过。见 [§19](#local-index-detail-dg-facts-plan)及 [LLD 阶段 2 验收](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-audit)。
 
 > 2026-11-30｜主要指数日线趋势通道已随 `43e72c650` 同批发布，正式只读验收通过，需求已收尾。页面设计见 [§18](#major-index-daily-trend-channel-page-design)，验收见[扩展 LLD §10.9](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)。正文中的上证独立通道、旧接口参数及当时的验收要求按历史版本理解。
 
@@ -825,6 +825,6 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 | 阶段 | 现有链路与修改 | 通过条件 |
 | --- | --- | --- |
 | 1. 首屏每日指标，已通过 | 普通和调试 `/page-init` 按该指数和 `asOfTradeDate` 读取 DG 的当天文件，组装原 `dailyBasic` 六项。无同日行、源端少行或字段为空时沿用原缺值和状态规则。 | 有覆盖的指数逐字段与同日 DG 对照，核对有覆盖、源无覆盖、休市及日期滞后场景。本地两条入口对 `core_serving.index_daily_basic` 零查询。Prod 和成分数据保持现行取数。 |
-| 2. 首屏成分统计和成分页签 | `/page-init` 的 `constituentBreadth` 与 `/weights` 的成分名单、权重和贡献点共用 DG 批次选择和成分事实读取。以 DG 同口径指数日线确定实际行情日。权重选不晚于该日的最近真实批次，配上同日股票普通日线涨跌幅、证券身份、停牌依据。贡献点继续用同一根指数日线的昨收和现有公式。 | 同一个指数和实际行情日，首屏与页签使用相同权重批次、A 股范围及涨跌幅判断。分别核对没有权重批次、选中批次但筛选后没有 A 股的两种回包。普通、调试各自的请求时机不变。本地四条入口对这几项原 Prod 业务查询零调用。跨月、B 股排除、停牌、缺行情、贡献及诊断的回归见 [LLD §31.4](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-acceptance)。 |
+| 2. 首屏成分统计和成分页签，已通过 | `/page-init` 的 `constituentBreadth` 与 `/weights` 的成分名单、权重和贡献点共用 DG 批次选择和成分事实读取。以 DG 同口径指数日线确定实际行情日。权重选不晚于该日的最近真实批次，配上同日股票普通日线涨跌幅、证券身份、停牌依据。贡献点继续用同一根指数日线的昨收和现有公式。 | 同一个指数和实际行情日，首屏与页签使用相同权重批次、A 股范围及涨跌幅判断。分别核对没有权重批次、选中批次但筛选后没有 A 股的两种回包。普通、调试各自的请求时机不变。本地四条入口对这几项原 Prod 业务查询零调用。跨月、B 股排除、停牌、缺行情、贡献及诊断的回归见 [LLD §31.6](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-audit)。 |
 
 本地直接读取已发布的 Raw 指数每日指标和 Raw 指数成分权重。Foundation 负责文件路径、投影和批量读，业务后端负责日期选择、成分业务规则及回包组装。每次请求只读本次需要的分区，已读出的同一批成分结果在该请求内复用。成分股页签继续在点开后加载。日 K、技术指标算子、DG 的数据生产以及通用 Quote 接口沿用原链路。 [逐文件设计、预算和验收](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-lld)

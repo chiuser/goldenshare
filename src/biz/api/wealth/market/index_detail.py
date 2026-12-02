@@ -13,6 +13,7 @@ from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
 from src.app.dependencies import get_db_session
 from src.app.exceptions import WebAppError
+from src.biz.queries.wealth.market.index_detail.index_detail_dg_constituents import IndexDetailDgConstituents
 from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service import (
     IndexDetailPageQueryService,
 )
@@ -82,28 +83,10 @@ def _raise_http_error(exc: Exception) -> None:
     raise WebAppError(status_code=500, code="ID_QUERY_FAILED", message="指数详情查询失败") from exc
 
 
-def get_index_detail_weights(
-    request: Request,
-    ts_code: str | None = Query(default=None, alias="tsCode"),
-    trade_date: str | None = Query(default=None, alias="tradeDate"),
-    _user: AuthenticatedUser | None = Depends(require_quote_access),
-    session: Session = Depends(get_db_session),
-) -> IndexDetailWeightsResponseDto:
-    try:
-        _validate_query_shape(request, allowed={"tsCode", "tradeDate"})
-        return IndexDetailWeightsQueryService().build_weights(
-            session,
-            ts_code=_normalize_ts_code(ts_code),
-            trade_date=_parse_date(trade_date, field_name="tradeDate"),
-        )
-    except Exception as exc:  # noqa: BLE001
-        _raise_http_error(exc)
-        raise AssertionError("unreachable")
-
-
 def build_router(
     *, daily_lake: IndexDailyLakeReader | None = None,
     daily_basic_lake: IndexDailyBasicLakeReader | None = None,
+    dg_constituents: IndexDetailDgConstituents | None = None,
     run_daily_kline: Callable[..., Awaitable[bytes]] | None = None,
     run_period_kline: Callable[..., Awaitable[bytes]] | None = None,
     period_enabled: Callable[[Request], bool] | None = None,
@@ -124,6 +107,7 @@ def build_router(
                 weekly_monthly_enabled=bool(run_period_kline and period_enabled and period_enabled(request)),
                 daily_lake=daily_lake,
                 daily_basic_lake=daily_basic_lake,
+                dg_constituents=dg_constituents,
             )
             return service.build_page_init(
                 session, ts_code=_normalize_ts_code(ts_code), trade_date=_parse_date(trade_date, field_name="tradeDate"),
@@ -150,10 +134,24 @@ def build_router(
             run_period_kline=run_period_kline, period_enabled=period_enabled,
         )
 
-    router.add_api_route(
-        "/weights", get_index_detail_weights, methods=["GET"],
-        response_model=IndexDetailWeightsResponseDto,
-    )
+    @router.get("/weights", response_model=IndexDetailWeightsResponseDto)
+    def get_index_detail_weights(
+        request: Request,
+        ts_code: str | None = Query(default=None, alias="tsCode"),
+        trade_date: str | None = Query(default=None, alias="tradeDate"),
+        _user: AuthenticatedUser | None = Depends(require_quote_access),
+        session: Session = Depends(get_db_session),
+    ) -> IndexDetailWeightsResponseDto:
+        try:
+            _validate_query_shape(request, allowed={"tsCode", "tradeDate"})
+            service = IndexDetailWeightsQueryService(daily_lake=daily_lake, dg_constituents=dg_constituents)
+            return service.build_weights(
+                session, ts_code=_normalize_ts_code(ts_code), trade_date=_parse_date(trade_date, field_name="tradeDate"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _raise_http_error(exc)
+            raise AssertionError("unreachable")
+
     return router
 
 

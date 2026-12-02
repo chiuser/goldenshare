@@ -27,7 +27,7 @@ def _date_params(request, ts_code, trade_date):
 
 
 def build_router(
-    *, daily_lake=None, daily_basic_lake=None, run_daily_kline=None,
+    *, daily_lake=None, daily_basic_lake=None, dg_constituents=None, run_daily_kline=None,
     run_period_kline=None, period_enabled=None,
 ) -> APIRouter:
     router = APIRouter(prefix="/wealth/market/index-detail/debug", tags=["wealth-market"])
@@ -44,6 +44,7 @@ def build_router(
                 weekly_monthly_enabled=bool(run_period_kline and period_enabled and period_enabled(request)),
                 daily_lake=daily_lake,
                 daily_basic_lake=daily_basic_lake,
+                dg_constituents=dg_constituents,
             )
             return _json(page_init_response(*service.query_page_init(session, **params), dg_daily=daily_lake is not None))
         except Exception as exc:
@@ -73,7 +74,8 @@ def build_router(
             params = _date_params(request, ts_code, trade_date)
             from src.biz.queries.wealth.market.index_detail.debug_response import weights_response
 
-            return _json(weights_response(*IndexDetailWeightsQueryService().query_weights(session, **params)))
+            service = IndexDetailWeightsQueryService(daily_lake=daily_lake, dg_constituents=dg_constituents)
+            return _json(weights_response(*service.query_weights(session, **params)))
         except Exception as exc:
             _raise_http_error(exc)
 
