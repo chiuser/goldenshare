@@ -21,7 +21,7 @@ from goldenshare_technical_indicators.calculation.calculation import (
 )
 from goldenshare_technical_indicators.calculation.engine import CalculationEngine
 from goldenshare_technical_indicators.calculation.history import HistoryRequirement
-from goldenshare_technical_indicators.calculation.indicators import kdj, price
+from goldenshare_technical_indicators.calculation.indicators import kdj, price, rolling_extrema
 from goldenshare_technical_indicators.calculation.registry import CalculationRegistry
 from goldenshare_technical_indicators.calculation.sql_templates import load_sql_templates
 from goldenshare_technical_indicators.contracts import normalize_request_and_validate_all_instances
@@ -94,6 +94,7 @@ def _registry(events, calculation_type=_BorrowedCloseCalculation, *, include_kdj
     registry = CalculationRegistry()
     registry.register(price.DEFINITION, price.PriceCalculation)
     if include_kdj:
+        registry.register(rolling_extrema.DEFINITION, rolling_extrema.RollingExtremaCalculation)
         registry.register(kdj.WINDOW_RANGE_DEFINITION, kdj.WindowRangeCalculation)
         registry.register(kdj.DEFINITION, kdj.KDJCalculation)
     registry.register(_CLOSE_DEFINITION, lambda parameters: calculation_type(parameters, events))
@@ -165,7 +166,8 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
             outputs = engine.output_for(batch)
             assert tuple(index for index, _ in outputs.instances) == (0, 1, 2, 3)
             assert events == ["prepare", "consume"]
-            assert len([item for item in executor.statistics if item.step_name == "kdj_window"]) == 1
+            assert len([item for item in executor.statistics if item.step_name == "rolling_extrema"]) == 1
+            assert len([item for item in executor.statistics if item.step_name == "kdj_rsv"]) == 1
 
             # RSV is 60/90/30. The exact fractions and the decimal values below
             # are fixed in LLD §19.25; no tested formula produces the expected.
@@ -248,7 +250,7 @@ def test_template_cache_readonly_cancellation_and_repeat_cleanup(d3_data, monkey
         control = D3Control(state.config)
         cached = {
             (_PACKAGE, "rolling_mean.sql"): "fixed rolling-mean text",
-            (_PACKAGE, "kdj_window.sql"): "another declared file's text",
+            (_PACKAGE, "kdj_rsv.sql"): "another declared file's text",
             (_PACKAGE, "unknown.sql"): "cached but never implemented",
         }
 

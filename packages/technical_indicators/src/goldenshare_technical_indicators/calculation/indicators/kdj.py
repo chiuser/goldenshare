@@ -9,6 +9,7 @@ from ...errors import CalculationExecutionError, ResourceCleanupError
 from ..calculation import CalculationDefinition, CalculationOutput, ControlReadStep, Dependency, OutputField, ParameterSpec, SqlStep
 from ..history import HistoryRequirement
 from ..sql_templates import render_sql
+from .rolling_extrema import extrema_dependency
 
 DEFINITION = CalculationDefinition(
     calculation_id="kdj", algorithm_version="2.0.0", description="高低窗口、RSV及K/D/J",
@@ -23,7 +24,7 @@ WINDOW_RANGE_DEFINITION = CalculationDefinition(
     calculation_id="window_range", algorithm_version="1.0.0", public=False,
     description="最高最低窗口及RSV，只读供KDJ使用",
     parameter_specs=(ParameterSpec("window", "positive_integer", 9),),
-    input_fields=DEFINITION.input_fields,
+    input_fields=frozenset({"close"}),
     output_fields=(OutputField("rsv", "rsv", "DOUBLE", False, "不足窗口使用已有行；平区间50"),),
     initialization="不足窗口使用已有行；平区间RSV=50",
     history_rule="首输出前需要window−1根", units=(("rsv", "dimensionless"),),
@@ -36,31 +37,29 @@ class WindowRangeCalculation:
 
     SQL_PACKAGE: ClassVar = "goldenshare_technical_indicators.calculation"
     TABLE_ROLES: ClassVar = MappingProxyType({"output": ("ti_range", "batch")})
-    SQL_FILES: ClassVar = ("kdj_window.sql",)
+    SQL_FILES: ClassVar = ("kdj_rsv.sql",)
     FIXED_SQL_STEPS: ClassVar = MappingProxyType({})
 
     def __post_init__(self):
         object.__setattr__(self, "parameters", _freeze_parameters(self.parameters))
 
     def input_requirement(self, session, max_input_rows):
-        return HistoryRequirement(DEFINITION.input_fields, dict(self.parameters)["window"] - 1,
-                                  dict(self.parameters)["window"] - 1, False, (), WINDOW_RANGE_DEFINITION.initialization)
+        return HistoryRequirement(WINDOW_RANGE_DEFINITION.input_fields, 0, 0, False, (),
+                                  WINDOW_RANGE_DEFINITION.initialization)
 
     def dependencies(self):
-        return ()
+        return (extrema_dependency(dict(self.parameters)["window"]),)
 
     def prepare(self, session):
         pass
 
     def consume(self, batch, session):
-        window = dict(self.parameters)["window"]
+        extrema = session.dependencies["extrema"].table_name
         output = session.declare_owned_table("output")
-        session.execute(SqlStep("kdj_window",
-            render_sql(session.sql_templates["kdj_window.sql"],
-                tables={"price": batch.table_name, "output": output},
-                integers={"window_preceding": window - 1}),
-            (batch.new_first_seq, batch.new_last_seq), (batch.table_name,), (output,),
-            batch.new_row_count + batch.history_rows))
+        sql = render_sql(session.sql_templates["kdj_rsv.sql"],
+                         tables={"price": batch.table_name, "extrema": extrema, "output": output})
+        session.execute(SqlStep("kdj_rsv", sql, (), (batch.table_name, extrema), (output,),
+                                2 * batch.new_row_count + batch.history_rows))
         return CalculationOutput(output, WINDOW_RANGE_DEFINITION.output_fields,
                                  batch.new_first_seq, batch.new_last_seq)
 

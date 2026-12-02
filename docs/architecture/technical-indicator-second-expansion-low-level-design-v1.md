@@ -1,6 +1,6 @@
 # 技术指标算子库第二批扩充 LLD v1
 
-**2026-12-02 · 设计完成，待实施。** 本文细化[第二批扩充方案](technical-indicator-second-expansion-plan-v1.md)，适用于共享算子库的四个开发阶段。默认递推周期从约 270 根前置历史开始验收。实际取数按所有依赖声明的最大值合并。
+**2026-12-02 · 阶段一已通过独立验收。** 本文细化[第二批扩充方案](technical-indicator-second-expansion-plan-v1.md)，适用于共享算子库的四个开发阶段。默认递推周期从约 270 根前置历史开始验收。实际取数按所有依赖声明的最大值合并。
 
 ## 1. 请求和输出合同
 
@@ -38,7 +38,7 @@
 
 对最近 N 根含当前根的框架复用现有 `max(high)`、`min(low)`，同一窗口返回 `seq/highest/lowest/window_rows`。窗口根数按现行输出字段类型投影为 DOUBLE，当前输入限制内整数可精确表示。窗口算子安全地使用已有行。它声明 `preceding_rows=N−1` 和 `warmup_rows=N−1`，得到不足 N 根的真实起点时仍按已有行交付内部输出。
 
-旧 `window_range` 从新结果按当前 `seq` 取最高最低价，并取当根收盘。维持 `HH=LL` 时 RSV=50，其余为 `(C−LL)/(HH−LL)×100`。保留原 SQL 运算顺序以及 K/D 初始值 50、后续递推、分页预热和返回字段。基线上冻结未舍入三列，测试早期不足窗口、跨批平区间、`window=1`、非默认平滑周期及原支持的股票和指数路径。 [现有 KDJ](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py) · [现有窗口 SQL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/kdj_window.sql)
+旧 `window_range` 从新结果按当前 `seq` 取最高最低价，并取当根收盘。维持 `HH=LL` 时 RSV=50，其余为 `(C−LL)/(HH−LL)×100`。保留原 SQL 运算顺序以及 K/D 初始值 50、后续递推、分页预热和返回字段。基线上冻结未舍入三列，测试早期不足窗口、跨批平区间、`window=1`、非默认平滑周期及原支持的股票和指数路径。迁移前窗口见 `ce8a921aa` 中的 `kdj_window.sql`。 [KDJ 实现](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py) · [滚动窗口 SQL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/rolling_extrema.sql)
 
 ### 3.2 TAQ 与 WR
 
@@ -142,3 +142,11 @@ ATR 保留公开定义 `atr 1.0.0`、现有价格预热、源范围、结果列�
 | 有限预热与两位显示验收 | §4、§5 落实默认约 270 根，与 ATR(14) 依赖合并后 DMI 为 272 根。正常读数、取消重试和独立对照在 §6 分开计量。 |
 
 使用 CodeGraph `codegraph_explore` 核对注册、依赖、历史要求、执行及现有消费者，再核对 SQL 和测试资源清单。设计复算完成后，仍以各阶段开工时冻结的当前代码、运行契约和相应实施验收作为放行证据。
+
+## 8. 开工审计与阶段一验收
+
+设计提交 `ce8a921aa`。开工核对注册表、请求依赖展开、历史合并、运行 SQL 资源白名单及原消费者，71 项基线通过。KDJ 原窗口与本文所列计算路径一致。
+
+迁移后，现有 RSV 依赖 `rolling_extrema`。小样本逐根核对实际窗口根数、窗口未满、平区间、极值退出、周期 1 及不同切批。取消后临时计算状态释放，同参重试结果一致。原窗口 SQL 已移除。独立回归 136 项通过，覆盖股票和指数日线、周月线、分钟应用路径和隔离 PostgreSQL。
+
+正式 DG 只读分别用贵州茅台前复权和上证综指不复权，截止 2026-10-20、2026-11-20。四次请求各返回 500 根，包含默认 KDJ 与周期 1。旧、新均交付 1,000 根。日期、字段、版本、取数根数及未舍入数值完全一致。迁移后耗时按较早、较晚截止日分别为股票 899.0、1,663.2 毫秒，指数 263.1、580.5 毫秒。

@@ -16,7 +16,7 @@ from d3_support import (
 
 CALCULATION_FILES = {
     "smoothing_parameters.sql", "rolling_mean.sql", "bollinger_bands.sql",
-    "ema_first.sql", "ema_segment.sql", "kdj_window.sql", "kdj_segment.sql",
+    "ema_first.sql", "ema_segment.sql", "rolling_extrema.sql", "kdj_rsv.sql", "kdj_segment.sql",
     "macd_warmup.sql", "kdj_warmup.sql",
 }
 OUTPUT_FILES = {"merge_batch.sql", "select_result.sql"}

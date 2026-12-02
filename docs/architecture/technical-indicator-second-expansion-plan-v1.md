@@ -1,6 +1,6 @@
 # 技术指标算子库第二批扩充方案 v1
 
-**2026-12-02 · 方案及 LLD 已完成，待实施。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
+**2026-12-02 · 阶段一已通过独立验收。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
 
 ## 1. 目标与交付范围
 
@@ -12,7 +12,7 @@
 
 | 能力 | 当前代码与本批做法 |
 | --- | --- |
-| 滚动最高价、最低价 | KDJ 的 `window_range` 已在同一个窗口算最高、最低价，最后只保留 RSV。把窗口计算移到一个内部算子，同批交付最高、最低价和实际窗口根数。起点使用已有行计算窗口，TAQ、WR 自己判断窗口是否完整。KDJ 继续使用已有行计算 RSV，平区间取 50，`K=D=50` 起算，保留原预热和版本。迁移后窗口 SQL 只保留一处。 [KDJ 定义](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py) · [现有窗口 SQL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/kdj_window.sql) |
+| 滚动最高价、最低价 | KDJ 原 `window_range` 在同一个窗口算最高、最低价，最后只保留 RSV。把窗口计算移到一个内部算子，同批交付最高、最低价和实际窗口根数。起点使用已有行计算窗口，TAQ、WR 自己判断窗口是否完整。KDJ 继续使用已有行计算 RSV，平区间取 50，`K=D=50` 起算，保留原预热和版本。迁移后窗口 SQL 只保留一处。 [KDJ 定义](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py) · [滚动窗口 SQL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/rolling_extrema.sql) |
 | Wilder 平滑 | ATR 已实现按有效输入计数，前 N 个有效值取均值，满窗后递推。复用 ATR 的分段、种子和尾状态计算，将输入绑定到指定的上游输出列。按现有 `SeriesInput` 及依赖解析实现绑定。有效的 0 计入种子，首根没有前值和上游尚未出值用空值表示。ATR 改由同一内部算子计算，保留周期 1、原公式和预热，KTN 沿原依赖消费其结果。 [ATR 实现](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/atr.py) · [依赖解析](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/dependencies.py) |
 | 同次合并取数和计算 | 继续用注册表展开依赖、按顺序执行和按节点身份复用。相同标的、频率、复权、输入、窗口或周期及起算口径才共用一个计算节点。DMI 的 TR 分支直接消费同周期的标准 ATR，DM 和 DX 分别绑定自己的 Wilder 输入。父算子声明从行情开始的完整前置需求，现有历史合并再取各分支最大值。 [历史声明与合并](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/history.py) · [首批联合验收](technical-indicator-first-expansion-low-level-design-v1.md) |
 

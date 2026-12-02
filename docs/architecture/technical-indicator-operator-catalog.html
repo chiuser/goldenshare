@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>16 个已注册算子（10 个公开、6 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>24 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
+    <p class="intro">当前收录通用算子库 <strong>17 个已注册算子（10 个公开、7 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>24 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -143,12 +143,19 @@
             <td>上游为 <a href="#ema">EMA</a> 的收盘价快、慢线及 DIF 信号线，内部 <code>macd_dif</code> 计算快慢线偏移的差。下游包括行情图表和使用这些计算值的识别流程。</td>
             <td>按快、慢、信号周期和现行误差预算推导。详情见 <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/macd_warmup.sql">MACD 预热 SQL</a>。</td>
           </tr>
+          <tr id="rolling-extrema">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/rolling_extrema.py"><code>rolling_extrema</code></a><small>内部 · 1.0.0</small></th>
+            <td>滚动最高价、最低价和实际窗口根数</td>
+            <td>对最近 N 根行情求最高、最低价，含当前根。达到来源起点时使用已有行情。</td>
+            <td>下游为 <a href="#window-range">KDJ 的 RSV</a>，以及第二批的 <a href="#taq">TAQ</a>、<a href="#wr">WR</a>。</td>
+            <td><code>N−1</code> 根。跨批保留同样长度的前置行情。</td>
+          </tr>
           <tr id="window-range">
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py"><code>window_range</code></a><small>内部 · 1.0.0</small></th>
             <td>KDJ 的 RSV</td>
             <td><code>100×(C−区间最低)/(区间最高−区间最低)</code>。等高低时为 50，真实起点用已有窗口。输出为 RSV。</td>
-            <td>上游为高、低、收盘价。下游为 <a href="#kdj">KDJ</a>。</td>
-            <td><code>N−1</code> 根。</td>
+            <td>上游为 <a href="#rolling-extrema">滚动最高、最低价</a>及当前收盘价。下游为 <a href="#kdj">KDJ</a>。</td>
+            <td>由滚动最高、最低价提供 <code>N−1</code> 根前置。</td>
           </tr>
           <tr id="kdj">
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py"><code>kdj</code></a><small>公开 · 2.0.0</small></th>
