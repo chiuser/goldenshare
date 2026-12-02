@@ -4,7 +4,7 @@
 >
 > 权威来源：当前实现代码、契约测试和当前消费者；本文档只描述已列明的 Quote v1 接口。
 >
-> 2026-12-02 清退候选已移除 `/api/v1/quote/detail/page-init` 和 `/api/v1/quote/detail/kline`。两条旧地址的取数、参数、回包及指标语义保留为历史记录，正式发布状态见[清退 LLD](../architecture/technical-indicator-unused-http-retirement-low-level-design-v1.md)。相关信息、公告和交易日历仍提供服务。
+> 2026-12-02，`/api/v1/quote/detail/page-init` 和 `/api/v1/quote/detail/kline` 已通过 Prod 正式下线验收。两条旧地址的取数、参数、回包及指标语义保留为历史记录。相关信息、公告和交易日历仍提供服务。[清退 LLD 验收记录](../architecture/technical-indicator-unused-http-retirement-low-level-design-v1.md#prod-retirement-acceptance)
 
 ## 1. 目标与边界
 
@@ -108,7 +108,7 @@
 2. `GET /api/v1/quote/detail/announcements`
 3. `GET /api/v1/market/trade-calendar`
 
-已从候选移除的旧路由为 `GET /api/v1/quote/detail/page-init` 和 `GET /api/v1/quote/detail/kline`，原合同见 §6.1 和 §6.2。
+已下线的旧路由为 `GET /api/v1/quote/detail/page-init` 和 `GET /api/v1/quote/detail/kline`，原合同见 §6.1 和 §6.2。
 
 ---
 
@@ -140,7 +140,7 @@
 
 ## 6. 接口详细定义
 
-## 6.1 页面初始化（历史，候选已移除）
+## 6.1 页面初始化（历史，已下线）
 
 ### 路由
 
@@ -213,7 +213,7 @@
 
 ---
 
-## 6.2 K线与指标序列（历史，候选已移除）
+## 6.2 K线与指标序列（历史，已下线）
 
 ### 路由
 
@@ -423,7 +423,7 @@
 
 - `related-info`、`trade-calendar`：当前代码继续提供，并有接口测试覆盖。
 - `announcements`：当前代码已实现为占位接口，返回空列表和 `announcement_source_not_ready` 能力状态。
-- `page-init`、`kline`：候选返回 404，OpenAPI 移除对应路径。
+- `page-init`、`kline`：Prod 返回 404，OpenAPI 已移除对应路径。
 - 新增接口或能力的优先级，应在对应专题方案中单独确定，不在本 v1 清单中保留 P0/P1/P2 排序。
 
 ---

@@ -2,7 +2,7 @@
 
 2026-12-02。管理员已授权完成四条接口的分阶段清退。代码候选、隔离验收和正式发布分别记录。配套 [LLD](technical-indicator-unused-http-retirement-low-level-design-v1.md) · [来源审计](technical-indicator-local-backend-source-audit-v1.html#other-routes)。
 
-阶段 1 和 2 已完成代码和隔离验收。阶段 3 已核对 Prod 运行版本及访问日志，正式发布及发布后验收待执行。
+阶段 1 和 2 已完成代码和隔离验收。阶段 3 已完成 Prod 发布后验收，两条通用行情旧接口正式退场。本机 Web 的验收证据限于本地配置的隔离应用。[Prod 发布验收记录](technical-indicator-unused-http-retirement-low-level-design-v1.md#prod-retirement-acceptance)
 
 ## 目标与依据
 

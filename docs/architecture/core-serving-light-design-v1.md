@@ -2,7 +2,7 @@
 
 更新时间：2026-09-08。状态：当前代码说明与原设计目标的区分记录。本专题保留仍在使用的 Light 能力，不新增表、开关、任务或刷新机制。
 
-2026-12-02 补记。通用行情旧页面初始化和 K 线的业务读取已从清退候选删除，§2 记录的是原读取行为。股票日线实体、配置和刷新入口见后续各节，实际发布状态见[清退 LLD](technical-indicator-unused-http-retirement-low-level-design-v1.md)。
+2026-12-02 补记。通用行情旧页面初始化和 K 线已通过 Prod 下线验收，§2 记录的是原读取行为。股票日线实体、配置和刷新入口见后续各节。[清退 LLD 验收记录](technical-indicator-unused-http-retirement-low-level-design-v1.md#prod-retirement-acceptance)
 
 ## 1. 范围与定位
 

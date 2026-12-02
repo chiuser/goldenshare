@@ -113,7 +113,7 @@
     </nav>
     <p class="target"><strong>目标</strong>　Wealth 股票和指数详情的常用技术指标统一由算子库计算。本地后端从 DG 取计算输入，Prod 后端从 Prod PostgreSQL 取计算输入。股票周月线沿用已确认的前复权行情成品，在请求时计算指标。</p>
     <p class="scope">2026 年 12 月 2 日全文源码核对基线为 <code>dev-interface</code> 的 <code>7ad8d0c1d</code>。本地和 Prod 两列描述各自的代码路径。文中本地访问 PostgreSQL 指本地后端使用配置的连接。发布版本、本机进程及 Sensor 状态均以对应日期的验收或运行记录为准。<a href="#verification">版本与验收记录</a></p>
-    <p class="scope">同日清退候选已删除两条股票分钟独立接口和两条通用行情接口，并通过隔离验收。正式状态见<a href="technical-indicator-unused-http-retirement-low-level-design-v1.md">清退 LLD</a>。</p>
+    <p class="scope">同日代码已删除两条股票分钟独立接口和两条通用行情接口，隔离验收通过。Prod Web 已发布 <code>d99ba98d6</code>，通用行情旧接口通过正式退场验收。<a href="technical-indicator-unused-http-retirement-low-level-design-v1.md#prod-retirement-acceptance">Prod 验收</a></p>
     <p class="scope">Wealth 详情的分页计算把截止时间 <code>end</code> 和根数 <code>latest_rows</code> 交给算子库，由读取器选择目标行情和预热。股票前复权月线按截止时间取上限内的可用历史，计算请求省略 <code>latest_rows</code>。本地股票合并分钟接口和指数分钟行情、独立指标、独立九转均默认及最多 500 根，支持截止日和既有游标。详情 K 线及普通分钟入口拒绝请求参数 <code>startDate</code>，部分回包仍保留值为 <code>null</code> 的旧字段。量化结构使用自己的 HTTP 合同。<a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L50">算子请求合同</a> · <a class="ref" href="technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld">起始日退场</a></p>
 
     <section id="stock" aria-labelledby="stock-title">
@@ -273,10 +273,10 @@
             <tr>
               <th scope="row">股票分钟</th>
               <td>旧独立 MACD、KDJ 和九转</td>
-              <td><strong>清退候选已移除</strong>。股票详情页继续从合并的 <code>/stock-detail/minutes</code> 获取行情、指标及适用周期的九转。</td>
+              <td><strong>代码已移除，隔离验收通过</strong>。股票详情页继续从合并的 <code>/stock-detail/minutes</code> 获取行情、指标及适用周期的九转。</td>
               <td><strong>未开放</strong>。Prod 原配置也未挂载上述股票分钟接口。</td>
               <td>旧 <code>/stock-detail/minute-indicators</code>、<code>/stock-detail/minute-nine-turn</code>。<br><a class="ref" href="../../src/app/api/v1/router.py#L183">当前路由注册</a></td>
-              <td>两条股票旧地址在隔离候选返回 404，OpenAPI 移除。指数的独立分钟指标和九转仍由页面调用。</td>
+              <td>两条股票旧地址在隔离应用返回 404，OpenAPI 移除。指数的独立分钟指标和九转仍由页面调用。</td>
             </tr>
             <tr id="index-standalone-daily-nine-turn">
               <th scope="row">指数日线</th>
@@ -297,10 +297,10 @@
             <tr id="stock-quote-factors">
               <th scope="row">股票、指数、ETF<span class="sub">旧通用行情</span></th>
               <td>旧页面初始化和 K 线</td>
-              <td><strong>清退候选已移除</strong>。Wealth 股票和指数详情继续使用各自接口。</td>
-              <td><strong>清退候选已移除</strong>。发布验收见 LLD。访问日志核验窗口内，两个旧地址均无请求。</td>
+              <td><strong>代码已移除，隔离验收通过</strong>。Wealth 股票和指数详情继续使用各自接口。</td>
+              <td><strong>已发布并验收</strong>。旧地址返回 404，OpenAPI 已移除两条路径。<a class="ref" href="technical-indicator-unused-http-retirement-low-level-design-v1.md#prod-retirement-acceptance">正式验收</a></td>
               <td>旧 <code>/api/v1/quote/detail/page-init</code>、<code>/api/v1/quote/detail/kline</code>。<br><a class="ref" href="../platform/quote-detail-api-spec-v1.md">保留接口与旧合同</a></td>
-              <td>旧通用行情股票日线路径曾查 <code>core_serving.equity_factor_pro</code>，相关覆盖逻辑随候选清退。通用相关信息、公告和运营交易日历继续提供服务。</td>
+              <td>旧通用行情股票日线路径曾查 <code>core_serving.equity_factor_pro</code>，相关覆盖逻辑已清退。通用相关信息、公告和运营交易日历继续提供服务。</td>
             </tr>
           </tbody>
         </table>
@@ -346,7 +346,7 @@
       <ul>
         <li><strong>本地详情常用指标</strong>已由算子库读取 DG 行情并计算。本地指数首屏及权重股页签的业务数据也直接来自 DG。直接请求指数周月线并省略截止日时，仍经 PostgreSQL 查询可用的最新日期。指数分钟主图的行情和指标请求各自读取同频行情。</li>
         <li><strong>Prod 股票和指数详情</strong>均未开放分钟线。股票首屏盘口已与首批日 K 共用末根。指数日 K 与基础盘口共用普通指数日线来源及历史起点，盘口估值和成分统计继续查各自的 Prod 表。</li>
-        <li><strong>通用行情和研究调试</strong>仍使用各自的取数方式。通用行情清退候选已退出股票日线技术因子覆盖和业务侧 K 线指标计算。量化结构历史仍读 DG 结构成品，预测和调试使用 DG 已有的 MACD。上证波段核对通过本地配置的 PostgreSQL 连接读取指数日线技术因子表。<a class="ref" href="#stock-quote-factors">通用行情</a> · <a class="ref" href="#index-research">研究和调试</a></li>
+        <li><strong>通用行情和研究调试</strong>仍使用各自的取数方式。旧通用行情的股票日线技术因子覆盖和业务侧 K 线指标计算已清退。量化结构历史仍读 DG 结构成品，预测和调试使用 DG 已有的 MACD。上证波段核对通过本地配置的 PostgreSQL 连接读取指数日线技术因子表。<a class="ref" href="#stock-quote-factors">通用行情</a> · <a class="ref" href="#index-research">研究和调试</a></li>
       </ul>
     </section>
 
