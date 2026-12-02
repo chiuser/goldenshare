@@ -1,6 +1,6 @@
 # DG 融资融券交易汇总 Raw 详细设计 v1
 
-状态：2026-11-30，融资融券交易汇总 DG Raw 已实现，2026-11-27 正式单分区和首批三个历史样本均已通过验收。两个 sensor 已启用，首次自动日更待观察。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+**状态：已完成。** 截至 2026-12-02，融资融券交易汇总 DG Raw 的正式单日、[历史回补](#margin-range-history-accepted)和[自动日更](dagster-market-margin-raw-onboarding-plan-v1.md#market-margin-raw-closeout)均已通过验收。两条 sensor 已启用，历史从 2013-01-04 起。业务范围及指标公式见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 

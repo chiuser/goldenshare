@@ -1,6 +1,6 @@
 # DG 沪深市场每日交易统计 Raw 详细设计 v1
 
-截至 2026-12-02，[开工前源接口核验](#daily-info-source-audit)、阶段 1 隔离验收、阶段 2 正式小样本验收、[阶段 3 年度试跑](#daily-info-2013-trial-accepted)和[阶段 4 历史回补](#daily-info-stage4-accepted)均已通过。[两条日更 sensor 已启用](#daily-info-daily-cutover-running)。[交易日晚间更新](#daily-info-evening-update-plan)已完成开发和隔离验收，等待重载及正式自然触发验收。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+**状态：已完成。** 截至 2026-12-02，[历史回补](#daily-info-stage4-accepted)已验收到 2026-12-01，[首次晚间自动日更](#daily-info-evening-update-accepted)已验收 2026-12-02 分区。两条日更 sensor 已启用。本资产镜像 `daily_info` 返回的沪深市场和证券类别统计。产品使用哪些分类见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 
@@ -308,7 +308,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 ## 12. 交易日晚间更新
 
-北京时间开市日 19:00 起拉取当天的交易统计，沪深两市及当天适用分类齐备后写入 DG Raw。19:00 是本次约定的探测起点。Tushare 公开接口文档未承诺具体更新时间，2026-12-01 已实测当晚可取到当天沪深数据。正式代码位置重载后切换。 [Tushare 接口文档](https://tushare.pro/document/2?doc_id=215)
+北京时间开市日 19:00 起拉取当天的交易统计，沪深两市及当天适用分类齐备后写入 DG Raw。19:00 是本次约定的探测起点。Tushare 公开接口文档未承诺具体更新时间，2026-12-01 已实测当晚可取到当天沪深数据。 [Tushare 接口文档](https://tushare.pro/document/2?doc_id=215)
 
 ### 触发和落盘
 
@@ -321,4 +321,9 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 - 两条 sensor 共用 `load_daily_info_sensor_window`。隔离验收确认 18:59、休市、跨零点和配置日期之前跳过，19:00 选取当天，前序缺口优先。已有活动运行或已交付时没有源请求。
 - 更新 sensor 与作业都调用 `download_daily_info_day`。隔离验收确认缺深市或仅缺 `SZ_GEM` 时等待，下一轮齐备后才提交。探测和作业各发一次同日请求，只有作业写入 Raw。读回 14 个物理字段，并确认两项阻断检查通过且绑定本次物化。单日分页、年度回补、两融汇总、两融明细和共享下载器的隔离回归共 254 项通过。
 - 用共享下载器只读核验 2026-12-01，实际一次请求返回 12 行、14 列，沪市 9 行、深市 3 行，耗时 0.27 秒。本地 Dagster 定义加载校验通过，两条 sensor 的最小间隔为 300 秒，单日作业选择本资产及两项阻断检查。
-- 待管理员重载 `orchestrator` 代码位置。重载后复核两条 sensor 和晚间定义，按自然触发记录目标日期、沪深齐备的观察时间、Raw 落盘、物化和同日绑定的两项检查。
+
+<a id="daily-info-evening-update-accepted"></a>
+
+### 首次晚间自动日更验收
+
+2026-12-02，正式 `orchestrator` 代码位置重载后，两条 sensor 均为 `RUNNING`。更新 sensor 自然提交当天分区，作业于北京时间 19:06:13 成功结束。独立读回正式 Parquet 为 12 行、14 列，沪市 9 行、深市 3 行，交易日和适用分类齐备。字段合同、分区覆盖两项检查均通过，并绑定同一次物化 `8591792`。 [正式运行](http://127.0.0.1:3000/runs/aee4f237-a5ea-4e2c-9c28-2dcec472e821)

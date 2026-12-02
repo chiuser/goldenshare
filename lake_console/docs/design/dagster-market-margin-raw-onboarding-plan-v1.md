@@ -2,13 +2,15 @@
 
 日期 2026-11-30。四个数据集只接入 DG、只产出 Raw、统一使用 DG 共享下载器，接入方案和五项指标口径已确认。四个数据集按各自的详细设计独立开发和验收。
 
+截至 2026-12-02，四个数据集的历史交付和正式自动日更均已验收，八条 DG sensor 已启用。沪深两融概览与走势也已完成本地交付和页面验收。正式运行及历史源异常见[收尾验收](#market-margin-raw-closeout)。
+
 ## 第一部分　接入数据集
 
 ### 1. 目标与当前基础
 
 让 DG 每个交易日北京时间 08:30 开始更新上一交易日的两融数据，并取得同一交易日的沪深市场交易统计。交付物是四个独立的 Raw 数据集。Silver、Gold、指标计算代码、产品服务和页面留待本批数据接入验收后讨论。Prod 的数据集、维护任务和数据库属于另一条链路。
 
-开工前核对 DG 资产目录、下载器登记和 Tushare Raw 目录时，四个接口均尚未接入。融资融券交易汇总 DG Raw 已完成开发、隔离验收及 2026-11-27 正式单分区验收，两条 sensor 保持停止。现有 `silver_trade_calendar` 提供开市日和上一交易日。Prod 已有两融数据集，其字段与历史分页证据可供核对，DG 运行时直接从 Tushare 下载。
+开工前核对 DG 资产目录、下载器登记和 Tushare Raw 目录时，四个接口均尚未接入。现有 `silver_trade_calendar` 提供开市日和上一交易日。Prod 已有两融数据集，其字段与历史分页证据可供核对，DG 运行时直接从 Tushare 下载。
 
 | 数据集 | 独立详细设计 |
 | --- | --- |
@@ -63,7 +65,7 @@
 ### 3. 下载、日更和写入
 
 1. **共享下载器。** 四份契约分别登记到 `orchestrator.tushare_download.contracts` 的 `CONTRACTS`，四个传输绑定登记到 `BINDINGS`。拟使用既有公共 HTTP 绑定，逐接口验证成功后冻结。资产将单日任务交给 `TushareDownloader.download(...)`，按完整 `UnitResult` 消费。请求构造、分页、限频、有限重试、取消和页级统计由下载器处理。权限、凭据和地址走 DG 现行配置。资产负责校验、候选文件和发布。`exchange_id`、`exchange`、`ts_code` 等可选源参数先用于拟定的有界验证；日更下载以该数据集完整日期为目标，运营单日入口只接受已登记的日期。
-2. **触发和日期。** 各资产独立执行，使用已校验的 `silver_trade_calendar` 的 `SSE` 日历。两融接口从北京时间开市日 08:30 开始检查上一交易日，按当天的 `pretrade_date` 确定日期。沪深市场每日交易统计按下文的晚间方案执行。深圳市场每日交易概况在正式启用 sensor 前，从开市日 19:00 起只读观察当天报表，根据必需分类齐备时间和请求成本确认正式日更窗口。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间按各自源站自然发布时间和请求成本冻结，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
+2. **触发和日期。** 各资产独立执行，使用已校验的 `silver_trade_calendar` 的 `SSE` 日历。两融接口从北京时间开市日 08:30 开始检查上一交易日，按当天的 `pretrade_date` 确定日期。两份市场统计从北京时间开市日 19:00 起检查当天报表，各自的必需分类齐备后提交作业。四个资产各使用自己的日期分区集合、注册 sensor 和更新 sensor，见下表。更新 sensor 按获准方式做本接口目标日源端探测，每轮最多提交一个本资产 `RunRequest`，用 `build_asset_update_run_key` 按资产和目标日期去重。探测间隔与截止时间见各自 LLD，停机恢复按 [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#8-历史补洞与日常连续性规则)处理。
 3. **源端是否齐备。** Tushare 公告写明两融汇总约 08:30 起有数据、最晚 09:05 更新完，深市和北交所周五数据在下周一上午更新。明细没有同一项 09:05 完成承诺。汇总按目标日应有交易所检查唯一键和覆盖。明细用分市场有界样本辨认是否开始发布，再核对完整单日分页和源端覆盖证据。样本有行与各市场已齐备分开判断。市场统计按对应接口的目标日分类覆盖核对，源端合法缺失的分类和数值仍按已核实合同处理。源端未齐、分页失败、强制字段缺失、错日和重复业务键都没有可提升的候选。交易所汇总会保留已调出标的的未结余额，汇总与明细余额相等不能用作强制检查。 [汇总发布时间](https://tushare.pro/document/2?doc_id=58) · [明细发布时间](https://tushare.pro/document/2?doc_id=59) · [上交所汇总与明细说明](https://www.sse.com.cn/market/othersdata/margin/detail/index.shtml)
 4. **写入与续跑。** 路径和可用空间预检后，在 `/Volumes/datasource/data_lake_staging/<接口名>/run_id=<run_id>/trade_date=<日期>/` 写本资产的候选和 checkpoint。用 DuckDB 核对物理 schema、日期、业务键和源端交付行数，按同文件系统逐文件原子提升并读回正式文件。下载或候选阶段中断，从该接口该日第一页续跑。提升后中断时先核对本文件 checkpoint 和正式文件指纹，匹配时复用文件并补齐本作业正常记录。原结果发生变化或检查失败时，由运营确认后通过对应 job 有界重跑。正式事件和检查结果按对应资产、日期和本次 materialization 记录。
 
@@ -78,7 +80,7 @@
 | `raw_tushare_daily_info` | `cn_a_daily_info_trade_days` / `daily_info_trade_day_sensor` | `raw_tushare_daily_info_update_job` / `raw_tushare_daily_info_update_job_sensor` |
 | `raw_tushare_sz_daily_info` | `cn_a_sz_daily_info_trade_days` / `sz_daily_info_trade_day_sensor` | `raw_tushare_sz_daily_info_update_job` / `raw_tushare_sz_daily_info_update_job_sensor` |
 
-沪深市场每日交易统计（`daily_info`）的晚间更新已开发并通过隔离验收。重载 DG 后按北京时间开市日 19:00 起检查当日数据。具体触发、沪深齐备的条件及正式验收见[晚间更新](dagster-daily-info-raw-low-level-design-v1.md#daily-info-evening-update-plan)。
+两份市场统计的触发条件和正式验收见[沪深市场每日交易统计](dagster-daily-info-raw-low-level-design-v1.md#daily-info-evening-update-plan)和[深圳市场每日交易概况](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-daily-activation)。
 
 #### 拟定的八项阻断检查
 
@@ -105,7 +107,7 @@
 
 2026-11-30 经批准通过 `tushareMcp` 完成四次指定交易日的只读请求。2026-11-27 `margin_detail` 返回 4,492 行、4,492 个唯一键，沪 2,019、深 2,119、北 354。`daily_info` 在 11-26 返回 12 行，前一轮的 11-27 样本为 11 行。`sz_daily_info` 在 11-26 和 11-27 各返回 14 行。四次共返回 4,532 行。既有 11-27 `margin` 样本为三所各一行。明细的 Prod 历史证据包含 2026-07-30 按 1,000 行取得 5 页共 4,418 行的对账。各 LLD 分别记录实测范围、页数推算和未实测内容。这些结果用于单日规模与覆盖设计，DG 共享下载器的真实 HTTP 分页、自然发布时点、Parquet 大小、运行及恢复耗时仍要复核。现有样本行数不作为每日通过阈值。
 
-融资融券交易汇总已用共享下载器完成 2026-11-27 的一次真实 HTTP 核验，1 页 3 行，9 列齐全，耗时 0.135 秒。隔离作业读回文件 1,338 字节，全部字段逐值一致。正式环境单跑该日一次，读回沪深北各一行、9 个物理列，两项检查均通过。开市日自 08:30 探测，初始间隔 300 秒，至 09:30，源端齐备后提交单日独立作业。自然到齐时间和自动调度留待启用后观测。 [融资融券交易汇总正式验收](dagster-margin-raw-low-level-design-v1.md#7-2026-11-27-正式单分区验收)
+融资融券交易汇总已用共享下载器完成 2026-11-27 的一次真实 HTTP 核验，1 页 3 行，9 列齐全，耗时 0.135 秒。隔离作业读回文件 1,338 字节，全部字段逐值一致。正式环境单跑该日一次，读回沪深北各一行、9 个物理列，两项检查均通过。开市日自 08:30 探测，初始间隔 300 秒，至 09:30，源端齐备后提交单日独立作业。 [融资融券交易汇总正式验收](dagster-margin-raw-low-level-design-v1.md#7-2026-11-27-正式单分区验收)
 
 融资融券交易明细已完成 DG Raw 隔离验收和 2026-11-27 正式单分区验收。共享下载器真实验证为 5 页、4,492 个唯一键、11 列，分页键集与独立的同日键查询一致。正式单跑一次，读回同样的沪深北分布和全部物理列，两项检查通过。 [融资融券交易明细正式验收](dagster-margin-detail-raw-low-level-design-v1.md#7-2026-11-27-正式单分区验收)
 
@@ -172,9 +174,24 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 - **沪深市场每日交易统计的历史范围。** 从 2013 年首个 SSE 交易日 **2013-01-04** 到 **2026-12-01**，包含两端。首个日更数据日为 **2026-12-02**。3,377 个历史交易日已全部回补并通过 DG Raw 正式验收。 [阶段 3 验收](dagster-daily-info-raw-low-level-design-v1.md#daily-info-2013-trial-accepted) · [阶段 4 范围与衔接](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)
 
-- **深圳市场每日交易概况的历史范围和推进顺序。** 历史范围为 **2013-01-04 至 2026-12-01**，首个日更数据日为 **2026-12-02**。阶段 4 的批量回补和终验共验收 3,369 份 Tushare Raw、3,369 条物化和 6,738 项检查，并记录 8 个 Tushare 源缺报日。日更启用安排见该数据集 LLD 第 12 节，两融使用的深交所官网补录见文末。 [阶段 3 正式验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-three-evidence) · [阶段 4 终验](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-four-accepted)
+- **深圳市场每日交易概况的历史范围和推进顺序。** 历史范围为 **2013-01-04 至 2026-12-01**，首个日更数据日为 **2026-12-02**。阶段 4 的批量回补和终验共验收 3,369 份 Tushare Raw、3,369 条物化和 6,738 项检查，并记录 8 个 Tushare 源缺报日。正式日更验收见该数据集 LLD 第 12 节，两融使用的深交所官网补录见文末。 [阶段 3 正式验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-three-evidence) · [阶段 4 终验](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-four-accepted)
 
 已有 ETF 份额规模按年发布的隔离实测，一次作业发布 243 份文件、243 条物化和 486 条检查，用时 11.84 秒。该数据仅用于证明年度发布与事件登记做法可行，两项市场统计分别测量自己的源下载、年度发布和终验耗时后再扩大范围。 [沪深市场每日交易统计 LLD](dagster-daily-info-raw-low-level-design-v1.md#daily-info-history) · [深圳市场每日交易概况 LLD](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [ETF 年度发布实测](dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance)
+
+<a id="market-margin-raw-closeout"></a>
+
+### 9. 正式日更与收尾验收
+
+2026-12-02 核对正式 DG。下列四个作业均由各自更新 sensor 自动提交并成功结束。独立读回四份正式 Parquet 的行列数，文件内的交易日均与分区相符。八项阻断检查均通过，每份文件的两项检查都绑定同一次物化。四项各自的登记和更新 sensor 均为 `RUNNING`。
+
+| 数据集 | 数据日期 | 作业完成时间（北京时间） | 正式 Raw | 物化 ID 与运行 |
+| --- | --- | --- | --- | --- |
+| 融资融券交易汇总（`margin`） | 2026-12-01 | 08:56:55 | 3 行、9 列 | `8588901` · [DG 运行](http://127.0.0.1:3000/runs/325c394e-84f5-40c3-a6a8-072a98721095) |
+| 融资融券交易明细（`margin_detail`） | 2026-12-01 | 08:56:16 | 4,492 行、11 列 | `8588863` · [DG 运行](http://127.0.0.1:3000/runs/4094ccd5-e25c-476c-b3bc-8883ec022358) |
+| 沪深市场每日交易统计（`daily_info`） | 2026-12-02 | 19:06:13 | 12 行、14 列 | `8591792` · [DG 运行](http://127.0.0.1:3000/runs/aee4f237-a5ea-4e2c-9c28-2dcec472e821) |
+| 深圳市场每日交易概况（`sz_daily_info`） | 2026-12-02 | 23:31:57 | 14 行、9 列 | `8593400` · [DG 运行](http://127.0.0.1:3000/runs/2467b0bd-ac04-4c48-8036-d08311c59003) |
+
+深市 Tushare Raw 保留第 8 节所列历史源缺报状态。两融计算所需字段已用深交所官网独立 Raw 补齐 9 个异常日，管理员已复看走势并确认 2026-05-12 尖峰和原有断点修复。 [产品收尾验收](../../../wealth/docs/pages/wealth-exploration/market-margin-low-level-design-v1.md#10-本机交付收尾)
 
 ## 第二部分　产品业务指标口径
 
