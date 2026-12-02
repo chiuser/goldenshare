@@ -6,9 +6,9 @@
 
 | 层 | 拟新增或修改 | 职责与现行依据 |
 | --- | --- | --- |
-| Foundation | `src/foundation/clients/local_lake/market_margin_reader.py` | 校验根和目标文件，复用 `reference_data_reader.py` 的 `LakeTradeCalendarReader`，批量投影 Parquet 并在同一截止时间内完成读取。参考 `etf_daily_reader.py` 的读取中止与错误处理。Foundation 不依赖 Biz 或 DG orchestrator Python 包。 |
-| Biz | `src/biz/queries/wealth/market/market_margin/market_margin_query.py`、`src/biz/schemas/wealth/market/market_margin.py`、`src/biz/api/wealth/market/market_margin.py` | 编排每日输入，计算指标、最新快照和状态，定义 DTO 和带认证的模块路由。参考 `major_etf_monitor` 的 App 依赖注入方式。 |
-| App | `src/foundation/config/market_margin.py`、`src/app/api/v1/router.py`、`src/app/web/app.py`、`src/app/exceptions/web.py` | 参照本地 ETF 入口判断显式 `APP_ENV=dev/local`，仅在启用时装配 API。`GOLDENSHARE_LAKE_ROOT` 解析后仅接受 `/Volumes/datasource/data_lake`。沿用 `require_quote_access`、`WebAppError` 和成功/异常响应的 `Cache-Control: no-store`。其他环境的 API 和详情深链接均为 404。 |
+| Foundation | `src/foundation/clients/local_lake/market_margin_reader.py` | 复用 `LakeTradeCalendarReader`，为指定交易日构造并校验正式文件路径。接收 Biz 的固定 SQL 和绑定参数，负责 DuckDB 连接、参数化读取、截止中止和关闭。读者返回 SQL 结果，对市场分类、证券身份、金额和快照不作业务判断。Foundation 不依赖 Biz 或 DG orchestrator Python 包。 |
+| Biz | `src/biz/queries/wealth/market/market_margin/market_margin_query.py`、`src/biz/schemas/wealth/market/market_margin.py`、`src/biz/api/wealth/market/market_margin.py` | 交易所、报表分类、证券身份、缺数规则和按日聚合 SQL 归两融查询模块所有。Biz 用固定 SQL 调用读者，组合每日聚合结果，再计算五项指标、快照和状态。API 定义 DTO 和认证路由，参考 `major_etf_monitor` 的 App 依赖注入方式。 |
+| App | 阶段 1 为 `src/foundation/config/market_margin.py`、`src/app/api/v1/router.py`、`src/app/exceptions/web.py`，阶段 2 为 `src/app/web/app.py` | 参照本地 ETF 入口判断显式 `APP_ENV=dev/local`，仅在启用时装配 API。`GOLDENSHARE_LAKE_ROOT` 解析后仅接受 `/Volumes/datasource/data_lake`。沿用 `require_quote_access`、`WebAppError` 和成功/异常响应的 `Cache-Control: no-store`。其他环境的 API 和已接入后的详情深链接均为 404。 |
 | Wealth | `wealth/src/features/market-margin/`、`wealth/src/pages/market-overview/MarketOverviewPage.tsx`、`wealth/src/pages/wealth-exploration/MarketMarginPage.tsx`、`WealthRouter.tsx`、`routerState.ts`、`explorationNavigation.ts` | 同一 feature 提供 API、状态和图表数据映射。`local-dg` 和现有开发模式可见，普通构建隐藏。首页只新增该模块的装配，详情复用 `WealthExplorationShell`。 |
 
 代码核对使用 CodeGraph `codegraph_search`、`codegraph_explore`，覆盖本地 ETF 的 App 路由、Biz 查询与 schema、Foundation 文件读者、Wealth 路由及请求消费；再以当前 `router.py`、`reference_data_reader.py`、Web 深链接入口和真实 ETF API 测试核对。两融启用逻辑单独落位，以免一个模块的开关误控制另一个模块。行情认证使用现有依赖，行情事实读取只进入正式 DG。实现过程中不修改四份 Raw 合同、不触发 Dagster 作业或写入事件，不读 staging、退役 Lake、外部行情服务与生产行情库。
@@ -54,7 +54,9 @@ point[D].融资买入占比 = 100 × 股票 rzmre / amount
 
 2026-11-27 正式 DG 样本，沪深融资余额 `2,107,111,988,512` 元，融券余额 `29,483,385,020` 元，两融余额 `2,136,595,373,532` 元。沪深四个报表分类合计流通市值 `87,460,489,612,981.21` 元、成交额 `2,001,596,402,973.86` 元。4,138 条沪深明细中，3,541 条命中当日人民币股票生命周期，样本融资买入额 `145,439,858,961` 元。独立用上列金额计算，三个比例到六位小数为 `2.409216%`、`2.442926%`、`7.266193%`。
 
-2023-12-15 正式深圳报表缺失，其他三份文件存在，余额可用，三个比例缺失。该日 `300114.SZ` 在明细中有 `37,809,661` 元融资买入，DG 映射到 `302132.SZ`，有效起始 `2010-08-27`，`identity_source=namechange`、`confidence=inferred`。该记录用于验证真实历史映射，避免只按今天的股票代码匹配。上述样本是读现有 DG 文件和执行独立聚合所得，尚未通过本模块 API。
+2023-12-14 四份正式文件齐全。历史代码 `300114.SZ` 的融资买入额为 `32,449,171` 元，DG 将其映射为 `302132.SZ`，有效起始 `2010-08-27`，`identity_source=namechange`、`confidence=inferred`。按日有效身份归集后，分子为 `47,912,240,031` 元，分母为 `738,651,213,055.79` 元，融资买入占比为 `6.486450%`。仅匹配生命周期现存代码的反例为 `6.482057%`。有效明细数和标准证券数均为 3,312。
+
+2023-12-15 正式深圳报表缺失，其他三份文件存在，余额可用，三个比例缺失。该日用于验证曲线缺口。以上数值来自正式 DG 的有界只读独立聚合，均未通过本模块 API 验收。
 
 ## 3. HTTP 契约与状态
 
@@ -84,13 +86,14 @@ interface MarketMarginResponse {
 }
 ```
 
-`overview` 返回 `1m/3m` 左端点；`history` 返回 `3m/1y/3y`。缺数点以字段 `null` 表达，五项都缺仍保留该开市日。`snapshot` 只选单日五项非空的最新一行，五项值全部属于其 `tradeDate`。`ready` 表示目标日快照及窗口各日字段完整，`delayed` 表示目标日不齐但有旧快照，`partial` 表示已有数据且仍有历史字段缺口或没有可展示的齐全快照，`empty` 表示没有可用值。优先级为 `empty`、`delayed`、`partial`、`ready`。日历结果无目标交易日且读取正常时，返回 `empty`、空 `rangeStarts` 与空 `points`。源整体读取失败时走 HTTP 503，返回现有 `code/message/request_id` 结构，并在接入阶段先把拟议 `WEALTH_MARKET_MARGIN_SOURCE_UNAVAILABLE` 登记至 [异常码注册表](../../system/exception-code-registry.md)。
+`overview` 返回 `1m/3m` 左端点，`history` 返回 `3m/1y/3y`。缺数点以字段 `null` 表达，五项都缺仍保留该开市日。`snapshot` 只选单日五项非空的最新一行，五项值全部属于其 `tradeDate`。`ready` 表示目标日快照及窗口各日字段完整，`delayed` 表示目标日不齐但有旧快照，`partial` 表示已有数据且仍有历史字段缺口或没有可展示的齐全快照，`empty` 表示没有可用值。优先级为 `empty`、`delayed`、`partial`、`ready`。日历结果无目标交易日且读取正常时，返回 `empty`、空 `rangeStarts` 与空 `points`。源整体读取失败按已登记 [WEALTH_MARKET_MARGIN_SOURCE_UNAVAILABLE](../../system/exception-code-registry.md#market-margin-local-api) 返回 HTTP 503，沿用 `code/message/request_id` 结构。
 
 | 用例 | 关键响应字段 |
 | --- | --- |
 | 2026-11-27 全部可计算 | `snapshot.tradeDate = "2026-11-27"`，两项金额字段分别为 `2107111988512`、`29483385020`，三个比例可显示 `2.41%`、`2.44%`、`7.27%`。若窗口还有历史缺数点，整体可为 `partial`。 |
 | 目标日仅有余额，前一日齐全 | `status = "delayed"`，`snapshot.tradeDate` 为此前的齐全日，目标日两项余额仍出现在趋势，三个比例为 `null`。 |
 | 目标日齐全，2023-12-15 深圳缺数 | `status = "partial"`，快照仍显示目标日。2023-12-15 的两个余额字段照常展示，三个比例为 `null`。 |
+| 窗口有可计算点，每日均至少缺一项 | `status = "partial"`，`snapshot = null`，`targetTradeDate` 仍是目标日。`points` 保留各日可计算值和 `null`。 |
 | 源目录可读，窗口内所有开市日均无法计算 | `status = "empty"`，`snapshot = null`，已知开市日期保留，值全为 `null`。 |
 | 正式根无效、I/O/schema 异常或读超时 | 503，页面展示「两融数据暂不可读取，请重试」。客户端先到 5 秒截止时显示「两融数据读取超时，请重试」。 |
 
@@ -99,7 +102,8 @@ interface MarketMarginResponse {
 1. 市场总览在现有第三排下、第四排上增加左半栏。顶部标注 `snapshot.tradeDate`，五项按设计顺序固定。默认 `financing` / `3m`，点指标只更新右侧曲线，`1m` 以 API 给出的边界筛选同一应答。图下保留日期横轴，移除重复显示最新日期和金额的读数行。图中悬停浮层展示光标所在日和该值，日期和五项快照固定。市场总览的完整走势链接携带 `?metric=financing|lending|financingShare|marginShare|buyShare`。
 2. 新路由 `/wealth/exploration/market-margin`。快捷入口标题「两融走势」，面包屑一级「财势探查」，提供返回市场总览。默认 `3y`，也支持 `1y` 和 `3m`。所选指标从白名单参数读取，用于突出对应数值与图，缺失或非法参数用融资余额。聚焦指标只影响展示，不改变查询范围。四张图以 2×2 布局显示，融资余额、融券余额、两个余额占比、融资买入占比分别占一个图。四图共享交易日区间与光标日期，两条占比同轴并有明确图例。
 3. 复用 `RangeSwitch`、现有 Panel 和图表 token。现行 `MiniLineChart` 用 `Number(value)` 参与绘图，会把 `null` 画成零。现行 `EtfTurnoverPlot` 支持断点，但固定为成交额元转亿元的纵轴及 ETF 配色。两融在 feature 内用一个精简绘图组件供首页、详情共用，支持数值为 `null`、金额和比例轴、以及详情跨图同步读数，现有共享和 ETF 图表继续使用各自合同。金额数值显示亿元，三个占比显示 `%`。金额和比例各用本图可见数据范围，保留合法零、展示合理轴刻度，不把 Figma 示例坐标写死。空日期保留位置且曲线两侧断开，交易休市日不生成点。若某项完全无数据，保留图框和「暂无可用数据」。
-4. 进入每页发一次请求，使用现有经过鉴权的共享 HTTP client，退出时取消，重试发一次新请求并重新计算。超时之外的状态有加载、就绪、旧快照待更新、局部缺数、空态、失败。请求结束前仅显示骨架。原型的「示例数据」标记不进入正式界面。两个入口和详情接口由本地构建及本地 App 双边约束。
+4. `snapshot = null` 时，两个版面顶部的数据日期和五项数值统一显示 `—`，日期处提示「暂无完整日数据」，已有曲线继续显示。`delayed` 使用旧快照的真实数据日，并提示「上一交易日数据待更新」。市场目标日与快照日期各有原字段，界面禁止把目标日显示为数值的数据日。空态与故障依 §3 处理。
+5. 进入每页发一次请求，使用现有经过鉴权的共享 HTTP client。退出时取消客户端等待，后端由本次读取截止中止 DuckDB 并关闭连接。用户重试发一次新请求并重新计算。请求结束前仅显示骨架。原型的「示例数据」标记不进入正式界面。两个入口和详情接口由本地构建及本地 App 双边约束。
 
 ## 5. 性能预算与读写影响
 
@@ -110,19 +114,31 @@ interface MarketMarginResponse {
 | 一次入口数据量 | 近 3 月实际 59 个开市日、236 份 Raw、`13,861,785` 字节。近 3 年 725 日理论对应 `725×4=2,900` 个 Raw 文件位置，实存 2,893 份、`157,326,301` 字节。三份 DG Silver 固定文件分别供日历、生命周期及身份映射使用。三自然年最多 1,096 个自然日，因此四组候选路径至多 4,384 个，开市日数量以实际日历为准。文件大小是磁盘文件总字节，非投影扫描量。 |
 | 实测及估算 | 三年 Raw 文件 `stat` 盘点耗时 118.79 毫秒。近 1 月 22 日投影的沪深明细 91,020 条，生命周期连接命中 77,888 条，三次轻量 SQL 分别 59.51、52.78、55.14 毫秒。按样本最大 `59.51×725÷22≈1,961` 毫秒外推，仅估算相同查询形态的明细段。历史分布、其余数据、身份映射、冷读和 HTTP 均须另行测量。 |
 | 读取结构 | 两次有界日历查询、一次生成所需路径清单，四组非空 Raw 批次各最多一次主聚合查询，身份映射与生命周期在明细聚合中读取。SQL 尽早按交易日及代码筛选、按日期聚合，Python 只接每日统计结果。验收记录实际读取文件数、扫描行数、SQL 次数和各阶段耗时。 |
-| 请求和时间 | 每页一次 API 请求，区间和指标切换零请求。现有本地模块使用 5 秒浏览器窗口，本模块同样把完整响应读取控制在 5 秒内；后端同次查询采用一个 5 秒截止，超时中止 DuckDB。第一轮先测近 3 月，再测近 3 年冷读、暖读与首页和详情同时打开，记录实测 P95。三年冷读或并发超预算时，定位目录、Parquet、SQL 和响应阶段，暂缓发布该路径，保留范围与口径待复审。 |
+| 请求和时间 | 每页一次 API 请求，区间和指标切换零请求。现有本地模块使用 5 秒浏览器窗口，本模块同样把完整响应读取控制在 5 秒内。后端同次查询采用一个 5 秒截止，超时中止 DuckDB。阶段 1 先做近 3 月，再做近 3 年，两者按 §5.1 实测。阶段 3 用浏览器计量真实页面请求、读完响应和完成渲染的时间。 |
 | 内存、磁盘与可恢复性 | 明细留在进程内 DuckDB，不把整窗逐证券数据取到 Python，不建立持久表或文件缓存。验收记录高峰内存及 DuckDB 是否发生 spill。测试和诊断临时资源在 `/private/tmp`，正式 Lake 写入、DG 事件及 Tushare 请求均为 0。手动重试最多新增一个同范围请求；计划验收的独立对账另算一次读取。读请求中止后释放连接，可直接重试。 |
+
+### 5.1 阶段 1 的真实 API 性能验收
+
+使用测试仓库已有的 `TestClient` 方式，在本机独立进程装配 App 的两融路由、真实 Biz、Foundation 和 DTO。仅隔离账户依赖，并在验收脚本中把北京当前日期固定为 `2026-12-02`。正式输入仍来自指定 DG 根。三个独立样本都在这次近 3 年响应内，用 §2.3 的数值对账。计时从发起 App 请求到取得完整 HTTP 响应体，鉴权替身之外包含装配后的实际查询和序列化，浏览器及实际账户链路留到阶段 3。
+
+| 场景 | 执行方法 | 判定 |
+| --- | --- | --- |
+| 进程首次读取 | 分别新起独立进程，各发一次 `window=overview`、`window=history`。进程启动单列，应用启动后开始请求计时。保留操作系统自然文件缓存，记录为进程首次读取。 | 两个请求均成功，在 5 秒内取得完整响应，各窗口日期集合和可计算字段正确。 |
+| 同进程重复读取 | 在各上一步进程内按同一日期和窗口再发一次。 | 两请求均在 5 秒内，比较同窗口的日期、五项值和状态，结果一致。`requestId` 独立检查。 |
+| 两页并发 | 在一个独立进程内同时发一个 `overview` 和一个 `history`。并发数来自首页与详情各一请求。分别计时和核对结果。 | 每个响应均在 5 秒内并与独立请求一致，退出后连接释放。 |
+
+三个场景各覆盖两个窗口，合计六次 App 请求。以既有清单计算，共 `3 × (236 + 2,893) = 9,387` 次 Raw 文件访问机会，涉及文件体量合计约 514 MB，实际投影读取量以测量为准。四次串行读取与一组两路并发均达标时，请求计时预算合计 25 秒，进程启动、清理和独立样本对账分别计时。任一请求超时或结果不一致，记录失败发生在目录、文件、SQL 或响应的哪一步，排除明确的临时故障后只复验受影响的场景。一个场景复验最多再发同形态的一个或一对请求。六次测量是阶段验收样本，报告逐次耗时和最大值。实测全部通过后才能进入前端阶段。
 
 ## 6. 验收和编码门禁
 
 | 编号 | 范围与通过条件 |
 | --- | --- |
-| A1 范围和授权 | 当前设计与 Figma 经用户确认后再改代码。局部测试用临时 Parquet；正式 DG 仅作已授权的有界只读核验。普通构建无入口，非本地 API、详情深链接返回 404；不正确的 Lake 根拒绝读取。鉴权通过前业务查询不发生。 |
+| A1 范围和授权 | 当前设计与 Figma 经用户确认后再改代码。阶段 1 测试用临时 Parquet，核对非本地 API 返回 404、错误 Lake 根拒绝读取、鉴权通过前无业务查询。正式 DG 仅作有界只读核验。阶段 2 单独验证普通构建无入口、非本地详情深链接返回 404。 |
 | A2 计算与字段 | 以 §2.3 的独立证据和可手算夹具校验字段、单位和分子分母。正向覆盖有效零、ETF 仍计入汇总余额、沪深 A 股资格、旧码映射、曾上市后退市和同日完整数据。反例覆盖 ETF、B 股和北交所不得进入股票明细分子；沪市亿元/深市元混淆、使用股票总计、重算两融余额代替 `rzrqye`、日期错位、重复股票、空分母和跨天补值必须被用例识别。 |
-| A3 日期和缺数 | 覆盖周一、节后、周末和月末边界。以真实 DG 样本 2023-12-15 测余额保留和比例断点；构造「目标日缺一类市场、前一天齐全」「目标日恢复」「窗口全空」「文件损坏」状态。验证已知历史缺口不影响最新齐全快照。 |
-| A4 本地 API | 以真 App 路由、临时合同 Parquet、隔离鉴权执行 DTO 和错误用例，核对 `window` 白名单、HTTP 状态、关键数字、日期和时限。再用真实正式 DG 文件做有界 API 读回，核对非交易日、一个最新完整日及一个历史缺口，记录观察日期、耗时与数量。 |
-| A5 浏览器 | 本地构建以确认设计稿核对 1600px 桌面左半栏、两入口、五项固定数值、图下无重复读数、四图及选中状态。验证日期提示、两条比例的图例、共用日期读数、空点断线、交互零新增请求、首次失败后点重试恢复、退出取消请求。普通构建和现有市场总览、财势探查回归。 |
-| A6 性能 | 在本机用批准的有界窗口记录冷暖读取和并发，核对 §5 的文件、SQL、读取时长、内存和响应大小。断开外部数据、验证失败后不自动重试，确认正式目标的读取不执行写入、Dagster 作业或事件更新。 |
+| A3 日期和缺数 | 覆盖周一、节后、周末和月末边界。以真实 DG 样本 2023-12-15 测余额保留和比例断点。隔离覆盖目标日缺一类市场但有旧快照、目标日恢复、窗口有值但始终无完整快照、窗口全空和文件损坏。验证历史缺口不影响最新齐全快照。 |
+| A4 本地 API | 以真 App 路由、临时合同 Parquet、隔离鉴权执行 DTO 和错误用例，核对 `window` 白名单、HTTP 状态、关键数字、日期和时限。真实 DG 响应核对 2026-11-27 的五项、2023-12-14 的旧代码、2023-12-15 的缺口，并确认休市日 2026-11-28 未生成点。 |
+| A5 浏览器 | 本地构建依 Figma 核对 1600px 桌面左半栏、两入口、全部五项、图下无重复读数、四图及选中状态。验证旧快照日期提示、无快照显示 `—` 且保留曲线、两条比例的图例、共用日期读数、空点断线、交互零新增请求、首次失败后点重试恢复、退出取消请求。普通构建和现有市场总览、财势探查回归。 |
+| A6 性能 | 阶段 1 按 §5.1 完成两种窗口六次真实本地 API 只读验收，记录文件、SQL、耗时、内存和响应大小。阶段 3 用真实本地服务在浏览器计量完成状态。两阶段均检查外部数据请求、失败自动重试、Dagster 作业和事件更新次数为零。 |
 
 | Wealth 交付检查项 | 本模块实现或验收落点 |
 | --- | --- |
@@ -132,5 +148,37 @@ interface MarketMarginResponse {
 | 2.9、2.13–2.16 图表、刻度与标签 | §4、A5 检查长金额、百分号、两线同轴、真实零值、缺数断点及删除重复读数。图稿刻度为示例，数据范围决定实际刻度。 |
 | 2.10、2.17 预算与真实链路 | §5、A4/A6 给出实际独立样本、隔离及真源读回和整页基线。 |
 | 2.11、2.12、2.18 配置与矩阵 | 本模块使用现有运行环境和正式 Lake 根，不使用策略中心。此矩阵及方案 §6 覆盖对应规则，无模块级例外。 |
+
+### 6.1 执行入口和阶段 1 通过标准
+
+阶段 1 测试文件为拟新增的 `tests/web/test_wealth_market_margin_api.py`。它以 App 的 `_include_local_market_margin` 装配真路由，通过临时 Parquet 和账户依赖替身覆盖 A1–A4。需要断言 `window`、`status`、`targetTradeDate`、`rangeStarts`、`snapshot`、`points`、五个指标字段以及错误响应的 `code/message/request_id`。新增用例和既有本地 ETF 路由回归通过后，执行 §5.1 的单独只读验收脚本。该脚本在阶段 1 写到任务临时目录，复用正式路由的装配方式，入口与参数如下。验收过程记录 HTTP 状态、数量和计时，不输出明细数据或凭证。
+
+```bash
+# 从仓库根执行。market_margin_audit_dir 指向阶段 1 在 /private/tmp 下创建的任务目录。
+GOLDENSHARE_ENV_FILE="$market_margin_audit_dir/absent.env" \
+PYTHONPATH="$PWD/packages/technical_indicators/src:$PWD" PYTHONDONTWRITEBYTECODE=1 \
+.venv/bin/python -B -m pytest -q -p no:cacheprovider --basetemp "$market_margin_audit_dir/pytest" \
+  tests/web/test_wealth_market_margin_api.py \
+  tests/web/test_wealth_market_etf_activity_api.py \
+  tests/web/test_wealth_market_major_etf_monitor_api.py
+
+GOLDENSHARE_ENV_FILE="$market_margin_audit_dir/absent.env" \
+PYTHONPATH="$PWD/packages/technical_indicators/src:$PWD" \
+.venv/bin/python -B "$market_margin_audit_dir/audit_local_market_margin.py" \
+  --lake-root /Volumes/datasource/data_lake --shanghai-today 2026-12-02
+```
+
+两条命令通过现有技术指标源码路径满足 Web 装配的间接依赖，沿用本地启动脚本的源码加载方式。环境文件指向任务目录里的不存在路径，并显式传入测试设置，避免加载本机业务配置。第一条命令仅使用临时资源。第二条命令只在阶段 1 的有界只读验收时运行，保持四个 Raw 和三个 Silver 的路径限定。阶段 1 通过条件是隔离路由与现有回归全部通过、三个样本与 §2.3 一致、两种窗口六次真实响应都在 5 秒内。验证超时与重试时，在隔离用例注入中止条件，正式样本只按 §5.1 必要复验。阶段 1 的变更只覆盖本地配置、读者、Biz 查询/DTO、API 装配和后端测试。页面路由和前端留到阶段 2。
+
+阶段 2 的前端回归执行以下命令，并验证普通构建入口和非本地详情深链接。新增的 `MarketMarginPage.test.tsx` 和 `MarketOverviewPage` 回归断言快照日期、五项数值、缺数、交互和请求次数。阶段 3 再按 A5 接真实本地服务验收。
+
+```bash
+npm --prefix wealth run typecheck
+npm --prefix wealth run test -- src/pages/market-overview/MarketOverviewPage.test.tsx \
+  src/pages/wealth-exploration/MarketMarginPage.test.tsx src/app/routes/routerState.test.ts
+# market_margin_audit_dir 指向本阶段任务目录。
+npm --prefix wealth run build -- --outDir "$market_margin_audit_dir/dist-default"
+npm --prefix wealth run build -- --mode local-dg --outDir "$market_margin_audit_dir/dist-local"
+```
 
 回退时同一版本撤回两个前端入口和模块接口注册，重启本地 Web 按既有流程生效。数据文件、DG 事件及现有行情模块无需恢复。后端、前端、整体验收分阶段记录，设计评审和真实 API 验收均尚待执行。

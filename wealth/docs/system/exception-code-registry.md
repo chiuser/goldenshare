@@ -461,3 +461,13 @@ HTTP异常仍复用已登记XXMF_*，没有新增HTTP异常码。200响应的rea
 | 错误码 | HTTP | 语义 |
 | --- | --- | --- |
 | `MAJOR_ETF_MONITOR_SOURCE_UNAVAILABLE` | 503 | DG ETF 日线目录、同日基础信息引用、Parquet 内容或读取时限异常，可手动重试。可读空目录或无可用标的数据按成功空结果返回。 |
+
+<a id="market-margin-local-api"></a>
+
+## 沪深两融本地 API（2026-12-02）
+
+适用于 `GET /api/v1/wealth/market/market-margin`。本节登记阶段 1 的接口契约，实际行为以本地后端实施和验收记录为准。数据齐备程度由成功响应的业务状态表达。[两融 LLD](../pages/wealth-exploration/market-margin-low-level-design-v1.md)
+
+| code | module | severity | userVisible | debugOnly | meaning | trigger | frontendAction | owner | phase | status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `WEALTH_MARKET_MARGIN_SOURCE_UNAVAILABLE` | `marketMargin` | error | false | false | HTTP 503，本地两融行情事实来源暂不可读取 | 正式 DG 根无效、读取失败、必需物理列不可用或后端读取超时 | 显示「两融数据暂不可读取，请重试」，由用户发起重试 | biz-api | Phase-1 | active |
