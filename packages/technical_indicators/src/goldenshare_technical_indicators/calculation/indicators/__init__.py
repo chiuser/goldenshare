@@ -6,7 +6,7 @@ from dataclasses import replace
 def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
     from . import (
-        atr, bollinger_bands, dmi, donchian_channel, ema, kdj, keltner_channel, macd, moving_average,
+        atr, bollinger_bands, cci, dmi, donchian_channel, ema, kdj, keltner_channel, macd, moving_average,
         nine_turn, price, rolling_extrema, rsi, trend_channel, true_range, wilder, williams_r,
     )
 
@@ -43,6 +43,7 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (ema.DEFINITION, ema.EMACalculation),
         (ema.SERIES_DEFINITION, ema.EMASeriesCalculation),
         (keltner_channel.TYPICAL_PRICE_DEFINITION, keltner_channel.TypicalPriceCalculation),
+        (cci.DEFINITION, cci.CCICalculation),
         (keltner_channel.DEFINITION, keltner_channel.KeltnerChannelCalculation),
     ):
         registry.register(definition, factory)

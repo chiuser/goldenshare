@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>25 个已注册算子（14 个公开、11 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>20 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>26 个已注册算子（15 个公开、11 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>19 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -292,8 +292,8 @@
             <td><code>N−1</code> 根，默认 13 根。</td>
           </tr>
           <tr id="cci">
-            <th scope="row"><code>cci</code></th><td>CCI 顺势指标</td>
-            <td><code>(TP−SMAₙ(TP))/(0.015×平均绝对偏差)</code>。窗口内每个 TP 都与当前窗口的同一个均值比较。<a href="https://ta-lib.org/functions/cci.html">公式参考</a></td>
+            <th scope="row"><code>cci</code><small>公开 · 1.0.0</small></th><td>CCI 顺势指标</td>
+            <td><code>(TP−SMAₙ(TP))/(0.015×平均绝对偏差)</code>。窗口内每个 TP 都与当前窗口的同一个均值比较。默认 14，平价满窗取 0。<a href="https://ta-lib.org/functions/cci.html">公式参考</a></td>
             <td>上游为 <a href="#typical-price">典型价</a>、均值与平均绝对偏差。下游为指标图表。</td>
             <td><code>N−1</code> 根。</td>
           </tr>
@@ -433,7 +433,7 @@
       </table>
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
-    <p><strong>第三批设计完成，待实施。</strong> CCI、MFI、CR 和 VR 的公式、跨批窗口与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第三批阶段一已通过验收。</strong> 派生窗口与 CCI 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
