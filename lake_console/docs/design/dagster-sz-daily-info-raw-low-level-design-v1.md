@@ -1,6 +1,6 @@
 # DG 深圳市场每日交易概况 Raw 详细设计 v1
 
-截至 2026-12-02，[阶段 1 的源接口核验](#sz-daily-info-phase-one-evidence)、[阶段 2 开发与隔离验收](#sz-daily-info-phase-two-evidence)和[阶段 3 正式样本验收](#sz-daily-info-phase-three-evidence)均已通过。[阶段 4 的批量历史回补及终验](#sz-daily-info-phase-four-accepted)已完成，历史截至 2026-12-01，8 个源异常日单独待补。首个日更数据日为 2026-12-02，两条 sensor 保持停止。正式启用前，须在开市日 19:00 起观察当天报表并确认运行窗口。本资产镜像深交所市场分类统计在 Tushare 的返回。指标选择见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
+截至 2026-12-02，[阶段 1 的源接口核验](#sz-daily-info-phase-one-evidence)、[阶段 2 开发与隔离验收](#sz-daily-info-phase-two-evidence)和[阶段 3 正式样本验收](#sz-daily-info-phase-three-evidence)均已通过。[阶段 4 的批量历史回补及终验](#sz-daily-info-phase-four-accepted)覆盖至 2026-12-01，Tushare Raw 的 8 个源缺报日见第 11 节。两融计算所需字段已通过[深交所官网独立来源补录](#13-深交所官网证券类别统计补录)，同时修复 2026-05-12 零值异常。首个日更数据日为 2026-12-02，启用安排见第 12 节。本资产镜像深交所市场分类统计在 Tushare 的返回。指标选择见[接入方案](dagster-market-margin-raw-onboarding-plan-v1.md)。
 
 ## 1. 资产与独立执行入口
 

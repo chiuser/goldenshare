@@ -172,7 +172,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 - **沪深市场每日交易统计的历史范围。** 从 2013 年首个 SSE 交易日 **2013-01-04** 到 **2026-12-01**，包含两端。首个日更数据日为 **2026-12-02**。3,377 个历史交易日已全部回补并通过 DG Raw 正式验收。 [阶段 3 验收](dagster-daily-info-raw-low-level-design-v1.md#daily-info-2013-trial-accepted) · [阶段 4 范围与衔接](dagster-daily-info-raw-low-level-design-v1.md#daily-info-stage4)
 
-- **深圳市场每日交易概况的历史范围和推进顺序。** 历史范围为 **2013-01-04 至 2026-12-01**，首个日更数据日为 **2026-12-02**。阶段 4 的批量回补和终验已完成，共验收 3,369 份 Raw、3,369 条物化和 6,738 项检查，8 个经确认的源异常日单独待补。两个 sensor 保持停止，晚间齐备情况在正式启用前核验。 [阶段 3 正式验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-three-evidence) · [阶段 4 终验](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-four-accepted)
+- **深圳市场每日交易概况的历史范围和推进顺序。** 历史范围为 **2013-01-04 至 2026-12-01**，首个日更数据日为 **2026-12-02**。阶段 4 的批量回补和终验共验收 3,369 份 Tushare Raw、3,369 条物化和 6,738 项检查，并记录 8 个 Tushare 源缺报日。日更启用安排见该数据集 LLD 第 12 节，两融使用的深交所官网补录见文末。 [阶段 3 正式验收](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-three-evidence) · [阶段 4 终验](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-phase-four-accepted)
 
 已有 ETF 份额规模按年发布的隔离实测，一次作业发布 243 份文件、243 条物化和 486 条检查，用时 11.84 秒。该数据仅用于证明年度发布与事件登记做法可行，两项市场统计分别测量自己的源下载、年度发布和终验耗时后再扩大范围。 [沪深市场每日交易统计 LLD](dagster-daily-info-raw-low-level-design-v1.md#daily-info-history) · [深圳市场每日交易概况 LLD](dagster-sz-daily-info-raw-low-level-design-v1.md#sz-daily-info-history) · [ETF 年度发布实测](dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-isolated-acceptance)
 
@@ -196,4 +196,4 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 
 ### 深交所官网历史数据补录
 
-2026-12-02，管理员批准将 9 个已核验日期的深交所官网「证券类别统计」按交易日发布到独立来源的 DG Raw。每项深市分母优先取同日 Tushare 两个 A 股板块的有效值。缺失或无效时，使用官网同日同板块的值。2022-02-07 同批补录，当前三年走势覆盖另外 8 日。发布、检查及后端验收以[深圳市场每日交易概况 Raw LLD 第 13 节](dagster-sz-daily-info-raw-low-level-design-v1.md#13-深交所官网证券类别统计补录)为准。
+2026-12-02，深交所官网「证券类别统计」的 9 个交易日已发布到独立来源的正式 DG Raw 并通过检查。每项深市分母优先取同日 Tushare 两个 A 股板块的有效值。缺失或无效时，使用官网同日同板块的值。2022-02-07 同批补录，当前三年走势覆盖另外 8 日。正式发布证据见[深圳市场每日交易概况 Raw LLD 第 13 节](dagster-sz-daily-info-raw-low-level-design-v1.md#13-深交所官网证券类别统计补录)。页面验收见[沪深两融概览与走势 LLD 收尾记录](../../../wealth/docs/pages/wealth-exploration/market-margin-low-level-design-v1.md#10-本机交付收尾)。
