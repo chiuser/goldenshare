@@ -6,9 +6,9 @@ from dataclasses import replace
 def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
     from . import (
-        adjacent_typical_price, atr, bbi, bias, bollinger_bands, cci, cr, dmi, donchian_channel, ema,
-        kdj, keltner_channel, macd, mfi, moving_average, nine_turn, price,
-        rolling_extrema, rolling_sum, rsi, trend_channel, true_range, vr, wilder, williams_r,
+        adjacent_typical_price, atr, bbi, bias, bollinger_bands, cci, close_lag, cr, dmi,
+        donchian_channel, ema, kdj, keltner_channel, macd, mfi, moving_average, mtm, nine_turn, price,
+        roc, rolling_extrema, rolling_sum, rsi, series_sma, trend_channel, true_range, vr, wilder, williams_r,
     )
 
     nine_turn_definition = nine_turn.DEFINITION
@@ -49,6 +49,12 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (cci.DEFINITION, cci.CCICalculation),
         (adjacent_typical_price.DEFINITION, adjacent_typical_price.AdjacentTypicalPriceCalculation),
         (rolling_sum.DEFINITION, rolling_sum.RollingSumCalculation),
+        (close_lag.DEFINITION, close_lag.CloseLagCalculation),
+        (series_sma.DEFINITION, series_sma.SeriesSMACalculation),
+        (roc.VALUE_DEFINITION, roc.create_value_calculation),
+        (roc.DEFINITION, roc.create_calculation),
+        (mtm.VALUE_DEFINITION, mtm.create_value_calculation),
+        (mtm.DEFINITION, mtm.create_calculation),
         (mfi.FLOW_DEFINITION, mfi.MoneyFlowCalculation),
         (mfi.DEFINITION, mfi.MFICalculation),
         (cr.MOVEMENT_DEFINITION, cr.CRMovementCalculation),

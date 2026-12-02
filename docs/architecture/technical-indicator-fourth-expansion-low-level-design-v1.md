@@ -27,9 +27,9 @@
 | 阶段 | 文件及节点 | 分工 |
 | --- | --- | --- |
 | 1 | `bias.py`、`bbi.py` | 直接绑定现有 `window_mean(period)`。BIAS 将均值与当根收盘按 `seq` 对应。BBI 按 `seq` 对齐四个均值并等权求平均。条件与算术表达式落实 §1 的空值规则。 |
-| 2 | `close_lag.py` 内部节点 `close_lag` | 输入为现有行情批次中的收盘价，计算 `lag(close,N) over (order by seq)`。先对含保留行情的整批计算，再筛出本批新序号。某位置之前不足 N 根行情时保留该序号并输出空值。N 相同的 ROC、MTM 共用该节点。 |
-| 2 | `roc.py`、`mtm.py`，内部节点 `roc_value`、`mtm_value` | 各主线节点用当前收盘和 `close_lag` 计算 `seq/value`。主线节点的参数只有 `period`，同回看期但不同伴随周期的请求可共享主线。公开节点按 `seq` 合并主线和均值输出 `value/signal`。 |
-| 2 | `series_sma.py` 内部节点 `series_sma` | 通过 `SeriesInput` 绑定现有 `rolling_sum(period=M)` 的输出。`rolling_sum` 另通过 `SeriesInput` 绑定各自主线的 `value`。`series_sma` 把完整窗口的和除以 M，`NULL` 自然保留。相同主线和 M 可复用，ROC、MTM 与 DFMA 的主线各自计量和执行。 |
+| 2 | `close_lag.py` 内部节点 `close_lag` | 用现有行情批次计算 `lag(close,N) over (order by seq)`，先计算含保留行情的整批，再筛出本批新序号，交付当前收盘和 N 根前的收盘。历史不足时只有前价为空。相同 N 的 ROC、MTM 共用该节点。 |
+| 2 | `roc.py`、`mtm.py`，内部节点 `roc_value`、`mtm_value` | 两项主线共用 `close_lag.py` 的执行结构，从同一张依赖表取当前和历史收盘价，各自应用固定公式输出 `seq/value`。主线节点的参数只有 `period`，同回看期但不同伴随周期的请求可共享主线。 |
+| 2 | `series_sma.py` 内部节点 `series_sma` | 通过 `SeriesInput` 绑定现有 `rolling_sum(period=M)` 的输出。`rolling_sum` 另通过 `SeriesInput` 绑定各自主线的 `value`。`series_sma` 把完整窗口的和除以 M，`NULL` 自然保留。相同主线和 M 可复用，ROC、MTM 与 DFMA 的主线各自计量和执行。三个公开算子复用同文件的双线组装，按 `seq` 输出 `value/signal`。 |
 | 3 | `dfma.py`，内部节点 `dfma_difference` | 差值节点只接收 `fast/slow`，绑定两个 `window_mean`，按 `seq` 求短线减长线。公开节点复用 `series_sma` 形成伴随线，并将两列按 `seq` 合并。 |
 
 MA 和 BOLL 目前用同一 `window_mean` 定义与周期。BIAS、BBI、DFMA 主线也按同一参数绑定，继续使用该节点。直接读行情的节点声明 `close`。只消费派生输出的节点由依赖提供所需字段。新增简单投影及组合写入各自节点的固定 SQL 步骤和批表，沿用 `SqlStep`、固定表角色和参数绑定。 [收盘均值](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py) · [BOLL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/bollinger_bands.py) · [滚动求和 SQL](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/rolling_sum.sql)
@@ -104,3 +104,11 @@ MA 和 BOLL 目前用同一 `window_mean` 定义与周期。BIAS、BBI、DFMA �
 阶段一新增 BIAS、BBI 并直接绑定既有 `window_mean`。57 项定向回归通过，覆盖首值、均线为零、重复 BBI 周期、批大小为 1、两种复权、来源拒绝和输入资源上限。有界 DG 返回 500 根时，默认 BIAS、三周期 BIAS、默认 BBI 分别交付 505、523、519 根。默认 BIAS/BBI 与 MA/BOLL 合算仍为 519 根，两种复权各执行四个不同周期的均值，原 MA/BOLL 日期、版本、字段和未舍入输出与冻结结果逐项一致。联合请求登记文件数分别为 519、1,039，逻辑处理量各 12,966 行，耗时分别为 220.8、453.2 毫秒。
 
 独立分数计算对照的最大绝对差，BIAS 不超过 `4.33×10⁻¹⁴`，BBI 不超过 `4.55×10⁻¹³` 元。2026-06-04 的不复权 BBI 按原收盘价小数精确计算为 1297.805 元，运行值 1297.8049999999998 元，浮点舍入在该临界点与分数参考的浮点转换相差一分。用方案中两个截止日核对 BBI，两个行情口径各 477 个重叠日的两位显示逐项一致，未舍入差最大 `2.28×10⁻¹³` 元。阶段一通过，以相同源行情和复权基准的分页一致性继续验收。
+
+## 8. 阶段二验收
+
+先单独执行 `close_lag` 的 3 个跨批用例，再接入 ROC、MTM 双线。70 项定向回归通过。采用收盘价等于零的人工样本，核对 ROC 空值退出后恢复、MTM 此时仍出值，且伴随周期为 1 时等于主线。用执行统计核对不同回看期各算一次、相同回看期共用，改变伴随周期时复用主线，两个同周期伴随线仍分别绑定各自输入。
+
+DG 贵州茅台 2026-11-20 截止的两种行情口径，ROC、MTM 无论单项或联合均交付 517 根并返回 500 根。联合请求各执行一次收盘价引用、两个完整滚动和。两种行情口径分别登记 517、1,035 个文件，逻辑处理量各为 12,397 行，耗时 152.6、531.0 毫秒。四列均与独立参考保留两位小数后一致，最大未舍入差约 `1.11×10⁻¹⁴`。
+
+隔离样本分别在保留行情和保存派生尾部时取消，两次都在已交付 2 根时释放资源。同参重试读 10 根，(R=6，W=4)，结果逐项一致。定位在取消和重试分别访问 10 个价格文件。取消登记共 13 个文件，另含最新基准及已转换两根的复权因子。重试登记共 20 个文件，最新基准文件复用同日期因子。读取统计和资源清理符合阶段二条件。
