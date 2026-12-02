@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>9 个已注册算子（7 个公开、2 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>28 组指标</strong>。28 组按计算公式计数，合并复权方式、周期和同一指标的多条线。候选算子名称便于讨论，实际 ID 和公式以该项选型决议为准。</p>
+    <p class="intro">当前收录通用算子库 <strong>11 个已注册算子（8 个公开、3 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>27 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -178,7 +178,7 @@
 
   <section id="first" aria-labelledby="first-title">
     <h2 id="first-title">首批算子与接入顺序</h2>
-    <p>实施边界、分步验收和指标默认参数见<a href="technical-indicator-first-expansion-plan-v1.md">首批扩充方案</a>。下表记录计划接入的计算，当前注册状态以上一节为准。</p>
+    <p>实施边界、分步验收和指标默认参数见<a href="technical-indicator-first-expansion-plan-v1.md">首批扩充方案</a>。下表各行标出新增算子的当前状态。</p>
     <ol>
       <li><strong>真实波幅 → Wilder ATR。</strong> 先验收真实波幅、种子和跨批衔接，按 Wilder 误差衰减与有界对照推导预热。</li>
       <li><strong>EMA → EXPMA 参数验收。</strong> 先验证同一 EMA 算法能处理收盘价和组合指标所需的指定序列。</li>
@@ -190,14 +190,14 @@
         <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
         <tbody>
           <tr id="true-range">
-            <th scope="row">真实波幅<small>拟内部复用</small></th>
+            <th scope="row"><code>true_range</code><small>内部 · 1.0.0</small></th>
             <td>TR</td>
             <td><code>max(H−L, |H−前 C|, |L−前 C|)</code>。以同一复权序列的前收计算跳空，源样本首根缺前收时为空。</td>
             <td>上游为行情高、低、收盘价。下游为 <a href="#atr">ATR</a>、<a href="#dmi">DMI</a>。</td>
             <td>1 根。跨批需保留上一根收盘价。</td>
           </tr>
           <tr id="atr">
-            <th scope="row"><code>atr</code><small>首批 · Wilder 平滑已确认</small></th>
+            <th scope="row"><code>atr</code><small>公开 · 1.0.0 · Wilder 平滑</small></th>
             <td>ATR 平均真实波幅</td>
             <td>采用 Wilder 平滑。初值为首 <code>N</code> 个有效 TR 的均值，随后 <code>ATR=前 ATR+(TR−前 ATR)/N</code>。方案默认周期为 20，和简单平均的对照见<a href="#atr-selection">选型记录</a>。</td>
             <td>上游为 <a href="#true-range">TR</a>。下游为 <a href="#ktn">肯特纳通道</a>。</td>

@@ -1,6 +1,6 @@
 # 技术指标算子库首批扩充方案 v1
 
-**2026-12-02 · 方案与实施 LLD 已编制，待分阶段开发。** 管理员已确认首批范围、默认参数、ATR 采用 Wilder 平滑，以及将现有 MACD 和趋势通道的 EMA 计算迁入独立 EMA 算子。现有源码仍按原实现运行。本方案承接[算子库整体设计](technical-indicator-operator-library-low-level-design-v1.md)，公式清单见[算子清单](technical-indicator-operator-catalog.html#first)，文件分工、预热实测及验收见[本期实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
+**2026-12-02 · 阶段一已实现并通过有界核验。** 管理员已确认首批范围、默认参数、ATR 采用 Wilder 平滑，以及将现有 MACD 和趋势通道的 EMA 计算迁入独立 EMA 算子。本方案承接[算子库整体设计](technical-indicator-operator-library-low-level-design-v1.md)，公式清单见[算子清单](technical-indicator-operator-catalog.html#first)，文件分工、预热实测及阶段验收见[本期实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
 
 ## 1. 目标与范围
 

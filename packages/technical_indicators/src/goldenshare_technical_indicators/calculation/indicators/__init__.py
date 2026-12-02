@@ -5,7 +5,7 @@ from dataclasses import replace
 
 def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
-    from . import bollinger_bands, kdj, macd, moving_average, nine_turn, price, trend_channel
+    from . import atr, bollinger_bands, kdj, macd, moving_average, nine_turn, price, trend_channel, true_range
 
     nine_turn_definition = nine_turn.DEFINITION
     if enable_index_minute_nine_turn:
@@ -25,6 +25,8 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (kdj.DEFINITION, kdj.KDJCalculation),
         (nine_turn_definition, nine_turn.NineTurnCalculation),
         (trend_channel.DEFINITION, trend_channel.TrendChannelCalculation),
+        (true_range.DEFINITION, true_range.TrueRangeCalculation),
+        (atr.DEFINITION, atr.ATRCalculation),
     ):
         registry.register(definition, factory)
     registry.freeze()
