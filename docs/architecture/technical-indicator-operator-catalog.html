@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>技术指标算子库算子清单</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #19242c;
+      --muted: #49585f;
+      --accent: #085b50;
+      --line: #d6dfdd;
+      --paper: #fff;
+      --wash: #f4f7f6;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--wash);
+      font: 1rem/1.65 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main { width: min(100% - 3rem, 86rem); margin: 0 auto; padding: 3rem 0; }
+    h1, h2, h3 { line-height: 1.3; }
+    h1 { margin: .35rem 0 1rem; font-size: clamp(1.9rem, 4vw, 3rem); letter-spacing: -.035em; }
+    h2 { margin: 0 0 1rem; font-size: 1.65rem; }
+    h3 { margin: 1.6rem 0 .65rem; font-size: 1.15rem; }
+    p { margin: .55rem 0 1rem; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: .2rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: .92em;
+      overflow-wrap: anywhere;
+    }
+    .intro { max-width: 60rem; }
+    .meta, small { color: var(--muted); }
+    small { display: block; margin-top: .3rem; font-size: .85rem; }
+    nav { margin: 1.75rem 0 2.5rem; border-block: 1px solid var(--line); }
+    nav ul { display: flex; flex-wrap: wrap; gap: .45rem 1.55rem; padding: .8rem 0; margin: 0; list-style: none; }
+    section { margin: 0 0 2.7rem; }
+    section > p, section > ol { max-width: 67rem; }
+    ol { padding-left: 1.5rem; }
+    li + li { margin-top: .35rem; }
+    nav li + li { margin-top: 0; }
+    .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: .45rem; }
+    table { border-collapse: collapse; width: 100%; min-width: 58rem; background: var(--paper); font-size: .93rem; }
+    th, td { padding: .7rem .85rem; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+    thead th { background: #e6efec; }
+    tbody tr:nth-child(even) { background: #fafcfb; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    tbody th { width: 15%; }
+    td:nth-child(2) { width: 13%; }
+    td:nth-child(3) { width: 32%; }
+    td:nth-child(4), td:nth-child(5) { width: 20%; }
+    tr:target { outline: 2px solid var(--accent); outline-offset: -2px; background: #e8f5f1; }
+    .example { border-left: .22rem solid var(--accent); padding: .2rem 0 .2rem 1rem; }
+    .example p:last-child { margin-bottom: 0; }
+    @media (max-width: 42rem) {
+      main { width: calc(100% - 2rem); padding-top: 1.75rem; }
+      section { margin-bottom: 2rem; }
+    }
+    @media print {
+      main { width: 100%; padding: 0; }
+      body { background: #fff; }
+      .table-scroll { overflow: visible; }
+      table { min-width: 0; font-size: 9pt; }
+      th, td { padding: .35rem; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
+    <h1>技术指标算子库算子清单</h1>
+    <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
+    <p class="intro">当前收录通用算子库 <strong>9 个已注册算子（7 个公开、2 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>28 组指标</strong>。28 组按计算公式计数，合并复权方式、周期和同一指标的多条线。候选算子名称便于讨论，实际 ID 和公式以该项选型决议为准。</p>
+  </header>
+  <nav aria-label="文档目录">
+    <ul>
+      <li><a href="#rules">选型与预热</a></li>
+      <li><a href="#current">现有算子</a></li>
+      <li><a href="#first">首批算子</a></li>
+      <li><a href="#atr-selection">ATR 选型</a></li>
+      <li><a href="#backlog">后续指标</a></li>
+      <li><a href="#sources">依据</a></li>
+    </ul>
+  </nav>
+
+  <section id="rules">
+    <h2>选型与预热</h2>
+    <ol>
+      <li><strong>逐项记录决议。</strong> 记录指标用途、对比过的公式、选定公式与原因、参数及初值、首个有效值和空值规则、输入与输出单位、上下游算子、预热推导及样本误差。评审后补记日期和算法版本。</li>
+      <li><strong>先定目标范围，再向前取预热。</strong> 从截止日期选出需返回的 K 线，再从第一条目标 K 线向更早取足前置历史。按时间正序计算，输出目标范围。窗口依赖按链路推导前置长度，并行链路取最大需求，一次取齐同一批行情所需字段。</li>
+      <li><strong>先实现依赖，再实现组合。</strong> 同一次请求中的输入序列、证券、周期、复权、参数、算法版本和初始化口径都相同时，可复用中间结果。沿用现有依赖展开与执行顺序。分批时保留滚动窗口或递推状态，分页查询用重叠日期对照。</li>
+    </ol>
+    <p><strong>表中记法。</strong> <code>O/H/L/C/V</code> 为开盘、最高、最低、收盘和成交量，<code>前 C</code> 为同一复权序列上一根收盘价，<code>TP</code> 为典型价 <code>(H + L + C) / 3</code>。<code>SMAₙ</code>、<code>SUMₙ</code> 表示含当前根的最近 <code>N</code> 根简单平均、求和。预热栏的根数均指<strong>第一条目标 K 线之前</strong>的额外根数。递推公式另需验证起点误差与历史可用性。</p>
+  </section>
+
+  <section id="current" aria-labelledby="current-title">
+    <h2 id="current-title">现有算子</h2>
+    <p>按仓库当前注册和实现记录。财势乾坤 r4.1 由同一共享包中的独立入口提供，见<a href="calculation-operator-shared-package-plan-v1.md">计算算子共享包方案</a>。</p>
+    <div class="table-scroll" role="region" aria-labelledby="current-title" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与初值</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
+        <tbody>
+          <tr id="price">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/price.py"><code>price</code></a><small>公开 · 1.0.0</small></th>
+            <td>行情输出</td>
+            <td>输出输入会话已经准备的开高低收、成交量和成交额。成交量为股，成交额为元。</td>
+            <td>上游为标准化行情。下游为请求中的行情输出消费者。</td>
+            <td>0 根。</td>
+          </tr>
+          <tr id="window-mean">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py"><code>window_mean</code></a><small>内部 · 1.0.0</small></th>
+            <td>收盘价滚动均值</td>
+            <td><code>SMAₙ(C)</code>。完整窗口才出值。</td>
+            <td>上游为收盘价。下游为 <a href="#ma">MA</a>、<a href="#boll">BOLL</a>。</td>
+            <td><code>N−1</code> 根。</td>
+          </tr>
+          <tr id="ma">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py"><code>ma</code></a><small>公开 · 1.0.0</small></th>
+            <td>MA 简单移动平均</td>
+            <td><code>SMAₙ(C)</code>，默认 <code>N=20</code>，窗口不足时为空。</td>
+            <td>上游为 <a href="#window-mean"><code>window_mean</code></a>。下游候选为 BIAS、BBI、DFMA 和 DPO 的均值计算。</td>
+            <td><code>N−1</code> 根，默认 19 根。</td>
+          </tr>
+          <tr id="boll">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/bollinger_bands.py"><code>boll</code></a><small>公开 · 1.0.0</small></th>
+            <td>BOLL 布林带</td>
+            <td>中轨 <code>SMAₙ(C)</code>，上下轨为中轨 ± <code>P × 总体标准差ₙ(C)</code>。默认 <code>N=20, P=2</code>，窗口不足三条线均为空。</td>
+            <td>上游为 <a href="#window-mean"><code>window_mean</code></a>和收盘价。下游为行情图表。</td>
+            <td><code>N−1</code> 根，默认 19 根。</td>
+          </tr>
+          <tr id="macd">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/macd.py"><code>macd</code></a><small>公开 · 2.0.0</small></th>
+            <td>MACD 指数平滑异同移动平均</td>
+            <td><code>DIF=EMA快(C)−EMA慢(C)</code>，<code>DEA=EMA信号(DIF)</code>，柱 <code>2×(DIF−DEA)</code>。默认 <code>12/26/9</code>。两个价格 EMA 以首个收盘价为初值，首根 DIF、DEA 和柱均为 0。</td>
+            <td>现有上游为收盘价，EMA 在内部完成。下游包括行情图表和使用这些计算值的识别流程。首批扩充将收盘价快慢线与 DIF 信号线的平滑迁到独立 <a href="#ema">EMA</a>。</td>
+            <td>按快、慢、信号周期和现行误差预算推导。详情见 <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/macd_warmup.sql">MACD 预热 SQL</a>。</td>
+          </tr>
+          <tr id="window-range">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py"><code>window_range</code></a><small>内部 · 1.0.0</small></th>
+            <td>KDJ 的 RSV</td>
+            <td><code>100×(C−区间最低)/(区间最高−区间最低)</code>。等高低时为 50，真实起点用已有窗口。输出为 RSV。</td>
+            <td>上游为高、低、收盘价。下游为 <a href="#kdj">KDJ</a>。</td>
+            <td><code>N−1</code> 根。</td>
+          </tr>
+          <tr id="kdj">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/kdj.py"><code>kdj</code></a><small>公开 · 2.0.0</small></th>
+            <td>KDJ 随机指标</td>
+            <td><code>K=前K+(RSV−前K)/k</code>，<code>D=前D+(K−前D)/d</code>，<code>J=3K−2D</code>。默认 <code>N/k/d=9/3/3</code>，递推初值 K、D 均为 50。</td>
+            <td>上游为 <a href="#window-range"><code>window_range</code></a> 的 RSV。下游为行情图表。</td>
+            <td>覆盖 <code>N−1</code> 根窗口，并按递推参数及误差预算确定前置总长度。见 <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/kdj_warmup.sql">KDJ 预热 SQL</a>。</td>
+          </tr>
+          <tr id="nineturn">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/nine_turn.py"><code>nineturn</code></a><small>公开 · 1.0.0</small></th>
+            <td>九转</td>
+            <td>用当前收盘和前第 4 根收盘比较。同向加一，换向从 1 算，相等或历史不足归零，输出计数上限为 13。</td>
+            <td>上游为收盘价。下游为九转标记。</td>
+            <td>前置 16 根。跨批保留 4 根收盘价及计数状态。</td>
+          </tr>
+          <tr id="trend-channel">
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py"><code>trend_channel</code></a><small>公开 · 1.0.0</small></th>
+            <td>趋势通道</td>
+            <td>四轨 <code>EMA₂₅(H)</code>、<code>EMA₂₅(L)</code>、<code>EMA₉₀(H)</code>、<code>EMA₉₀(L)</code>。各线以对应序列首值起算。</td>
+            <td>现有上游为最高、最低价。下游为行情图表。首批扩充将四轨的平滑迁到独立 <a href="#ema">EMA</a>。</td>
+            <td>固定 500 根。到达真实起点时使用已有历史。此数适用现有四轨。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="first" aria-labelledby="first-title">
+    <h2 id="first-title">首批算子与接入顺序</h2>
+    <p>实施边界、分步验收和指标默认参数见<a href="technical-indicator-first-expansion-plan-v1.md">首批扩充方案</a>。下表记录计划接入的计算，当前注册状态以上一节为准。</p>
+    <ol>
+      <li><strong>真实波幅 → Wilder ATR。</strong> 先验收真实波幅、种子和跨批衔接，按 Wilder 误差衰减与有界对照推导预热。</li>
+      <li><strong>EMA → EXPMA 参数验收。</strong> 先验证同一 EMA 算法能处理收盘价和组合指标所需的指定序列。</li>
+      <li><strong>MACD 和现有趋势通道迁移到独立 EMA。</strong> 各自完成现行行为对照，并移除原算子中的 EMA 递推实现。</li>
+      <li><strong>典型价 → EMA，和 ATR 一起组成肯特纳通道。</strong> 计算中轨与上下轨，并验证同一请求里相同的 ATR 或 EMA 只执行一次。不同周期的 ATR 可共用真实波幅。</li>
+    </ol>
+    <div class="table-scroll" role="region" aria-labelledby="first-title" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
+        <tbody>
+          <tr id="true-range">
+            <th scope="row">真实波幅<small>拟内部复用</small></th>
+            <td>TR</td>
+            <td><code>max(H−L, |H−前 C|, |L−前 C|)</code>。以同一复权序列的前收计算跳空，源样本首根缺前收时为空。</td>
+            <td>上游为行情高、低、收盘价。下游为 <a href="#atr">ATR</a>、<a href="#dmi">DMI</a>。</td>
+            <td>1 根。跨批需保留上一根收盘价。</td>
+          </tr>
+          <tr id="atr">
+            <th scope="row"><code>atr</code><small>首批 · Wilder 平滑已确认</small></th>
+            <td>ATR 平均真实波幅</td>
+            <td>采用 Wilder 平滑。初值为首 <code>N</code> 个有效 TR 的均值，随后 <code>ATR=前 ATR+(TR−前 ATR)/N</code>。方案默认周期为 20，和简单平均的对照见<a href="#atr-selection">选型记录</a>。</td>
+            <td>上游为 <a href="#true-range">TR</a>。下游为 <a href="#ktn">肯特纳通道</a>。</td>
+            <td>种子需要 <code>N</code> 根前置历史，再按允许误差推导从种子到目标首根的递推长度。长短历史分别对照。</td>
+          </tr>
+          <tr id="ema">
+            <th scope="row"><code>ema</code><small>首批 · 可直接调用及复用</small></th>
+            <td>EMA 指数移动平均</td>
+            <td><code>EMA=前 EMA+2/(N+1)×(x−前 EMA)</code>，从首个有效 <code>x</code> 起算。沿用各现有指标的初始化与精度口径。公开入口计算收盘价的 EMA，方案默认周期为 20。</td>
+            <td>上游可为收盘、最高、最低、<a href="#typical-price">典型价</a>或计算得到的序列，例如 DIF。下游为 EXPMA、KTN、MACD、趋势通道、TRIX、MASS。</td>
+            <td>按周期、初值误差和允许误差推导。经过 <code>k</code> 次更新，初值误差乘 <code>(1−2/(N+1))ᵏ</code>。派生序列另计其前置历史。</td>
+          </tr>
+          <tr id="expma">
+            <th scope="row"><a href="#ema"><code>ema</code> 的两组参数</a><small>首批 · 参数验收</small></th>
+            <td>EXPMA 双指数平均线</td>
+            <td>输出为 <code>EMA₁₂(C)</code>、<code>EMA₅₀(C)</code>，两条线可各自独立请求。</td>
+            <td>上游为两个 <a href="#ema">EMA</a> 实例。下游为需要双均线的调用方。</td>
+            <td>取两条线各自需求的最大值。</td>
+          </tr>
+          <tr id="typical-price">
+            <th scope="row">典型价<small>拟内部复用</small></th>
+            <td>TP</td>
+            <td><code>(H+L+C)/3</code>。</td>
+            <td>上游为高、低、收盘价。下游为 <a href="#ktn">肯特纳通道</a>、<a href="#cci">CCI</a>、<a href="#mfi">MFI</a>和 <a href="#cr">CR</a> 的候选公式。</td>
+            <td>0 根。</td>
+          </tr>
+          <tr id="ktn">
+            <th scope="row"><code>ktn</code><small>首批 · 方案公式</small></th>
+            <td>KTN 肯特纳通道</td>
+            <td>方案采用中轨 <code>EMAₙ(TP)</code>、上下轨 <code>中轨 ± P×Wilder ATRₘ</code>，默认 <code>N=20, M=10, P=2</code>。Tushare 同参数的简单平均 ATR 作为波幅突变和平静恢复阶段的对照。</td>
+            <td>上游为 <a href="#typical-price">典型价</a>、<a href="#ema">EMA</a>、<a href="#atr">ATR</a>。下游为行情图表或通道计算消费者。</td>
+            <td>取已选中轨 EMA 和带宽 ATR 两条链中较大的前置需求。上下轨等待带宽出值。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="atr-selection">
+    <h2>ATR 选型｜Wilder 平滑与简单平均</h2>
+    <p><strong>2026-12-02 已确认 ATR 采用 Wilder 平滑。</strong> 它让一次异常波动的影响逐步衰减，适合观察连续变化的波幅。需要读数严格表示“最近 N 根真实波幅的平均”时，简单平均的语义更直接。两者同取 <code>N</code> 时的响应速度取决于波幅序列。<a href="https://ta-lib.org/functions/atr.html">TA-Lib 的 Wilder 公式</a> · <a href="https://www.tradingview.com/support/solutions/43000501823-average-true-range-atr/">TradingView 的 ATR 平滑选项</a></p>
+    <div class="example">
+      <p><strong>可手算的例子。</strong> 设平时每根 TR 为 2 元，中间仅一根跳到 22 元，随后回到 2 元。以 <code>N=20</code> 计算，跳变当根两种方法都是 3 元。此后简单平均保持在 3 元，直到异常值离开窗口的那根直接回到 2 元。Wilder 在同一根为 <code>2+(3−2)×(19/20)²⁰</code>，约 2.36 元，此前也逐根衰减。</p>
+    </div>
+    <p><strong>预热如何验证。</strong> 以所能取得的真实起点或足够长的同口径基准计算对照，在重叠交易日比较不同前置长度的误差。Wilder 种子差异经过 <code>k</code> 次递推后乘 <code>(1−1/N)ᵏ</code>。从窗口起算的前置需求包含构造首 <code>N</code> 个有效 TR 所需的历史，以及达到目标精度所需的递推。简单平均的历史长度由公式直接确定。周期、容差和允许的读数开销在对应选型中写明依据。</p>
+    <p><strong>Tushare 对照。</strong> 在贵州茅台 2024-02-01 至 2024-08-30 的 140 根日线中，取末 80 个不复权对照点，<code>ATR(20)</code> 与简单平均吻合。2024-08-30 源值为 26.51 元，同输入的 Wilder 算法约为 28.63 元。寒武纪样本从 2020-07-20 上市首日取至 2020-09-11，共 40 根。不复权、前复权的 7 个 EMA 周期、2 个 EXPMA 周期、简单平均 ATR 及使用简单平均带宽的肯特纳三轨，首值位置均吻合对应公式，已出值的最大绝对差小于 0.000008 元。该误差是对应公式的样本观察值。<a href="https://tushare.pro/document/2?doc_id=328">Tushare 输出字段</a> · <a href="https://www.sse.com.cn/disclosure/announcement/listing/ipo/c/c_20200717_78749873.shtml">寒武纪上市公告</a></p>
+    <p><strong>首批验收。</strong> Wilder ATR 和采用 Wilder 带宽的肯特纳通道用独立公式对照。覆盖波幅突增、突增后回落、持续升降和短历史，按对应方案记录误差及所需预热。<a href="technical-indicator-first-expansion-plan-v1.md">首批扩充方案</a></p>
+  </section>
+
+  <section id="backlog" aria-labelledby="backlog-title">
+    <h2 id="backlog-title">后续指标与公式候选</h2>
+    <p>下表逐项记录第一轮可审查的候选。参数用 <code>N</code>、<code>M</code> 表示，公式对应的窗口推导供选型比较。初值、单位、窗口未满、分母为零和相等价格的具体行为，在各自评审时确认。</p>
+    <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">候选算子</th><th scope="col">技术指标</th><th scope="col">候选公式与待决定问题</th><th scope="col">上下游算子</th><th scope="col">候选预热窗口</th></tr></thead>
+        <tbody>
+          <tr id="rsi">
+            <th scope="row"><code>rsi</code></th><td>RSI 相对强弱</td>
+            <td>将收盘差拆为上涨量、下跌量的绝对值，各做 Wilder 平滑，输出 <code>100×平均上涨量/(平均上涨量+平均下跌量)</code>。比较均值起算与首个变化起算。<a href="https://ta-lib.org/functions/rsi.html">公式参考</a></td>
+            <td>上游为收盘价变化及平滑。下游为使用相对强弱的指标或图表。</td>
+            <td>由种子、递推精度和是否已有前收价决定。用平盘验证分母及误差。</td>
+          </tr>
+          <tr id="taq">
+            <th scope="row"><code>taq</code></th><td>唐奇安通道</td>
+            <td>上轨为 N 根最高价、下轨为 N 根最低价，中轨为两者均值。先比较含当前根的通道与使用前一根通道判断突破的用途。<a href="https://www.tradingview.com/support/solutions/43000502253-donchian-channels-dc/">公式参考</a></td>
+            <td>上游为滚动最高、最低价。下游为通道图表或突破判断。</td>
+            <td>含当前根为 <code>N−1</code> 根。若输出整组仅用前 N 根，需 <code>N</code> 根。</td>
+          </tr>
+          <tr id="wr">
+            <th scope="row"><code>wr</code></th><td>威廉指标</td>
+            <td>候选比较 <code>100×(区间最高−C)/(区间最高−区间最低)</code> 与该结果取负。源样本为 0 到 100，传统 %R 为 −100 到 0。<a href="https://ta-lib.org/functions/willr.html">公式参考</a></td>
+            <td>上游与 <a href="#taq">TAQ</a> 共用滚动最高、最低价。下游为指标图表。</td>
+            <td>含当前根为 <code>N−1</code> 根。</td>
+          </tr>
+          <tr id="cci">
+            <th scope="row"><code>cci</code></th><td>CCI 顺势指标</td>
+            <td><code>(TP−SMAₙ(TP))/(0.015×平均绝对偏差)</code>。窗口内每个 TP 都与当前窗口的同一个均值比较。<a href="https://ta-lib.org/functions/cci.html">公式参考</a></td>
+            <td>上游为 <a href="#typical-price">典型价</a>、均值与平均绝对偏差。下游为指标图表。</td>
+            <td><code>N−1</code> 根。</td>
+          </tr>
+          <tr id="dmi">
+            <th scope="row"><code>dmi</code></th><td>DMI 动向指标</td>
+            <td>比较相邻高低点得到 <code>+DM/−DM</code>。同样平滑 DM 和 TR 后，<code>±DI=100×平滑(±DM)/平滑(TR)</code>，<code>DX=100×|+DI−−DI|/(+DI+−DI)</code>，再平滑成 ADX。ADXR 候选为当前 ADX 与前 M 根 ADX 均值。源样本支持滚动求和和均值，另评估 Wilder。<a href="https://www.tradingview.com/support/solutions/43000502250-directional-movement-dmi/">公式参考</a></td>
+            <td>上游为 <a href="#true-range">TR</a>、相邻高低点及平滑。下游为趋势方向和强度。</td>
+            <td>滚动候选的 ADXR 需要 <code>N+2M−1</code> 根，源参考为 14、6。若选 Wilder，需要按依赖链推导递推误差。</td>
+          </tr>
+          <tr id="roc">
+            <th scope="row"><code>roc</code></th><td>ROC 变动率</td>
+            <td><code>100×(C/前第 N 根 C−1)</code>，伴随线候选为最近 M 根 ROC 均值。<a href="https://ta-lib.org/functions/roc.html">公式参考</a></td>
+            <td>上游为前 N 根收盘和均值。下游为候选的 TRIX 一期变动率。</td>
+            <td>主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
+          </tr>
+          <tr id="mtm">
+            <th scope="row"><code>mtm</code></th><td>MTM 动量指标</td>
+            <td><code>C−前第 N 根 C</code>，伴随线候选为最近 M 根 MTM 均值。</td>
+            <td>上游与 <a href="#roc">ROC</a> 共用回看收盘。下游为指标图表。</td>
+            <td>主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
+          </tr>
+          <tr id="bias">
+            <th scope="row"><code>bias</code></th><td>BIAS 乖离率</td>
+            <td><code>100×(C/SMAₙ(C)−1)</code>。周期独立选取。</td>
+            <td>上游为 <a href="#ma">MA</a>、收盘价。下游为指标图表。</td>
+            <td>每项 <code>N−1</code> 根，多周期合并时取最大需求。</td>
+          </tr>
+          <tr id="bbi">
+            <th scope="row"><code>bbi</code></th><td>BBI 多空指标</td>
+            <td>若干不同周期收盘价 MA 的等权平均。样本中不复权对照周期为 <code>3/6/12/20</code>。周期按用途比较确定。</td>
+            <td>上游为多个 <a href="#ma">MA</a>。下游为指标图表。</td>
+            <td>最长 MA 周期减 1 根。</td>
+          </tr>
+          <tr id="dfma">
+            <th scope="row"><code>dfma</code></th><td>DFMA 平行线差</td>
+            <td>候选为 <code>短 SMA(C)−长 SMA(C)</code>，伴随线为差值的 <code>SMAₘ</code>。已用源样本核对 <code>10/50/10</code>。</td>
+            <td>上游为两个 <a href="#ma">MA</a> 及差值均值。下游为指标图表。</td>
+            <td>主线为长周期减 1，伴随线再加 <code>M−1</code> 根。</td>
+          </tr>
+          <tr id="trix">
+            <th scope="row"><code>trix</code></th><td>TRIX 三重指数平滑</td>
+            <td>对收盘价连续做三次 EMA，再取一期百分比变化。伴随线在简单平均和 EMA 间选型。<a href="https://www.tradingview.com/support/solutions/43000502331-trix/">公式参考</a></td>
+            <td>上游为 <a href="#ema">EMA</a>、变动率及伴随线平均。下游为指标图表。</td>
+            <td>合并三层递推误差，并计入一期变动与伴随线前置需求。</td>
+          </tr>
+          <tr id="mass">
+            <th scope="row"><code>mass</code></th><td>MASS 梅斯线</td>
+            <td>候选为 <code>SUMₙ(E₁/E₂)</code>，其中 <code>E₁=EMA(H−L)</code>、<code>E₂=EMA(E₁)</code>。另选伴随线平滑，并验证区间长期为零时的处理。<a href="https://www.tradingview.com/support/solutions/43000589169-mass-index/">指标参考</a></td>
+            <td>上游为高低价差、<a href="#ema">EMA</a> 和滚动求和。下游为波动幅度观察。</td>
+            <td>两层递推预热加 <code>N−1</code> 根窗口，伴随线另计。</td>
+          </tr>
+          <tr id="psy">
+            <th scope="row"><code>psy</code></th><td>PSY 心理线</td>
+            <td>候选为 <code>100×最近 N 根上涨次数/N</code>，上涨按相邻收盘价比较。伴随线候选为 <code>SMAₘ(PSY)</code>。</td>
+            <td>上游为收盘价比较、滚动计数和均值。下游为指标图表。</td>
+            <td>主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
+          </tr>
+          <tr id="streak">
+            <th scope="row">连涨连跌计数</th><td><code>updays/downdays</code></td>
+            <td>候选按相邻收盘差判断方向。同向加一、换向重新从 1 起算、平盘归零。上市首值和遇停牌后如何续算待确认。</td>
+            <td>上游为相邻收盘比较。下游为需要连涨连跌次数的调用方。</td>
+            <td>精确值需回溯到本段开始前的换向、平盘、真实起点或已有可靠状态。若选择计数上限，按该上限重新推导有限历史。</td>
+          </tr>
+          <tr id="mfi">
+            <th scope="row"><code>mfi</code></th><td>MFI 资金流量指标</td>
+            <td>计算 <code>TP×V</code>，按相邻 TP 的方向分为正、负两组，输出 <code>100×正组滚动总量/(正组滚动总量+负组滚动总量)</code>。<a href="https://ta-lib.org/functions/mfi.html">公式参考</a></td>
+            <td>上游为 <a href="#typical-price">典型价</a>、成交量和滚动求和。下游为量价指标图表。</td>
+            <td>完整方向窗口需要 <code>N</code> 根。首根方向约定会改变真实起点首值位置。</td>
+          </tr>
+          <tr id="vr">
+            <th scope="row"><code>vr</code></th><td>VR 成交量比率</td>
+            <td>候选为 <code>100×(上涨量+平盘量/2)/(下跌量+平盘量/2)</code>。三组均为 N 根内的成交量和，方向按相邻收盘决定。通过茅台不复权样本对照。</td>
+            <td>上游为相邻收盘比较、成交量和滚动求和。下游为量价指标图表。</td>
+            <td>完整方向窗口需要 <code>N</code> 根。</td>
+          </tr>
+          <tr id="emv">
+            <th scope="row"><code>emv</code></th><td>EMV 简易波动指标</td>
+            <td>候选单根值为 <code>高低中点的变化×(H−L)/(V/单位缩放)</code>。再做 N 根均值得 EMV，伴随线候选为最近 M 根 EMV 的均值。比较量的单位、缩放和零成交处理。<a href="https://www.tradingview.com/support/solutions/43000502256-ease-of-movement-eom/">公式参考</a></td>
+            <td>上游为高低中点、区间价差、成交量及均值。下游为量价指标图表。</td>
+            <td>按两个简单平均候选，主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
+          </tr>
+          <tr id="obv">
+            <th scope="row"><code>obv</code></th><td>OBV 能量潮</td>
+            <td><code>前 OBV+收盘变化的符号×V</code>。候选从 0 起算或从首根成交量起算。样本中 Tushare 从 0 起算，累计变动的单位为百万股。库的输入成交量以股计，输出单位另行选定。<a href="https://ta-lib.org/functions/obv.html">公式参考</a></td>
+            <td>上游为收盘变化方向和成交量。下游为量价指标图表。</td>
+            <td>若要求绝对累计值，需要约定起点或已有可靠累计值。滑动窗口版本需单独定义。</td>
+          </tr>
+          <tr id="brar">
+            <th scope="row"><code>brar</code></th><td>BRAR 人气意愿指标</td>
+            <td><code>AR=100×SUMₙ(H−O)/SUMₙ(O−L)</code>。<code>BR=100×SUMₙ(max(H−前 C,0))/SUMₙ(max(前 C−L,0))</code>。通过茅台不复权 <code>N=26</code> 样本对照。</td>
+            <td>上游为开高低价、前收盘及滚动求和。下游为指标图表。</td>
+            <td>AR <code>N−1</code> 根，BR <code>N</code> 根。</td>
+          </tr>
+          <tr id="cr">
+            <th scope="row"><code>cr</code></th><td>CR 价格动量</td>
+            <td><code>100×SUMₙ(max(H−前 TP,0))/SUMₙ(max(前 TP−L,0))</code>。用前一根典型价通过茅台不复权 <code>N=20</code> 样本对照。</td>
+            <td>上游为 <a href="#typical-price">典型价</a>、高低价及滚动求和。下游为指标图表。</td>
+            <td><code>N</code> 根。</td>
+          </tr>
+          <tr id="dpo">
+            <th scope="row"><code>dpo</code></th><td>DPO 区间震荡线</td>
+            <td>已对照的候选是 <code>当前 C−前 M 根位置的 SMAₙ(C)</code>，源样本 <code>N=20, M=10</code>。还需比较居中显示的用途，分别写明计算可得日期和图上位置。<a href="https://www.tradingview.com/support/solutions/43000502246-detrended-price-oscillator-dpo/">公式参考</a></td>
+            <td>上游为 <a href="#ma">MA</a>、历史位置引用和伴随线均值。下游为周期分析。</td>
+            <td>当前根候选为 <code>N+M−1</code> 根。伴随线若取 R 根简单平均，再加 <code>R−1</code> 根。</td>
+          </tr>
+          <tr id="asi">
+            <th scope="row"><code>asi</code></th><td>ASI 振动升降指标</td>
+            <td>对当前与上一根开高低收计算摆动值 SI，再比较从指定起点累计 <code>前 ASI+SI</code> 与固定窗口 <code>SUMₙ(SI)</code>。仍需确认 SI 的价格限制参数和伴随线。<a href="https://ta-lib.org/functions/asi.html">累计版本公式</a></td>
+            <td>上游为相邻 OHLC 和 SI。下游为 ASI 及伴随线。</td>
+            <td>累计版本依赖起点或可靠累计值。滚动候选需要 <code>N</code> 根，伴随线另计。</td>
+          </tr>
+          <tr id="xsii">
+            <th scope="row"><code>xsii</code></th><td>XSII 薛斯通道 II</td>
+            <td>待选型。现有源资料提供四轨字段、行情输入和 102、7 两个参数。需先取得可复算的四轨定义，并核实轨道含义与平移。</td>
+            <td>上游候选为最高、最低和收盘价。具体中间算子由四轨公式确定。</td>
+            <td>待公式确认后逐轨推导。</td>
+          </tr>
+          <tr id="extreme">
+            <th scope="row">新高新低计数</th><td><code>topdays/lowdays</code></td>
+            <td>候选为向前回看当前高点或低点保持区间极值的长度。需明确同价判定、包含当前根与否及历史起点。简单逐根回看规则与茅台样本存在差异，暂按待选型记录。</td>
+            <td>上游为最高、最低价和极值比较。下游为需要新高新低计数的调用方。</td>
+            <td>由极值定义决定。先确认是否需要有限比较窗口、真实起点或保留状态。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>下一组的依赖顺序。</strong> 先补滚动最高、最低价，给 TAQ 和 WR 共用。再推进收盘变化与平滑，支持 RSI，另用已验收的 TR 支持 DMI。多层递推和量价指标接续各自依赖，逐个定公式和预热。</p>
+  </section>
+
+  <section id="sources">
+    <h2>依据</h2>
+    <ul>
+      <li>当前算子、版本和调用方式见<a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/__init__.py">内置注册表</a>、<a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/dependencies.py">依赖展开</a>和<a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/history.py">历史请求合同</a>。</li>
+      <li>实施步骤和原有验收要求见<a href="technical-indicator-operator-library-implementation-lld-v1.md">算子库实施 LLD</a>与<a href="technical-indicator-read-optimization-low-level-design-v1.md">读取优化 LLD</a>。</li>
+      <li>股票技术面因子（专业版）范围见<a href="https://tushare.pro/document/2?doc_id=328">Tushare 官方字段表</a>、<a href="../sources/tushare/股票数据/特色数据/0328_股票技术面因子(专业版).md">仓库源文档</a>和<a href="../../src/foundation/datasets/definitions/market_equity.py">数据集定义</a>。候选公式和实测结论按本页各自证据范围引用。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>
