@@ -2449,3 +2449,13 @@ App 把同一 Lake 根装配的权重和成分读取依赖交给普通、调试 
 | 回归范围 | 指数每日指标文件读取、指数详情普通／调试 API、周月线、日线波段和三个架构护栏测试共 183 项通过。指数详情页面、控制器共 84 项前端回归通过，Wealth 类型检查与构建通过。 |
 
 阶段 2 的接口回包、读取次数、异常处理及两条环境分支符合 §31.3 和 §31.4。正式 DG 仅作只读抽样，Prod 分支由临时 PostgreSQL 验收。
+
+<a id="local-index-detail-dg-facts-closeout"></a>
+
+### 31.7 收尾（2026-12-02）
+
+阶段 1 和阶段 2 的代码与验收分别提交为 `02dad0e4f`、`8cd0addc3`。数据来源审计已同步本地指数每日指标、涨跌家数和成分股页签的 DG 路径。 [数据来源审计](../../../../docs/architecture/technical-indicator-local-backend-source-audit-v1.html#index-active-daily-quote)
+
+收尾单独对照上证综指最新盘口和成分股页签。当前提交挂载实际 App 本地路由，鉴权和数据库依赖在隔离应用中替换，用两次只读 HTTP 请求取正式 DG 行情。两条回包均为 `READY`，日期同为 2026-12-01，估值、换手率和市值六字段齐全，取 2026-11-30 权重，返回 2,199 只 A 股，首屏为 695 涨、67 平、1,437 跌，缺失为零，业务 SQL 为零。运行中的原 `8000` Web 进程先于阶段 2 提交启动，同日仍返回 2026-10-30 权重和 2,193 行。这个受脚本管理的旧进程需要重新加载当前代码，方可切换本机页面。
+
+正式 DG 只读查询确认日更和月更两个 Sensor 均已加载，状态均为 `STOPPED`。首次自动运行的读取与两项检查按各自的 DG LLD 验收。 [指数每日指标日更](../../../../lake_console/docs/design/dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-development-closeout) · [指数成分权重月更](../../../../lake_console/docs/design/dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance)

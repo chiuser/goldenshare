@@ -95,7 +95,7 @@
 <body>
   <header>
     <div class="wrap">
-      <p><time datetime="2026-11-30">2026-11-30</time> · 财势乾坤后端来源审计</p>
+      <p><time datetime="2026-12-02">2026-12-02</time> · 财势乾坤后端来源审计</p>
       <h1>技术指标来源 · 本地与 Prod 后端对照</h1>
       <p>股票与指数 · Wealth 详情、通用行情、调试接口</p>
     </div>
@@ -112,7 +112,7 @@
       <a href="#verification">核验范围</a>
     </nav>
     <p class="target"><strong>目标</strong>　技术指标统一由算子库计算。本地后端从 DG 取计算输入，Prod 后端从 Prod PostgreSQL 取计算输入。股票周月线沿用已确认的前复权行情成品，在请求时计算指标。</p>
-    <p class="scope">源码核对基线为 <code>dev-interface</code> 的 <code>c4e3244c8</code>。本地和 Prod 两列描述各自的代码路径。「本地读 Prod」表示本地后端通过配置的 PostgreSQL 连接取数。Prod 股票首屏盘口最近一次正式验收的前后端版本为 <code>1ef833185</code>。<a href="#verification">版本与验收记录</a></p>
+    <p class="scope">11 月 30 日全文核对基线为 <code>dev-interface</code> 的 <code>c4e3244c8</code>。12 月 2 日按 <code>8cd0addc3</code> 更新本地指数首屏与成分股页签。本地和 Prod 两列描述各自的代码路径。「本地读 Prod」表示本地后端通过配置的 PostgreSQL 连接取数。Prod 股票首屏盘口最近一次正式验收的前后端版本为 <code>1ef833185</code>。<a href="#verification">版本与验收记录</a></p>
     <p class="scope">Wealth 详情的分页计算把截止时间 <code>end</code> 和根数 <code>latest_rows</code> 交给算子库，由读取器选择目标行情和预热。股票前复权月线按截止时间取上限内的可用历史，计算请求省略 <code>latest_rows</code>。本地股票和指数的分钟行情、独立指标、独立九转均默认及最多 500 根，支持截止日和既有游标。详情 K 线及普通分钟入口拒绝请求参数 <code>startDate</code>，部分回包仍保留值为 <code>null</code> 的旧字段。通用行情、量化结构使用各自的 HTTP 合同。<a class="ref" href="../../packages/technical_indicators/src/goldenshare_technical_indicators/contracts.py#L50">算子请求合同</a> · <a class="ref" href="technical-indicator-read-optimization-low-level-design-v1.md#remove-calculation-start-lld">起始日退场</a></p>
 
     <section id="stock" aria-labelledby="stock-title">
@@ -209,9 +209,16 @@
             <tr id="index-active-daily-quote">
               <th scope="row">日线</th>
               <td>首屏盘口</td>
-              <td><p><strong>正在使用 · 直接读 DG 行情</strong></p><p>最新一根 <code>silver/index_daily</code> 提供价格、成交量（手）、成交额（千元）。估值、换手率及成分统计仍访问 Prod，包括 <code>core_serving.index_daily_basic</code>、<code>core_serving.index_weight</code> 和成分股普通日线 <code>core_serving.equity_daily_bar</code>。</p></td>
-              <td><p><strong>正在使用 · 直接查表组装</strong></p><p>指数价格、成交量（手）和成交额（千元）均来自 <code>core_serving.index_daily_serving</code>。估值、换手率和成分统计走左列所列的同一组 PostgreSQL 表。</p></td>
-              <td><code>/index-detail/page-init</code> 返回盘口及 <code>asOfTradeDate</code>。首批日 K 用这个日期作为截止日。盘口与日 K 共用所在环境的每只指数历史起点。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L66">两端盘口分支</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L62">Prod 盘口查询</a> · <a class="ref" href="../../src/foundation/clients/technical_indicator_stock_daily.py#L11">各指数起点</a></td>
+              <td><p><strong>已接入 · 直接读 DG</strong></p><p>普通指数日线 <code>silver/index_daily</code> 提供价格、成交量（手）、成交额（千元）和实际行情日。按这个日期读取 <code>raw/tushare/index_daily_basic</code> 中的估值、换手率和市值。</p><p>涨跌家数采用同一行情日及最近可用的成分权重批次，数据来源见下一行。</p></td>
+              <td><p><strong>正在使用 · 直接查表组装</strong></p><p>指数价格、成交量（手）和成交额（千元）来自 <code>core_serving.index_daily_serving</code>。估值、换手率和市值来自 <code>core_serving.index_daily_basic</code>。涨跌家数使用下一行列出的成分数据。</p></td>
+              <td><code>/index-detail/page-init</code> 和 <code>/index-detail/debug/page-init</code> 返回盘口、每日指标和涨跌家数。首批日 K 以 <code>asOfTradeDate</code> 为截止日，盘口与日 K 共用所在环境的每只指数历史起点。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L68">两端盘口分支</a> · <a class="ref" href="../../src/foundation/clients/local_lake/index_daily_basic_reader.py#L30">DG 指数每日指标</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L95">Prod 指数每日指标</a></td>
+            </tr>
+            <tr id="index-active-constituent-weights">
+              <th scope="row">日线</th>
+              <td>成分涨跌统计与权重股贡献</td>
+              <td><p><strong>已接入 · 直接读 DG</strong></p><p>从 <code>raw/tushare/index_weight</code> 读取不晚于实际行情日的最新权重批次。<code>raw/tushare/stock_basic</code> 提供证券身份，<code>silver/quote/stock_daily</code> 提供同日涨跌幅。没拿到涨跌幅的股票才查询同日 <code>silver/quote/stock_suspend_daily</code>。</p></td>
+              <td><p><strong>正在使用 · 直接查表组装</strong></p><p>权重从 <code>core_serving.index_weight</code> 读取，结合 <code>core_serving.security_serving</code>、<code>core_serving.equity_daily_bar</code> 和 <code>core_serving.equity_suspend_d</code> 确定 A 股范围及同日涨跌幅。</p></td>
+              <td>首屏返回成分涨跌家数。点开「权重股贡献」后，页面将盘口的 <code>asOfTradeDate</code> 传给普通或调试 <code>/weights</code>。两入口选相同权重批次，贡献用该日指数昨收、成分权重及涨跌幅计算。<br><a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_dg_constituents.py#L31">本地成分来源</a> · <a class="ref" href="../../src/biz/queries/wealth/market/index_detail/index_detail_weights_query_service.py#L65">权重股页签</a> · <a class="ref" href="../../wealth/src/features/index-detail/controller/useIndexWeights.ts#L29">页面按需请求</a></td>
             </tr>
             <tr id="index-active-week-month">
               <th scope="row">周线、月线</th>
@@ -369,6 +376,7 @@
     <section id="migration-roadmap" aria-labelledby="roadmap-title">
       <h2 id="roadmap-title">六步规划执行记录</h2>
       <p>截至 2026-11-30，原六步均按各自批准范围交付。第 3 步的七个周期通过本地开发入口验收，第 6 步完成 Prod 有界对照及后续日线发布。<a href="technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start">后续读取优化的七阶段</a>已完成，其中阶段 1 收口普通分钟页大小，阶段 2 清理本地起始日，阶段 3 统一 Prod 选页，阶段 4 移除公共计算请求的 <code>start</code>，阶段 5–7 交付指数日线九转内联、页面切换和旧接口退场。主要指数日线趋势通道扩围与 Prod 股票首屏盘口对齐均已发布、验收并收尾。<a class="ref" href="technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit">指数四轨扩围</a> · <a class="ref" href="../../wealth/docs/pages/stock-detail/stock-detail-first-screen-and-local-dg-read-plan-v1.md#prod-stock-daily-quote-alignment-plan">股票首屏盘口对齐</a></p>
+      <p>2026-12-02，本地指数详情的两个后续开发阶段完成。指数每日指标接入为 <code>02dad0e4f</code>，首屏成分统计和权重股页签接入为 <code>8cd0addc3</code>。两项均通过隔离和有界 DG 业务验收。DG 指数每日指标日更和指数成分权重月更各有正式运行验收。<a class="ref" href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-audit">本地接入验收</a> · <a class="ref" href="../../lake_console/docs/design/dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-development-closeout">指数每日指标日更</a> · <a class="ref" href="../../lake_console/docs/design/dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance">指数成分权重月更</a></p>
       <div class="table-wrap" role="region" aria-labelledby="roadmap-title" tabindex="0">
         <table class="roadmap-table" aria-labelledby="roadmap-title">
           <colgroup><col class="roadmap-stage"><col class="roadmap-progress"><col class="roadmap-next"><col class="roadmap-check"></colgroup>
@@ -424,6 +432,7 @@
 
     <section id="verification" class="check" aria-labelledby="check-title">
       <h2 id="check-title">核验范围</h2>
+      <p id="local-index-dg-facts-closeout"><strong>2026-12-02 本地指数详情收尾。</strong> 当前提交挂载实际应用路由，使用正式 DG 样本的两次只读请求核对上证综指最新盘口及权重股页签。实际行情日均为 12 月 1 日，采用 11 月 30 日权重，页签 2,199 只 A 股，与首屏计数一致，业务 SQL 为零。原本机 Web 进程的对照回包仍使用 10 月 30 日权重。实际页面切换以本机 Web 重新加载当前代码为准。<a href="../../wealth/docs/pages/index-detail/index-detail-low-level-design-v1.md#local-index-detail-dg-facts-closeout">收尾核对</a></p>
       <p><strong>2026-11-30 源码与验收复核。</strong> 本次刷新用 CodeGraph 核对股票初始化、同批日 K 盘口组装及页面消费，并对照上次源码基线以来的路由、查询、算子和页面变动。上线事实采用下列已有正式验收。本次刷新只校对文档和本地源码。</p>
       <p><strong>同日前次全文复核的隔离回归。</strong> 625 项通过，另有两项遗留测试失败。两项都用 <code>limit=501</code> 请求普通或调试指数 K 线，并期待 HTTP 200。现行代码在读取前按每页最多 500 根拒绝该请求，返回 HTTP 400。新合同已有正常窗口和拒绝 501 根的回归通过。两项旧测试仍保留原请求和断言。<a href="../../tests/web/test_wealth_index_detail_xxm_local_routes.py#L153">旧本地测试</a> · <a href="../../tests/web/test_wealth_index_detail_xxm_local_routes.py#L233">旧普通与调试对照</a> · <a href="../../tests/app/technical_indicators/test_index_daily_kline_integration.py#L546">现行本地合同回归</a> · <a href="../../tests/app/technical_indicators/test_index_daily_prod_nine_turn.py#L345">现行 Prod 合同回归</a></p>
       <h3>历史验收与发布记录</h3>

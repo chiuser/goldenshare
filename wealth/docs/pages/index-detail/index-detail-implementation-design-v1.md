@@ -1,6 +1,6 @@
 # 指数详情页技术实施方案 v1
 
-> 2026-12-02｜本地指数详情的指数每日指标、首屏成分统计及成分股页签已接入 DG。两个阶段的隔离和正式 DG 样本只读验收均通过。见 [§19](#local-index-detail-dg-facts-plan)及 [LLD 阶段 2 验收](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-audit)。
+> 2026-12-02｜本地指数详情的指数每日指标、首屏成分统计及成分股页签已接入 DG。两个阶段的隔离和正式 DG 样本只读验收均通过。见 [§19](#local-index-detail-dg-facts-plan)及 [LLD 收尾记录](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-closeout)。
 
 > 2026-11-30｜主要指数日线趋势通道已随 `43e72c650` 同批发布，正式只读验收通过，需求已收尾。页面设计见 [§18](#major-index-daily-trend-channel-page-design)，验收见[扩展 LLD §10.9](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)。正文中的上证独立通道、旧接口参数及当时的验收要求按历史版本理解。
 
@@ -820,7 +820,7 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 
 本专项把本地指数详情首屏的估值、换手率、市值和成分涨跌统计，以及「成分股」页签的数据来源切到 DG。指数盘口的价格、量额及实际行情日期已读 DG 普通指数日线。继续沿用现有普通和调试地址、请求参数、回包、页面交互以及日 K 的日期传递。Prod 路径沿用现有 PostgreSQL 查询，本专项范围为本地指数详情业务取数。 [当前来源审计](../../../../docs/architecture/technical-indicator-local-backend-source-audit-v1.html)
 
-两个 DG 数据集已按各自合同独立交付。指数每日指标 Raw 自 2020 年补到 2026-12-01，按实际交易日发布，源端确实缺少的行按已验收记录保留。指数成分权重 Raw 已验收到 2026 年 11 月，按指数和自然月保存，保留源端实际批次日期。两个 Sensor 的加载、启用和首次触发继续按原数据集方案记录。阶段 2 按盘口最新可用交易日核对成分行情。缺口审计限于目前仍上市、样本日在有效上市期内且当天应有行情的 A 股成分。2026-12-01 十个主要指数样本符合该口径，阶段 2 具备开工条件。 [指数每日指标 Raw](../../../../lake_console/docs/design/dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [指数成分权重 Raw](../../../../lake_console/docs/design/dagster-index-weight-raw-onboarding-plan-v1.md) · [阶段 2 开工审计](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-readiness)
+两个 DG 数据集已按各自合同独立交付。指数每日指标 Raw 自 2020 年补到 2026-12-01，按实际交易日发布，源端确实缺少的行按已验收记录保留。指数成分权重 Raw 已验收到 2026 年 11 月，按指数和自然月保存，保留源端实际批次日期。两个 Sensor 的运行验收继续按各自数据集方案记录。阶段 2 按盘口最新可用交易日核对成分行情。缺口审计限于目前仍上市、样本日在有效上市期内且当天应有行情的 A 股成分。2026-12-01 十个主要指数样本符合该口径，作为阶段 2 的开工依据。 [指数每日指标 Raw](../../../../lake_console/docs/design/dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [指数成分权重 Raw](../../../../lake_console/docs/design/dagster-index-weight-raw-onboarding-plan-v1.md) · [阶段 2 开工审计](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-stage-2-readiness)
 
 | 阶段 | 现有链路与修改 | 通过条件 |
 | --- | --- | --- |
