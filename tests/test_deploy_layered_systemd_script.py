@@ -346,7 +346,9 @@ def deployment(tmp_path: Path):
         path.write_text("#!/usr/bin/env bash\nset -eu\n" + body, encoding="utf-8")
         path.chmod(0o755)
 
-    executable(fake_bin / "git", 'echo "git $*" >> "$DEPLOY_TEST_LOG"\n')
+    executable(fake_bin / "git", '''echo "git $*" >> "$DEPLOY_TEST_LOG"
+if [[ "$1" == "status" ]]; then printf '%s' "${DEPLOY_TEST_DIRTY_PACKAGE:-}"; fi
+''')
     executable(fake_bin / "flock", "exit 0\n")
     executable(fake_bin / "curl", "exit 0\n")
     executable(fake_bin / "npm", 'echo "npm $*" >> "$DEPLOY_TEST_LOG"\n')
@@ -364,7 +366,14 @@ exit "${DEPLOY_TEST_INSTALL_STATUS:-0}"
     executable(binaries / "goldenshare", 'echo "cli $*" >> "$DEPLOY_TEST_LOG"\n')
     # The shim runs the script's actual stdin, never substitutes a success result.
     # The old package contract lacks the deployment data location.
-    executable(binaries / "python", f'''echo "python config-check" >> "$DEPLOY_TEST_LOG"
+    executable(binaries / "python", f'''if [[ "$1" == "-I" ]]; then
+    echo "python package-check $*" >> "$DEPLOY_TEST_LOG"
+    if [[ "${{@: -1}}" == "--before-install" ]]; then
+        exit "${{DEPLOY_TEST_BEFORE_INSTALL_STATUS:-0}}"
+    fi
+    exit "${{DEPLOY_TEST_PACKAGE_CHECK_STATUS:-0}}"
+fi
+echo "python config-check" >> "$DEPLOY_TEST_LOG"
 exec "{sys.executable}" -c '
 import os, sys
 if os.environ.get("DEPLOY_TEST_OLD_CONFIG") == "1":
@@ -422,20 +431,45 @@ def test_one_command_installs_package_and_checks_before_mutations(deployment, mo
     run, _ = deployment
     result, commands = run(*mode)
     assert result.returncode == 0, result.stdout + result.stderr
+    clean = commands.index("git status --porcelain --untracked-files=all -- packages/technical_indicators")
+    before = commands.index("python package-check -I -B scripts/check_technical_indicator_package.py --before-install")
     install = commands.index("pip install ./packages/technical_indicators -e .")
+    package = commands.index("python package-check -I -B scripts/check_technical_indicator_package.py --installed")
     check = commands.index("python config-check")
-    assert install < check < commands.index("cli init-db")
+    assert clean < before < install < package < check < commands.index("cli init-db")
     assert sum(line.startswith("pip ") for line in commands) == 1
     for index, line in enumerate(commands):
         if line.startswith(("npm ", "sudo install ", "systemctl daemon-reload", "systemctl restart ")):
             assert check < index
-    assert "技术指标包版本=0.1.0，路径=" in result.stdout
     assert "技术指标包与主工程配置校验通过，数据源=prod_pg" in result.stdout
     assert {line.removeprefix("systemctl restart ") for line in commands if line.startswith("systemctl restart ")} == {
         f"goldenshare-{name}.service" for name in restarted
     }
     if mode == ("--maintenance-migration",):
         assert not any(line.startswith(("npm ", "sudo ", "systemctl ")) for line in commands)
+
+
+def test_dirty_indicator_package_stops_before_installation(deployment):
+    run, _ = deployment
+    result, commands = run(extra_env={"DEPLOY_TEST_DIRTY_PACKAGE": " M packages/technical_indicators/pyproject.toml"})
+    assert result.returncode == 1
+    assert "技术指标包目录存在未提交的改动" in result.stdout
+    assert not any(line.startswith(("pip ", "python ", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
+
+
+def test_package_content_check_failure_stops_before_configuration_and_deploy(deployment):
+    run, _ = deployment
+    result, commands = run(extra_env={"DEPLOY_TEST_PACKAGE_CHECK_STATUS": "23"})
+    assert result.returncode == 23
+    assert "pip install ./packages/technical_indicators -e ." in commands
+    assert not any(line.startswith(("python config-check", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
+
+
+def test_reused_release_version_with_different_content_stops_before_installation(deployment):
+    run, _ = deployment
+    result, commands = run(extra_env={"DEPLOY_TEST_BEFORE_INSTALL_STATUS": "23"})
+    assert result.returncode == 23
+    assert not any(line.startswith(("pip ", "python config-check", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
 
 
 @pytest.mark.parametrize("app_env,backend", [("dev", "dg"), ("local", "dg"), ("production", "prod_pg")])

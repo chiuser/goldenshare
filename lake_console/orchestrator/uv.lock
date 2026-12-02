@@ -801,7 +801,7 @@ wheels = [
 
 [[package]]
 name = "goldenshare-technical-indicators"
-version = "0.1.0"
+version = "0.2.0"
 source = { directory = "../../packages/technical_indicators" }
 
 [package.metadata]

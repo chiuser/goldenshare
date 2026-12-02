@@ -23,6 +23,11 @@ on:
       - "tests/web/test_ops_codebook_api.py"
       - "tests/web/test_ops_task_run_api.py"
       - "pyproject.toml"
+      - "uv.lock"
+      - "lake_console/orchestrator/pyproject.toml"
+      - "lake_console/orchestrator/uv.lock"
+      - "scripts/check_technical_indicator_package.py"
+      - "tests/test_technical_indicator_package_release.py"
       - ".github/workflows/ingestion-guardrail.yml"
   push:
     branches:
@@ -49,8 +54,17 @@ on:
       - "tests/web/test_ops_codebook_api.py"
       - "tests/web/test_ops_task_run_api.py"
       - "pyproject.toml"
+      - "uv.lock"
+      - "lake_console/orchestrator/pyproject.toml"
+      - "lake_console/orchestrator/uv.lock"
+      - "scripts/check_technical_indicator_package.py"
+      - "tests/test_technical_indicator_package_release.py"
       - ".github/workflows/ingestion-guardrail.yml"
   workflow_dispatch:
+    inputs:
+      technical_indicator_release_base:
+        description: Git commit of the previous published technical indicator package
+        type: string
 
 permissions:
   contents: read
@@ -71,6 +85,21 @@ jobs:
           python-version: "3.13"
           cache: "pip"
 
+      - name: Verify technical indicator release version
+        env:
+          BASE_REVISION: ${{ inputs.technical_indicator_release_base }}
+        run: |
+          if [[ -n "$BASE_REVISION" ]]; then
+            if [[ ! "$BASE_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "The release baseline must be a full Git commit ID." >&2
+              exit 1
+            fi
+            git fetch --no-tags --depth=1 origin "$BASE_REVISION"
+            python -I -B scripts/check_technical_indicator_package.py --base-ref "$BASE_REVISION"
+          else
+            python -I -B scripts/check_technical_indicator_package.py
+          fi
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -78,7 +107,9 @@ jobs:
           python -m pip install -e ".[dev]" "$RUNNER_TEMP"/operator-wheels/goldenshare_technical_indicators-*.whl
 
       - name: Shared calculation package boundary
-        run: pytest -q tests/architecture/test_technical_indicator_dependencies.py
+        run: |
+          python -I -B scripts/check_technical_indicator_package.py --installed
+          pytest -q tests/architecture/test_technical_indicator_dependencies.py tests/test_technical_indicator_package_release.py
 
       - name: Dataset ingestion architecture guardrails
         run: pytest -q tests/architecture/test_dataset_codebook_guardrails.py tests/architecture/test_dataset_runtime_registry_guardrails.py tests/architecture/test_dataset_maintenance_refactor_guardrails.py tests/architecture/test_arch_no_all_sentinel.py
