@@ -42,6 +42,7 @@ from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeR
 from src.foundation.clients.local_lake.reference_data_reader import LakeTradeCalendarReader
 from src.foundation.clients.local_lake.major_index_mins_contract import FORMAL_LAKE_ROOT
 from src.foundation.config.etf_activity import etf_activity_enabled
+from src.foundation.config.market_margin import market_margin_enabled
 from src.foundation.config.local_minute_capability import (
     resolve_index_minute_capability,
     resolve_local_minute_capability,
@@ -205,6 +206,28 @@ def _include_local_etf_activity(target_router: APIRouter, settings: Settings) ->
 
 
 _include_local_etf_activity(router, _settings)
+
+
+def _include_local_market_margin(target_router: APIRouter, settings: Settings) -> None:
+    if not market_margin_enabled(settings):
+        return
+
+    from src.biz.api.wealth.market import market_margin
+    from src.foundation.clients.local_lake.market_margin_reader import MarketMarginLakeReader
+
+    configured_root = settings.goldenshare_lake_root.strip()
+    try:
+        root = Path(configured_root).expanduser().resolve() if configured_root else None
+        if root != FORMAL_LAKE_ROOT.resolve():
+            root = None
+    except (OSError, ValueError, RuntimeError):
+        root = None
+    target_router.include_router(market_margin.build_router(
+        reader=MarketMarginLakeReader(root), auth_dependency=require_quote_access, error_factory=WebAppError,
+    ))
+
+
+_include_local_market_margin(router, _settings)
 
 
 include_data_center(router)

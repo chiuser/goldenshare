@@ -1,13 +1,13 @@
 # 沪深两融概览与走势 LLD v1
 
-2026-12-02。依据 [开发方案](./market-margin-implementation-design-v1.md) 与确认后的 Figma，以下接口和执行步骤待设计评审。本轮已完成静态核查和正式 DG 有界只读对账。
+2026-12-02。依据 [开发方案](./market-margin-implementation-design-v1.md) 与确认后的 Figma。阶段 1 本地后端与正式 DG 只读验收已通过，阶段 2 前端与阶段 3 页面整体验收尚待执行。
 
 ## 1. 代码落点和运行边界
 
 | 层 | 拟新增或修改 | 职责与现行依据 |
 | --- | --- | --- |
 | Foundation | `src/foundation/clients/local_lake/market_margin_reader.py` | 复用 `LakeTradeCalendarReader`，为指定交易日构造并校验正式文件路径。接收 Biz 的固定 SQL 和绑定参数，负责 DuckDB 连接、参数化读取、截止中止和关闭。读者返回 SQL 结果，对市场分类、证券身份、金额和快照不作业务判断。Foundation 不依赖 Biz 或 DG orchestrator Python 包。 |
-| Biz | `src/biz/queries/wealth/market/market_margin/market_margin_query.py`、`src/biz/schemas/wealth/market/market_margin.py`、`src/biz/api/wealth/market/market_margin.py` | 交易所、报表分类、证券身份、缺数规则和按日聚合 SQL 归两融查询模块所有。Biz 用固定 SQL 调用读者，组合每日聚合结果，再计算五项指标、快照和状态。API 定义 DTO 和认证路由，参考 `major_etf_monitor` 的 App 依赖注入方式。 |
+| Biz | `src/biz/queries/wealth/market/market_margin/market_margin_query.py`、同目录 `market_margin_sql.py`、`src/biz/schemas/wealth/market/market_margin.py`、`src/biz/api/wealth/market/market_margin.py` | 交易所、报表分类、证券身份、缺数规则和按日聚合 SQL 归两融查询模块所有。Biz 用固定 SQL 调用读者，组合每日聚合结果，再计算五项指标、快照和状态。API 定义 DTO 和认证路由，参考 `major_etf_monitor` 的 App 依赖注入方式。 |
 | App | 阶段 1 为 `src/foundation/config/market_margin.py`、`src/app/api/v1/router.py`、`src/app/exceptions/web.py`，阶段 2 为 `src/app/web/app.py` | 参照本地 ETF 入口判断显式 `APP_ENV=dev/local`，仅在启用时装配 API。`GOLDENSHARE_LAKE_ROOT` 解析后仅接受 `/Volumes/datasource/data_lake`。沿用 `require_quote_access`、`WebAppError` 和成功/异常响应的 `Cache-Control: no-store`。其他环境的 API 和已接入后的详情深链接均为 404。 |
 | Wealth | `wealth/src/features/market-margin/`、`wealth/src/pages/market-overview/MarketOverviewPage.tsx`、`wealth/src/pages/wealth-exploration/MarketMarginPage.tsx`、`WealthRouter.tsx`、`routerState.ts`、`explorationNavigation.ts` | 同一 feature 提供 API、状态和图表数据映射。`local-dg` 和现有开发模式可见，普通构建隐藏。首页只新增该模块的装配，详情复用 `WealthExplorationShell`。 |
 
@@ -56,7 +56,7 @@ point[D].融资买入占比 = 100 × 股票 rzmre / amount
 
 2023-12-14 四份正式文件齐全。历史代码 `300114.SZ` 的融资买入额为 `32,449,171` 元，DG 将其映射为 `302132.SZ`，有效起始 `2010-08-27`，`identity_source=namechange`、`confidence=inferred`。按日有效身份归集后，分子为 `47,912,240,031` 元，分母为 `738,651,213,055.79` 元，融资买入占比为 `6.486450%`。仅匹配生命周期现存代码的反例为 `6.482057%`。有效明细数和标准证券数均为 3,312。
 
-2023-12-15 正式深圳报表缺失，其他三份文件存在，余额可用，三个比例缺失。该日用于验证曲线缺口。以上数值来自正式 DG 的有界只读独立聚合，均未通过本模块 API 验收。
+2023-12-15 正式深圳报表缺失，其他三份文件存在，余额可用，三个比例缺失。该日用于验证曲线缺口。以上是正式 DG 的有界只读独立聚合，API 读回与基准对账见 §7。
 
 ## 3. HTTP 契约与状态
 
@@ -181,4 +181,17 @@ npm --prefix wealth run build -- --outDir "$market_margin_audit_dir/dist-default
 npm --prefix wealth run build -- --mode local-dg --outDir "$market_margin_audit_dir/dist-local"
 ```
 
-回退时同一版本撤回两个前端入口和模块接口注册，重启本地 Web 按既有流程生效。数据文件、DG 事件及现有行情模块无需恢复。后端、前端、整体验收分阶段记录，设计评审和真实 API 验收均尚待执行。
+回退时同一版本撤回两个前端入口和模块接口注册，重启本地 Web 按既有流程生效。数据文件、DG 事件及现有行情模块无需恢复。
+
+## 7. 阶段 1 验收记录
+
+2026-12-02，阶段 1 本地后端通过验收。现行 App 装配只在明确的 `dev/local` 环境挂载 `GET /api/v1/wealth/market/market-margin`，Biz 负责聚合与状态，Foundation 只读正式 DG 路径和执行绑定 SQL。临时 Parquet 真路由测试、既有两条本地 ETF 路由回归和子系统依赖边界检查共 89 项通过，修改的后端代码与测试通过 Ruff。正式 API 以隔离账户依赖和固定北京日期运行，业务路由、查询、DTO 和 DG 文件均为真实链路。正式 Lake 数据、DG 调度和事件均无写入，页面浏览器验收留到阶段 3。
+
+首轮近 3 月返回五项指标，三年读取在 5 秒截止时返回 503。对单日文件的 DuckDB 执行计划发现，明细关联使用 3 个 `BLOCKWISE_NL_JOIN`。SQL 将无结束日期规范为无穷日期，先做直接匹配，仅对未直接命中的记录查历史映射。复查计划中这 3 个连接均变成 `HASH_JOIN`，原证券日期有效期、直接匹配优先和冲突规则不变。近 3 月首次请求中，明细段由 3,418.18 毫秒降至 111.25 毫秒。修正后重新执行三个场景，全部取得 HTTP 200，重复和并发的业务字段与首次结果一致。
+
+| 窗口 | 交易日 / Raw 文件 | 进程首次 / 同进程重复 / 两页并发 | 响应大小 |
+| --- | --- | --- | --- |
+| 近 3 月 | 59 日 / 236 份 | 609.36 / 156.50 / 545.55 毫秒 | 16,168 字节 |
+| 近 3 年 | 725 日 / 2,893 份 | 2,387.32 / 1,551.25 / 1,852.42 毫秒 | 192,999 字节 |
+
+每次请求有 2 次日历查询和 4 次数据聚合。近 3 月和近 3 年明细聚合分别读入 263,739 和 2,992,127 行的有效分区数据，沪深明细中未匹配当日股票身份的分别有 34,701、309,770 行，未进入融资买入分子。三年独立验收进程峰值 RSS 为 1,500.59 MiB，双路并发验收进程为 1,087.16 MiB，均含 App 基础开销。DuckDB 禁用临时落盘，六次均完成。两个窗口的快照日都是 2026-12-01。近 3 月五项齐全，近 3 年两项余额无缺失且三项比例在 7 个深圳缺报日为 `null`。2026-11-27 五项指标、2023-12-14 旧代码占比与 2023-12-15 缺口均匹配 §2.3，2026-11-28 未生成点。阶段 1 后端验收条件全部满足。
