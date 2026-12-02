@@ -293,4 +293,4 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 
 2026-12-02，主要ETF（国家队）净申赎监测完成开发与本机验收阶段。桌面页和 API 按 §10 验收，每日自动筛查随 `7319a76d4` 提交，开发及隔离运行通过 §12 的独立审计。
 
-正式 DG 自动接续仍待试运行。ETF 份额规模的两条上游 sensor 处于停用状态，每日筛查 sensor 尚未加载到正式 DG。已安排以 2026-12-01 和 2026-12-04 两个交易日做次日只读试采，结果待对账。试采通过后，按 Raw LLD 完成获批的单日正式发布及两项检查，再按 §11.3 验证并启用每日筛查，记录从上游发布到筛查完成的实际时间。 [ETF 份额规模 Raw 日更验收](../../../../lake_console/docs/design/dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial)
+阶段收尾时，ETF 份额规模的两条上游 sensor 处于停用状态，每日筛查 sensor 尚未加载到正式 DG。管理员随后明确，ETF 份额规模从次日 08:35 起取源并按现有校验发布。2026-12-02，DG 正式发布 12 月 1 日份额数据，两项检查通过，两条上游 sensor 已启用。筛查接续按 §11.3 另行验证，记录从上游发布到筛查完成的实际时间。 [ETF 份额规模 Raw 日更验收](../../../../lake_console/docs/design/dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial)
