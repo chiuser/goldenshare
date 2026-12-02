@@ -8,6 +8,7 @@
 | 目录或入口 | 当前职责 |
 |---|---|
 | [orchestrator](orchestrator/README.md) | 正式 Dagster assets、checks、jobs、sensors、catalog、离线维护 CLI |
+| [hermes](hermes/README.md) | DG 数据 Skill、只读 MCP 与基于已提交算子内核的指标计算 |
 | [docs](../docs/README.md) | 正式设计、接入模板、初始化与修复证据 |
 | `reports/` | 仍被引用的审计与研究报告，本轮不删除 |
 | [lake-clickhouse-start](bin/lake-clickhouse-start) | 本机 ClickHouse 启动工具；执行会改变服务状态 |

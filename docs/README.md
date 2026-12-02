@@ -99,6 +99,7 @@ docs/
 - [技术指标算子库整体详细设计 v1（待评审；计算指令、取数、算子、输出与类清单）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-operator-library-low-level-design-v1.md)
 - [技术指标算子库实施 LLD v1（待评审；现状审计、文件级改动、迁移与验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-operator-library-implementation-lld-v1.md)
 - [技术指标算子库算子清单（HTML；现有实现、逐项公式选型、上下游依赖与预热）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-operator-catalog.html)
+- [Hermes 接入 DG 数据与技术指标方案 v1（数据 Skill、公开数据范围、中文检索、只读查询与按需计算）](/Users/congming/github/goldenshare/lake_console/docs/design/dg-hermes-data-tools-plan-v1.md)
 - [技术指标算子库首批扩充方案 v1（Wilder ATR、独立 EMA、MACD 与趋势通道迁移、肯特纳通道）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-first-expansion-plan-v1.md)
 - [技术指标算子库首批扩充 LLD v1（实现位置、预热推导及样本、四阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-first-expansion-low-level-design-v1.md)
 - [技术指标算子库第二批扩充方案 v1（四阶段已验收，TAQ、WR、RSI、DMI 与 ADX）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-second-expansion-plan-v1.md)

@@ -1,0 +1,68 @@
+# 中文检索词和业务口径。字段、资产层及物理分区由 DG 目录提供。
+# 首批六项用 keys 登记已核验业务键。后续查询接入时逐项补齐。
+["证券资料与交易日历"]
+trade_cal = { assets = ["silver_trade_calendar"], source = "交易所交易日历（Tushare）", grain = "交易所 × 自然日", aliases = ["交易日历", "交易日", "开市", "休市", "上一交易日"], keys = ["exchange", "trade_date"], note = "trade_date 是日历日期，含闭市日。A 股日报先查 SSE 的 is_open，再选择实际需要查询的交易日。pretrade_date 是该交易所的前一交易日。" }
+stock_basic = { assets = ["silver_stock_basic"], source = "Tushare", grain = "股票基础资料快照", aliases = ["股票资料", "证券简称", "上市日期"], note = "用于查当前基础资料。研究历史上市有效范围使用股票生命周期。" }
+stock_lifecycle = { assets = ["silver_stock_lifecycle"], source = "DG 标准化", grain = "股票生命周期记录", aliases = ["股票生命周期", "上市状态", "退市", "历史股票池"], note = "以目标交易日判断上市有效范围。历史集合不能用当前股票名单代替。" }
+namechange = { assets = ["silver_namechange"], source = "Tushare", grain = "证券名称变更记录", aliases = ["曾用名", "股票更名", "名称变更"], note = "说明证券名称的有效期间。证券代码的历史映射查 stock_identity_map。" }
+stock_identity_map = { assets = ["silver_stock_identity_map"], source = "DG 标准化", grain = "新旧股票代码与有效区间映射", aliases = ["旧代码", "换代码", "股票身份映射"], note = "按目标日匹配 valid_from、valid_to，避免把目前的代码倒填给历史记录。" }
+suspend_d = { assets = ["silver_stock_suspend_daily"], source = "DG 标准化", grain = "股票 × 交易日的停复牌记录", aliases = ["停牌", "复牌", "全日停牌", "临时停牌"], note = "使用合并后的停复牌事实。盘中停复牌事件不能等同于全日停牌。" }
+
+["股票行情与复权"]
+daily = { assets = ["silver_stock_daily"], source = "Tushare", grain = "股票 × 交易日", aliases = ["股票日线", "A股日线", "个股日线", "未复权日线", "股票收盘价"], keys = ["trade_date", "ts_code"], note = "未复权。价格和 change_amount 单位为元，pct_chg 单位为百分比，vol 单位为手，amount 单位为千元。与 dc_member 用同日、股票代码关联，后者的 con_code 对应本表 ts_code。停牌及适用股票范围另查停复牌和生命周期事实。" }
+daily_basic = { assets = ["raw_tushare_daily_basic"], source = "Tushare", grain = "股票 × 交易日的每日指标", aliases = ["股票估值", "市盈率", "市净率", "个股换手率", "个股市值"], note = "估值、换手和市值口径见字段。和 daily 按股票代码及交易日连接。" }
+adj_factor = { assets = ["silver_adj_factor"], source = "Tushare", grain = "股票 × 交易日的复权因子", aliases = ["股票复权因子", "分红复权", "除权因子"], note = "查询返回复权因子。需前复权价格或技术指标时通过算子工具，交代采用的基准日。" }
+stock_weekly = { assets = ["silver_stock_weekly"], source = "DG 标准化", grain = "股票 × 自然周的行情", aliases = ["股票周线", "个股周K", "周线行情"], note = "周分区锚点与 end_date 实际行情截止日期分别解释。取前复权周线时走算子。" }
+stock_monthly = { assets = ["silver_stock_monthly"], source = "DG 标准化", grain = "股票 × 自然月的行情", aliases = ["股票月线", "个股月K", "月线行情"], note = "月分区锚点与 end_date 实际行情截止日期分别解释。取前复权月线时走算子。" }
+stk_period_bar_adj_week = { assets = ["raw_tushare_stk_period_bar_adj_week"], source = "Tushare", grain = "股票 × 自然周的源端复权行情", aliases = ["源端复权周线", "源端股票周线"], note = "保留 Tushare 字段语义。使用前先看字段对应哪种价格口径。" }
+stk_period_bar_adj_month = { assets = ["raw_tushare_stk_period_bar_adj_month"], source = "Tushare", grain = "股票 × 自然月的源端复权行情", aliases = ["源端复权月线", "源端股票月线"], note = "保留 Tushare 字段语义。按周期分区读取时仍需检查记录内的日期。" }
+stk_mins = { assets = ["silver_stk_mins_1m", "silver_stk_mins_5m", "silver_stk_mins_15m", "silver_stk_mins_30m", "silver_stk_mins_60m"], source = "DG 标准化", grain = "股票 × 分钟频率 × K 线时间", aliases = ["股票分钟线", "股票分钟K线", "个股分钟行情"], note = "已落湖的未复权分钟行情。截止点以实际返回 K 线为准。" }
+
+["指数资料与行情"]
+index_basic = { assets = ["silver_index_basic"], source = "Tushare", grain = "指数基础资料快照", aliases = ["指数资料", "指数代码", "指数名称"], note = "先用指数代码定位指数，再用行情或权重表查目标日期。" }
+index_daily_basic = { assets = ["raw_tushare_index_daily_basic"], source = "Tushare", grain = "支持指数 × 交易日的每日指标", aliases = ["指数估值", "指数市盈率", "指数市净率", "指数换手率"], note = "源接口有指定指数范围。查不到某指数时先核对覆盖。" }
+index_weight = { assets = ["raw_tushare_index_weight"], source = "Tushare", grain = "指数 × 成分证券 × 权重观察日", aliases = ["指数成分", "指数成份股", "指数权重"], note = "按指数代码和月份定位文件，trade_date 才是权重记录的观察日。月份目录不能用作每日成分事实。" }
+index_daily = { assets = ["silver_index_daily"], source = "DG 标准化", grain = "指数 × 交易日", aliases = ["指数日线", "指数日K", "指数收盘点位"], note = "一般指数日线和主要指数日线汇总可分开检索。指数收益需要明确采用的指数和日期。" }
+index_weekly = { assets = ["silver_index_weekly"], source = "DG 标准化", grain = "指数 × 周行情记录", aliases = ["指数周线", "指数周K"], note = "DG 周分区对应逻辑窗口。按日期裁剪单一正式文件。" }
+index_monthly = { assets = ["silver_index_monthly"], source = "DG 标准化", grain = "指数 × 月行情记录", aliases = ["指数月线", "指数月K"], note = "DG 月分区对应逻辑窗口。按日期裁剪单一正式文件。" }
+index_global = { assets = ["silver_index_global"], source = "Tushare", grain = "全球指数 × 源交易日", aliases = ["全球指数", "海外指数", "国际指数行情"], note = "按源市场的交易日解释日期。和 A 股同日对比前核对时区和收盘先后。" }
+index_mins = { assets = ["gold_index_mins_1m", "gold_index_mins_5m", "gold_index_mins_15m", "gold_index_mins_30m", "gold_index_mins_60m", "gold_index_mins_90m", "gold_index_mins_120m"], source = "DG 指数分钟行情", grain = "指数 × 分钟频率 × K 线时间", aliases = ["指数分钟线", "指数分钟K线", "指数分时行情"], note = "各指数覆盖依频率和日期而异。" }
+major_index_mins = { assets = ["gold_major_index_mins_1m", "gold_major_index_mins_5m", "gold_major_index_mins_15m", "gold_major_index_mins_30m", "gold_major_index_mins_60m", "gold_major_index_mins_90m", "gold_major_index_mins_120m"], source = "DG 主要指数分钟行情", grain = "主要指数 × 分钟频率 × K 线时间", aliases = ["主要指数分钟线", "大盘分钟线", "主要指数分时"], note = "使用 DG 主要指数范围。所查周期须为已产出 K 线。" }
+market_major_indices_daily = { assets = ["gold_market_major_indices_daily"], source = "DG 指数日线汇总", grain = "主要指数 × 交易日", aliases = ["主要指数日线", "主要指数涨跌", "大盘指数表现"], note = "用于一组主要指数的同日横向比较。查具体指数的其他历史数据也可检索 index_daily。" }
+
+["基金与 ETF"]
+etf_basic = { assets = ["silver_etf_basic"], source = "Tushare", grain = "ETF × 资料快照", aliases = ["ETF资料", "ETF名单", "ETF跟踪指数"], note = "快照 ID 标识实际快照。基金成立日、上市日和快照日期分别解释。" }
+etf_share_size = { assets = ["raw_tushare_etf_share_size"], source = "Tushare", grain = "ETF × 交易日的份额规模记录", aliases = ["ETF份额", "ETF规模", "ETF份额变化"], note = "份额变化可以与价格比较。来源未提供的份额不能视为零。" }
+etf_daily = { assets = ["silver_etf_daily"], source = "Tushare", grain = "ETF × 交易日", aliases = ["ETF日线", "ETF日K", "ETF涨跌幅"], note = "以 ETF 代码和交易日连接份额数据。价格和单位按日线字段合同。" }
+etf_mins = { assets = ["silver_etf_mins_1m", "silver_etf_mins_5m", "silver_etf_mins_15m", "silver_etf_mins_30m", "silver_etf_mins_60m"], source = "DG 标准化", grain = "ETF × 分钟频率 × K 线时间", aliases = ["ETF分钟线", "ETF分钟K线", "ETF分时"], note = "按频度和交易日取已落湖分钟行情。" }
+etf_adj_factor = { assets = ["silver_etf_adj_factor"], source = "Tushare", grain = "ETF × 交易日的复权因子", aliases = ["ETF复权因子", "ETF复权"], note = "与 ETF 行情按基金代码和交易日关联。注明复权基准。" }
+fund_daily = { assets = ["raw_tushare_fund_daily"], source = "Tushare", grain = "场内基金 × 交易日", aliases = ["基金日线", "场内基金行情", "基金收盘价"], note = "保留源字段与覆盖范围。专项 ETF 行情另有 etf_daily。" }
+fund_adj = { assets = ["raw_tushare_fund_adj"], source = "Tushare", grain = "基金 × 交易日的复权因子", aliases = ["基金复权因子", "基金复权"], note = "按基金代码及日期和对应行情关联。" }
+
+["市场统计"]
+daily_info = { assets = ["raw_tushare_daily_info"], source = "Tushare", grain = "市场或证券分类 × 交易日的汇总", aliases = ["市场交易统计", "交易所统计", "市场总市值"], note = "按字段区分市场和统计类别。跨类别比较前检查统计对象是否重叠。" }
+market_breadth = { assets = ["gold_market_breadth_daily"], source = "DG，由股票日线汇总", grain = "交易日", aliases = ["市场宽度", "红盘率", "上涨家数", "涨跌家数", "下跌家数", "平盘家数", "赚钱效应"], keys = ["trade_date"], note = "对目标日的标准股票日线以 pct_chg 的正、负、零分类。total_count 是参与统计行数，red_rate 是 up_count / total_count × 100 后保留两位，单位为百分比。统计对象随当日日线覆盖变化。" }
+stock_return_distribution = { assets = ["gold_stock_return_distribution"], source = "DG，由股票日线汇总", grain = "交易日 × 涨跌幅区间", aliases = ["涨跌幅分布", "涨跌分布", "赚钱效应", "收益率分布"], note = "用来区分涨跌家数与涨跌幅度。比较前先读区间边界和包含端点的约定。" }
+wealth_market_turnover = { assets = ["gold_wealth_market_turnover"], source = "DG 市场成交额汇总", grain = "交易日的市场成交额统计", aliases = ["市场成交额", "全市场成交额", "两市成交额", "市场缩量", "市场放量"], note = "使用资产既有成交额单位，和个股或板块成交额汇总时说明所用范围。" }
+
+["板块与行业"]
+dc_index = { assets = ["silver_dc_index"], source = "东方财富（Tushare）", grain = "东方财富板块 × 交易日", aliases = ["东方财富板块", "板块分类", "板块代码", "板块上涨家数", "行业上涨家数", "板块下跌家数", "主题分类"], keys = ["trade_date", "ts_code"], note = "按 idx_type 区分板块类型，level 是行业层级。total_mv 单位为万元，涨跌幅和换手率单位为百分比，up_num/down_num 为源端成分计数。源统计与使用 DG 股票日线按成分重算的统计范围应分别交代。登记历史起点为 2024-12-20，具体日期按查询核对。" }
+dc_member = { assets = ["silver_dc_member"], source = "东方财富（Tushare，历史经 DG 补录）", grain = "东方财富板块 × 成分证券 × 交易日", aliases = ["板块成分", "概念成分股", "板块有哪些股票", "板块有哪些证券", "行业成分股"], keys = ["trade_date", "ts_code", "con_code"], note = "ts_code 是板块代码，con_code 是成分证券代码。先按同日对应 dc_index.ts_code，再把 con_code 对到 daily.ts_code。没有股票日线的成员单列，原因用证券资料或停牌事实核验。登记历史起点为 2024-12-20。" }
+dc_daily = { assets = ["silver_dc_daily"], source = "东方财富（Tushare）", grain = "东方财富板块 × category × 交易日", aliases = ["板块行情", "板块涨跌幅", "行业行情", "概念板块行情", "行业上涨家数", "板块强弱"], keys = ["trade_date", "ts_code", "category"], note = "category 参与唯一键，三类为行业板块、概念板块、地域板块。价格为指数点位，vol 单位为股，amount 单位为元，涨跌幅、振幅和换手率单位为百分比。统计上涨的行业数量时筛行业板块和 pct_change > 0。登记历史起点为 2024-01-02。" }
+dc_industry_hierarchy = { assets = ["silver_dc_industry_hierarchy"], source = "东方财富行业层级与 DG 维护", grain = "行业分类节点", aliases = ["东财行业层级", "一级行业", "二级行业", "行业父节点"], note = "按 node 和 parent 字段确认层级。当前分类快照和历史成员表的交易日含义不同。" }
+
+["资金流向"]
+moneyflow = { assets = ["silver_moneyflow"], source = "Tushare", grain = "股票 × 交易日的分单资金流向", aliases = ["个股资金流", "小单流入", "超大单流入", "分单资金流"], note = "成交量用手，金额用万元。用源净额并标明来源。" }
+moneyflow_dc = { assets = ["silver_moneyflow_dc"], source = "东方财富（Tushare）", grain = "股票 × 交易日的东方财富资金流向", aliases = ["东财个股资金流", "东方财富个股资金流", "个股主力净流入"], note = "个股主力净额单位为万元。源端股票覆盖和同花顺口径各自核对。" }
+moneyflow_ths = { assets = ["silver_moneyflow_ths"], source = "同花顺（Tushare）", grain = "沪深 A 股 × 交易日的同花顺资金流向", aliases = ["同花顺个股资金流", "同花顺主力净流入", "同花顺五日净流入"], note = "金额单位为万元。已核实 2026-11-30 和 2026-12-01 缺对应文件，查询缺失日保留日期并报告缺失。五日主力净额保留源值。" }
+moneyflow_mkt_dc = { assets = ["silver_moneyflow_mkt_dc"], source = "东方财富（Tushare）", grain = "交易日的东方财富市场资金流向", aliases = ["大盘资金流", "市场主力资金", "东财大盘资金"], note = "用源市场整体口径，金额以字段说明为准。" }
+moneyflow_ind_dc = { assets = ["silver_moneyflow_ind_dc"], source = "东方财富（Tushare）", grain = "东方财富行业或概念板块 × 交易日", aliases = ["东财行业资金流", "东方财富板块资金", "东财概念净流入"], note = "先核对源板块所属类别和代码，再与板块行情比较。" }
+moneyflow_ind_ths = { assets = ["silver_moneyflow_ind_ths"], source = "同花顺（Tushare）", grain = "同花顺行业板块 × 交易日", aliases = ["同花顺行业资金流", "同花顺行业净流入", "行业板块净流入"], note = "行业板块金额以亿元计。比对概念板块时用同花顺概念资金流，并保留两者分类。" }
+moneyflow_cnt_ths = { assets = ["silver_moneyflow_cnt_ths"], source = "同花顺（Tushare）", grain = "同花顺概念板块 × 交易日", aliases = ["同花顺概念板块净流入", "同花顺概念资金流", "概念板块净流入"], note = "概念板块金额以亿元计。用 net_amount 读取源净额，缺失保持为空。" }
+
+["融资融券"]
+margin = { assets = ["raw_tushare_margin"], source = "Tushare", grain = "交易所 × 交易日的融资融券汇总", aliases = ["两融汇总", "融资融券余额", "市场融资余额"], note = "查市场或交易所整体时使用本表。单券数据查 margin_detail。" }
+margin_detail = { assets = ["raw_tushare_margin_detail"], source = "Tushare", grain = "两融标的证券 × 交易日", aliases = ["两融明细", "个股融资余额", "个股融券余量"], note = "两融适用证券范围随日期变化。余额和余量使用各字段的金额或股数单位。" }
+
+["上市公司公告"]
+anns_d = { assets = ["raw_tushare_anns_d"], source = "Tushare", grain = "上市公司公告记录", aliases = ["公司公告", "上市公司公告", "公告标题", "公告日期"], note = "ann_date 为自然日，含非交易日。文件已生成且零行、文件缺失及有数据但筛选未命中是不同结果。公告 URL 和记录时间可空。" }
