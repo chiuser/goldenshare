@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { isMarketMarginEnabled } from "../../features/market-margin/model/marketMargin";
+import { MarketMarginOverview } from "../../features/market-margin/ui/MarketMarginOverview";
 import { marketOverviewModuleSources } from "../../features/market-overview/api/moduleSources";
 import { fetchMarketOverviewMock } from "../../features/market-overview/api/marketOverviewMockAdapter";
 import type { MarketOverview } from "../../features/market-overview/api/marketOverviewTypes";
@@ -90,6 +92,7 @@ import {
 import { fetchMarketTurnover, type TurnoverDebugInfo } from "../../features/market-overview/turnover/api/marketTurnoverApi";
 import {
   buildIndexDetailPath,
+  buildMarketMarginPath,
   buildStockDetailPath,
   navigateWealth,
   resolveTopMarketNavPath,
@@ -1054,6 +1057,9 @@ export function MarketOverviewPage({ search }: MarketOverviewPageProps) {
               errorMessage={turnoverErrorMessage ?? undefined}
             />
           </div>
+          {isMarketMarginEnabled() && <div className="row-two">
+            <MarketMarginOverview onOpenHistory={(metric) => navigateWealth(buildMarketMarginPath(metric))} />
+          </div>}
           <div className="row-two">
             <MarketMoneyFlowPanel
               viewState={moneyFlowViewState}

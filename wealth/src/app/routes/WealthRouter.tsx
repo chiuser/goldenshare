@@ -13,6 +13,7 @@ import { StockDetailPage } from "../../pages/stock-detail/StockDetailPage";
 import { WatchlistPage } from "../../pages/watchlist/WatchlistPage";
 import { TradingAssistantPage } from "../../pages/trading-assistant/TradingAssistantPage";
 import { EtfActivityPage } from "../../pages/wealth-exploration/EtfActivityPage";
+import { MarketMarginPage } from "../../pages/wealth-exploration/MarketMarginPage";
 import { SectorAnalysisPage } from "../../pages/wealth-exploration/SectorAnalysisPage";
 import { TurnoverInsightPage } from "../../pages/wealth-exploration/TurnoverInsightPage";
 import { WealthExplorationLandingPage } from "../../pages/wealth-exploration/WealthExplorationLandingPage";
@@ -80,6 +81,7 @@ export function WealthRouter() {
   if (explorationRoute.kind === "landing") return <WealthExplorationLandingPage search={location.search} />;
   if (explorationRoute.kind === "turnover-insight") return <TurnoverInsightPage search={location.search} />;
   if (explorationRoute.kind === "etf-activity") return <EtfActivityPage />;
+  if (explorationRoute.kind === "market-margin") return <MarketMarginPage search={location.search} />;
   if (explorationRoute.kind === "sector-analysis-redirect") {
     return <ExplorationRedirect search={location.search} />;
   }

@@ -1,9 +1,11 @@
+import { isMarketMarginEnabled } from "../../market-margin/model/marketMargin";
 import type { ShortcutItem } from "../../../shared/ui/shortcut-bar/shortcutBarTypes";
 
-export type ExplorationShortcutKey = "turnover-insight" | "sector-analysis" | "etf-activity";
+export type ExplorationShortcutKey = "turnover-insight" | "sector-analysis" | "etf-activity" | "market-margin";
 
 export const EXPLORATION_TURNOVER_PATH = "/wealth/exploration/turnover-insight";
 export const EXPLORATION_ETF_ACTIVITY_PATH = "/wealth/exploration/etf-activity";
+export const EXPLORATION_MARKET_MARGIN_PATH = "/wealth/exploration/market-margin";
 export const EXPLORATION_SECTOR_DAILY_INSIGHT_PATH = "/wealth/exploration/sector-analysis/daily-insight";
 export const EXPLORATION_SECTOR_MOMENTUM_PATH = "/wealth/exploration/sector-analysis/momentum-ranking";
 export const EXPLORATION_SECTOR_DUAL_MOMENTUM_PATH = "/wealth/exploration/sector-analysis/dual-momentum";
@@ -30,10 +32,18 @@ export function isEtfActivityEnabled(): boolean {
 }
 
 export function getExplorationShortcutItems(): readonly ShortcutItem[] {
-  return isEtfActivityEnabled() ? [...explorationShortcutItems, {
+  const shortcuts = [...explorationShortcutItems];
+  if (isEtfActivityEnabled()) shortcuts.push({
     key: "etf-activity",
     path: EXPLORATION_ETF_ACTIVITY_PATH,
     title: "ETF 动态",
     description: "查看 ETF 成交额趋势与每日排行。",
-  }] : explorationShortcutItems;
+  });
+  if (isMarketMarginEnabled()) shortcuts.push({
+    key: "market-margin",
+    path: EXPLORATION_MARKET_MARGIN_PATH,
+    title: "两融走势",
+    description: "查看沪深两融日度与历史变化。",
+  });
+  return shortcuts;
 }

@@ -29,6 +29,7 @@ interface WealthExplorationShellProps {
   currentPageLabel?: string;
   search?: string;
   showMarketContext?: boolean;
+  breadcrumbEndSlot?: ReactNode;
 }
 
 export function WealthExplorationShell({
@@ -37,6 +38,7 @@ export function WealthExplorationShell({
   currentPageLabel,
   search,
   showMarketContext = true,
+  breadcrumbEndSlot,
 }: WealthExplorationShellProps) {
   const { model, contextErrorMessage } = useWealthExplorationShell(search, showMarketContext);
   const [toast, setToast] = useState("");
@@ -84,6 +86,7 @@ export function WealthExplorationShell({
           items={breadcrumbItems}
           onNavigate={navigateWealth}
           sessionStatus={showMarketContext ? model.pageContext?.sessionStatus ?? "CLOSED" : undefined}
+          endSlot={breadcrumbEndSlot}
         />
         <ExplorationShortcutBar activeKey={activeShortcutKey} onNavigate={navigateWealth} />
         {children?.({ model, contextErrorMessage, showToast })}

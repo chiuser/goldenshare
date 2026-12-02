@@ -6,6 +6,7 @@ from pathlib import Path
 
 import duckdb
 from fastapi import APIRouter, FastAPI
+from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 import pytest
 
@@ -260,6 +261,19 @@ def test_partition_dates_and_missing_exchange_cannot_produce_totals(lake, client
 def test_local_route_not_mounted_in_other_environments(client_factory, monkeypatch, environment):
     monkeypatch.delenv("APP_ENV", raising=False)
     assert client_factory(env=environment).get(_API).status_code == 404
+
+
+@pytest.mark.parametrize(("environment", "status"), [("prod", 404), ("local", 200), ("dev", 200)])
+def test_wealth_market_margin_page_deep_link(environment, status, monkeypatch):
+    web = importlib.import_module("src.app.web.app")
+    monkeypatch.setattr(web, "settings", Settings(_env_file=None, APP_ENV=environment))
+    monkeypatch.setattr(web, "_wealth_app_response", lambda: PlainTextResponse("Wealth app"))
+    client = TestClient(web.app)
+
+    for suffix in ("", "/"):
+        response = client.get(f"/wealth/exploration/market-margin{suffix}?metric=lending")
+        assert response.status_code == status
+        assert response.text == ("Wealth app" if status == 200 else "当前部署不提供沪深两融走势")
 
 
 def test_auth_validation_and_read_deadline(client_factory, monkeypatch):

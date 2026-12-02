@@ -498,8 +498,66 @@ describe("MarketOverviewPage", () => {
     marketOverviewModuleSources.streakLadder = originalStreakLadderSource;
     marketOverviewModuleSources.sectors = originalSectorsSource;
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
     window.history.pushState({}, "", "/");
+  });
+
+  it("puts the local two-margin card in the left half-row and switches a stale snapshot's chart without fetching again", async () => {
+    vi.stubEnv("MODE", "local-dg");
+    const point = {
+      tradeDate: "2026-11-27",
+      financeBalanceYuan: 3200000000,
+      securitiesLendingBalanceYuan: 100000000,
+      financeBalanceToFloatMarketCapPct: 1.2,
+      marginBalanceToFloatMarketCapPct: 1.23,
+      financeBuyToStockTurnoverPct: 8.5,
+    };
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => toUrlString(input).includes("/market/market-margin?window=overview")
+      ? Promise.resolve(responseJson({
+        window: "overview", status: "delayed", targetTradeDate: "2026-11-30",
+        rangeStarts: { "1m": "2026-10-30", "3m": "2026-08-30" }, snapshot: point,
+        points: [point, {
+          ...point, tradeDate: "2026-11-30", financeBalanceToFloatMarketCapPct: null,
+          marginBalanceToFloatMarketCapPct: null, financeBuyToStockTurnoverPct: null,
+        }],
+        requestId: "overview-fixture",
+      }))
+      : fallback(input, options));
+    render(<MarketOverviewPage />);
+    const card = await screen.findByRole("region", { name: "沪深两融概览" });
+    expect(card.parentElement).toHaveClass("row-two");
+    expect(card.parentElement?.children).toHaveLength(1);
+    expect(card.parentElement?.previousElementSibling).toHaveClass("row-three");
+    expect(card.parentElement?.nextElementSibling).toHaveClass("row-two");
+    const date = await within(card).findByLabelText("两融数据日期");
+    expect(date).toHaveTextContent("2026-11-27");
+    expect(date).toHaveTextContent("上一交易日数据待更新");
+    expect(date).not.toHaveTextContent("2026-11-30");
+    const metrics = within(card).getByRole("group", { name: "沪深两融指标" });
+    expect(within(metrics).getAllByRole("button").map((button) => button.textContent)).toEqual(
+      ["融资余额32.00 亿元", "融券余额1.00 亿元", "融资余额占比1.20%", "两融余额占比1.23%", "融资买入占比8.50%"],
+    );
+    expect(within(metrics).getByRole("button", { name: /^融资余额\s*32/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(card).getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(metrics).getByRole("button", { name: /^融券余额\s*1/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "近 1 月" }));
+    expect(within(card).getByRole("group", { name: "融券余额走势，使用左右方向键查看交易日" })).toBeInTheDocument();
+    expect(card.querySelector(".market-margin-tooltip")).toBeNull();
+    expect(card.querySelectorAll("time")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([input]) => toUrlString(input).includes("/market/market-margin"))).toHaveLength(1);
+    fireEvent.click(within(card).getByRole("button", { name: "完整走势" }));
+    expect(window.location.pathname + window.location.search).toBe("/wealth/exploration/market-margin?metric=lending");
+  });
+
+  it("keeps the two-margin module and request out of the default build", async () => {
+    vi.stubEnv("MODE", "production");
+    render(<MarketOverviewPage />);
+    await screen.findByText("截至收盘，A 股主要指数多数上涨。");
+    expect(screen.queryByRole("region", { name: "沪深两融概览" })).not.toBeInTheDocument();
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => toUrlString(input).includes("/market/market-margin"))).toBe(false);
   });
 
   it("shows the real watchlist count and opens only its real route", async () => {

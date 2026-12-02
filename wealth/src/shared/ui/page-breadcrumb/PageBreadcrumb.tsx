@@ -14,6 +14,7 @@ interface PageBreadcrumbProps {
   sessionStatus?: PageSessionStatus;
   onNavigate: (path: string) => void;
   centerSlot?: ReactNode;
+  endSlot?: ReactNode;
 }
 
 const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
@@ -41,6 +42,7 @@ export function PageBreadcrumb({
   sessionStatus,
   onNavigate,
   centerSlot,
+  endSlot,
 }: PageBreadcrumbProps) {
   const [now, setNow] = useState(() => new Date());
   const showTime = sessionStatus !== undefined;
@@ -69,7 +71,7 @@ export function PageBreadcrumb({
         })}
       </div>
       {centerSlot ? <div className="breadcrumb-center">{centerSlot}</div> : null}
-      {sessionStatus !== undefined && <div className="breadcrumb-meta" aria-label="页面时间状态">
+      {endSlot ? <div className="breadcrumb-meta">{endSlot}</div> : sessionStatus !== undefined && <div className="breadcrumb-meta" aria-label="页面时间状态">
         <span>{formatDateText(now)}</span>
         <span>{weekdays[now.getDay()]}</span>
         <span className="num">{formatTimeText(now)}</span>

@@ -1,6 +1,6 @@
 # 沪深两融概览与走势 LLD v1
 
-2026-12-02。依据 [开发方案](./market-margin-implementation-design-v1.md) 与确认后的 Figma。阶段 1 本地后端与正式 DG 只读验收已通过，阶段 2 前端与阶段 3 页面整体验收尚待执行。
+2026-12-02。依据 [开发方案](./market-margin-implementation-design-v1.md) 与确认后的 Figma。阶段 1 本地后端和阶段 2 前端已完成各自的开发验收。阶段 3 本地部署与页面整体验收待执行。
 
 ## 1. 代码落点和运行边界
 
@@ -170,12 +170,13 @@ PYTHONPATH="$PWD/packages/technical_indicators/src:$PWD" \
 
 两条命令通过现有技术指标源码路径满足 Web 装配的间接依赖，沿用本地启动脚本的源码加载方式。环境文件指向任务目录里的不存在路径，并显式传入测试设置，避免加载本机业务配置。第一条命令仅使用临时资源。第二条命令只在阶段 1 的有界只读验收时运行，保持四个 Raw 和三个 Silver 的路径限定。阶段 1 通过条件是隔离路由与现有回归全部通过、三个样本与 §2.3 一致、两种窗口六次真实响应都在 5 秒内。验证超时与重试时，在隔离用例注入中止条件，正式样本只按 §5.1 必要复验。阶段 1 的变更只覆盖本地配置、读者、Biz 查询/DTO、API 装配和后端测试。页面路由和前端留到阶段 2。
 
-阶段 2 的前端回归执行以下命令，并验证普通构建入口和非本地详情深链接。新增的 `MarketMarginPage.test.tsx` 和 `MarketOverviewPage` 回归断言快照日期、五项数值、缺数、交互和请求次数。阶段 3 再按 A5 接真实本地服务验收。
+阶段 2 的前端回归执行以下命令，并验证普通构建入口和非本地详情深链接。详情、首页和财势探查用例分别覆盖快照与走势、指标切换与导航，以及快捷入口顺序。阶段 3 再按 A5 接真实本地服务验收。
 
 ```bash
 npm --prefix wealth run typecheck
 npm --prefix wealth run test -- src/pages/market-overview/MarketOverviewPage.test.tsx \
-  src/pages/wealth-exploration/MarketMarginPage.test.tsx src/app/routes/routerState.test.ts
+  src/pages/wealth-exploration/MarketMarginPage.test.tsx \
+  src/pages/wealth-exploration/WealthExplorationLandingPage.test.tsx src/app/routes/routerState.test.ts
 # market_margin_audit_dir 指向本阶段任务目录。
 npm --prefix wealth run build -- --outDir "$market_margin_audit_dir/dist-default"
 npm --prefix wealth run build -- --mode local-dg --outDir "$market_margin_audit_dir/dist-local"
@@ -195,3 +196,15 @@ npm --prefix wealth run build -- --mode local-dg --outDir "$market_margin_audit_
 | 近 3 年 | 725 日 / 2,893 份 | 2,387.32 / 1,551.25 / 1,852.42 毫秒 | 192,999 字节 |
 
 每次请求有 2 次日历查询和 4 次数据聚合。近 3 月和近 3 年明细聚合分别读入 263,739 和 2,992,127 行的有效分区数据，沪深明细中未匹配当日股票身份的分别有 34,701、309,770 行，未进入融资买入分子。三年独立验收进程峰值 RSS 为 1,500.59 MiB，双路并发验收进程为 1,087.16 MiB，均含 App 基础开销。DuckDB 禁用临时落盘，六次均完成。两个窗口的快照日都是 2026-12-01。近 3 月五项齐全，近 3 年两项余额无缺失且三项比例在 7 个深圳缺报日为 `null`。2026-11-27 五项指标、2023-12-14 旧代码占比与 2023-12-15 缺口均匹配 §2.3，2026-11-28 未生成点。阶段 1 后端验收条件全部满足。
+
+## 8. 阶段 2 验收记录
+
+2026-12-02，市场总览左半栏和财势探查第四个快捷入口已接入。首页默认显示近 3 月融资余额走势，五项指标取同一快照。切换指标和区间使用本次响应，完整走势入口携带所选指标。详情默认显示近 3 年，四图共享交易日和指向日期。两幅金额图各用自己的轴，两条余额占比同轴。首页图下只保留横轴，悬停时才显示对应日期和读数。
+
+| 审计项 | 验收证据 |
+| --- | --- |
+| 入口和环境 | 普通构建及 `local-dg` 构建均通过。直接执行两个构建的应用代码，普通构建无首页卡片、快捷入口和两融请求。Web 路由测试确认非本地详情深链接返回 404，本地和开发环境交给 Wealth 页面。 |
+| 状态与请求 | 页面测试覆盖五项值及单位、合法的零、空快照、旧快照提示、比例缺值断线、指标与区间切换、四图日期同步、失败手动重试、5 秒超时和离开取消。每个入口首次只发一次两融请求。 |
+| 正式 DG 数据进入页面 | 测试进程使用实际本地 API 路由，将北京日期固定在 12 月 2 日并隔离账户依赖。近 3 月返回 59 个交易日，用时 0.595 秒，状态为 `ready`。近 3 年返回 725 个交易日，最后一次用时 1.933 秒，状态为 `partial`。两份快照都是 2026-12-01。将真实 HTTP 响应体在客户端请求边界回放给构建后的应用，验证两个页面、从首页进入时的指标选中、各窗口仅请求一次、7 个比例缺口和 2023-12-15 四图同步读数。 |
+
+Wealth 全量测试 1,776 项通过，两融和 ETF Web 接口、子系统依赖回归合计 46 项通过。TypeScript、Ruff 和文档完整性检查均通过。正式读取只访问方案限定的 DG 数据。阶段 2 的构建验证在隔离 DOM 中执行。管理员部署后按 A5、A6 完成桌面视觉、真实账户、浏览器请求和实际端到端耗时验收。

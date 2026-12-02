@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getExplorationShortcutItems } from "../../features/wealth-exploration/navigation/explorationNavigation";
 import {
   DEFAULT_WEALTH_PATH,
   buildLoginPath,
@@ -14,6 +15,7 @@ import {
   WEALTH_EXPLORATION_SECTOR_PATH,
   WEALTH_EXPLORATION_TURNOVER_PATH,
   buildIndexDetailPath,
+  buildMarketMarginPath,
   buildSectorAnalysisDualMomentumPath,
   buildSectorAnalysisMomentumPath,
   buildSectorAnalysisMemberBreadthPath,
@@ -70,6 +72,24 @@ describe("buildIndexDetailPath", () => {
 });
 
 describe("wealth exploration route", () => {
+  it.each([
+    { dev: false, mode: "production", enabled: false },
+    { dev: false, mode: "development", enabled: false },
+    { dev: true, mode: "development", enabled: true },
+    { dev: false, mode: "local-dg", enabled: true },
+  ])("matches the two-margin route and fourth shortcut to the local build in $mode (DEV=$dev)", ({ dev, mode, enabled }) => {
+    vi.stubEnv("DEV", dev);
+    vi.stubEnv("MODE", mode);
+    const path = "/wealth/exploration/market-margin";
+    expect(buildMarketMarginPath("buyShare")).toBe(path + "?metric=buyShare");
+    expect(resolveWealthExplorationRoute(path + "/")).toEqual({ kind: enabled ? "market-margin" : "not-exploration" });
+    expect(resolveWealthExplorationRoute(path + "/extra")).toEqual({ kind: "not-exploration" });
+    const keys = getExplorationShortcutItems().map(({ key }) => key);
+    expect(keys).toEqual(enabled
+      ? ["turnover-insight", "sector-analysis", "etf-activity", "market-margin"]
+      : ["turnover-insight", "sector-analysis"]);
+  });
+
   it.each([
     { dev: false, mode: "production", kind: "not-exploration" },
     { dev: true, mode: "production", kind: "not-exploration" },

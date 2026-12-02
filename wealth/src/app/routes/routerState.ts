@@ -1,6 +1,8 @@
+import { isMarketMarginEnabled, type MarketMarginMetricKey } from "../../features/market-margin/model/marketMargin";
 import type { TopMarketNavKey } from "../../shared/ui/top-market-bar/topMarketBarTypes";
 import {
   EXPLORATION_ETF_ACTIVITY_PATH,
+  EXPLORATION_MARKET_MARGIN_PATH,
   EXPLORATION_SECTOR_DAILY_INSIGHT_PATH,
   EXPLORATION_SECTOR_DUAL_MOMENTUM_PATH,
   EXPLORATION_SECTOR_MOMENTUM_PATH,
@@ -95,6 +97,7 @@ export type WealthExplorationRoute =
   | { kind: "landing" }
   | { kind: "turnover-insight" }
   | { kind: "etf-activity" }
+  | { kind: "market-margin" }
   | { kind: "sector-analysis-redirect" }
   | { kind: "sector-analysis-daily-insight" }
   | { kind: "sector-analysis-momentum" }
@@ -112,6 +115,10 @@ export function buildWealthExplorationPath(search?: RouteSearch): string {
 
 export function buildTurnoverInsightPath(search?: RouteSearch): string {
   return appendSearch(WEALTH_EXPLORATION_TURNOVER_PATH, search);
+}
+
+export function buildMarketMarginPath(metric: MarketMarginMetricKey): string {
+  return appendSearch(EXPLORATION_MARKET_MARGIN_PATH, new URLSearchParams({ metric }));
 }
 
 export function buildSectorAnalysisPath(search?: RouteSearch): string {
@@ -146,6 +153,7 @@ export function resolveWealthExplorationRoute(pathname: string): WealthExplorati
   if (pathname === WEALTH_EXPLORATION_PATH) return { kind: "landing" };
   if (pathname === WEALTH_EXPLORATION_TURNOVER_PATH) return { kind: "turnover-insight" };
   if (pathname === EXPLORATION_ETF_ACTIVITY_PATH && isEtfActivityEnabled()) return { kind: "etf-activity" };
+  if (pathname.replace(/\/+$/, "") === EXPLORATION_MARKET_MARGIN_PATH && isMarketMarginEnabled()) return { kind: "market-margin" };
   if (pathname === WEALTH_EXPLORATION_SECTOR_PATH) return { kind: "sector-analysis-redirect" };
   if (pathname === WEALTH_EXPLORATION_SECTOR_DAILY_INSIGHT_PATH) return { kind: "sector-analysis-daily-insight" };
   if (pathname === WEALTH_EXPLORATION_SECTOR_MOMENTUM_PATH) return { kind: "sector-analysis-momentum" };

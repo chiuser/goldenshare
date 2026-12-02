@@ -1,0 +1,186 @@
+.panel.market-margin-panel {
+  min-width: 0;
+  padding: 14px;
+}
+
+.market-margin-overview > .section-header {
+  border-bottom: 1px solid var(--cs-color-border-subtle);
+  margin-bottom: 12px;
+  min-height: 26px;
+  padding-bottom: 12px;
+}
+
+.market-margin-overview .section-title { font-size: 16px; }
+
+.market-margin-overview-meta,
+.market-margin-meta,
+.market-margin-history-caption {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.market-margin-meta,
+.market-margin-history-caption {
+  color: var(--cs-color-text-secondary);
+  font-size: 12px;
+}
+
+.market-margin-status { color: var(--cs-color-brand); }
+
+button.market-margin-link {
+  background: transparent;
+  border: 0;
+  color: var(--cs-color-brand);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 0;
+  white-space: nowrap;
+}
+
+button.market-margin-link:hover { text-decoration: underline; }
+
+.market-margin-overview-content {
+  align-items: start;
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+}
+
+.market-margin-picks { display: grid; gap: 5px; }
+
+.market-margin-pick {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--cs-color-text-secondary);
+  cursor: pointer;
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 5px 9px;
+  text-align: left;
+}
+
+.market-margin-pick:hover { background: var(--cs-color-bg-panel-hover); }
+
+.market-margin-pick[aria-pressed="true"] {
+  background: var(--cs-color-brand-weak);
+  border-color: var(--cs-color-border-strong);
+  color: var(--cs-color-brand);
+}
+
+.market-margin-pick .num {
+  color: var(--cs-color-text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.market-margin-chart-header {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.market-margin-chart-header h3 {
+  color: var(--cs-color-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.market-margin-chart-header small {
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.market-margin-chart { min-width: 0; position: relative; }
+
+.market-margin-chart svg { display: block; height: 197px; overflow: visible; width: 100%; }
+.market-margin-overview .market-margin-chart svg { height: 171px; }
+
+.market-margin-chart svg text {
+  fill: var(--cs-color-chart-axis-label);
+  font-family: var(--cs-font-family-number);
+  font-size: 11px;
+}
+
+.market-margin-gridline { stroke: var(--cs-color-chart-grid-primary); vector-effect: non-scaling-stroke; }
+.market-margin-crosshair { stroke: var(--cs-color-chart-crosshair-line); stroke-dasharray: 4 3; }
+.market-margin-hit-area { cursor: crosshair; fill: transparent; }
+.market-margin-series { color: var(--cs-color-info); }
+.market-margin-series--comparison { color: var(--cs-color-brand); }
+.market-margin-series path { fill: none; stroke: currentColor; stroke-width: 1.7; vector-effect: non-scaling-stroke; }
+.market-margin-series--comparison path { stroke-dasharray: 4 3; }
+.market-margin-series circle { fill: currentColor; }
+
+.market-margin-tooltip {
+  background: var(--cs-color-chart-tooltip-bg);
+  border: 1px solid var(--cs-color-chart-tooltip-border);
+  border-radius: 8px;
+  color: var(--cs-color-text-secondary);
+  padding: 7px 9px;
+  pointer-events: none;
+  position: absolute;
+  top: 8px;
+  width: 178px;
+}
+
+.market-margin-tooltip div { display: flex; gap: 6px; justify-content: space-between; }
+.market-margin-tooltip .num { color: var(--cs-color-text-primary); white-space: nowrap; }
+
+.market-margin-chart-empty,
+.market-margin-request-error {
+  align-items: center;
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  min-height: 197px;
+}
+
+.market-margin-overview .market-margin-chart-empty { min-height: 171px; }
+
+.market-margin-history,
+.market-margin-history-charts { display: grid; gap: 12px; }
+
+.market-margin-history-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.market-margin-history-summary > .section-header { margin-bottom: 4px; }
+.market-margin-history-summary .section-title { font-size: 22px; }
+
+.market-margin-history-snapshot {
+  border-top: 1px solid var(--cs-color-border-subtle);
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: 10px 0 0;
+  padding-top: 8px;
+}
+
+.market-margin-history-snapshot > div { border-radius: 6px; padding: 8px 10px; }
+.market-margin-history-snapshot > [data-focused="true"] { background: var(--cs-color-brand-weak); }
+.market-margin-history-snapshot dt { color: var(--cs-color-text-secondary); font-size: 12px; }
+.market-margin-history-snapshot > [data-focused="true"] dt { color: var(--cs-color-brand); }
+.market-margin-history-snapshot dd { color: var(--cs-color-text-primary); font-size: 21px; margin: 5px 0 0; }
+.market-margin-history-chart[data-focused="true"] { border-color: var(--cs-color-border-strong); }
+
+.market-margin-legend {
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11px;
+  gap: 12px;
+}
+
+.market-margin-legend span { align-items: center; display: inline-flex; gap: 6px; }
+.market-margin-legend span::before { border-top: 2px solid var(--cs-color-info); content: ""; width: 14px; }
+.market-margin-legend span + span::before { border-top: 2px dashed var(--cs-color-brand); }
