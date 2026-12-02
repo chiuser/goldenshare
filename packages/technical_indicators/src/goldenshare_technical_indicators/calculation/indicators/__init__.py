@@ -6,7 +6,7 @@ from dataclasses import replace
 def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
     from . import (
-        atr, bollinger_bands, donchian_channel, ema, kdj, keltner_channel, macd, moving_average,
+        atr, bollinger_bands, dmi, donchian_channel, ema, kdj, keltner_channel, macd, moving_average,
         nine_turn, price, rolling_extrema, rsi, trend_channel, true_range, wilder, williams_r,
     )
 
@@ -36,6 +36,9 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (wilder.DEFINITION, wilder.WilderSeriesCalculation),
         (rsi.CHANGE_DEFINITION, rsi.CloseChangeCalculation),
         (rsi.DEFINITION, rsi.RSICalculation),
+        (dmi.MOVEMENT_DEFINITION, dmi.DirectionalMovementCalculation),
+        (dmi.INDEX_DEFINITION, dmi.DirectionalIndexCalculation),
+        (dmi.DEFINITION, dmi.DMICalculation),
         (atr.DEFINITION, atr.ATRCalculation),
         (ema.DEFINITION, ema.EMACalculation),
         (ema.SERIES_DEFINITION, ema.EMASeriesCalculation),

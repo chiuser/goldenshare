@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>22 个已注册算子（13 个公开、9 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>21 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>25 个已注册算子（14 个公开、11 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>20 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -297,10 +297,22 @@
             <td>上游为 <a href="#typical-price">典型价</a>、均值与平均绝对偏差。下游为指标图表。</td>
             <td><code>N−1</code> 根。</td>
           </tr>
+          <tr id="directional-movement">
+            <th scope="row"><code>directional_movement</code><small>内部 · 1.0.0</small></th><td>方向变动</td>
+            <td>比较相邻最高价上移和最低价下移。较大的正值保留，另一侧为零。相等时两侧均为零。</td>
+            <td>上游为最高、最低价。下游经 <a href="#wilder-series">Wilder 平滑</a>提供给 <a href="#directional-index">DI 与 DX</a>。</td>
+            <td>1 根，首根无前值时为空。</td>
+          </tr>
+          <tr id="directional-index">
+            <th scope="row"><code>directional_index</code><small>内部 · 1.0.0</small></th><td>DI 与 DX</td>
+            <td>两个平滑方向变动分别除以同周期 ATR 得到 0 至 100 尺度的 DI。DX 为两线之差的绝对值除以两线之和，再乘 100。</td>
+            <td>上游为平滑后的 <a href="#directional-movement">方向变动</a>和 <a href="#atr">ATR</a>。下游为 <a href="#dmi">DMI</a> 与 ADX 的 Wilder 平滑。</td>
+            <td>DI 和 DX 首次出值需要 N 根前置。完整预热由同周期 ATR 和 DMI 合并决定。</td>
+          </tr>
           <tr id="dmi">
-            <th scope="row"><code>dmi</code><small>第二批 · 待实施</small></th><td>DMI 动向指标</td>
+            <th scope="row"><code>dmi</code><small>公开 · 1.0.0</small></th><td>DMI 动向指标</td>
             <td>比较相邻高低点得到 <code>+DM/−DM</code>，输出 <code>±DI=100×Wilderₙ(±DM)/ATRₙ</code>。<code>DX=100×|+DI−−DI|/(+DI+−DI)</code>，ADX 为 DX 的 M 周期 Wilder 平滑。默认 N/M 为 14/14。完整种子后分母为零取 0。<a href="https://ta-lib.org/functions/adx.html">公式参考</a></td>
-            <td>上游为 <a href="#atr">同周期 ATR</a>、相邻高低点的方向变动及 Wilder 平滑。下游为趋势方向和强度。</td>
+            <td>上游为 <a href="#directional-index">DI 与 DX</a>及 DX 的 <a href="#wilder-series">Wilder 平滑</a>。下游为趋势方向和强度。</td>
             <td>默认自身需 270 根，合并 ATR(14) 最终需 272 根。首个 ADX 至少需要 <code>N+M−1</code> 根前置。</td>
           </tr>
           <tr id="roc">
@@ -420,7 +432,7 @@
         </tbody>
       </table>
     </div>
-    <p><strong>阶段一至三已通过验收。</strong> 滚动高低点、KDJ 迁移、TAQ、WR、共享 Wilder 平滑和 RSI 已实现。接续 DMI 和 ADX。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">

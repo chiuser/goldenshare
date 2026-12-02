@@ -1,6 +1,6 @@
 # 技术指标算子库第二批扩充方案 v1
 
-**2026-12-02 · 阶段一至三已通过独立验收。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
+**2026-12-02 · 四个阶段均已实现并通过独立验收。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
 
 ## 1. 目标与交付范围
 
@@ -63,7 +63,7 @@ TAQ 和 WR 同窗口共享高低点。相同 N 的 DMI、独立 ATR 和 KTN 可�
 
 ## 6. 验收交付
 
-四个库内算子可按各自参数调用，KDJ、ATR、KTN 的原请求、结果及适用范围通过回归。同参数的复用按实际节点执行次数验证，行情读取按实际返回根数、预热根数和物理来源统计对账。HTML 算子清单逐项登记名称、公式、单位、首值、上下游和预热窗口。当前以方案条目跟踪拟议算子，实施验收后再更新注册状态。 [HTML 算子清单](technical-indicator-operator-catalog.html#backlog)
+四个库内算子可按各自参数调用，KDJ、ATR、KTN 的原请求、结果及适用范围通过回归。同参数的复用按实际节点执行次数验证，行情读取按实际返回根数、预热根数和物理来源统计对账。HTML 算子清单同步登记实际状态、名称、公式、单位、首值、上下游和预热窗口。 [HTML 算子清单](technical-indicator-operator-catalog.html#backlog)
 
 ## 7. 已确认的分页一致性目标
 
