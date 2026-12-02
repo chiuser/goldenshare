@@ -16,7 +16,7 @@ from d3_support import (
 
 CALCULATION_FILES = {
     "smoothing_parameters.sql", "rolling_mean.sql", "bollinger_bands.sql",
-    "macd_first.sql", "macd_segment.sql", "kdj_window.sql", "kdj_segment.sql",
+    "ema_first.sql", "ema_segment.sql", "kdj_window.sql", "kdj_segment.sql",
     "macd_warmup.sql", "kdj_warmup.sql",
 }
 OUTPUT_FILES = {"merge_batch.sql", "select_result.sql"}
@@ -76,9 +76,10 @@ def test_complete_service_initial_and_before(d3_data, monkeypatch):
             steps = service.observed_executor.statistics
             assert sum(s.step_name == "rolling_mean" for s in steps) == 7
             # One selected 1000-row batch includes the 500-row warmup.
-            segment_rows = [s.logical_input_rows for s in steps if s.step_name == "macd_segment"]
+            segment_rows = [s.logical_input_rows for s in steps if s.step_name == "ema_segment"]
             assert segment_rows and set(segment_rows) == {1002}
-            assert all(s.output_rows>0 for s in steps if s.step_name == "macd_segment")
+            segments = [s.output_rows for s in steps if s.step_name == "ema_segment"]
+            assert all(rows > 0 for rows in segments) and sum(segments) == 3 * 999
             earlier, second, previous_source = state.run(request(default_calculations(), period="1m", end=state.times[9500], latest_rows=500), real=True)
             assert earlier.statistics.source_rows == 1000
             assert previous_source.batches == [1000]

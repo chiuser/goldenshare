@@ -100,12 +100,11 @@ class EMASeriesCalculation:
     })
     FIXED_SQL_STEPS: ClassVar = MappingProxyType({
         "create_parameters": """CREATE TEMP TABLE {{parameters}} AS
-            WITH p AS ({{smoothing}}), a AS ({{smoothing}}), b AS ({{smoothing}}), c AS ({{smoothing}})
+            WITH p AS ({{smoothing}}), a AS ({{smoothing}}), b AS ({{smoothing}})
             SELECT p.n, p.alpha, p.beta,
-              CASE WHEN p.safe_rows IS NOT NULL AND a.safe_rows IS NOT NULL
-                     AND b.safe_rows IS NOT NULL AND c.safe_rows IS NOT NULL
-                   THEN least(p.safe_rows,a.safe_rows,b.safe_rows,c.safe_rows) END::INTEGER AS safe_rows
-            FROM p CROSS JOIN a CROSS JOIN b CROSS JOIN c""",
+              CASE WHEN p.safe_rows IS NOT NULL AND a.safe_rows IS NOT NULL AND b.safe_rows IS NOT NULL
+                   THEN least(p.safe_rows,a.safe_rows,b.safe_rows) END::INTEGER AS safe_rows
+            FROM p CROSS JOIN a CROSS JOIN b""",
         "create_output": "CREATE TEMP TABLE {{output}} (seq BIGINT, value DOUBLE, offset_value DOUBLE)",
         "append_first": """INSERT INTO {{output}} SELECT last_seq,
             CASE WHEN origin_price = 0 THEN offset_value ELSE origin_price END, offset_value FROM {{state}}""",
@@ -135,14 +134,14 @@ class EMASeriesCalculation:
 
     def prepare(self, session):
         period = dict(self.parameters)["period"]
-        limits = session.series_input.segment_periods
-        group = (*limits, *((period,) * (3 - len(limits))))
+        limits = tuple(n for n in dict.fromkeys(session.series_input.segment_periods) if n != period)
+        group = (*limits, *((period,) * (2 - len(limits))))
         bindings = tuple(item for n in (period, *group) for item in (n, "ema"))
         parameters = session.declare_owned_table("parameters")
         smoothing = session.sql_templates["smoothing_parameters.sql"].rstrip().removesuffix(";")
         sql = self.FIXED_SQL_STEPS["create_parameters"].replace("{{smoothing}}", smoothing)
         session.execute(SqlStep("create_parameters", render_sql(sql, tables={"parameters": parameters}),
-                                bindings, (), (parameters,), 4))
+                                bindings, (), (parameters,), 3))
         session.read_control_row("read_smoothing_limits")
 
     def consume(self, batch, session):

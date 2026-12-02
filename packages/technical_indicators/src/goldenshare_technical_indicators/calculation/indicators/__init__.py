@@ -21,6 +21,7 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (moving_average.DEFINITION, moving_average.MovingAverageCalculation),
         (bollinger_bands.DEFINITION, bollinger_bands.BollingerBandsCalculation),
         (macd.DEFINITION, macd.MACDCalculation),
+        (macd.DIF_DEFINITION, macd.MACDDIFCalculation),
         (kdj.WINDOW_RANGE_DEFINITION, kdj.WindowRangeCalculation),
         (kdj.DEFINITION, kdj.KDJCalculation),
         (nine_turn_definition, nine_turn.NineTurnCalculation),

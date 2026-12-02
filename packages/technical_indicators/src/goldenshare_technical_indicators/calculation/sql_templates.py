@@ -18,9 +18,8 @@ _PACKAGES = frozenset({
 _PACKAGE_FILES = MappingProxyType({
     "goldenshare_technical_indicators.calculation": frozenset({
         "smoothing_parameters.sql", "rolling_mean.sql", "bollinger_bands.sql",
-        "macd_first.sql", "macd_segment.sql", "kdj_window.sql", "kdj_segment.sql",
+        "kdj_window.sql", "kdj_segment.sql",
         "macd_warmup.sql", "kdj_warmup.sql", "nineturn_batch.sql",
-        "trend_channel_first.sql", "trend_channel_segment.sql",
         "true_range.sql", "atr_first.sql", "atr_segment.sql", "smoothing_warmup.sql",
         "ema_first.sql", "ema_segment.sql",
     }),

@@ -1,6 +1,6 @@
 # 技术指标算子库首批扩充方案 v1
 
-**2026-12-02 · 阶段一、二已实现并通过有界核验。** 管理员已确认首批范围、默认参数、ATR 采用 Wilder 平滑，以及将现有 MACD 和趋势通道的 EMA 计算迁入独立 EMA 算子。本方案承接[算子库整体设计](technical-indicator-operator-library-low-level-design-v1.md)，公式清单见[算子清单](technical-indicator-operator-catalog.html#first)，文件分工、预热实测及阶段验收见[本期实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
+**2026-12-02 · 阶段一至三已实现并通过有界核验。** 管理员已确认首批范围、默认参数、ATR 采用 Wilder 平滑，以及将现有 MACD 和趋势通道的 EMA 计算迁入独立 EMA 算子。本方案承接[算子库整体设计](technical-indicator-operator-library-low-level-design-v1.md)，公式清单见[算子清单](technical-indicator-operator-catalog.html#first)，文件分工、预热实测及阶段验收见[本期实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
 
 ## 1. 目标与范围
 
@@ -34,7 +34,7 @@ TR、ATR、价格 EMA 和 KTN 三轨均使用行情价格单位。Tushare 对照
 
 | 消费者 | 迁移后依赖 | 现行行为对照 |
 | --- | --- | --- |
-| MACD | 快、慢 EMA 读取收盘序列，计算 DIF，DIF 再交给同一 EMA 算子计算 DEA，MACD 汇总 DIF、DEA 和 `2×(DIF−DEA)`。 | 现行 SQL 在相对起始收盘价的偏移量上平滑，并在该坐标上相减得到 DIF。迁移时把这条精度路径纳入 EMA 的输入与结果消费设计，验收避免先恢复两条绝对价格再相减带来的消减误差。保留原参数关系、时间对齐、首根三个零和当前 MACD 整体预热口径。 [MACD 实现与状态](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/macd.py) · [分段计算](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/macd_segment.sql) |
+| MACD | 快、慢 EMA 读取收盘序列，计算 DIF，DIF 再交给同一 EMA 算子计算 DEA，MACD 汇总 DIF、DEA 和 `2×(DIF−DEA)`。 | 现行 SQL 在相对起始收盘价的偏移量上平滑，并在该坐标上相减得到 DIF。迁移时把这条精度路径纳入 EMA 的输入与结果消费设计，验收避免先恢复两条绝对价格再相减带来的消减误差。保留原参数关系、时间对齐、首根三个零和当前 MACD 整体预热口径。 [MACD 实现与状态](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/macd.py)。旧版分段计算可从阶段二提交 `aa81948b2` 的 `macd_segment.sql` 追溯。 |
 | 现有趋势通道 | 四个实例分别计算 `EMA₂₅(最高)`、`EMA₂₅(最低)`、`EMA₉₀(最高)`、`EMA₉₀(最低)`，通道算子映射现有四轨。 | 保留四条线各自的首值、固定 500 根预热、真实起点不足时的规则及已有 0.01 绝对误差验收。两条最高价线与两条最低价线分别计算，输入序列和周期都进入去重条件。 [趋势通道实现](/Users/congming/github/goldenshare/packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py) · [原专项验收](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-trend-channel-plan-v1.md) |
 | 肯特纳通道 | 典型价交给 EMA，真实波幅交给 Wilder ATR，通道汇总三轨。组合请求里的独立 ATR(10) 和通道的同口径 ATR(10) 复用一份结果。 | 中轨和带宽的起算与空值规则独立验证。ATR(10) 与 ATR(20) 可共用 TR，分别计算 Wilder 平滑。 |
 

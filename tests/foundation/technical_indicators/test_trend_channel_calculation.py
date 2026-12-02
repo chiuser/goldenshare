@@ -97,7 +97,7 @@ def _engine_values(pairs, *, batch_rows=None, overlap=0):
                 values.extend(tuple(row[1:]) for row in rows)
                 engine.release_batch_tables()
                 assert not engine.sessions[0].batch_tables
-                assert len(engine.sessions[0].state_tables) == 2
+                assert [len(session.state_tables) for session in engine.sessions.values()] == [2, 2, 2, 2, 0]
                 executor.drop_table("ti_prices")
             engine.finish()
         finally:
@@ -120,13 +120,17 @@ def test_definition_discovery_and_fixed_history_do_not_use_macd_bounds(tmp_path)
     assert [(field.name, field.sql_type, field.nullable) for field in DEFINITION.output_fields] == [
         (name, "DOUBLE", False) for name in FIELDS]
     calculation = registry._create(DEFINITION, ())
-    assert calculation.dependencies() == ()
+    dependencies = calculation.dependencies()
+    assert [item.role for item in dependencies] == list(FIELDS)
+    assert all(item.calculation_id == "ema_series" for item in dependencies)
+    assert [item.series_input.column for item in dependencies] == ["high", "low", "high", "low"]
+    assert [dict(item.parameters)["period"] for item in dependencies] == [25, 25, 90, 90]
     # A plain object has no recursive_warmup/price-bound fields: fixed history needs neither.
     history = calculation.input_requirement(object(), 1000)
     assert history.warmup_rows == 500 and history.preceding_rows == 0
     assert not history.requires_source_origin
     assert history.fields == {"high", "low"}
-    assert history.state_fields == ("last_seq", *FIELDS)
+    assert history.state_fields == ()
 
 
 @pytest.mark.parametrize("batch_rows", (1, 2, 10))
@@ -279,7 +283,7 @@ def test_partial_segment_failure_cleans_all_resources_and_retry_starts_fresh(tmp
 
     def interrupt(executor, step):
         result = execute(executor, step)
-        if step.name == "trend_channel_segment":
+        if step.name == "ema_segment":
             if stop == "cancel":
                 control.request_stop("cancel")
             else:
@@ -287,7 +291,7 @@ def test_partial_segment_failure_cleans_all_resources_and_retry_starts_fresh(tmp
         return result
 
     def record_drop(executor, name):
-        if name.startswith("ti_trend_channel_"):
+        if name.startswith("ti_ema_"):
             cleaned.append(name)
         return cleanup_drop(executor, name)
 
@@ -297,7 +301,10 @@ def test_partial_segment_failure_cleans_all_resources_and_retry_starts_fresh(tmp
         expected = CalculationCancelledError if stop == "cancel" else CalculationExecutionError
         with pytest.raises(expected):
             _service(config, control=control).calculate(request)
-    assert set(cleaned) == {f"ti_trend_channel_{name}_0" for name in ("parameters", "state", "work", "output")}
+    assert set(cleaned) == {
+        *(f"ti_ema_parameters_{index}" for index in range(4)),
+        *(f"ti_ema_{role}_0" for role in ("state", "work", "output")),
+    }
     assert control.resources_released_at is not None
     retry = _service(config).calculate(request)
     actual = list(zip(*(dict(retry.calculations[0].fields)[name] for name in FIELDS), strict=True))

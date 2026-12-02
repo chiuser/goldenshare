@@ -201,10 +201,10 @@ def test_borrowed_tables_and_fixed_template_boundaries(d3_data, monkeypatch):
     def check_ownership(self,batch):
         result = original(self,batch)
         for session in self.sessions.values():
-            if "macd_segment" in session.allowed_step_names:
+            if "ema_segment" in session.allowed_step_names:
                 before = len(self.executor.statistics)
                 with pytest.raises(CalculationExecutionError):
-                    session.execute(SqlStep("macd_segment","SELECT 1",(),("ti_price_new",),(),1))
+                    session.execute(SqlStep("ema_segment","SELECT 1",(),("ti_price_new",),(),1))
                 # Even putting a borrowed name in a mutable cleanup list does
                 # not transfer ownership of the input or another dependency.
                 session.batch_tables.append(batch.table_name)
@@ -245,7 +245,7 @@ def test_borrowed_tables_and_fixed_template_boundaries(d3_data, monkeypatch):
 
         class InvalidTemplate:
             SQL_PACKAGE = "goldenshare_technical_indicators.calculation"
-            SQL_FILES = ("../macd_segment.sql",)
+            SQL_FILES = ("../ema_segment.sql",)
 
         with monkeypatch.context() as patch:
             patch.setattr(io,"open",observe)

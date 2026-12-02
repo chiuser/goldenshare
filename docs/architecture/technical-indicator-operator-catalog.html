@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>13 个已注册算子（9 个公开、4 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>25 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
+    <p class="intro">当前收录通用算子库 <strong>14 个已注册算子（9 个公开、5 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>25 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -140,7 +140,7 @@
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/macd.py"><code>macd</code></a><small>公开 · 2.0.0</small></th>
             <td>MACD 指数平滑异同移动平均</td>
             <td><code>DIF=EMA快(C)−EMA慢(C)</code>，<code>DEA=EMA信号(DIF)</code>，柱 <code>2×(DIF−DEA)</code>。默认 <code>12/26/9</code>。两个价格 EMA 以首个收盘价为初值，首根 DIF、DEA 和柱均为 0。</td>
-            <td>现有上游为收盘价，EMA 在内部完成。下游包括行情图表和使用这些计算值的识别流程。首批扩充将收盘价快慢线与 DIF 信号线的平滑迁到独立 <a href="#ema">EMA</a>。</td>
+            <td>上游为 <a href="#ema">EMA</a> 的收盘价快、慢线及 DIF 信号线，内部 <code>macd_dif</code> 计算快慢线偏移的差。下游包括行情图表和使用这些计算值的识别流程。</td>
             <td>按快、慢、信号周期和现行误差预算推导。详情见 <a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/sql/macd_warmup.sql">MACD 预热 SQL</a>。</td>
           </tr>
           <tr id="window-range">
@@ -168,7 +168,7 @@
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py"><code>trend_channel</code></a><small>公开 · 1.0.0</small></th>
             <td>趋势通道</td>
             <td>四轨 <code>EMA₂₅(H)</code>、<code>EMA₂₅(L)</code>、<code>EMA₉₀(H)</code>、<code>EMA₉₀(L)</code>。各线以对应序列首值起算。</td>
-            <td>现有上游为最高、最低价。下游为行情图表。首批扩充将四轨的平滑迁到独立 <a href="#ema">EMA</a>。</td>
+            <td>上游为独立 <a href="#ema">EMA</a> 对最高、最低价的四个周期和字段组合。下游为行情图表。</td>
             <td>固定 500 根。到达真实起点时使用已有历史。此数适用现有四轨。</td>
           </tr>
         </tbody>
