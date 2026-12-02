@@ -248,29 +248,29 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">后续指标与公式候选</h2>
-    <p>下表逐项记录第一轮可审查的候选。参数用 <code>N</code>、<code>M</code> 表示，公式对应的窗口推导供选型比较。初值、单位、窗口未满、分母为零和相等价格的具体行为，在各自评审时确认。</p>
+    <h2 id="backlog-title">待实施指标与后续公式候选</h2>
+    <p>标为第二批的四项按<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>记录。其余条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
-        <thead><tr><th scope="col">候选算子</th><th scope="col">技术指标</th><th scope="col">候选公式与待决定问题</th><th scope="col">上下游算子</th><th scope="col">候选预热窗口</th></tr></thead>
+        <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
         <tbody>
           <tr id="rsi">
-            <th scope="row"><code>rsi</code></th><td>RSI 相对强弱</td>
-            <td>将收盘差拆为上涨量、下跌量的绝对值，各做 Wilder 平滑，输出 <code>100×平均上涨量/(平均上涨量+平均下跌量)</code>。比较均值起算与首个变化起算。<a href="https://ta-lib.org/functions/rsi.html">公式参考</a></td>
-            <td>上游为收盘价变化及平滑。下游为使用相对强弱的指标或图表。</td>
-            <td>由种子、递推精度和是否已有前收价决定。用平盘验证分母及误差。</td>
+            <th scope="row"><code>rsi</code><small>第二批 · 待实施</small></th><td>RSI 相对强弱</td>
+            <td>收盘涨跌量分别做 Wilder 平滑，输出 <code>100×平均上涨量/(平均上涨量+平均下跌量)</code>。默认 14，前 14 个有效变化形成种子。尺度为 0 到 100，两种平滑量均为零时取 50。<a href="https://ta-lib.org/functions/rsi.html">公式参考</a></td>
+            <td>上游为收盘价涨跌量及 Wilder 平滑。下游为使用相对强弱的指标或图表。</td>
+            <td>默认额外取 270 根。非默认周期按 Wilder 衰减比例换算。</td>
           </tr>
           <tr id="taq">
-            <th scope="row"><code>taq</code></th><td>唐奇安通道</td>
-            <td>上轨为 N 根最高价、下轨为 N 根最低价，中轨为两者均值。先比较含当前根的通道与使用前一根通道判断突破的用途。<a href="https://www.tradingview.com/support/solutions/43000502253-donchian-channels-dc/">公式参考</a></td>
-            <td>上游为滚动最高、最低价。下游为通道图表或突破判断。</td>
-            <td>含当前根为 <code>N−1</code> 根。若输出整组仅用前 N 根，需 <code>N</code> 根。</td>
+            <th scope="row"><code>taq</code><small>第二批 · 待实施</small></th><td>唐奇安通道</td>
+            <td>上轨为 N 根最高价、下轨为 N 根最低价，中轨为两者均值。默认 20，含当前根，窗口满后输出。突破判断使用前一根通道。<a href="https://www.tradingview.com/support/solutions/43000502253-donchian-channels-dc/">公式参考</a></td>
+            <td>与 <a href="#wr">WR</a>、<a href="#kdj">KDJ</a> 共用滚动最高价、最低价。下游为通道图表或突破判断。</td>
+            <td><code>N−1</code> 根，默认 19 根。</td>
           </tr>
           <tr id="wr">
-            <th scope="row"><code>wr</code></th><td>威廉指标</td>
-            <td>候选比较 <code>100×(区间最高−C)/(区间最高−区间最低)</code> 与该结果取负。源样本为 0 到 100，传统 %R 为 −100 到 0。<a href="https://ta-lib.org/functions/willr.html">公式参考</a></td>
-            <td>上游与 <a href="#taq">TAQ</a> 共用滚动最高、最低价。下游为指标图表。</td>
-            <td>含当前根为 <code>N−1</code> 根。</td>
+            <th scope="row"><code>wr</code><small>第二批 · 待实施</small></th><td>威廉指标</td>
+            <td><code>−100×(区间最高−C)/(区间最高−区间最低)</code>。默认 14，尺度为 −100 到 0。窗口未满或区间无宽度时为空。<a href="https://ta-lib.org/functions/willr.html">公式参考</a></td>
+            <td>与 <a href="#taq">TAQ</a>、<a href="#kdj">KDJ</a> 共用滚动最高价、最低价，另用收盘价。下游为指标图表。</td>
+            <td><code>N−1</code> 根，默认 13 根。</td>
           </tr>
           <tr id="cci">
             <th scope="row"><code>cci</code></th><td>CCI 顺势指标</td>
@@ -279,10 +279,10 @@
             <td><code>N−1</code> 根。</td>
           </tr>
           <tr id="dmi">
-            <th scope="row"><code>dmi</code></th><td>DMI 动向指标</td>
-            <td>比较相邻高低点得到 <code>+DM/−DM</code>。同样平滑 DM 和 TR 后，<code>±DI=100×平滑(±DM)/平滑(TR)</code>，<code>DX=100×|+DI−−DI|/(+DI+−DI)</code>，再平滑成 ADX。ADXR 候选为当前 ADX 与前 M 根 ADX 均值。源样本支持滚动求和和均值，另评估 Wilder。<a href="https://www.tradingview.com/support/solutions/43000502250-directional-movement-dmi/">公式参考</a></td>
-            <td>上游为 <a href="#true-range">TR</a>、相邻高低点及平滑。下游为趋势方向和强度。</td>
-            <td>滚动候选的 ADXR 需要 <code>N+2M−1</code> 根，源参考为 14、6。若选 Wilder，需要按依赖链推导递推误差。</td>
+            <th scope="row"><code>dmi</code><small>第二批 · 待实施</small></th><td>DMI 动向指标</td>
+            <td>比较相邻高低点得到 <code>+DM/−DM</code>，输出 <code>±DI=100×Wilderₙ(±DM)/ATRₙ</code>。<code>DX=100×|+DI−−DI|/(+DI+−DI)</code>，ADX 为 DX 的 M 周期 Wilder 平滑。默认 N/M 为 14/14。完整种子后分母为零取 0。<a href="https://ta-lib.org/functions/adx.html">公式参考</a></td>
+            <td>上游为 <a href="#atr">同周期 ATR</a>、相邻高低点的方向变动及 Wilder 平滑。下游为趋势方向和强度。</td>
+            <td>默认自身需 270 根，合并 ATR(14) 最终需 272 根。首个 ADX 至少需要 <code>N+M−1</code> 根前置。</td>
           </tr>
           <tr id="roc">
             <th scope="row"><code>roc</code></th><td>ROC 变动率</td>
@@ -401,7 +401,7 @@
         </tbody>
       </table>
     </div>
-    <p><strong>下一组的依赖顺序。</strong> 先补滚动最高、最低价，给 TAQ 和 WR 共用。再推进收盘变化与平滑，支持 RSI，另用已验收的 TR 支持 DMI。多层递推和量价指标接续各自依赖，逐个定公式和预热。</p>
+    <p><strong>第二批设计完成，待实施。</strong> 先将 KDJ 的滚动最高、最低价抽出供 TAQ 和 WR 共用，再从 ATR 抽出 Wilder 平滑供 RSI、DMI 和 ADX 使用。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
