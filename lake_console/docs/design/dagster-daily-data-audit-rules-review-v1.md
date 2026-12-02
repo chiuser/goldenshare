@@ -2,6 +2,8 @@
 
 状态：一期审计口径已确认。按 187 个资产盘点记录处理方式，同时保留原先分到独立审计或待定的 73 项逐条规则。初版优先跑通正常日更后复用 Check、生成每日汇总和展示明细的流程。版本绑定、独立审计调度和性能在详细设计中确认和验收。 [每日数据审计方案](dagster-daily-data-audit-wealth-data-center-plan-v1.md)
 
+2026-12-02 的停更范围及新增资产见[第 6 节](#audit-asset-scope-rules)。原 187 项清单和当时的验收记录保留作历史依据。
+
 ## 1. 谁触发，谁执行，什么时候算完成
 
 **通用指数分钟线由本机 DG 在独立进程中核验，财势乾坤展示汇总结果。** 现有 Dagster daemon 周期性评估专用审计传感器。传感器默认关闭，读取最近一个已收盘交易日的发布和凭证，独立任务读取文件并核对数据，每日总结汇总结果。[自动触发 LLD](dagster-daily-data-audit-low-level-design-v1.md#162-让通用指数分钟线自动审计并带动日报刷新)
@@ -445,3 +447,45 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 | `lake_root_health` | 环境健康，不判断业务记录齐备。 |
 | `raw_index_global` | 国际指数日线 Raw 审计纳入二期。 |
 | `silver_index_global` | 国际指数日线 Silver 审计纳入二期。 |
+
+<a id="audit-asset-scope-rules"></a>
+
+## 6. 2026-12-02 审计范围调整
+
+<a id="audit-paused-assets"></a>
+
+### 6.1 移出每日审计的 31 个资产键
+
+以下键从业务日 2026-12-02 起移出每日审计。以业务日选择适用规则。未来恢复时记录首个恢复业务日。盘点逐一核对了任务选择及 sensor 保存的停止状态，未发现仍启用的替代生产入口。停用的通知、分区登记和历史修复 sensor 不计入本表。`prod_core_stock_daily_qfq_nineturn` 沿用原 Prod 范围外口径。
+
+| 数据集及层 | 精确资产键 | 数量 |
+|---|---|---:|
+| 股票日线前复权 Gold | `gold_stock_daily_qfq` | 1 |
+| 股票日线前复权九转 Gold | `gold_stock_daily_qfq_nineturn` | 1 |
+| 股票日线前复权趋势通道与状态 Gold | `gold_stock_daily_trend_channel`、`gold_stock_daily_trend_channel_state` | 2 |
+| 股票分钟线前复权 Gold | `gold_stk_mins_qfq_{1,5,15,30,60,90,120}m` | 7 |
+| 股票分钟线前复权九转 Gold | `gold_stk_mins_qfq_nineturn_{30,60,90,120}m` | 4 |
+| 股票分钟线前复权 MACD/KDJ 及递推状态 Gold | `gold_stk_mins_qfq_macd_kdj_{1,5,15,30,60,90,120}m`、`gold_stk_mins_qfq_macd_kdj_state_{1,5,15,30,60,90,120}m` | 14 |
+| 股票技术因子（专业版）Raw、Silver | `raw_tushare_stk_factor_pro`、`silver_stock_factor_pro` | 2 |
+
+花括号只表示本次明确列出的频度。实现按这些具体键登记，未来新增频度按自身规则评审。
+
+<a id="audit-new-assets"></a>
+
+### 6.2 新增 9 项的更新和齐备口径
+
+六项日更 Raw 各有字段合同与分区覆盖两项阻断 Check。日报以同资产、同业务日期分区、同版正式产出和两项通过结果确认齐备。部分覆盖 Check 证明的是该次可获得的源端交付，按下表写明范围。缺少同版证据时展示具体原因。确认缺口须有指出缺失范围的有效证据。
+
+| 资产键 | 应更时间及归属 | 齐备依据 |
+|---|---|---|
+| `raw_tushare_daily_info` 沪深市场每日交易统计 | 从 2026-12-02 起考核开市日当天交付。现有生产从 19:00 开始观察，次日零点判超期。 | 日期、分类、当批源交付行数及正式文件指纹一致。12 月 1 日历史补录也有单日同版 Check。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/daily_info_checks.py#L19) |
+| `raw_tushare_margin` 融资融券交易汇总 | 业务日为数据日 `D`。下一 SSE 开市日 08:30–09:30 为交付窗口，按现行起点 2026-11-27 生效。 | 当日应有交易所各一行，现行日更为沪、深、北。源交付完整且同版正式文件一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/margin_checks.py#L22) |
+| `raw_tushare_margin_detail` 融资融券交易明细 | 业务日、窗口和起点同两融汇总。 | 同日唯一证券键、适用市场、源端完整分页和交付行数与同版文件一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/margin_detail_checks.py#L24) |
+| `raw_tushare_etf_share_size` ETF 份额规模 | 从 2026-12-01 接续。数据日 `D` 的次自然日北京时间 08:35 开始取数，截止到取数日结束，即 `D+2` 自然日 00:00。有适用交付时显示已更新。尚未交付的，在截止前为尚未到期，到截止时仍无交付为超期未更新。周五数据周六取数，周日 00:00 到期。 | 同日业务键、完整分页、当批源交付行数和内容与正式产出一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/etf_share_size_checks.py#L39) |
+| `raw_tushare_index_daily_basic` 指数每日指标 | 已有日分区显示实际交付。从确认的首个自动日更业务日起，按开市日当天考核。生产从 18:30 开始。 | 同日正式产出对应的代码覆盖和交付证据通过。历史已确认例外按原 Check 范围展示。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/index_daily_basic_checks.py#L24) |
+| `raw_tushare_sz_daily_info` 深圳市场每日交易概况 | 已有日分区复用当日证据。批准起点为 2026-12-02，盘点时待启用。从正式确认的首个日更业务日起，按开市日当天考核。 | 同日适用分类及正式文件交付证据通过。历史已确认缺口沿用接入记录。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/sz_daily_info_checks.py#L22) · [启用记录](dagster-sz-daily-info-raw-low-level-design-v1.md#12-日更启用与收尾) |
+| `raw_tushare_index_weight` 指数成分权重 | 月末业务日承载当月汇总，按 `指数代码__YYYY-MM` 取分区。人工衔接月份可先确认实际交付。自动考核从正式启用月份开始，用现有月末 19:00 起的七个自然日窗口。 | 逐个核当月已生效的指数。每个分区使用正式批次和同版两项 Check，列出已交付和未交付指数。11 月已有 10 个分区通过验收。 [月更设计及样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance) |
+| `raw_tushare_top10_floatholders` 前十大流通股东 Raw | 按自然日的 `disclosure_periods()` 核本轮涉及的报告期，可能同时有两期。盘点时日更未启用。 | 匹配当次交付、报告期及已有请求和合法空记录。字段 Check 核对本次文件合同。整期名单齐备须有已确认的应有范围或独立核验记录。 [披露窗口](../../orchestrator/src/orchestrator/defs/run_contracts/top10_floatholders.py#L41) |
+| `silver_stock_top10_floatholders` 前十大流通股东 Silver | 按实际批准发布的报告期核对。普通开市日无需考核交付。 | 复用同报告期的正式发布、物理 Check 和已有名单核验记录，写明已核范围、待核名单和合法空依据。 [正式发布与验收](dagster-top10-floatholders-onboarding-plan-and-low-level-design-v1.md) |
+
+前十大流通股东在无适用披露或发布要求时，显示不要求更新、齐备不适用。适用日缺范围证据时展示待系统核验。人工名单核验由原流程办理，日报展示其已有结果。交付归属和刷新见[实现设计](dagster-daily-data-audit-low-level-design-v1.md#audit-scope-update-lld)。
