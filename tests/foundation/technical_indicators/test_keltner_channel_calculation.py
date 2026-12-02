@@ -54,7 +54,10 @@ def test_default_keltner_fetches_202_warmup_rows_and_shares_atr(tmp_path, monkey
     plan = create_builtin_registry().expand_dependencies(request)
     ktn_node, atr10_node, atr20_node = (plan.nodes[node] for _, node in plan.instances)
     assert ktn_node.dependencies["atr"] == atr10_node.node_index
-    assert atr10_node.dependencies["range"] == atr20_node.dependencies["range"]
+    wilder10 = plan.nodes[atr10_node.dependencies["average"]]
+    wilder20 = plan.nodes[atr20_node.dependencies["average"]]
+    assert wilder10.node_index != wilder20.node_index
+    assert wilder10.dependencies["_series"] == wilder20.dependencies["_series"]
     executed = []
     execute = DuckDBExecutor.execute
 
@@ -66,7 +69,7 @@ def test_default_keltner_fetches_202_warmup_rows_and_shares_atr(tmp_path, monkey
     combined = service.calculate(request)
     assert combined.statistics.source_rows == 394
     assert executed.count("true_range") == 1
-    assert executed.count("atr_segment") == 2
+    assert executed.count("wilder_segment") == 2
     middle, upper, lower = (dict(combined.calculations[0].fields)[k][0] for k in ("middle", "upper", "lower"))
     width = dict(combined.calculations[1].fields)["value"][0]
     assert (upper - middle, middle - lower, width) == pytest.approx((2, 2, 1))

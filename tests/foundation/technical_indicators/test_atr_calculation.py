@@ -43,7 +43,10 @@ def test_period_one_shares_true_range_and_retains_gap(tmp_path):
     assert dict(result.calculations[1].fields)["value"][-1] == pytest.approx(6)
     assert result.statistics.source_rows == 5
     plan = create_builtin_registry().expand_dependencies(_request(dates[-1], count=5, calculations=(_atr(1), _atr(3))))
-    assert [node.definition.calculation_id for node in plan.nodes] == ["true_range", "atr", "atr"]
+    assert [node.definition.calculation_id for node in plan.nodes] == [
+        "true_range", "wilder_series", "atr", "wilder_series", "atr",
+    ]
+    assert plan.nodes[1].dependencies["_series"] == plan.nodes[3].dependencies["_series"] == 0
 
 
 def test_atr_default_warmup_and_stock_daily_discovery(tmp_path):
@@ -84,7 +87,7 @@ def test_atr_cancellation_with_incomplete_seed_starts_fresh_on_retry(tmp_path, m
 
     def cancel_after_seed_state(executor, step):
         result = execute(executor, step)
-        if step.name == "update_state" and step.output_tables[0].startswith("ti_atr_state_"):
+        if step.name == "update_state" and step.output_tables[0].startswith("ti_wilder_state_"):
             control.request_stop("cancel")
         return result
 

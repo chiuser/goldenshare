@@ -7,7 +7,7 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
     from . import (
         atr, bollinger_bands, donchian_channel, ema, kdj, keltner_channel, macd, moving_average,
-        nine_turn, price, rolling_extrema, trend_channel, true_range, williams_r,
+        nine_turn, price, rolling_extrema, rsi, trend_channel, true_range, wilder, williams_r,
     )
 
     nine_turn_definition = nine_turn.DEFINITION
@@ -33,6 +33,9 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (nine_turn_definition, nine_turn.NineTurnCalculation),
         (trend_channel.DEFINITION, trend_channel.TrendChannelCalculation),
         (true_range.DEFINITION, true_range.TrueRangeCalculation),
+        (wilder.DEFINITION, wilder.WilderSeriesCalculation),
+        (rsi.CHANGE_DEFINITION, rsi.CloseChangeCalculation),
+        (rsi.DEFINITION, rsi.RSICalculation),
         (atr.DEFINITION, atr.ATRCalculation),
         (ema.DEFINITION, ema.EMACalculation),
         (ema.SERIES_DEFINITION, ema.EMASeriesCalculation),

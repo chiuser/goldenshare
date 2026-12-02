@@ -69,7 +69,7 @@ def test_d3_fixed_sql_resources_and_output_dependency_boundary():
         "calculation": {"smoothing_parameters.sql","rolling_mean.sql","bollinger_bands.sql",
                         "rolling_extrema.sql","kdj_rsv.sql","kdj_segment.sql",
                         "macd_warmup.sql","kdj_warmup.sql","nineturn_batch.sql",
-                        "true_range.sql","atr_first.sql","atr_segment.sql","smoothing_warmup.sql",
+                        "true_range.sql","wilder_first.sql","wilder_segment.sql","smoothing_warmup.sql",
                         "ema_first.sql","ema_segment.sql"},
         "output": {"merge_batch.sql","select_result.sql"},
     }

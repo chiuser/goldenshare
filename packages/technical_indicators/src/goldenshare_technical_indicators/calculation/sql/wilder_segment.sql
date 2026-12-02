@@ -1,21 +1,21 @@
 CREATE TEMP TABLE {{work}} AS
 WITH input AS (
-    SELECT b.seq, b.value AS tr, s.*, p.n, p.alpha, p.beta
-    FROM {{range}} b CROSS JOIN {{state}} s CROSS JOIN {{parameters}} p
+    SELECT b.seq, b.{{column}} AS input_value, s.*, p.n, p.alpha, p.beta
+    FROM {{input}} b CROSS JOIN {{state}} s CROSS JOIN {{parameters}} p
     WHERE b.seq > s.last_seq AND b.seq <= ?
 ), observed AS (
-    SELECT *, seed_count + count(tr) OVER w AS observations,
-           seed_total + coalesce(fsum(tr) OVER w, 0.0) AS total
+    SELECT *, seed_count + count(input_value) OVER w AS observations,
+           seed_total + coalesce(fsum(input_value) OVER w, 0.0) AS total
     FROM input
     WINDOW w AS (ORDER BY seq ROWS UNBOUNDED PRECEDING)
 ), seeded AS (
-    SELECT *, coalesce(atr, max(CASE WHEN observations = n THEN total / n END) OVER ()) AS initial,
-           CASE WHEN atr IS NOT NULL THEN last_seq
+    SELECT *, coalesce(smooth_value, max(CASE WHEN observations = n THEN total / n END) OVER ()) AS initial,
+           CASE WHEN smooth_value IS NOT NULL THEN last_seq
                 ELSE min(CASE WHEN observations = n THEN seq END) OVER () END AS start_seq
     FROM observed
 ), weighted AS (
     SELECT *, seq - start_seq AS distance,
-           fsum(CASE WHEN seq > start_seq THEN tr * power(beta, start_seq - seq) END)
+           fsum(CASE WHEN seq > start_seq THEN input_value * power(beta, start_seq - seq) END)
                OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS weighted_sum
     FROM seeded
 )

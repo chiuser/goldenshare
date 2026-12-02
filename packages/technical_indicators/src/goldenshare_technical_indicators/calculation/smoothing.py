@@ -1,5 +1,7 @@
 """Shared price-line warmup and state cleanup for segmented smoothing."""
 
+from math import ceil, log1p
+
 from .calculation import ControlReadStep, SqlStep
 from .history import PRICE_ABSOLUTE_BOUND, PRICE_LINE_INITIALIZATION_ERROR_BUDGET
 from .sql_templates import render_sql
@@ -9,6 +11,18 @@ WARMUP_CONTROL = ControlReadStep(
     "SELECT warmup_rows, requires_source_origin FROM {{warmup}}",
     ("warmup",), (), (("warmup_rows", "BIGINT"), ("requires_source_origin", "BOOLEAN")), 1,
 )
+
+
+def wilder_warmup(seed_history, period, reference_steps, capacity):
+    """Scale the 14-period warmup using the same Wilder decay."""
+    if period == 1:
+        updates = 0
+    elif period == 14:
+        updates = reference_steps
+    else:
+        updates = ceil(reference_steps * log1p(-1 / 14) / log1p(-1 / period))
+    rows = seed_history + updates
+    return (None, True) if rows > capacity else (rows, False)
 
 
 def read_price_warmup(session, seed_history, capacity, tolerance=PRICE_LINE_INITIALIZATION_ERROR_BUDGET,

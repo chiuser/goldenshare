@@ -20,7 +20,7 @@ _PACKAGE_FILES = MappingProxyType({
         "smoothing_parameters.sql", "rolling_mean.sql", "bollinger_bands.sql",
         "rolling_extrema.sql", "kdj_rsv.sql", "kdj_segment.sql",
         "macd_warmup.sql", "kdj_warmup.sql", "nineturn_batch.sql",
-        "true_range.sql", "atr_first.sql", "atr_segment.sql", "smoothing_warmup.sql",
+        "true_range.sql", "wilder_first.sql", "wilder_segment.sql", "smoothing_warmup.sql",
         "ema_first.sql", "ema_segment.sql",
     }),
     "goldenshare_technical_indicators.output": frozenset({

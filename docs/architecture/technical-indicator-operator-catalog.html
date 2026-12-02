@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>19 个已注册算子（12 个公开、7 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>22 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>22 个已注册算子（13 个公开、9 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>21 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -207,7 +207,7 @@
             <th scope="row"><code>atr</code><small>公开 · 1.0.0 · Wilder 平滑</small></th>
             <td>ATR 平均真实波幅</td>
             <td>采用 Wilder 平滑。初值为首 <code>N</code> 个有效 TR 的均值，随后 <code>ATR=前 ATR+(TR−前 ATR)/N</code>。方案默认周期为 20，和简单平均的对照见<a href="#atr-selection">选型记录</a>。</td>
-            <td>上游为 <a href="#true-range">TR</a>。下游为 <a href="#ktn">肯特纳通道</a>。</td>
+            <td>上游为 <a href="#true-range">TR</a> 和 <a href="#wilder-series">Wilder 平滑</a>。下游为 <a href="#ktn">肯特纳通道</a>。</td>
             <td>种子需要 <code>N</code> 根前置历史，再按允许误差推导从种子到目标首根的递推长度。长短历史分别对照。</td>
           </tr>
           <tr id="ema">
@@ -261,8 +261,20 @@
       <table>
         <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
         <tbody>
+          <tr id="wilder-series">
+            <th scope="row"><code>wilder_series</code><small>内部 · 1.0.0</small></th><td>Wilder 平滑</td>
+            <td>指定输入列的前 N 个有效值取均值，后续按 <code>前值+(当前值−前值)/N</code> 递推。</td>
+            <td>按绑定消费 TR 或相邻行情派生列。下游为 <a href="#atr">ATR</a>、<a href="#rsi">RSI</a> 和第二批的 <a href="#dmi">DMI</a>。</td>
+            <td>由各调用算子声明。跨批保留种子累计与尾值。</td>
+          </tr>
+          <tr id="close-change">
+            <th scope="row"><code>close_change</code><small>内部 · 1.0.0</small></th><td>收盘涨跌量</td>
+            <td>对相邻收盘差分别取上涨量、下跌量。首根缺前收时两列为空，平盘为零。</td>
+            <td>上游为收盘价。下游经 <a href="#wilder-series">Wilder 平滑</a> 得到 <a href="#rsi">RSI</a>。</td>
+            <td>1 根，跨批保留一根行情。</td>
+          </tr>
           <tr id="rsi">
-            <th scope="row"><code>rsi</code><small>第二批 · 待实施</small></th><td>RSI 相对强弱</td>
+            <th scope="row"><code>rsi</code><small>公开 · 1.0.0</small></th><td>RSI 相对强弱</td>
             <td>收盘涨跌量分别做 Wilder 平滑，输出 <code>100×平均上涨量/(平均上涨量+平均下跌量)</code>。默认 14，前 14 个有效变化形成种子。尺度为 0 到 100，两种平滑量均为零时取 50。<a href="https://ta-lib.org/functions/rsi.html">公式参考</a></td>
             <td>上游为收盘价涨跌量及 Wilder 平滑。下游为使用相对强弱的指标或图表。</td>
             <td>默认额外取 270 根。非默认周期按 Wilder 衰减比例换算。</td>
@@ -408,7 +420,7 @@
         </tbody>
       </table>
     </div>
-    <p><strong>滚动高低点、KDJ 迁移和 TAQ、WR 已通过验收。</strong> 接续从 ATR 抽出 Wilder 平滑供 RSI、DMI 和 ADX 使用。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>阶段一至三已通过验收。</strong> 滚动高低点、KDJ 迁移、TAQ、WR、共享 Wilder 平滑和 RSI 已实现。接续 DMI 和 ADX。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
