@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>34 个已注册算子（18 个公开、16 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>16 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>36 个已注册算子（20 个公开、16 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>14 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,7 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">第二、三批与候选指标</a></li>
+      <li><a href="#backlog">第二至四批与候选指标</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -119,14 +119,14 @@
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py"><code>window_mean</code></a><small>内部 · 1.0.0</small></th>
             <td>收盘价滚动均值</td>
             <td><code>SMAₙ(C)</code>。完整窗口才出值。</td>
-            <td>上游为收盘价。下游为 <a href="#ma">MA</a>、<a href="#boll">BOLL</a>。</td>
+            <td>上游为收盘价。下游为 <a href="#ma">MA</a>、<a href="#boll">BOLL</a>、<a href="#bias">BIAS</a> 和 <a href="#bbi">BBI</a>。</td>
             <td><code>N−1</code> 根。</td>
           </tr>
           <tr id="ma">
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py"><code>ma</code></a><small>公开 · 1.0.0</small></th>
             <td>MA 简单移动平均</td>
             <td><code>SMAₙ(C)</code>，默认 <code>N=20</code>，窗口不足时为空。</td>
-            <td>上游为 <a href="#window-mean"><code>window_mean</code></a>。下游候选为 BIAS、BBI、DFMA 和 DPO 的均值计算。</td>
+            <td>与 <a href="#boll">BOLL</a>、<a href="#bias">BIAS</a>、<a href="#bbi">BBI</a> 共用 <a href="#window-mean"><code>window_mean</code></a>。</td>
             <td><code>N−1</code> 根，默认 19 根。</td>
           </tr>
           <tr id="boll">
@@ -255,7 +255,7 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二、三批与候选指标</h2>
+    <h2 id="backlog-title">第二至四批与候选指标</h2>
     <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
@@ -328,16 +328,16 @@
             <td>主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
           </tr>
           <tr id="bias">
-            <th scope="row"><code>bias</code></th><td>BIAS 乖离率</td>
-            <td><code>100×(C/SMAₙ(C)−1)</code>。周期独立选取。</td>
-            <td>上游为 <a href="#ma">MA</a>、收盘价。下游为指标图表。</td>
-            <td>每项 <code>N−1</code> 根，多周期合并时取最大需求。</td>
+            <th scope="row"><code>bias</code><small>公开 · 1.0.0</small></th><td>BIAS 乖离率</td>
+            <td><code>100×(C/SMAₙ(C)−1)</code>，百分数，默认 6。分母为零或窗口未满时为空。多个周期可分别请求。</td>
+            <td>上游为 <a href="#window-mean">收盘均值</a>和当前收盘价。下游为指标图表。</td>
+            <td>每项 <code>N−1</code> 根，默认 5 根，同查 6、12、24 周期需要 23 根。</td>
           </tr>
           <tr id="bbi">
-            <th scope="row"><code>bbi</code></th><td>BBI 多空指标</td>
-            <td>若干不同周期收盘价 MA 的等权平均。样本中不复权对照周期为 <code>3/6/12/20</code>。周期按用途比较确定。</td>
-            <td>上游为多个 <a href="#ma">MA</a>。下游为指标图表。</td>
-            <td>最长 MA 周期减 1 根。</td>
+            <th scope="row"><code>bbi</code><small>公开 · 1.0.0</small></th><td>BBI 多空指标</td>
+            <td>四条收盘价简单均线的等权平均，价格单位。默认 <code>3/6/12/20</code>，不复权和前复权共用同一组周期。四条均线完整后出值。</td>
+            <td>上游为四条 <a href="#window-mean">收盘均值</a>。下游为指标图表。</td>
+            <td>最长均线周期减 1 根，默认 19 根。</td>
           </tr>
           <tr id="dfma">
             <th scope="row"><code>dfma</code></th><td>DFMA 平行线差</td>
@@ -464,6 +464,7 @@
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第三批四项均已注册并通过验收。</strong> CCI、MFI、CR 与 KTN 共用典型价，MFI 与 CR 还共用前典型价，VR 与 RSI 共用收盘涨跌量。公式选型与验收见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第四批阶段一已验收。</strong> BIAS、BBI 与 MA、BOLL 共用相同周期的收盘价均值。见<a href="technical-indicator-fourth-expansion-low-level-design-v1.md">第四批 LLD</a>。</p>
   </section>
 
   <section id="sources">
