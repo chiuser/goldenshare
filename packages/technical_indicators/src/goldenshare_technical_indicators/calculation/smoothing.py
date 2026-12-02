@@ -11,8 +11,9 @@ WARMUP_CONTROL = ControlReadStep(
 )
 
 
-def read_price_warmup(session, seed_history, capacity, tolerance=PRICE_LINE_INITIALIZATION_ERROR_BUDGET):
-    parameters = session.table_roles["parameters"][0]
+def read_price_warmup(session, seed_history, capacity, tolerance=PRICE_LINE_INITIALIZATION_ERROR_BUDGET,
+                      *, parameter_role="parameters"):
+    parameters = session.table_roles[parameter_role][0]
     warmup = session.declare_owned_table("warmup")
     sql = render_sql(session.sql_templates["smoothing_warmup.sql"],
                      tables={"parameters": parameters, "warmup": warmup})

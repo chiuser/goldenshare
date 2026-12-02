@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>14 个已注册算子（9 个公开、5 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>25 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
+    <p class="intro">当前收录通用算子库 <strong>16 个已注册算子（10 个公开、6 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>24 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。新增算子的状态在各自的首批条目中记录。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -218,18 +218,18 @@
             <td>取两条线各自需求的最大值。</td>
           </tr>
           <tr id="typical-price">
-            <th scope="row">典型价<small>拟内部复用</small></th>
+            <th scope="row"><code>typical_price</code><small>内部 · 1.0.0</small></th>
             <td>TP</td>
             <td><code>(H+L+C)/3</code>。</td>
             <td>上游为高、低、收盘价。下游为 <a href="#ktn">肯特纳通道</a>、<a href="#cci">CCI</a>、<a href="#mfi">MFI</a>和 <a href="#cr">CR</a> 的候选公式。</td>
             <td>0 根。</td>
           </tr>
           <tr id="ktn">
-            <th scope="row"><code>ktn</code><small>首批 · 方案公式</small></th>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/keltner_channel.py"><code>ktn</code></a><small>公开 · 1.0.0</small></th>
             <td>KTN 肯特纳通道</td>
             <td>方案采用中轨 <code>EMAₙ(TP)</code>、上下轨 <code>中轨 ± P×Wilder ATRₘ</code>，默认 <code>N=20, M=10, P=2</code>。Tushare 同参数的简单平均 ATR 作为波幅突变和平静恢复阶段的对照。</td>
             <td>上游为 <a href="#typical-price">典型价</a>、<a href="#ema">EMA</a>、<a href="#atr">ATR</a>。下游为行情图表或通道计算消费者。</td>
-            <td>取已选中轨 EMA 和带宽 ATR 两条链中较大的前置需求。上下轨等待带宽出值。</td>
+            <td>取中轨 EMA 和带宽 ATR 两条链中较大的前置需求。默认参数需 202 根额外历史。上下轨等待带宽出值。</td>
           </tr>
         </tbody>
       </table>
