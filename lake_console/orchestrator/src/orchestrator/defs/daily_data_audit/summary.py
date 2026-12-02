@@ -15,9 +15,12 @@ from orchestrator.defs.daily_data_audit.registry import (
     DAILY_SNAPSHOTS,
     DELIVERY_DATE_FIELDS,
     ETF_COVERAGE_CHECK,
+    NEW_DAILY_STARTS,
     SILVER_INDEX_PERIOD,
     AuditTarget,
+    index_weight_audit_partitions,
 )
+from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
     CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET,
 )
@@ -43,6 +46,19 @@ STOCK_DAILY_SILVER = "silver_stock_daily"
 STOCK_DAILY_QFQ_GOLD = "gold_stock_daily_qfq"
 LOCAL_TECHNICAL = "ch_dc_daily_technical"
 STOCK_BASIC_RAW = "raw_tushare_stock_basic"
+NEW_DAILY_CHECK_REASONS = {
+    "raw_tushare_daily_info": "当日分类及当批源交付与正式文件一致",
+    "raw_tushare_margin": "当日应有交易所汇总及当批源交付与正式文件一致",
+    "raw_tushare_margin_detail": "当日适用市场、唯一证券键与完整分页交付通过检查",
+    "raw_tushare_etf_share_size": "当日完整分页交付的证券键和内容与正式文件一致",
+    "raw_tushare_index_daily_basic": "当日应有指数代码及正式文件交付通过检查",
+    "raw_tushare_sz_daily_info": "当日适用分类及当批源交付与正式文件一致",
+}
+# The source gaps retained by the Shenzhen market summary historical acceptance.
+SZ_DAILY_INFO_HISTORICAL_GAPS = {
+    "2022-02-07", "2023-12-15", "2024-07-18", "2024-08-20",
+    "2024-08-30", "2024-11-12", "2025-02-05", "2025-02-06",
+}
 PUBLICATION_CHECK_REASONS = {
     "silver_dc_industry_hierarchy": "当次行业层级快照通过固定基线与分类参照对账",
     "raw_tushare_stock_daily": "当次股票日线通过当前上市且应交易股票的覆盖检查",
@@ -202,9 +218,11 @@ def _component(name, status, reason):
 
 def _update(target, day, observed_at, record, actual):
     expected_date = target.expected_date.isoformat() if target.expected_date else None
-    deadline = datetime.combine(day + timedelta(days=1), time.min, SHANGHAI)
+    deadline = target.deadline_at or datetime.combine(day + timedelta(days=1), time.min, SHANGHAI)
     published = record and (not target.exact_as_of or actual == expected_date)
-    if target.requires_update is False:
+    if target.requires_update is False and not (
+        target.asset_key in NEW_DAILY_STARTS and published and not target.excluded_reason
+    ):
         status, reason = "not_required", _reason("not_required", "所选日无需更新")
     elif published and (not target.exact_as_of or actual):
         status, reason = "updated", _reason("published", "已有适用交付记录")
@@ -216,10 +234,8 @@ def _update(target, day, observed_at, record, actual):
     elif observed_at < deadline:
         status, reason = "not_due", _reason("not_due", "截至观察时间仍在更新窗口")
     else:
-        status, reason = (
-            "overdue",
-            _reason("overdue", "已过次日零点，未找到应有的交付记录"),
-        )
+        message = "已到应更截止时间，未找到应有交付" if target.deadline_at else "已过次日零点，未找到应有的交付记录"
+        status, reason = "overdue", _reason("overdue", message)
     return {
         "status": status,
         "expected_date": expected_date,
@@ -805,12 +821,29 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
         _reason("not_verified", "暂无符合该数据集口径的核验结果"),
     )
     components = []
+    confirmed_missing_codes = ()
     index_period_coverage = None
     if target.excluded_reason:
         status, reason = (
             "not_applicable",
             _reason("not_in_scope", target.excluded_reason),
         )
+    elif key in NEW_DAILY_CHECK_REASONS:
+        if key == "raw_tushare_sz_daily_info" and not record and day.isoformat() in SZ_DAILY_INFO_HISTORICAL_GAPS:
+            status, reason = "gap", _reason("missing_or_extra_keys", "历史交付验收已确认该日源端未提供完整报表")
+        elif not record and target.requires_update is False:
+            status, reason = "not_applicable", _reason("not_required", "所选日无自动交付要求")
+        elif record and target_version and _checks_passed(target.check_names, checks):
+            if key == "raw_tushare_index_daily_basic":
+                confirmed_missing_codes = metadata(checks[target.check_names[1]].evaluation).get(
+                    "confirmed_missing_codes", ()
+                )
+            if confirmed_missing_codes:
+                status, reason = "gap", _reason("missing_or_extra_keys", "同版检查记录了已确认的源端缺少指数")
+            else:
+                status, reason = "complete", _reason("check_passed", NEW_DAILY_CHECK_REASONS[key])
+        elif record:
+            reason = _reason("not_verified", "缺少当前交付的文件版本或两项同版通过 Check")
     elif local_coverage:
         if local_coverage["missing_count"] or local_coverage["extra_count"]:
             status = "gap"
@@ -960,6 +993,8 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             )
     check_time = max((check.event.timestamp for check in checks.values()), default=None)
     counts = _counts(status, key, details)
+    if confirmed_missing_codes:
+        counts["missing_count"] = len(confirmed_missing_codes)
     coverage = index_period_coverage or local_coverage or production_coverage
     if coverage:
         counts = {field: coverage[field] for field in counts}
@@ -975,7 +1010,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             "reason": reason,
             "checked_at": _timestamp(check_time) if check_time is not None else None,
             **counts,
-            "samples": coverage["samples"] if coverage else [],
+            "samples": coverage["samples"] if coverage else list(confirmed_missing_codes),
             "exceptions": [],
             "evidence": proof,
             "components": components,
@@ -998,6 +1033,71 @@ def _counts(status, key, details):
         "missing_count": 0 if verified_calendar else None,
         "extra_count": 0 if verified_calendar else None,
     }
+
+
+def _index_weight_row(row, target, day, observed_at, evidence, in_flight):
+    partitions = index_weight_audit_partitions(day)
+    if not partitions:
+        return
+    update, completeness = row["update"], row["completeness"]
+    if not evidence:
+        update.update(
+            status="unknown", reason=_reason("delivery_unverified", "暂无法读取月末各指数发布记录"),
+        )
+        completeness["reason"] = _reason("not_verified", "暂无法读取月末各指数核验证据")
+        return
+    published, checked = [], []
+    missing = []
+    for partition in partitions:
+        bundle = evidence[INDEX_WEIGHT_ASSET, partition]
+        record = bundle.materialization
+        if record:
+            version = _target_version(materialization_fields(bundle))
+            published.append(record)
+            refs = [_publication_ref(record, version)]
+            refs.extend(_check_ref(name, check, version) for name, check in bundle.checks.items())
+            for ref in refs:
+                ref["message"] = " · ".join(part for part in (partition, ref.get("message")) if part)
+            completeness["evidence"].extend(refs)
+            verified = bool(version) and _checks_passed(target.check_names, bundle.checks)
+            checked.extend(check.event.timestamp for check in bundle.checks.values())
+            status = "complete" if verified else "pending"
+            reason = (
+                _reason("check_passed", "已交付且两项同版 Check 通过") if verified
+                else _reason("not_verified", "已交付，缺两项同版通过的 Check")
+            )
+        else:
+            missing.append(partition)
+            status = "pending"
+            reason = (
+                _reason("delivery_in_progress", "尚未交付，作业在途") if partition in in_flight
+                else _reason("not_verified", "尚未交付")
+            )
+        completeness["components"].append(_component(partition, status, reason))
+    all_delivered = not missing
+    latest = max(published, key=lambda record: record.timestamp) if all_delivered else None
+    update.update(_update(target, day, observed_at, latest, None))
+    if all_delivered:
+        update.update(status="updated", reason=_reason("published", "当月应有指数均已交付"))
+        row["scope"]["as_of_date"] = day.isoformat()
+    complete = all(component["status"] == "complete" for component in completeness["components"])
+    gap = bool(missing) and update["status"] == "overdue"
+    if gap:
+        for component in completeness["components"]:
+            if component["name"] in missing and component["name"] not in in_flight:
+                component["status"] = "gap"
+    if complete:
+        reason = _reason("check_passed", "当月全部指数的正式交付和两项同版 Check 均通过")
+    else:
+        message = f"当月应有 {len(partitions)} 个指数，已交付 {len(published)} 个"
+        if all_delivered:
+            message += "，仍有分区待核验"
+        reason = _reason("missing_or_extra_keys" if gap else "not_verified", message)
+    completeness.update(
+        status="complete" if complete else "gap" if gap else "pending", reason=reason,
+        checked_at=_timestamp(max(checked)) if checked else None,
+        expected_count=len(partitions), actual_count=len(published), missing_count=len(missing),
+    )
 
 
 def stock_daily_checks_passed(evidence):
@@ -1211,10 +1311,12 @@ def make_summary(
     previous_stock_basic=None,
     stock_basic_runs_succeeded=False,
     index_minute_results=None,
+    index_weight_evidence=None,
+    index_weight_in_flight=(),
 ):
     prior_rows = (
         {row["scope"]["asset_key"]: row for row in previous["rows"]}
-        if previous and changed
+        if previous
         else {}
     )
     built = {}
@@ -1227,6 +1329,10 @@ def make_summary(
                 target, day, observed_at, evidence.get(key), built, previous_stock_basic,
                 stock_basic_runs_succeeded,
             )
+            if key == INDEX_WEIGHT_ASSET:
+                _index_weight_row(
+                    built[key], target, day, observed_at, index_weight_evidence, index_weight_in_flight,
+                )
     recalculated = set(changed) if prior_rows else set(built)
     for key, raw_keys in STOCK_MINUTE_SILVER_INPUTS.items():
         if key in built and key in recalculated:

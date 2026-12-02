@@ -472,7 +472,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 
 <a id="audit-new-assets"></a>
 
-### 6.2 新增 9 项的更新和齐备口径
+### 6.2 纳入的 7 项新增资产
 
 六项日更 Raw 各有字段合同与分区覆盖两项阻断 Check。日报以同资产、同业务日期分区、同版正式产出和两项通过结果确认齐备。部分覆盖 Check 证明的是该次可获得的源端交付，按下表写明范围。缺少同版证据时展示具体原因。确认缺口须有指出缺失范围的有效证据。
 
@@ -482,10 +482,10 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 | `raw_tushare_margin` 融资融券交易汇总 | 业务日为数据日 `D`。下一 SSE 开市日 08:30–09:30 为交付窗口，按现行起点 2026-11-27 生效。 | 当日应有交易所各一行，现行日更为沪、深、北。源交付完整且同版正式文件一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/margin_checks.py#L22) |
 | `raw_tushare_margin_detail` 融资融券交易明细 | 业务日、窗口和起点同两融汇总。 | 同日唯一证券键、适用市场、源端完整分页和交付行数与同版文件一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/margin_detail_checks.py#L24) |
 | `raw_tushare_etf_share_size` ETF 份额规模 | 从 2026-12-01 接续。数据日 `D` 的次自然日北京时间 08:35 开始取数，截止到取数日结束，即 `D+2` 自然日 00:00。有适用交付时显示已更新。尚未交付的，在截止前为尚未到期，到截止时仍无交付为超期未更新。周五数据周六取数，周日 00:00 到期。 | 同日业务键、完整分页、当批源交付行数和内容与正式产出一致。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/etf_share_size_checks.py#L39) |
-| `raw_tushare_index_daily_basic` 指数每日指标 | 已有日分区显示实际交付。从确认的首个自动日更业务日起，按开市日当天考核。生产从 18:30 开始。 | 同日正式产出对应的代码覆盖和交付证据通过。历史已确认例外按原 Check 范围展示。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/index_daily_basic_checks.py#L24) |
+| `raw_tushare_index_daily_basic` 指数每日指标 | 已有日分区显示实际交付。已正式启用，从 2026-12-02 起按开市日当天考核。生产从 18:30 开始。 | 同日正式产出对应的代码覆盖和交付证据通过。历史已确认例外按原 Check 范围展示。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/index_daily_basic_checks.py#L24) |
 | `raw_tushare_sz_daily_info` 深圳市场每日交易概况 | 已有日分区复用当日证据。批准起点为 2026-12-02，盘点时待启用。从正式确认的首个日更业务日起，按开市日当天考核。 | 同日适用分类及正式文件交付证据通过。历史已确认缺口沿用接入记录。 [现有 Check](../../orchestrator/src/orchestrator/defs/checks/sz_daily_info_checks.py#L22) · [启用记录](dagster-sz-daily-info-raw-low-level-design-v1.md#12-日更启用与收尾) |
-| `raw_tushare_index_weight` 指数成分权重 | 月末业务日承载当月汇总，按 `指数代码__YYYY-MM` 取分区。人工衔接月份可先确认实际交付。自动考核从正式启用月份开始，用现有月末 19:00 起的七个自然日窗口。 | 逐个核当月已生效的指数。每个分区使用正式批次和同版两项 Check，列出已交付和未交付指数。11 月已有 10 个分区通过验收。 [月更设计及样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance) |
-| `raw_tushare_top10_floatholders` 前十大流通股东 Raw | 按自然日的 `disclosure_periods()` 核本轮涉及的报告期，可能同时有两期。盘点时日更未启用。 | 匹配当次交付、报告期及已有请求和合法空记录。字段 Check 核对本次文件合同。整期名单齐备须有已确认的应有范围或独立核验记录。 [披露窗口](../../orchestrator/src/orchestrator/defs/run_contracts/top10_floatholders.py#L41) |
-| `silver_stock_top10_floatholders` 前十大流通股东 Silver | 按实际批准发布的报告期核对。普通开市日无需考核交付。 | 复用同报告期的正式发布、物理 Check 和已有名单核验记录，写明已核范围、待核名单和合法空依据。 [正式发布与验收](dagster-top10-floatholders-onboarding-plan-and-low-level-design-v1.md) |
+| `raw_tushare_index_weight` 指数成分权重 | 月末业务日承载当月汇总，按 `指数代码__YYYY-MM` 取分区。人工衔接月份可先确认实际交付。自动考核从 2026 年 12 月开始，用现有月末 19:00 起的七个自然日窗口。 | 逐个核当月已生效的指数。每个分区使用正式批次和同版两项 Check，列出已交付和未交付指数。11 月已有 10 个分区通过验收。 [月更设计及样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance) |
 
-前十大流通股东在无适用披露或发布要求时，显示不要求更新、齐备不适用。适用日缺范围证据时展示待系统核验。人工名单核验由原流程办理，日报展示其已有结果。交付归属和刷新见[实现设计](dagster-daily-data-audit-low-level-design-v1.md#audit-scope-update-lld)。
+### 6.3 暂缓接入前十大流通股东
+
+前十大流通股东 Raw（`raw_tushare_top10_floatholders`）和 Silver（`silver_stock_top10_floatholders`）自 2026-12-02 业务日起暂时移出日报明细、计数及取证。两层业务更新独立沿用现有流程，已经保存的日报按原记录查看。恢复审计时再确认适用业务日和审计依据。

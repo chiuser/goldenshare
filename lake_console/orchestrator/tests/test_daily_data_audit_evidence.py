@@ -1,15 +1,21 @@
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import dagster as dg
 import duckdb
 import pytest
+from dagster._core.storage.tags import PARTITION_NAME_TAG
+from dagster._core.test_utils import freeze_time
 
-from orchestrator.defs.catalog.lake_assets import SILVER_STOCK_DAILY_CHECKS
+from orchestrator.defs.catalog.lake_assets import (
+    SILVER_STOCK_DAILY_CHECKS,
+    list_lake_asset_catalog_entries,
+)
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.checks.stk_mins_checks import _silver_codes_exist_in_stock_daily
-from orchestrator.defs.daily_data_audit import jobs
+from orchestrator.defs.daily_data_audit import jobs, registry
 from orchestrator.defs.daily_data_audit.board_jobs import (
     daily_data_audit_board_confirm_job,
 )
@@ -24,10 +30,12 @@ from orchestrator.defs.daily_data_audit.evidence import (
     find_audit_changes,
     get_completeness,
     load_evidence,
+    load_partition_evidence,
     read_summary,
 )
 from orchestrator.defs.daily_data_audit.registry import targets_for_day
 from orchestrator.defs.daily_data_audit.summary import make_summary
+from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET, INDEX_WEIGHT_JOB
 from orchestrator.defs.paths import (
     gold_stock_daily_qfq_path,
     silver_stk_mins_path,
@@ -101,6 +109,79 @@ def _materialize(
 def _targets(day=DAY):
     result = targets_for_day(day, CALENDAR)
     return {target.asset_key: target for target in result}
+
+
+def test_audit_scope_pauses_exact_keys_on_the_effective_date(monkeypatch):
+    before, start, resume = (date(2026, 12, day) for day in (1, 2, 3))
+    paused = {
+        "gold_stock_daily_qfq", "gold_stock_daily_qfq_nineturn",
+        "gold_stock_daily_trend_channel", "gold_stock_daily_trend_channel_state",
+        "raw_tushare_stk_factor_pro", "silver_stock_factor_pro",
+        *(f"gold_stk_mins_qfq_{freq}m" for freq in (1, 5, 15, 30, 60, 90, 120)),
+        *(f"gold_stk_mins_qfq_nineturn_{freq}m" for freq in (30, 60, 90, 120)),
+        *(f"gold_stk_mins_qfq_macd_kdj_{freq}m" for freq in (1, 5, 15, 30, 60, 90, 120)),
+        *(f"gold_stk_mins_qfq_macd_kdj_state_{freq}m" for freq in (1, 5, 15, 30, 60, 90, 120)),
+    }
+    assert len(paused) == 31
+    deferred = {"raw_tushare_top10_floatholders", "silver_stock_top10_floatholders"}
+    all_keys = {item.asset_key for item in list_lake_asset_catalog_entries()}
+    assert set(_targets(before)) == all_keys
+    assert set(_targets(start)) == all_keys - paused - deferred
+
+    restored = "gold_stock_daily_qfq"
+    monkeypatch.setitem(registry.AUDIT_PAUSE_PERIODS, restored, (start, resume))
+    assert restored not in _targets(start)
+    assert set(_targets(resume)) == all_keys - (paused - {restored}) - deferred
+
+
+def test_audit_scope_filters_evidence_and_prior_rows_in_incremental_report(tmp_path, monkeypatch):
+    day = date(2026, 12, 2)
+    paused = "gold_stock_daily_qfq"
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: {day: True})
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    reads = []
+
+    def capture(instance, targets, *args):
+        reads.append({target.asset_key for target in targets})
+        return load_evidence(instance, targets, *args)
+
+    monkeypatch.setattr(jobs, "load_evidence", capture)
+
+    def run_summary(instance, *changed):
+        return jobs.daily_data_audit_summary_job.execute_in_process(
+            instance=instance,
+            run_config=dg.RunConfig(ops={
+                "generate_data_audit_summary": jobs.SummaryConfig(
+                    business_date=day.isoformat(), changed_asset_keys=list(changed),
+                )
+            }),
+        )
+
+    active = set(_targets(day))
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with monkeypatch.context() as original_scope:
+            original_scope.setattr(registry, "AUDIT_PAUSE_PERIODS", {})
+            assert run_summary(instance).success
+            previous = read_summary(instance, day)
+        assert any(row["scope"]["asset_key"] == paused for row in previous["rows"])
+
+        reads.clear()
+        assert run_summary(instance, paused, "raw_tushare_top10_floatholders", "silver_stock_top10_floatholders").success
+        assert all(not keys for keys in reads)
+        summary = read_summary(instance, day)
+        assert summary["rows"] == [row for row in previous["rows"] if row["scope"]["asset_key"] in active]
+        assert sum(summary["summary"].values()) == len(active)
+
+        reads.clear()
+        assert run_summary(instance, "silver_stock_daily", paused).success
+        assert "silver_stock_daily" in reads[0]
+        assert all(keys <= active for keys in reads)
+
+        reads.clear()
+        assert run_summary(instance).success
+        assert reads[0] == active
+        summary = read_summary(instance, day)
+        assert {row["scope"]["asset_key"] for row in summary["rows"]} == active
 
 
 def test_refresh_reuses_native_daily_index_input_and_rejects_another_release(tmp_path, monkeypatch):
@@ -185,7 +266,7 @@ def test_change_query_uses_actual_as_of_date_not_shared_week_partition(tmp_path)
 
 def test_due_dates_keep_partition_and_business_date_separate():
     thursday = _targets(date(2026, 11, 19))
-    assert len(thursday) == 187
+    assert set(thursday) == {entry.asset_key for entry in list_lake_asset_catalog_entries()}
     assert not thursday["raw_index_weekly"].requires_update
     assert thursday["silver_index_weekly"].requires_update
     assert thursday["silver_index_weekly"].partition == "2026-11-20"
@@ -787,7 +868,7 @@ def test_native_summary_and_exact_version_consumption(tmp_path, monkeypatch):
         )
         assert result.success
         summary = read_summary(instance, DAY)
-        assert len(summary["rows"]) == sum(summary["summary"].values()) == 187
+        assert len(summary["rows"]) == sum(summary["summary"].values()) == len(_targets())
         row = next(row for row in summary["rows"] if row["scope"]["asset_key"] == RAW)
         assert row["update"]["status"] == "updated"
         assert row["completeness"]["status"] == "complete"
@@ -961,6 +1042,170 @@ def test_cutoff_and_no_evidence_do_not_share_update_status():
     )
 
 
+def test_new_daily_assets_reuse_only_same_partition_and_publication_checks(tmp_path):
+    day = date(2026, 12, 1)
+    partition = day.isoformat()
+    targets = tuple(
+        target for target in targets_for_day(day, {day: True})
+        if target.asset_key in registry.NEW_DAILY_STARTS
+    )
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        publications = {}
+        for target in targets:
+            assert target.partition == partition
+            assert len(target.check_names) == 2
+            publications[target.asset_key] = _materialize(
+                instance, key=target.asset_key, partition=partition, digest=DIGEST,
+                checks=[(name, True) for name in target.check_names],
+            ).run_id
+
+        def rows():
+            now = datetime.now(SHANGHAI)
+            evidence = load_evidence(instance, targets, day, now)
+            return {
+                row["scope"]["asset_key"]: row
+                for row in make_summary(day, now, targets, evidence)["rows"]
+            }
+
+        accepted = rows()
+        for key, row in accepted.items():
+            assert row["update"]["status"] == "updated"
+            assert row["completeness"]["status"] == "complete"
+            assert [ref["run_id"] for ref in row["completeness"]["evidence"]] == [publications[key]] * 3
+
+        shenzhen = "raw_tushare_sz_daily_info"
+        schema, coverage = next(target.check_names for target in targets if target.asset_key == shenzhen)
+        latest = _materialize(
+            instance, key=shenzhen, partition=partition, digest="b" * 64, checks=[(schema, True)],
+        )
+        _materialize(
+            instance, key=shenzhen, partition="2026-11-30", digest="b" * 64,
+            checks=[(schema, True), (coverage, True)],
+        )
+        index_key = "raw_tushare_index_daily_basic"
+        index_checks = next(target.check_names for target in targets if target.asset_key == index_key)
+        _materialize(
+            instance, key=index_key, partition=partition, digest="c" * 64,
+            checks=[(name, True) for name in index_checks],
+            check_metadata={"goldenshare/confirmed_missing_codes": ["000688.SH"]},
+        )
+        updated = rows()
+        assert updated[shenzhen]["update"]["status"] == "updated"
+        proof = updated[shenzhen]["completeness"]
+        assert proof["status"] == "pending"
+        assert [ref["run_id"] for ref in proof["evidence"]] == [latest.run_id] * 2
+        assert updated[index_key]["completeness"]["status"] == "gap"
+        assert updated[index_key]["completeness"]["missing_count"] == 1
+        assert updated[index_key]["completeness"]["samples"] == ["000688.SH"]
+
+
+def test_shenzhen_retains_approved_historical_gap_until_delivery(tmp_path):
+    day = date(2024, 7, 18)
+    key = "raw_tushare_sz_daily_info"
+    targets = tuple(target for target in targets_for_day(day, {day: True}) if target.asset_key == key)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        def row():
+            now = datetime.now(SHANGHAI)
+            evidence = load_evidence(instance, targets, day, now)
+            return make_summary(day, now, targets, evidence)["rows"][0]
+
+        assert row()["completeness"]["status"] == "gap"
+        _materialize(
+            instance, key=key, partition=day.isoformat(), digest=DIGEST,
+            checks=[(name, True) for name in targets[0].check_names],
+        )
+        repaired = row()
+        assert repaired["update"]["status"] == "updated"
+        assert repaired["completeness"]["status"] == "complete"
+
+
+def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_path, monkeypatch):
+    day = date(2026, 12, 4)
+    monday = date(2026, 12, 7)
+    calendar = {day + timedelta(days=i): i in (0, 3) for i in range(4)}
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: calendar)
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    targets = tuple(
+        target for target in targets_for_day(day, calendar)
+        if target.asset_key in jobs.MORNING_AUDIT_ASSETS
+    )
+
+    class AuditClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock
+
+    monkeypatch.setattr(jobs, "datetime", AuditClock)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        def report_at(now):
+            return make_summary(day, now, targets, load_evidence(instance, targets, day, now))
+
+        clock = datetime(2026, 12, 5, 23, 59, tzinfo=SHANGHAI)
+        report = report_at(clock)
+        queried = []
+
+        def read_report(_instance, requested_day):
+            queried.append(requested_day)
+            return report if requested_day == day else None
+
+        monkeypatch.setattr(jobs, "read_summary", read_report)
+        repo = dg.Definitions(
+            jobs=[jobs.daily_data_audit_summary_job],
+            sensors=[jobs.daily_data_audit_summary_refresh_sensor],
+        ).get_repository_def()
+        context = dg.build_sensor_context(instance=instance, repository_def=repo)
+
+        def tick(now):
+            nonlocal clock
+            clock = now
+            queried.clear()
+            return jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(context).run_requests
+
+        def states(result):
+            return {row["scope"]["asset_key"]: row["update"]["status"] for row in result["rows"]}
+
+        def keys(request):
+            config = request.run_config["ops"]["generate_data_audit_summary"]["config"]
+            assert config["business_date"] == day.isoformat()
+            return config["changed_asset_keys"]
+
+        etf = registry.ETF_SHARE_SIZE
+        margins = sorted(registry.MARGIN_DAILY_ASSETS)
+        sunday_cutoff = datetime(2026, 12, 6, 0, 0, tzinfo=SHANGHAI)
+        margin_cutoff = datetime(2026, 12, 7, 9, 30, tzinfo=SHANGHAI)
+        assert set(states(report).values()) == {"not_due"}
+        assert not tick(clock)
+        [etf_refresh] = tick(sunday_cutoff)
+        assert keys(etf_refresh) == [etf]
+        assert queried == [date(2026, 11, 30), sunday_cutoff.date() - timedelta(days=1), day]
+        assert tick(sunday_cutoff + timedelta(minutes=10))[0].run_key == etf_refresh.run_key
+        report = report_at(sunday_cutoff)
+        assert states(report) == {etf: "overdue", **dict.fromkeys(margins, "not_due")}
+        assert not tick(sunday_cutoff + timedelta(minutes=10))
+        late_delivery = sunday_cutoff + timedelta(minutes=12)
+        etf_target = next(target for target in targets if target.asset_key == etf)
+        with freeze_time(late_delivery):
+            delivered = _materialize(
+                instance, key=etf, partition=day.isoformat(), digest=DIGEST,
+                checks=[(name, True) for name in etf_target.check_names],
+            )
+        [late_refresh] = tick(late_delivery + timedelta(minutes=8))
+        assert keys(late_refresh) == [etf]
+        assert late_refresh.run_key != etf_refresh.run_key
+        assert tick(late_delivery + timedelta(minutes=18))[0].run_key == late_refresh.run_key
+        report = report_at(clock)
+        etf_row = next(row for row in report["rows"] if row["scope"]["asset_key"] == etf)
+        assert etf_row["update"]["published_at"] == late_delivery.isoformat()
+        assert etf_row["completeness"]["status"] == "complete"
+        assert etf_row["completeness"]["evidence"][0]["run_id"] == delivered.run_id
+        assert states(report) == {etf: "updated", **dict.fromkeys(margins, "not_due")}
+        assert not tick(margin_cutoff - timedelta(minutes=1))
+        [margin_refresh] = tick(margin_cutoff)
+        assert keys(margin_refresh) == margins
+        assert queried == [date(2026, 11, 30), monday - timedelta(days=1), day]
+        assert states(report_at(margin_cutoff)) == {etf: "updated", **dict.fromkeys(margins, "overdue")}
+
+
 def test_refresh_sensor_picks_up_new_evidence_for_an_existing_day(
     tmp_path, monkeypatch
 ):
@@ -1010,6 +1255,169 @@ def test_refresh_sensor_picks_up_new_evidence_for_an_existing_day(
         assert not jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(
             context
         ).run_requests
+
+
+def test_index_audit_starts_on_the_approved_business_date_and_month():
+    daily = "raw_tushare_index_daily_basic"
+    previous, first = date(2026, 12, 1), date(2026, 12, 2)
+    calendar = {previous: True, first: True}
+    previous_targets = {target.asset_key: target for target in targets_for_day(previous, calendar)}
+    first_targets = {target.asset_key: target for target in targets_for_day(first, calendar)}
+    assert previous_targets[daily].requires_update is False
+    assert first_targets[daily].requires_update is True
+    assert first_targets[daily].deadline_at == datetime(2026, 12, 3, tzinfo=SHANGHAI)
+
+    month_ends = (date(2026, 11, 30), date(2026, 12, 31))
+    previous_month, first_month = (
+        next(target for target in targets_for_day(day, {}) if target.asset_key == INDEX_WEIGHT_ASSET)
+        for day in month_ends
+    )
+    assert previous_month.requires_update is False
+    assert first_month.requires_update is True
+    assert first_month.deadline_at == datetime(2027, 1, 7, tzinfo=SHANGHAI)
+
+
+def test_index_weight_requires_each_month_partition_and_its_own_checks(tmp_path, monkeypatch):
+    day = date(2026, 11, 30)
+    codes = {"000001.SH", "399001.SZ", "399006.SZ", "000300.SH", "000905.SH",
+             "000852.SH", "000016.SH", "000688.SH", "899050.BJ", "000510.SH"}
+    partitions = sorted(f"{code}__2026-11" for code in codes)
+    assert set(registry.index_weight_audit_partitions(day)) == set(partitions)
+    [target] = [target for target in targets_for_day(day, {}) if target.asset_key == INDEX_WEIGHT_ASSET]
+    assert target.requires_update is False
+    checks = [(name, True) for name in target.check_names]
+    now = datetime(2026, 12, 2, 12, tzinfo=SHANGHAI)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        def deliver(partition, evaluations=checks, digest=DIGEST):
+            with freeze_time(now - timedelta(minutes=1)):
+                return _materialize(instance, key=INDEX_WEIGHT_ASSET, partition=partition, digest=digest, checks=evaluations)
+
+        def read(at=now):
+            [target] = [item for item in targets_for_day(day, {}) if item.asset_key == INDEX_WEIGHT_ASSET]
+            targets = tuple(replace(target, partition=partition) for partition in partitions)
+            evidence = load_partition_evidence(instance, targets, day, at)
+            return make_summary(day, at, (target,), {}, index_weight_evidence=evidence)["rows"][0]
+
+        checked = {part: deliver(part).run_id for part in partitions[:-1]}
+        adjacent = deliver(partitions[-1].replace("2026-11", "2026-12"))
+        replaced = deliver(partitions[0], (), "b" * 64)
+        limited = read()
+        assert limited["update"]["status"] == "not_required"
+        assert limited["completeness"]["actual_count"] == 9
+        assert limited["completeness"]["missing_count"] == 1
+        parts = {part["name"]: part for part in limited["completeness"]["components"]}
+        assert parts[partitions[-1]]["reason"]["message"] == "尚未交付"
+        assert parts[partitions[0]]["reason"]["message"] == "已交付，缺两项同版通过的 Check"
+        refs = {ref["run_id"] for ref in limited["completeness"]["evidence"]}
+        assert replaced.run_id in refs and checked[partitions[0]] not in refs and adjacent.run_id not in refs
+
+        monkeypatch.setattr(registry, "INDEX_WEIGHT_AUDIT_START_MONTH", "2026-11")
+        before = read(datetime(2026, 12, 6, 23, 59, tzinfo=SHANGHAI))
+        cutoff = read(datetime(2026, 12, 7, 0, 0, tzinfo=SHANGHAI))
+        assert (before["update"]["status"], before["completeness"]["status"]) == ("not_due", "pending")
+        assert (cutoff["update"]["status"], cutoff["completeness"]["status"]) == ("overdue", "gap")
+        deliver(partitions[-1])
+        unchecked = read()
+        assert (unchecked["update"]["status"], unchecked["completeness"]["status"]) == ("updated", "pending")
+        deliver(partitions[0])
+        complete = read()
+        assert complete["completeness"]["status"] == "complete"
+        assert len(complete["completeness"]["evidence"]) == 30
+        assert complete["version"]["target_version"] is None
+        assert sum(ref["type"] == "check" for ref in complete["completeness"]["evidence"]) == 20
+
+    [ordinary] = [item for item in targets_for_day(date(2026, 11, 27), {}) if item.asset_key == INDEX_WEIGHT_ASSET]
+    row = make_summary(date(2026, 11, 27), now, (ordinary,), {})["rows"][0]
+    assert (row["update"]["status"], row["completeness"]["status"]) == ("not_required", "not_applicable")
+
+
+def test_index_weight_refresh_closes_after_in_flight_run_finishes(tmp_path, monkeypatch):
+    day = date(2026, 11, 30)
+    effective = date(2026, 12, 7)
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: {day: True})
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    monkeypatch.setattr(registry, "INDEX_WEIGHT_AUDIT_START_MONTH", "2026-11")
+    clock = datetime(2026, 12, 1, 0, 10, tzinfo=SHANGHAI)
+
+    class AuditClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock
+
+    monkeypatch.setattr(jobs, "datetime", AuditClock)
+
+    @dg.job(name=INDEX_WEIGHT_JOB)
+    def isolated_weight_job():
+        pass
+
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        repo = dg.Definitions(
+            jobs=[jobs.daily_data_audit_summary_job],
+            sensors=[jobs.daily_data_audit_summary_refresh_sensor],
+        ).get_repository_def()
+
+        def evaluate(cursor=None):
+            context = dg.build_sensor_context(instance=instance, repository_def=repo, cursor=cursor)
+            return jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(context)
+
+        def run_summary(config):
+            assert jobs.daily_data_audit_summary_job.execute_in_process(instance=instance, run_config=config).success
+            return read_summary(instance, day)
+
+        def monthly_row(report):
+            return next(row for row in report["rows"] if row["scope"]["asset_key"] == INDEX_WEIGHT_ASSET)
+
+        initial = run_summary({"ops": {"generate_data_audit_summary": {"config": {"business_date": day.isoformat()}}}})
+        assert monthly_row(initial)["update"]["status"] == "not_due"
+        assert not evaluate().run_requests
+        partitions = registry.index_weight_audit_partitions(day)
+        failed_run = instance.create_run_for_job(
+            isolated_weight_job, status=dg.DagsterRunStatus.STARTED,
+            tags={PARTITION_NAME_TAG: partitions[0]},
+        )
+        running = instance.create_run_for_job(
+            isolated_weight_job, status=dg.DagsterRunStatus.STARTED,
+            tags={PARTITION_NAME_TAG: partitions[1]},
+        )
+        clock = datetime.combine(effective, datetime.min.time(), SHANGHAI)
+        cutoff = evaluate()
+        [request] = cutoff.run_requests
+        assert request.tags["audit/business_date"] == day.isoformat()
+        assert request.run_config["ops"]["generate_data_audit_summary"]["config"]["changed_asset_keys"] == [INDEX_WEIGHT_ASSET]
+        cutoff_row = monthly_row(run_summary(request.run_config))
+        assert cutoff_row["update"]["status"] == "overdue"
+        assert jobs._weight_waiting_partitions(cutoff_row) == set(partitions[:2])
+
+        clock += timedelta(minutes=10)
+        assert not evaluate(cutoff.cursor).run_requests
+        instance.report_run_failed(failed_run)
+        settled = evaluate(cutoff.cursor)
+        [request] = settled.run_requests
+        settled_row = monthly_row(run_summary(request.run_config))
+        assert jobs._weight_waiting_partitions(settled_row) == {partitions[1]}
+
+        clock += timedelta(minutes=10)
+        instance.report_run_failed(running)
+        late_delivery = clock
+        with freeze_time(late_delivery):
+            target = next(item for item in targets_for_day(day, {}) if item.asset_key == INDEX_WEIGHT_ASSET)
+            run = _materialize(instance, key=INDEX_WEIGHT_ASSET, partition=partitions[1], digest=DIGEST,
+                               checks=[(name, True) for name in target.check_names])
+        clock += timedelta(minutes=10)
+        late = evaluate(settled.cursor)
+        [request] = late.run_requests
+        changed_row = monthly_row(run_summary(request.run_config))
+        assert changed_row["completeness"]["actual_count"] == 1
+        assert changed_row["completeness"]["evidence"][0]["run_id"] == run.run_id
+        assert not jobs._weight_waiting_partitions(changed_row)
+        closed = evaluate(late.cursor)
+        assert not closed.run_requests
+
+        def read_non_month_end(_instance, requested_day):
+            assert requested_day != day
+
+        monkeypatch.setattr(jobs, "read_summary", read_non_month_end)
+        assert not evaluate(closed.cursor).run_requests
 
 
 def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_path, monkeypatch):
@@ -1085,8 +1493,12 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
         def no_calendar_read(*args):
             raise AssertionError("board-only refresh must use DG records only")
 
-        monkeypatch.setattr(jobs, "read_calendar", no_calendar_read)
-        updated = audit(instance, request.run_config)
+        def audit_board_only(request):
+            with monkeypatch.context() as patch:
+                patch.setattr(jobs, "read_calendar", no_calendar_read)
+                return audit(instance, request.run_config)
+
+        updated = audit_board_only(request)
         assert updated["board_standard_version"] == confirm.run_id
         assert rows(updated)[raw]["completeness"]["status"] == "complete"
         assert rows(updated)[silver]["completeness"]["status"] == "complete"
@@ -1158,7 +1570,7 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
         assert refresh.run_config["ops"]["generate_data_audit_summary"]["config"]["changed_asset_keys"] == [
             RAW_MONEYFLOW
         ]
-        result = audit(instance, refresh.run_config)
+        result = audit_board_only(refresh)
         assert rows(result)[RAW_MONEYFLOW]["completeness"]["status"] == "complete"
         assert result["summary"]["complete"] == updated["summary"]["complete"] + 1
         assert all(row == rows(updated)[key] for key, row in rows(result).items() if key != RAW_MONEYFLOW)
@@ -1187,7 +1599,7 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
             [refresh] = current.run_requests
             assert checked_raw.run_id in refresh.run_key
             assert refresh.run_config["ops"]["generate_data_audit_summary"]["config"]["changed_asset_keys"] == list(BOARD_CHECKS)
-            result = audit(instance, refresh.run_config)
+            result = audit_board_only(refresh)
             assert result["board_standard_version"] == (confirm.run_id if raw_ok else None)
             assert all(rows(result)[key]["completeness"]["status"] == expected for key in BOARD_CHECKS)
             assert all(row["update"] == rows(original)[key]["update"] for key, row in rows(result).items())
@@ -1200,7 +1612,7 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
         failure = evaluate(instance, idle.cursor)
         [refresh] = failure.run_requests
         assert failed.run_id in refresh.run_key
-        updated_failure = audit(instance, refresh.run_config)
+        updated_failure = audit_board_only(refresh)
         rejected = rows(updated_failure)[RAW_MONEYFLOW]
         assert rejected["update"] == rows(result)[RAW_MONEYFLOW]["update"]
         assert rejected["completeness"]["status"] == "pending"

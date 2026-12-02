@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from orchestrator.defs.anns_d_partitions import anns_d_natural_days
 from orchestrator.defs.catalog.lake_assets import (
@@ -10,6 +11,13 @@ from orchestrator.defs.catalog.lake_assets import (
     list_lake_asset_catalog_entries,
 )
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
+from orchestrator.defs.index_weight_contract import (
+    INDEX_WEIGHT_ASSET,
+    index_weight_indices,
+    index_weight_month_bounds,
+)
+from orchestrator.defs.margin_contract import MARGIN_DAILY_START, MARGIN_PROBE_END
+from orchestrator.defs.margin_detail_contract import MARGIN_DETAIL_DAILY_START
 from orchestrator.defs.paths import silver_trade_calendar_path
 from orchestrator.defs.run_contracts.index_period import (
     INDEX_MONTHLY,
@@ -17,6 +25,43 @@ from orchestrator.defs.run_contracts.index_period import (
     index_period_bounds,
 )
 from orchestrator.defs.run_contracts.stock_period import period_for as stock_period_for
+from orchestrator.defs.sensors.index_weight_sensor import INDEX_WEIGHT_UPDATE_DAYS
+
+AUDIT_PAUSE_PERIODS: dict[str, tuple[date, date | None]] = dict.fromkeys(
+    {
+        "gold_stock_daily_qfq",
+        "gold_stock_daily_qfq_nineturn",
+        "gold_stock_daily_trend_channel",
+        "gold_stock_daily_trend_channel_state",
+        "raw_tushare_stk_factor_pro",
+        "silver_stock_factor_pro",
+        "raw_tushare_top10_floatholders",
+        "silver_stock_top10_floatholders",
+        *(
+            f"{prefix}_{frequency}m"
+            for prefix in (
+                "gold_stk_mins_qfq",
+                "gold_stk_mins_qfq_macd_kdj",
+                "gold_stk_mins_qfq_macd_kdj_state",
+            )
+            for frequency in (1, 5, 15, 30, 60, 90, 120)
+        ),
+        *(f"gold_stk_mins_qfq_nineturn_{frequency}m" for frequency in (30, 60, 90, 120)),
+    },
+    (date(2026, 12, 2), None),
+)
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+INDEX_WEIGHT_AUDIT_START_MONTH = "2026-12"
+ETF_SHARE_SIZE = "raw_tushare_etf_share_size"
+MARGIN_DAILY_ASSETS = frozenset({"raw_tushare_margin", "raw_tushare_margin_detail"})
+NEW_DAILY_STARTS: dict[str, date | None] = {
+    "raw_tushare_daily_info": date(2026, 12, 2),
+    ETF_SHARE_SIZE: date(2026, 12, 1),
+    "raw_tushare_margin": date.fromisoformat(MARGIN_DAILY_START),
+    "raw_tushare_margin_detail": date.fromisoformat(MARGIN_DETAIL_DAILY_START),
+    "raw_tushare_index_daily_basic": date(2026, 12, 2),
+    "raw_tushare_sz_daily_info": None,
+}
 
 OUTSIDE_LOCAL = {
     "prod_core_wealth_market_turnover",
@@ -85,6 +130,7 @@ class AuditTarget:
     exact_as_of: bool
     frequency: str | None
     excluded_reason: str | None = None
+    deadline_at: datetime | None = None
 
     @property
     def asset_key(self) -> str:
@@ -98,12 +144,16 @@ def read_calendar(root, day: date) -> dict[date, bool]:
     with connect_configured_duckdb() as connection:
         return dict(
             connection.execute(
-                "SELECT trade_date, is_open FROM read_parquet(?) WHERE exchange = 'SSE' "
-                "AND trade_date BETWEEN ?::DATE AND ?::DATE",
+                "WITH sse AS (SELECT trade_date, is_open FROM read_parquet(?) "
+                "WHERE exchange = 'SSE') "
+                "SELECT trade_date, is_open FROM sse WHERE trade_date BETWEEN ?::DATE "
+                "AND greatest(?::DATE, (SELECT min(trade_date) FROM sse "
+                "WHERE trade_date > ?::DATE AND is_open))",
                 [
                     str(silver_trade_calendar_path(root)),
                     previous_start,
                     max(month_end, week_end),
+                    day,
                 ],
             ).fetchall()
         )
@@ -116,6 +166,28 @@ def _open_days(calendar: dict[date, bool], start: date, end: date) -> list[date]
         if all(day in calendar for day in days)
         else None
     )
+
+
+def _new_daily_deadline(key, day, calendar):
+    if key in MARGIN_DAILY_ASSETS:
+        release = day + timedelta(days=1)
+        while calendar.get(release) is False:
+            release += timedelta(days=1)
+        if calendar.get(release) is not True:
+            return None
+        return datetime.combine(release, MARGIN_PROBE_END, SHANGHAI)
+    return datetime.combine(day + timedelta(days=2 if key == ETF_SHARE_SIZE else 1), time.min, SHANGHAI)
+
+
+def index_weight_audit_partitions(day: date) -> tuple[str, ...]:
+    month = day.strftime("%Y-%m")
+    if day != index_weight_month_bounds(month)[1]:
+        return ()
+    return tuple(f"{code}__{month}" for code, start in index_weight_indices().items() if start <= month)
+
+
+def index_weight_audit_deadline(day: date) -> datetime:
+    return datetime.combine(day + timedelta(days=INDEX_WEIGHT_UPDATE_DAYS), time.min, SHANGHAI)
 
 
 def _period(entry, model, day, calendar):
@@ -148,15 +220,22 @@ def _period(entry, model, day, calendar):
 
 
 def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget, ...]:
+    paused = {
+        key for key, (start, resume) in AUDIT_PAUSE_PERIODS.items()
+        if start <= day and (resume is None or day < resume)
+    }
     targets = []
     for entry in list_lake_asset_catalog_entries():
         key = entry.asset_key
+        if key in paused:
+            continue
         model = get_partition_model_definition(entry.partition_model)
         family = model.family
         minute = re.search(r"_(\d+)m$", key)
         frequency = f"{minute[1]}分钟" if minute else None
         expected, due, partition, exact = day, calendar.get(day), day.isoformat(), False
         excluded = None
+        deadline = None
         if key in OUTSIDE_LOCAL:
             excluded, due, expected, partition = (
                 "超出本地业务数据审计范围",
@@ -166,6 +245,22 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
             )
         elif key in INTERNATIONAL_INDEX:
             excluded, due = "国际指数日线审计纳入二期", None
+        elif key == INDEX_WEIGHT_ASSET:
+            month_end = bool(index_weight_audit_partitions(day))
+            partition, frequency = None, "月更"
+            due = month_end and day.strftime("%Y-%m") >= INDEX_WEIGHT_AUDIT_START_MONTH
+            if not month_end:
+                excluded = "指数成分权重在自然月末核验"
+            if due:
+                deadline = index_weight_audit_deadline(day)
+        elif key in NEW_DAILY_STARTS:
+            start = NEW_DAILY_STARTS[key]
+            if start is None or day < start:
+                due = False
+            if due:
+                deadline = _new_daily_deadline(key, day, calendar)
+                if deadline is None:
+                    due = None
         elif family == PartitionModelFamily.NATURAL_DATE_PARTITION:
             due, frequency = day >= anns_d_natural_days.start.date(), "日更"
         elif family in {
@@ -189,7 +284,9 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
             partition, exact = None, True
         if key in UPDATE_ONLY:
             excluded = "仅考核更新"
-        if due is False and key not in FIXED_SNAPSHOTS:
+        if due is False and key not in FIXED_SNAPSHOTS and (
+            key != INDEX_WEIGHT_ASSET and (key not in NEW_DAILY_STARTS or calendar.get(day) is False)
+        ):
             excluded = excluded or "所选日无需交付"
         names = entry.blocking_check_names
         extra_check = ETF_COVERAGE_CHECK.get(key)
@@ -205,6 +302,7 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
                 exact,
                 frequency or "日更",
                 excluded,
+                deadline,
             )
         )
     return tuple(targets)

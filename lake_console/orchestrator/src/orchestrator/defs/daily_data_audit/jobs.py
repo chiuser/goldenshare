@@ -37,6 +37,7 @@ from orchestrator.defs.daily_data_audit.evidence import (
     SUMMARY_META,
     find_audit_changes,
     load_evidence,
+    load_partition_evidence,
     read_summary,
 )
 from orchestrator.defs.daily_data_audit.index_minute_audit import (
@@ -44,7 +45,14 @@ from orchestrator.defs.daily_data_audit.index_minute_audit import (
     SILVER_INPUTS,
     matching_index_minute_result,
 )
-from orchestrator.defs.daily_data_audit.registry import read_calendar, targets_for_day
+from orchestrator.defs.daily_data_audit.registry import (
+    ETF_SHARE_SIZE,
+    MARGIN_DAILY_ASSETS,
+    index_weight_audit_deadline,
+    index_weight_audit_partitions,
+    read_calendar,
+    targets_for_day,
+)
 from orchestrator.defs.daily_data_audit.summary import (
     ETF_DAILY_INPUTS,
     MACD_KDJ_INDICATOR_INPUTS,
@@ -56,10 +64,16 @@ from orchestrator.defs.daily_data_audit.summary import (
     STOCK_MINUTE_QFQ_INPUTS,
     STOCK_MINUTE_SILVER_INPUTS,
     make_summary,
+    materialization_fields,
     stock_daily_checks_passed,
 )
+from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
+from orchestrator.defs.io.index_weight_raw import index_weight_runs_in_flight
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, gold_stock_daily_qfq_path
-from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.run_contracts.run_keys import (
+    build_asset_update_run_key,
+    build_batch_id,
+)
 
 
 class SummaryConfig(dg.Config):
@@ -108,10 +122,9 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         previous_date = date.fromisoformat(reference["business_date"]) if reference else None
     changed = set(config.changed_asset_keys).intersection(BOARD_CHECKS)
     read_keys = changed | {RAW_CLASSIFICATION}
-    targets = tuple(
-        target for target in targets_for_day(day, {day: True})
-        if target.asset_key in read_keys
-    )
+    daily_targets = targets_for_day(day, {day: True})
+    active_keys = {target.asset_key for target in daily_targets}
+    targets = tuple(target for target in daily_targets if target.asset_key in read_keys)
     evidence = load_evidence(instance, targets, day, observed_at)
     review = _board_review(instance, day, previous_date, evidence, historical_candidate=previous_review)
     if config.board_recheck_run_id and (
@@ -120,6 +133,7 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         raise dg.Failure("所用东方财富板块复核结果已变更")
     report = {
         **previous,
+        "rows": [row for row in previous["rows"] if row["scope"]["asset_key"] in active_keys],
         "observed_at": observed_at.isoformat(),
         "generated_at": datetime.now(SHANGHAI).isoformat(),
     }
@@ -148,7 +162,8 @@ def generate_data_audit_summary(
         context.log.warning(f"交易日历暂不可读取: {error}")
         calendar = {}
     targets = targets_for_day(day, calendar)
-    changed = set(config.changed_asset_keys) if previous else set()
+    active_keys = {target.asset_key for target in targets}
+    changed = active_keys.intersection(config.changed_asset_keys) if previous else set()
     if config.use_board_history and previous:
         changed.add(RAW_CLASSIFICATION)
     for silver, raw in ETF_DAILY_INPUTS.items():
@@ -189,7 +204,8 @@ def generate_data_audit_summary(
         expand_dependent_changes(changed, {
             row["scope"]["asset_key"] for row in previous["rows"] if row["update"]["status"] == "updated"
         })
-    board_changes = set(BOARD_CHECKS) if not changed else changed.intersection(BOARD_CHECKS)
+    changed.intersection_update(active_keys)
+    board_changes = changed.intersection(BOARD_CHECKS) if previous else active_keys.intersection(BOARD_CHECKS)
     if RAW_CLASSIFICATION in changed and previous.get("board_standard_version"):
         board_changes = set(BOARD_CHECKS)
     read_keys = changed | board_changes if changed else set()
@@ -204,7 +220,7 @@ def generate_data_audit_summary(
     ):
         read_keys.add(STOCK_DAILY_SILVER)
     selected = tuple(
-        target for target in targets if not changed or target.asset_key in read_keys
+        target for target in targets if not previous or target.asset_key in read_keys
     )
     evidence = {}
     previous_stock_basic = None
@@ -288,6 +304,19 @@ def generate_data_audit_summary(
         except SQLAlchemyError as error:
             context.log.warning(f"{key} 独立审计结果暂不可读取: {error}")
             minute_results[key] = None
+    weight_evidence, weight_in_flight = {}, ()
+    weight = next((target for target in selected if target.asset_key == INDEX_WEIGHT_ASSET), None)
+    partitions = index_weight_audit_partitions(day) if weight else ()
+    if partitions:
+        try:
+            weight_evidence = load_partition_evidence(
+                context.instance, tuple(replace(weight, partition=p) for p in partitions), day, observed_at,
+            )
+            missing = [p for p in partitions if not weight_evidence[INDEX_WEIGHT_ASSET, p].materialization]
+            if missing and observed_at >= index_weight_audit_deadline(day):
+                weight_in_flight = index_weight_runs_in_flight(context.instance, missing)
+        except SQLAlchemyError as error:
+            context.log.warning(f"指数成分权重发布记录暂不可读取: {error}")
     result = make_summary(
         day,
         observed_at,
@@ -300,6 +329,8 @@ def generate_data_audit_summary(
         previous_stock_basic=previous_stock_basic,
         stock_basic_runs_succeeded=stock_basic_runs_succeeded,
         index_minute_results=minute_results,
+        index_weight_evidence=weight_evidence,
+        index_weight_in_flight=weight_in_flight,
     )
     if board_changes and any(
         target.asset_key in board_changes and not target.excluded_reason for target in selected
@@ -313,7 +344,8 @@ def generate_data_audit_summary(
             use_history=config.use_board_history,
         )
         result = apply_board_summary(result, evidence, review, review["standard"], board_changes)
-    result = apply_dependent_evidence(result, evidence, targets, changed)
+    if not previous or changed:
+        result = apply_dependent_evidence(result, evidence, targets, changed)
     context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(result)})
 
 
@@ -415,6 +447,115 @@ def _minute_result_refresh(instance, cursor, observed_at):
     return request, cursor
 
 
+MORNING_AUDIT_ASSETS = MARGIN_DAILY_ASSETS | {ETF_SHARE_SIZE}
+
+
+def _weight_waiting_partitions(row):
+    return {
+        part["name"] for part in row["completeness"]["components"]
+        if part["reason"]["code"] == "delivery_in_progress"
+    }
+
+
+def _report_refresh_request(context, day, observed_at, only_keys=None, *, summary=None):
+    if summary is None:
+        summary = read_summary(context.instance, day)
+    if summary is None:
+        return None
+    rows = {
+        row["scope"]["asset_key"]: row for row in summary["rows"]
+        if only_keys is None or row["scope"]["asset_key"] in only_keys
+    }
+    targets = tuple(
+        replace(target, check_names=())
+        if target.asset_key in BOARD_CHECKS and summary.get("board_standard_version")
+        else target
+        for target in targets_for_day(day, {})
+        if target.asset_key in rows
+    )
+    rows = {target.asset_key: rows[target.asset_key] for target in targets}
+    weight_partitions = index_weight_audit_partitions(day) if INDEX_WEIGHT_ASSET in rows else ()
+    changes = find_audit_changes(
+        context.instance, targets, rows, day, observed_at,
+        partitions_by_asset={INDEX_WEIGHT_ASSET: weight_partitions},
+    )
+    deadlines = {
+        key: update["deadline_at"]
+        for key in rows.keys() & MORNING_AUDIT_ASSETS - changes.keys()
+        if (update := rows[key]["update"])["status"] == "not_due"
+        and update["deadline_at"]
+        and datetime.fromisoformat(update["deadline_at"]) <= observed_at
+    }
+    if weight_partitions and INDEX_WEIGHT_ASSET not in changes:
+        row = rows[INDEX_WEIGHT_ASSET]
+        cutoff = index_weight_audit_deadline(day)
+        if observed_at >= cutoff:
+            if datetime.fromisoformat(row["observed_at"]) < cutoff:
+                deadlines[INDEX_WEIGHT_ASSET] = cutoff.isoformat()
+            elif waiting := _weight_waiting_partitions(row):
+                settled = waiting - index_weight_runs_in_flight(context.instance, sorted(waiting)).keys()
+                if settled:
+                    deadlines[INDEX_WEIGHT_ASSET] = f"{cutoff.isoformat()}:settled:{','.join(sorted(settled))}"
+    changed = set(changes) | deadlines.keys()
+    if not changed:
+        return None
+    if changed & (MORNING_AUDIT_ASSETS | {INDEX_WEIGHT_ASSET}):
+        evidence = load_partition_evidence(
+            context.instance,
+            tuple(
+                replace(
+                    target,
+                    partition=partition,
+                    expected_date=(
+                        date.fromisoformat(expected)
+                        if (expected := rows[target.asset_key]["update"]["expected_date"])
+                        else None
+                    ),
+                )
+                for target in targets if target.asset_key in changes
+                for partition in (
+                    weight_partitions if target.asset_key == INDEX_WEIGHT_ASSET
+                    else (rows[target.asset_key]["scope"]["partition_key"],)
+                )
+            ),
+            day,
+            observed_at,
+        ) if changes else {}
+        deliveries = {
+            f"{key}:{partition}" if partition else key: {
+                "run": bundle.materialization.run_id,
+                "fingerprint": materialization_fields(bundle).get("file_sha256"),
+                "checks": {
+                    name: [check.run_id, check.evaluation.passed]
+                    for name, check in bundle.checks.items()
+                },
+            }
+            for (key, partition), bundle in evidence.items() if bundle.materialization
+        }
+        if deliveries:
+            unit = build_batch_id(
+                producer="audit-refresh", scope=day.isoformat(),
+                payload={
+                    "producer_run_id": sorted({delivery["run"] for delivery in deliveries.values()}),
+                    "deadlines": deadlines,
+                    "deliveries": deliveries,
+                },
+            )
+        else:
+            unit = f"deadline:{day}:{','.join(f'{key}={deadlines[key]}' for key in sorted(deadlines))}"
+    else:
+        unit = f"{day.isoformat()}-{max(changes.values())}"
+    graph = context.repository_def.asset_graph
+    pending = [dg.AssetKey(key) for key in changed if graph.has(dg.AssetKey(key))]
+    while pending:
+        for child in graph.get_children(graph.get(pending.pop())):
+            key = child.key.to_user_string()
+            if key in rows and key not in changed:
+                pending.append(child.key)
+                changed.add(key)
+    return _request(day, unit, sorted(changed))
+
+
 @dg.sensor(
     job=daily_data_audit_summary_job,
     minimum_interval_seconds=600,
@@ -435,32 +576,39 @@ def daily_data_audit_summary_refresh_sensor(context: dg.SensorEvaluationContext)
     minute, cursor = _minute_result_refresh(context.instance, cursor, observed_at)
     if minute:
         return dg.SensorResult(cursor=cursor, run_requests=[minute])
-    day = observed_at.date() - timedelta(days=1)
-    summary = read_summary(context.instance, day)
-    if summary is None:
-        return dg.SensorResult(skip_reason="所选日尚无每日总结", cursor=cursor)
-    rows = {row["scope"]["asset_key"]: row for row in summary["rows"]}
-    targets = tuple(
-        replace(target, check_names=())
-        if target.asset_key in BOARD_CHECKS and summary.get("board_standard_version")
-        else target
-        for target in targets_for_day(day, {})
-        if target.asset_key in rows
-    )
-    changes = find_audit_changes(context.instance, targets, rows, day, observed_at)
-    if not changes:
-        return dg.SensorResult(skip_reason="没有晚到产出或 Check", cursor=cursor)
-    changed = set(changes)
-    latest_event = max(changes.values())
-    graph = context.repository_def.asset_graph
-    pending = [dg.AssetKey(key) for key in changed if graph.has(dg.AssetKey(key))]
-    while pending:
-        for child in graph.get_children(graph.get(pending.pop())):
-            key = child.key.to_user_string()
-            if key in rows and key not in changed:
-                pending.append(child.key)
-                changed.add(key)
-    return dg.SensorResult(
-        run_requests=[_request(day, f"{day.isoformat()}-{latest_event}", sorted(changed))],
-        cursor=cursor,
-    )
+    today = observed_at.date()
+    yesterday = today - timedelta(days=1)
+    extra = {}
+    try:
+        calendar = read_calendar(Path(DEFAULT_LAKE_ROOT), today)
+    except (OSError, duckdb.Error):
+        calendar = {}
+    if calendar.get(today):
+        previous = max((day for day, is_open in calendar.items() if is_open and day < today), default=None)
+        if previous is not None and previous != yesterday:
+            extra[previous] = set(MARGIN_DAILY_ASSETS)
+    etf_day = today - timedelta(days=2)
+    if calendar.get(etf_day):
+        extra.setdefault(etf_day, set()).add(ETF_SHARE_SIZE)
+    month_end = today.replace(day=1) - timedelta(days=1)
+    state = json.loads(cursor)
+    monthly_report = None
+    if state.get("index_weight_closed_month") != month_end.isoformat():
+        monthly_report = read_summary(context.instance, month_end)
+        month_row = next((row for row in monthly_report["rows"] if row["scope"]["asset_key"] == INDEX_WEIGHT_ASSET), None) if monthly_report else None
+        cutoff = index_weight_audit_deadline(month_end)
+        if observed_at < cutoff or month_row and (
+            datetime.fromisoformat(month_row["observed_at"]) < cutoff or _weight_waiting_partitions(month_row)
+        ):
+            if monthly_report and month_end != yesterday:
+                extra.setdefault(month_end, set()).add(INDEX_WEIGHT_ASSET)
+        else:
+            state["index_weight_closed_month"] = month_end.isoformat()
+            cursor = json.dumps(state)
+    requests = [
+        request for day, keys in [(yesterday, None), *extra.items()]
+        if (request := _report_refresh_request(
+            context, day, observed_at, keys, summary=monthly_report if day == month_end else None,
+        )) is not None
+    ]
+    return dg.SensorResult(run_requests=requests, cursor=cursor, skip_reason=None if requests else "没有晚到产出或 Check")

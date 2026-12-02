@@ -125,6 +125,18 @@ def load_evidence(
     day: date,
     observed_at: datetime,
 ) -> dict[str, DeliveryEvidence]:
+    return {
+        asset: bundle
+        for (asset, _), bundle in load_partition_evidence(instance, targets, day, observed_at).items()
+    }
+
+
+def load_partition_evidence(
+    instance: dg.DagsterInstance,
+    targets: tuple[AuditTarget, ...],
+    day: date,
+    observed_at: datetime,
+) -> dict[tuple[str, str | None], DeliveryEvidence]:
     """Two reads across the exact asset/partition pairs. No reads of asset files."""
     storage = instance.event_log_storage
     if not isinstance(storage, SqlEventLogStorage):
@@ -142,7 +154,7 @@ def load_evidence(
     ]
     if not eligible:
         return {}
-    keys = {dg.AssetKey(item.asset_key).to_string(): item for item in eligible}
+    keys = {(dg.AssetKey(item.asset_key).to_string(), item.partition): item for item in eligible}
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
     midnight, snapshot_cutoff = _audit_day_bounds(day)
     scoped = (
@@ -168,7 +180,7 @@ def load_evidence(
                     target.asset_key in DAILY_SNAPSHOTS,
                     target.asset_key in SILVER_INDEX_PERIOD,
                 )
-                for key, target in keys.items()
+                for (key, _), target in keys.items()
             ]
         )
         .cte("audit_targets")
@@ -187,7 +199,7 @@ def load_evidence(
             scoped.c.asset_key, scoped.c.partition, Events.c.id, Events.c.event
         ).select_from(scoped.outerjoin(Events, Events.c.id == last_event))
         for row in connection.execute(materializations).mappings():
-            key = keys[row["asset_key"]].asset_key
+            target = keys[row["asset_key"], row["partition"]]
             record = (
                 None
                 if row["id"] is None
@@ -195,19 +207,19 @@ def load_evidence(
                     row["id"], deserialize_value(row["event"], EventLogEntry)
                 )
             )
-            evidence[key] = DeliveryEvidence(record)
+            evidence[target.asset_key, target.partition] = DeliveryEvidence(record)
         check_scope = [
             (
                 key,
                 target.partition,
                 name,
-                evidence[target.asset_key].materialization.storage_id,
-                evidence[target.asset_key].materialization.run_id
+                evidence[target.asset_key, target.partition].materialization.storage_id,
+                evidence[target.asset_key, target.partition].materialization.run_id
                 if target.asset_key in SILVER_INDEX_PERIOD
                 else None,
             )
-            for key, target in keys.items()
-            if evidence[target.asset_key].materialization is not None
+            for (key, _), target in keys.items()
+            if evidence[target.asset_key, target.partition].materialization is not None
             for name in target.check_names
         ]
         if not check_scope:
@@ -248,7 +260,7 @@ def load_evidence(
             .correlate(scope)
             .scalar_subquery()
         )
-        query = sa.select(Checks).select_from(
+        query = sa.select(Checks, scope.c.partition.label("audit_target_partition")).select_from(
             scope.join(Checks, Checks.c.id == last_check)
         )
         try:
@@ -257,12 +269,12 @@ def load_evidence(
             logger.exception("无法读取本批 Check 记录")
             return evidence
         for row in evaluations:
-            target = keys[row["asset_key"]]
+            target = keys[row["asset_key"], row["audit_target_partition"]]
             check_key = dg.AssetCheckKey(
                 dg.AssetKey(target.asset_key), row["check_name"]
             )
             record = AssetCheckExecutionRecord.from_db_row(row, check_key)
-            current = evidence[target.asset_key]
+            current = evidence[target.asset_key, target.partition]
             reference = (
                 record.evaluation.target_materialization_data
                 if record.evaluation
@@ -277,7 +289,7 @@ def load_evidence(
     return evidence
 
 
-def find_audit_changes(instance, targets, rows, day, observed_at):
+def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_by_asset=None):
     """Read only changed asset keys and observation times from the event index."""
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
     midnight, snapshot_cutoff = _audit_day_bounds(day)
@@ -287,22 +299,24 @@ def find_audit_changes(instance, targets, rows, day, observed_at):
     for target in targets:
         asset = target.asset_key
         row = rows[asset]
-        partition = row["scope"]["partition_key"]
         expected = row["update"]["expected_date"]
-        if asset in OUTSIDE_LOCAL or (
-            partition is None and asset not in FIXED_SNAPSHOTS
-            and not (target.exact_as_of and target.frequency == "日更")
-        ):
+        if asset in OUTSIDE_LOCAL:
             continue
         native_key = dg.AssetKey(asset).to_string()
         keys[native_key] = asset
-        day_scope.append((
-            native_key, partition,
-            min(cutoff, snapshot_cutoff) if asset in FIXED_SNAPSHOTS else cutoff,
-            expected if target.exact_as_of else None,
-            asset in DAILY_SNAPSHOTS, asset in SILVER_INDEX_PERIOD,
-            datetime.fromisoformat(row["observed_at"]).astimezone(UTC).replace(tzinfo=None),
-        ))
+        partitions = (partitions_by_asset or {}).get(asset, (row["scope"]["partition_key"],))
+        for partition in partitions:
+            if partition is None and asset not in FIXED_SNAPSHOTS and not (
+                target.exact_as_of and target.frequency == "日更"
+            ):
+                continue
+            day_scope.append((
+                native_key, partition,
+                min(cutoff, snapshot_cutoff) if asset in FIXED_SNAPSHOTS else cutoff,
+                expected if target.exact_as_of else None,
+                asset in DAILY_SNAPSHOTS, asset in SILVER_INDEX_PERIOD,
+                datetime.fromisoformat(row["observed_at"]).astimezone(UTC).replace(tzinfo=None),
+            ))
         check_scope.extend((native_key, name) for name in target.check_names)
     if not day_scope:
         return {}
