@@ -31,6 +31,7 @@ from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailRequestError,
     IndexDetailUniverseService,
 )
+from src.foundation.clients.local_lake.index_daily_basic_reader import IndexDailyBasicLakeReader
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 
 _ISO_DATE_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -102,6 +103,7 @@ def get_index_detail_weights(
 
 def build_router(
     *, daily_lake: IndexDailyLakeReader | None = None,
+    daily_basic_lake: IndexDailyBasicLakeReader | None = None,
     run_daily_kline: Callable[..., Awaitable[bytes]] | None = None,
     run_period_kline: Callable[..., Awaitable[bytes]] | None = None,
     period_enabled: Callable[[Request], bool] | None = None,
@@ -121,6 +123,7 @@ def build_router(
             service = IndexDetailPageQueryService(
                 weekly_monthly_enabled=bool(run_period_kline and period_enabled and period_enabled(request)),
                 daily_lake=daily_lake,
+                daily_basic_lake=daily_basic_lake,
             )
             return service.build_page_init(
                 session, ts_code=_normalize_ts_code(ts_code), trade_date=_parse_date(trade_date, field_name="tradeDate"),

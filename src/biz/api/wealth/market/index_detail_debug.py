@@ -26,7 +26,10 @@ def _date_params(request, ts_code, trade_date):
     return {"ts_code": _normalize_ts_code(ts_code), "trade_date": _parse_date(trade_date, field_name="tradeDate")}
 
 
-def build_router(*, daily_lake=None, run_daily_kline=None, run_period_kline=None, period_enabled=None) -> APIRouter:
+def build_router(
+    *, daily_lake=None, daily_basic_lake=None, run_daily_kline=None,
+    run_period_kline=None, period_enabled=None,
+) -> APIRouter:
     router = APIRouter(prefix="/wealth/market/index-detail/debug", tags=["wealth-market"])
 
     @router.get("/page-init")
@@ -40,6 +43,7 @@ def build_router(*, daily_lake=None, run_daily_kline=None, run_period_kline=None
             service = IndexDetailPageQueryService(
                 weekly_monthly_enabled=bool(run_period_kline and period_enabled and period_enabled(request)),
                 daily_lake=daily_lake,
+                daily_basic_lake=daily_basic_lake,
             )
             return _json(page_init_response(*service.query_page_init(session, **params), dg_daily=daily_lake is not None))
         except Exception as exc:

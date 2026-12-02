@@ -38,6 +38,7 @@ from src.biz.api.wealth.market import style as wealth_market_style
 from src.biz.api.wealth.market import summary as wealth_market_summary
 from src.biz.api.wealth.market import turnover as wealth_market_turnover
 from src.biz.api.wealth.market import turnover_insight as wealth_market_turnover_insight
+from src.foundation.clients.local_lake.index_daily_basic_reader import IndexDailyBasicLakeReader
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.clients.local_lake.reference_data_reader import LakeTradeCalendarReader
 from src.foundation.clients.local_lake.major_index_mins_contract import FORMAL_LAKE_ROOT
@@ -68,6 +69,9 @@ def _resolve_index_daily_lake(settings: Settings) -> IndexDailyLakeReader | None
 
 _settings = get_settings()
 _index_daily_lake = _resolve_index_daily_lake(_settings)
+_index_daily_basic_lake = (
+    IndexDailyBasicLakeReader(_index_daily_lake.root) if _index_daily_lake is not None else None
+)
 router = APIRouter(prefix="/v1")
 router.include_router(health.router)
 router.include_router(qtf.router)
@@ -82,11 +86,13 @@ router.include_router(biz_realtime.router)
 router.include_router(wealth_market_context.router)
 router.include_router(wealth_market_index_detail.build_router(
     daily_lake=_index_daily_lake,
+    daily_basic_lake=_index_daily_basic_lake,
     run_daily_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
     run_period_kline=run_index_period_kline, period_enabled=supports_index_period_kline,
 ))
 router.include_router(index_detail_debug.build_router(
     daily_lake=_index_daily_lake,
+    daily_basic_lake=_index_daily_basic_lake,
     run_daily_kline=partial(run_index_daily_kline, daily_lake=_index_daily_lake),
     run_period_kline=run_index_period_kline, period_enabled=supports_index_period_kline,
 ))

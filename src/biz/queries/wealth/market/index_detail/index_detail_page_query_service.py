@@ -27,6 +27,10 @@ from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailQueryError,
     IndexDetailUniverseService,
 )
+from src.foundation.clients.local_lake.index_daily_basic_reader import (
+    IndexDailyBasicLakeReader,
+    IndexDailyBasicLakeSourceError,
+)
 from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader, IndexDailyLakeSourceError
 from src.foundation.clients.technical_indicator_stock_daily import dg_index_daily_origin
 from src.foundation.config.local_minute_capability import (
@@ -44,6 +48,7 @@ class IndexDetailPageQueryService:
 
     def __init__(
         self, *, weekly_monthly_enabled: bool = False, daily_lake: IndexDailyLakeReader | None = None,
+        daily_basic_lake: IndexDailyBasicLakeReader | None = None,
     ) -> None:
         self._universe_service = IndexDetailUniverseService()
         self._context_query = MarketPageContextQuery()
@@ -51,6 +56,7 @@ class IndexDetailPageQueryService:
         self._status_resolver = IndexDetailStatusResolver()
         self._weekly_monthly_enabled = weekly_monthly_enabled
         self._daily_lake = daily_lake
+        self._daily_basic_lake = daily_basic_lake
 
     def build_page_init(self, session: Session, *, ts_code: str,
                         trade_date: date | None) -> IndexDetailPageInitResponseDto:
@@ -106,11 +112,15 @@ class IndexDetailPageQueryService:
         vol, amount = quote_row["vol"], quote_row["amount"]
         quote_missing_count = sum(value is None for value in (vol, amount))
 
-        daily_basic_row = self._query.load_daily_basic(
-            session,
-            ts_code=ts_code,
-            trade_date=as_of_trade_date,
-        )
+        if self._daily_lake is None:
+            daily_basic_row = self._query.load_daily_basic(session, ts_code=ts_code, trade_date=as_of_trade_date)
+        else:
+            if self._daily_basic_lake is None:
+                raise IndexDetailQueryError("本机 DG 指数每日指标来源未配置。")
+            try:
+                daily_basic_row = self._daily_basic_lake.read_daily_basic(ts_code, trade_date=as_of_trade_date)
+            except IndexDailyBasicLakeSourceError as exc:
+                raise IndexDetailQueryError(str(exc)) from exc
         daily_basic_missing_count = (
             len(_DAILY_BASIC_FIELDS)
             if daily_basic_row is None

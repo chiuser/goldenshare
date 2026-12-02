@@ -1,10 +1,15 @@
 """Isolated reads from the DG Silver index and calendar contracts."""
 
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from src.foundation.clients.local_lake.index_daily_basic_reader import (
+    IndexDailyBasicLakeReader,
+    IndexDailyBasicLakeSourceError,
+)
 from src.foundation.clients.local_lake.index_daily_reader import (
     IndexDailyLakeReader,
     IndexDailyLakeSourceError,
@@ -19,6 +24,55 @@ def _write_parquet(root: Path, relative: str, query: str, params: list | None = 
     with duckdb.connect(database=":memory:") as connection:
         connection.execute(f"CREATE TABLE fixture AS {query}", params or [])
         connection.execute("COPY fixture TO ? (FORMAT PARQUET)", [str(target)])
+
+
+def test_daily_basic_reads_one_exact_partition_with_raw_units_and_null(tmp_path):
+    day = date(2026, 12, 1)
+    root = "raw/tushare/index_daily_basic"
+    # DG publishes the physical date as YYYYMMDD VARCHAR and the metrics as DECIMAL.
+    _write_parquet(tmp_path, f"{root}/trade_date={day}/part-000.parquet", """
+        SELECT ts_code, '20261201' AS trade_date,
+               pe::DECIMAL(18,4) AS pe, NULL::DECIMAL(18,4) AS pe_ttm,
+               1.2345::DECIMAL(18,4) AS pb, 0.0123::DECIMAL(12,4) AS turnover_rate,
+               100.5678::DECIMAL(20,4) AS float_mv, 123.4567::DECIMAL(20,4) AS total_mv
+        FROM (VALUES ('000001.SH', 12.3456), ('000688.SH', 99.0)) t(ts_code, pe)
+    """)
+    other_day = tmp_path / root / "trade_date=2026-11-30" / "part-000.parquet"
+    other_day.parent.mkdir()
+    other_day.write_bytes(b"unrelated partition must never be opened")
+    reader = IndexDailyBasicLakeReader(tmp_path)
+
+    assert reader.read_daily_basic("000001.SH", trade_date=day) == {
+        "trade_date": day, "pe": Decimal("12.3456"), "pe_ttm": None,
+        "pb": Decimal("1.2345"), "turnover_rate": Decimal("0.0123"),
+        "float_mv": Decimal("100.5678"), "total_mv": Decimal("123.4567"),
+    }
+    assert reader.read_daily_basic("899050.BJ", trade_date=day) is None
+    assert reader.read_daily_basic("000001.SH", trade_date=date(2026, 12, 2)) is None
+
+
+@pytest.mark.parametrize("failure", ["wrong_day", "duplicate", "wrong_type", "corrupt"])
+def test_daily_basic_rejects_invalid_published_file(tmp_path, failure):
+    day = date(2026, 12, 1)
+    relative = f"raw/tushare/index_daily_basic/trade_date={day}/part-000.parquet"
+    if failure == "corrupt":
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"bad parquet")
+    else:
+        physical_day = "20261130" if failure == "wrong_day" else "20261201"
+        pe_type = "DOUBLE" if failure == "wrong_type" else "DECIMAL(18,4)"
+        rows = 2 if failure == "duplicate" else 1
+        _write_parquet(tmp_path, relative, f"""
+            SELECT '000001.SH' AS ts_code, ?::VARCHAR AS trade_date,
+                   12.3::{pe_type} AS pe, 11.9::DECIMAL(18,4) AS pe_ttm,
+                   1.2::DECIMAL(18,4) AS pb, 0.01::DECIMAL(12,4) AS turnover_rate,
+                   100.5::DECIMAL(20,4) AS float_mv, 120.4::DECIMAL(20,4) AS total_mv
+            FROM range(?)
+        """, [physical_day, rows])
+
+    with pytest.raises(IndexDailyBasicLakeSourceError):
+        IndexDailyBasicLakeReader(tmp_path).read_daily_basic("000001.SH", trade_date=day)
 
 
 def test_factors_use_published_window_and_project_one_index(tmp_path):
