@@ -1,6 +1,6 @@
 # 技术指标算子库第七批扩充方案 v1
 
-**2026-12-03 · EMV 口径已确认，滚动 ASI 已复算。** 第七批先交付 EMV 简易波动指标，再交付滚动 ASI 振动升降指标。首版支持股票日线不复权和前复权。XSII 薛斯通道 II 保留为后续公式验证项，OBV 能量潮暂缓。 [第七批 LLD](technical-indicator-seventh-expansion-low-level-design-v1.md) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第六批读取与分页验收](technical-indicator-sixth-expansion-low-level-design-v1.md#72-真实分页和读量)
+**2026-12-03 · 两阶段已通过验收。** 第七批先交付 EMV 简易波动指标，再交付滚动 ASI 振动升降指标。首版支持股票日线不复权和前复权。XSII 薛斯通道 II 保留为后续公式验证项，OBV 能量潮暂缓。 [第七批 LLD 与验收](technical-indicator-seventh-expansion-low-level-design-v1.md#7-阶段二独立审计与总回归) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第六批读取与分页验收](technical-indicator-sixth-expansion-low-level-design-v1.md#72-真实分页和读量)
 
 ## 1. 交付目标和顺序
 

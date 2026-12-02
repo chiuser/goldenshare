@@ -177,6 +177,28 @@ def test_prod_stock_trix_uses_actual_close_sequence_and_adjustment(tmp_path):
             assert engine.pool.checkedout() == 0
 
 
+def test_prod_stock_emv_and_asi_share_adjusted_prices_across_suspension(tmp_path):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        for mode, emv, asi in (("none", 0, 0), ("qfq", 660_000, 4800 / 31)):
+            result = service.calculate(CalculationRequest(
+                security_type="stock", ts_code=CODE, period="day", adjustment=mode, latest_rows=3,
+                end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+                calculations=tuple({"calculation_id": name, "parameters": {"period": 1, "signal": 2}}
+                                   for name in ("emv", "asi")),
+            ))
+            assert result.times == (DAYS[0], DAYS[1], DAYS[3])
+            assert result.statistics.source_rows == 3
+            assert dict(result.calculations[0].fields) == {"value": (None, 0, emv), "signal": (None, None, emv / 2)}
+            assert dict(result.calculations[1].fields) == {
+                "value": (None, 0, pytest.approx(asi)), "signal": (None, None, pytest.approx(asi / 2)),
+            }
+            assert engine.pool.checkedout() == 0
+
+
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):
     with isolated_postgres(tmp_path) as engine:
         seed_stock(engine)
