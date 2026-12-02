@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 详细设计 v1
 
-更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 隔离验收、[阶段 2 五个正式样本](#index-weight-phase-two-formal-acceptance)和[阶段 3 历史补录](#index-weight-phase-three-history-closeout)均已通过。[阶段 4 月更代码及隔离验收](#index-weight-phase-four-isolated-acceptance)和[11 月正式衔接](#index-weight-november-formal-acceptance)已通过，正式数据覆盖至 2026 年 11 月。月更 Sensor 的正式加载、启用和首次自动月更验收待执行。
+更新日期 2026-12-02。配套 [接入方案](dagster-index-weight-raw-onboarding-plan-v1.md)。阶段 1 隔离验收、[阶段 2 五个正式样本](#index-weight-phase-two-formal-acceptance)和[阶段 3 历史补录](#index-weight-phase-three-history-closeout)均已通过。[阶段 4 月更代码及隔离验收](#index-weight-phase-four-isolated-acceptance)和[11 月正式衔接](#index-weight-november-formal-acceptance)已通过，正式数据覆盖至 2026 年 11 月。[正式 DG 已加载并启用月更 Sensor](#index-weight-formal-sensor-enable)，首次自动月更待验收。
 
 ## 1. 分区、清单和代码落点
 
@@ -383,4 +383,10 @@ Dagster 记录的单次 Raw 步骤含下载、核对候选和发布，实测 0.1
 
 共交付 5,289 行、十份正式 Raw（51,793 字节）、十条物化和二十项通过检查。独立读回逐文件核对四个物理字段及类型、指数代码、实际日期、唯一键、页账行数和 SHA-256，并按运行号和物化标识核对两项检查。端到端从首个作业创建到最后一个作业完成耗时 103.256 秒，正式队列并发为 1。Tushare 实发 10 次，首轮预算 40 次。验收新增源请求为零。
 
-收尾复核十个目标键均已登记，每个键只有一条成功运行和本次对应的最新物化。11 月正式衔接通过。正式 DG 尚未加载或启用月更 Sensor。首个自动月更从 12 月 31 日北京时间 19:00 的自然月窗口验收。
+收尾复核十个目标键均已登记，每个键只有一条成功运行和本次对应的最新物化。11 月正式衔接通过。 [后续正式启用记录](#index-weight-formal-sensor-enable)
+
+<a id="index-weight-formal-sensor-enable"></a>
+
+### 7.8 正式启用记录（2026-12-02）
+
+北京时间 11:02:16，经管理员批准，在正式 `orchestrator/__repository__` 对已加载的 `raw_tushare_index_weight_update_job_sensor` 调用一次 `startSensor`。读回状态由 `STOPPED` 变为 `RUNNING`，目标为原单月更新作业，启用后读回该作业在途记录为零。启用前确认 11 月正式交付的十份 Raw 文件仍在。12 月的自动月更窗口从 12 月 31 日 19:00 开始。2027 年 1 月 6 日 21:00 的一次性只读验收回看首轮触发与七天窗口的交付结果，并按 §7.5 核对十个分区的物化和检查。

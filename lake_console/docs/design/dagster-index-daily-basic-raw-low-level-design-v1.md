@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 详细设计 v1
 
-更新日期 2026-12-02。指数每日指标 Raw 开发已收尾，阶段 4 代码及隔离验收提交为 `edfaf1dee`。2020 至 2025 全年及 2026 年截至 12 月 1 日的历史补录均已通过正式验收。2025 年 24 天 31 条和 2026 年三天七条源端缺口均经单日复核，已按管理员批准的实收行数发布并留证。正式 DG 加载、启用 Sensor 及首个交易日自动日更验收待批准。 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [开发收尾](#index-daily-basic-development-closeout) · [自动日更隔离验收](#index-daily-basic-sensor-isolated-acceptance) · [2022 年正式验收](#index-daily-basic-stage-3-2022-acceptance) · [2023 年运行记录](#index-daily-basic-stage-3-2023) · [2024 年运行记录](#index-daily-basic-stage-3-2024) · [2025 年运行记录](#index-daily-basic-stage-3-2025) · [2026 年运行记录](#index-daily-basic-stage-3-2026)
+更新日期 2026-12-02。指数每日指标 Raw 开发已收尾，阶段 4 代码及隔离验收提交为 `edfaf1dee`。2020 至 2025 全年及 2026 年截至 12 月 1 日的历史补录均已通过正式验收。2025 年 24 天 31 条和 2026 年三天七条源端缺口均经单日复核，已按管理员批准的实收行数发布并留证。正式 DG 已加载并启用日更 Sensor，首个交易日自动日更待验收。 [接入方案](dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [开发收尾及启用记录](#index-daily-basic-development-closeout) · [自动日更隔离验收](#index-daily-basic-sensor-isolated-acceptance) · [2022 年正式验收](#index-daily-basic-stage-3-2022-acceptance) · [2023 年运行记录](#index-daily-basic-stage-3-2023) · [2024 年运行记录](#index-daily-basic-stage-3-2024) · [2025 年运行记录](#index-daily-basic-stage-3-2025) · [2026 年运行记录](#index-daily-basic-stage-3-2026)
 
 ## 1. 执行对象和代码落点
 
@@ -522,4 +522,4 @@ SSE 日历共有 220 个开市日，覆盖 2026-01-05 至 2026-12-01。2026-11-2
 
 2026-12-02，指数每日指标 Raw 的阶段 1 至 3 已完成，阶段 4 的代码、测试和隔离验收记录随 `edfaf1dee` 提交。已确认范围内的开发工作收尾。
 
-剩余工作为一次正式日更验收。获批后加载代码并启用 Sensor，观察首个获批 SSE 开市日北京时间 18:30 后的自动作业。验收记录核对当日分区、自动触发次数、Tushare 实收行数、正式 Raw、物化及绑定的两项检查。正式结果补记在本节，执行口径见 §6.3。
+2026-12-02 北京时间 11:02:16，经管理员批准，在正式 `orchestrator/__repository__` 对已加载的 `raw_tushare_index_daily_basic_update_job_sensor` 调用一次 `startSensor`。读回状态由 `STOPPED` 变为 `RUNNING`，目标为原单日更新作业，启用后读回该作业在途记录为零。待 12 月 2 日 18:30 后首次自动执行，20:00 的一次性只读验收核对当日分区、自动触发次数、Tushare 实收行数、正式 Raw、物化及绑定的两项检查。执行口径见 §6.3。

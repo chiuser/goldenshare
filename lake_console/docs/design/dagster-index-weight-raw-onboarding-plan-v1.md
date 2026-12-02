@@ -1,6 +1,6 @@
 # DG 指数成分权重 Raw 接入方案 v1
 
-更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。[阶段 2 五个正式样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)和[阶段 3 历史补录](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-history-closeout)均已通过。十只指数各自起始月至 2026 年 10 月的 731 个分区均已交付。[阶段 4 月更代码与隔离验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-four-isolated-acceptance)和[11 月十个分区的正式衔接](dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance)已通过。Sensor 正式加载、启用及首次自动月更验收待执行。
+更新日期 2026-12-02。阶段 1 已完成代码和隔离验收。[阶段 2 五个正式样本](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-two-formal-acceptance)和[阶段 3 历史补录](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-three-history-closeout)均已通过。十只指数各自起始月至 2026 年 10 月的 731 个分区均已交付。[阶段 4 月更代码与隔离验收](dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-four-isolated-acceptance)和[11 月十个分区的正式衔接](dagster-index-weight-raw-low-level-design-v1.md#index-weight-november-formal-acceptance)已通过。[正式 DG 已加载并启用月更 Sensor](dagster-index-weight-raw-low-level-design-v1.md#index-weight-formal-sensor-enable)，首次自动月更待验收。
 
 ## 1. 目标和范围
 

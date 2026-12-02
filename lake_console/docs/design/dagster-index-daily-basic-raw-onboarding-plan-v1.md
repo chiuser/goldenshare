@@ -1,6 +1,6 @@
 # DG 指数每日指标 Raw 接入方案 v1
 
-更新日期 2026-12-02。指数每日指标 Raw 开发已收尾，阶段 4 代码及隔离验收提交为 `edfaf1dee`。历史补录已通过正式验收，覆盖 2020 至 2025 全年和 2026 年截至 12 月 1 日。2022 年起按自然年提交 Dagster 作业，正常情况下同一次运行完成取数、候选、发布和年度终验。正式 DG 加载、启用 Sensor 及首个交易日自动日更验收待批准。 [年度补录 LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history) · [开发收尾](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-development-closeout) · [2025 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2025) · [2026 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2026)
+更新日期 2026-12-02。指数每日指标 Raw 开发已收尾，阶段 4 代码及隔离验收提交为 `edfaf1dee`。历史补录已通过正式验收，覆盖 2020 至 2025 全年和 2026 年截至 12 月 1 日。2022 年起按自然年提交 Dagster 作业，正常情况下同一次运行完成取数、候选、发布和年度终验。正式 DG 已加载并启用日更 Sensor，首个交易日自动日更待验收。 [年度补录 LLD](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-year-history) · [开发收尾及启用记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-development-closeout) · [2025 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2025) · [2026 年运行记录](dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-stage-3-2026)
 
 ## 1. 目标和范围
 
