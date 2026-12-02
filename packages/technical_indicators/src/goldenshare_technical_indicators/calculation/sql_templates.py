@@ -22,6 +22,7 @@ _PACKAGE_FILES = MappingProxyType({
         "macd_warmup.sql", "kdj_warmup.sql", "nineturn_batch.sql",
         "trend_channel_first.sql", "trend_channel_segment.sql",
         "true_range.sql", "atr_first.sql", "atr_segment.sql", "smoothing_warmup.sql",
+        "ema_first.sql", "ema_segment.sql",
     }),
     "goldenshare_technical_indicators.output": frozenset({
         "merge_batch.sql", "select_result.sql",
@@ -81,6 +82,7 @@ def load_sql_templates(
 
 def render_sql(
     text: str, *, tables: Mapping[str, str], integers: Mapping[str, int] | None = None,
+    columns: Mapping[str, str] | None = None,
 ) -> str:
     """Only internal names and validated integer window sizes enter SQL text.
 
@@ -91,6 +93,11 @@ def render_sql(
     for role, name in tables.items():
         if not isinstance(role, str) or not _ROLE.fullmatch(role) or not isinstance(name, str) or not _NAME.fullmatch(name):
             raise CalculationExecutionError("SQL table roles require internal technical indicator names")
+        values[role] = f'"{name}"'
+    for role, name in (columns or {}).items():
+        if (role in values or not isinstance(role, str) or not _ROLE.fullmatch(role)
+                or not isinstance(name, str) or not _ROLE.fullmatch(name)):
+            raise CalculationExecutionError("SQL column roles require declared calculation column names")
         values[role] = f'"{name}"'
     for role, value in (integers or {}).items():
         if role in values or not isinstance(role, str) or not _ROLE.fullmatch(role) or type(value) is not int or value < 0:

@@ -73,7 +73,7 @@ class CalculationEngine:
         return CalculationSession(
             self.executor, node.node_index, node.parameters, MappingProxyType({}), [], [],
             owned_table_names=frozenset(names), allowed_step_names=frozenset(step_names),
-            table_roles=table_roles, control_read_steps=control_reads,
+            table_roles=table_roles, control_read_steps=control_reads, series_input=node.series_input,
         )
 
     def prepare(self) -> None:

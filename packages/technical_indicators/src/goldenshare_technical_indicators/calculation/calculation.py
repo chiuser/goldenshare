@@ -99,11 +99,22 @@ class CalculationDefinition:
 
 
 @dataclass(frozen=True, slots=True)
+class SeriesInput:
+    """Internal numeric input selected by built-in calculation definitions."""
+
+    column: str
+    producer: Dependency | None = None
+    centered: bool = False
+    segment_periods: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Dependency:
     role: str
     calculation_id: str
     algorithm_version: str
     parameters: Parameters
+    series_input: SeriesInput | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "parameters", _freeze_parameters(self.parameters))
@@ -192,6 +203,7 @@ class CalculationSession:
     sql_templates: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     recursive_warmup: tuple[int, float] = (MIN_RECURSIVE_WARMUP_ROWS, INITIALIZATION_ERROR_BUDGET)
     _cleanup_mode: bool = False
+    series_input: SeriesInput | None = None
 
     def __post_init__(self) -> None:
         self.parameters = _freeze_parameters(self.parameters)

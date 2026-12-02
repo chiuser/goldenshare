@@ -5,9 +5,10 @@ from types import MappingProxyType
 from typing import ClassVar
 
 from ...contracts import Parameters, _freeze_parameters
-from ...errors import CalculationExecutionError, ResourceCleanupError
+from ...errors import CalculationExecutionError
 from ..calculation import CalculationDefinition, CalculationOutput, ControlReadStep, Dependency, OutputField, ParameterSpec, SqlStep
-from ..history import HistoryRequirement, PRICE_ABSOLUTE_BOUND, PRICE_LINE_INITIALIZATION_ERROR_BUDGET
+from ..history import HistoryRequirement
+from ..smoothing import WARMUP_CONTROL, read_price_warmup, release_smoothing_tables
 from ..sql_templates import render_sql
 from . import true_range
 
@@ -47,9 +48,7 @@ class ATRCalculation:
         "read_smoothing_limits": ControlReadStep(
             "SELECT safe_rows FROM {{parameters}}",
             ("parameters",), (), (("safe_rows", "INTEGER"),), 1),
-        "read_warmup_rows": ControlReadStep(
-            "SELECT warmup_rows, requires_source_origin FROM {{warmup}}",
-            ("warmup",), (), (("warmup_rows", "BIGINT"), ("requires_source_origin", "BOOLEAN")), 1),
+        "read_warmup_rows": WARMUP_CONTROL,
         "read_segment_bounds": ControlReadStep(
             """WITH endpoint AS (SELECT CAST(? AS BIGINT) AS new_last_seq), bounds AS (
                 SELECT s.last_seq,least(s.last_seq+p.safe_rows,e.new_last_seq)::BIGINT AS next_end
@@ -81,16 +80,7 @@ class ATRCalculation:
 
     def input_requirement(self, session, max_input_rows):
         period = dict(self.parameters)["period"]
-        parameters = session.table_roles["parameters"][0]
-        warmup = session.declare_owned_table("warmup")
-        sql = render_sql(session.sql_templates["smoothing_warmup.sql"],
-                         tables={"parameters": parameters, "warmup": warmup})
-        session.execute(SqlStep("smoothing_warmup", sql,
-                                (period, PRICE_LINE_INITIALIZATION_ERROR_BUDGET,
-                                 2 * PRICE_ABSOLUTE_BOUND, max_input_rows),
-                                (parameters,), (warmup,), 1))
-        rows, origin = session.read_control_row("read_warmup_rows")
-        session.drop_owned_table(warmup)
+        rows, origin = read_price_warmup(session, period, max_input_rows)
         return HistoryRequirement(DEFINITION.input_fields, 1, rows, origin,
                                   ("last_seq", "seed_count", "seed_total", "atr"), DEFINITION.initialization)
 
@@ -130,14 +120,4 @@ class ATRCalculation:
             session.drop_owned_table(name)
 
     def release(self, session):
-        errors = []
-        for name in tuple(reversed((*session.state_tables, *session.batch_tables))):
-            try:
-                session.drop_owned_table(name, cleanup=True)
-            except BaseException as exc:
-                errors.append(exc)
-        if errors:
-            error = ResourceCleanupError("ATR resources could not all be released")
-            for exc in errors:
-                error.add_note(f"{type(exc).__name__}: {exc}")
-            raise error from errors[0]
+        release_smoothing_tables(session)
