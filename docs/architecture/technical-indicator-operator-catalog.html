@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>44 个已注册算子（23 个公开、21 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>11 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>49 个已注册算子（25 个公开、24 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>9 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,7 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">第二至四批与候选指标</a></li>
+      <li><a href="#backlog">第二至五批与候选指标</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -255,7 +255,7 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二至四批与候选指标</h2>
+    <h2 id="backlog-title">第二至五批与候选指标</h2>
     <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
@@ -270,7 +270,7 @@
           <tr id="close-change">
             <th scope="row"><code>close_change</code><small>内部 · 1.0.0</small></th><td>收盘涨跌量</td>
             <td>对相邻收盘差分别取上涨量、下跌量。首根缺前收时两列为空，平盘为零。</td>
-            <td>上游为收盘价。下游经 <a href="#wilder-series">Wilder 平滑</a> 得到 <a href="#rsi">RSI</a>，也供 <a href="#volume-by-direction">成交量分组</a>判断涨跌。</td>
+            <td>上游为收盘价。下游经 <a href="#wilder-series">Wilder 平滑</a> 得到 <a href="#rsi">RSI</a>，也供 <a href="#volume-by-direction">成交量分组</a>和 <a href="#psy-up-day">PSY 收涨标记</a>判断涨跌。</td>
             <td>1 根，跨批保留一根行情。</td>
           </tr>
           <tr id="rsi">
@@ -318,7 +318,7 @@
           <tr id="close-lag">
             <th scope="row"><code>close_lag</code><small>内部 · 1.0.0</small></th><td>历史收盘价引用</td>
             <td>输出当前收盘价和同序列 N 根前收盘价。前价在历史不足时为空。</td>
-            <td>上游为收盘价。供 <a href="#roc-value">ROC 主线</a>、<a href="#mtm-value">MTM 主线</a>共用。</td>
+            <td>上游为收盘价。下游为 <a href="#roc-value">ROC 主线</a>、<a href="#mtm-value">MTM 主线</a>和 <a href="#brar-movement">BRAR 上下幅度</a>。BRAR 引用一期前收。</td>
             <td><code>N</code> 根，跨批保留 N 根原始行情。</td>
           </tr>
           <tr id="roc-value">
@@ -336,7 +336,7 @@
           <tr id="series-sma">
             <th scope="row"><code>series_sma</code><small>内部 · 1.0.0</small></th><td>派生序列简单平均</td>
             <td>对完整且无空值的 M 根窗口求和后除以 M。</td>
-            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a> 和 <a href="#dfma">DFMA</a> 的伴随线。</td>
+            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a>、<a href="#dfma">DFMA</a> 和 <a href="#psy">PSY</a> 的伴随线。</td>
             <td><code>M−1</code> 个派生值，由滚动求和保留。整条链的前置量由组合算子声明。</td>
           </tr>
           <tr id="roc">
@@ -387,11 +387,23 @@
             <td>上游为高低价差、<a href="#ema">EMA</a> 和滚动求和。下游为波动幅度观察。</td>
             <td>两层递推预热加 <code>N−1</code> 根窗口，伴随线另计。</td>
           </tr>
+          <tr id="psy-up-day">
+            <th scope="row"><code>psy_up_day</code><small>内部 · 1.0.0</small></th><td>收涨标记</td>
+            <td>收涨为 1，收跌或平盘为 0，缺实际前收时为空。</td>
+            <td>上游为 <a href="#close-change">收盘涨跌量</a>。下游为 <a href="#psy-value">PSY 主线</a>使用的滚动求和。</td>
+            <td>依赖提供 1 根前置行情。</td>
+          </tr>
+          <tr id="psy-value">
+            <th scope="row"><code>psy_value</code><small>内部 · 1.0.0</small></th><td>PSY 主线</td>
+            <td><code>100×SUMₙ(收涨标记)/N</code>，含当前根，窗口有空值时为空。</td>
+            <td>上游为 <a href="#psy-up-day">收涨标记</a>和 <a href="#rolling-sum">滚动求和</a>，下游为 <a href="#psy">PSY</a> 两条线。</td>
+            <td><code>N</code> 根，默认 12 根。</td>
+          </tr>
           <tr id="psy">
-            <th scope="row"><code>psy</code></th><td>PSY 心理线</td>
-            <td>候选为 <code>100×最近 N 根上涨次数/N</code>，上涨按相邻收盘价比较。伴随线候选为 <code>SMAₘ(PSY)</code>。</td>
-            <td>上游为收盘价比较、滚动计数和均值。下游为指标图表。</td>
-            <td>主线 <code>N</code> 根，伴随线 <code>N+M−1</code> 根。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/psy.py"><code>psy</code></a><small>公开 · 1.0.0</small></th><td>PSY 心理线</td>
+            <td>输出收涨占比 <code>value</code> 和最近 M 根主线的简单平均 <code>signal</code>。默认 <code>N=12, M=6</code>，两条线各自在窗口完整时出值。适用于股票日线不复权和前复权。</td>
+            <td>上游为 <a href="#psy-value">PSY 主线</a>与 <a href="#series-sma">派生简单平均</a>。</td>
+            <td>主线 <code>N</code> 根，两线合算 <code>N+M−1</code> 根，默认 17 根。</td>
           </tr>
           <tr id="streak">
             <th scope="row">连涨连跌计数</th><td><code>updays/downdays</code></td>
@@ -447,11 +459,17 @@
             <td>上游为收盘变化方向和成交量。下游为量价指标图表。</td>
             <td>若要求绝对累计值，需要约定起点或已有可靠累计值。滑动窗口版本需单独定义。</td>
           </tr>
+          <tr id="brar-movement">
+            <th scope="row"><code>brar_movement</code><small>内部 · 1.0.0</small></th><td>相对开盘和前收的上下幅度</td>
+            <td>AR 两列为 <code>H−O</code> 和 <code>O−L</code>。BR 两列为 <code>max(H−前 C,0)</code> 和 <code>max(前 C−L,0)</code>，缺前收时 BR 两列均为空。</td>
+            <td>上游为当根开高低和 <a href="#close-lag">实际上一根收盘价</a>。下游为 <a href="#brar">BRAR</a> 使用的四个滚动和。</td>
+            <td>AR 只用当前根。BR 由前收依赖提供 1 根前置行情。</td>
+          </tr>
           <tr id="brar">
-            <th scope="row"><code>brar</code></th><td>BRAR 人气意愿指标</td>
-            <td><code>AR=100×SUMₙ(H−O)/SUMₙ(O−L)</code>。<code>BR=100×SUMₙ(max(H−前 C,0))/SUMₙ(max(前 C−L,0))</code>。通过茅台不复权 <code>N=26</code> 样本对照。</td>
-            <td>上游为开高低价、前收盘及滚动求和。下游为指标图表。</td>
-            <td>AR <code>N−1</code> 根，BR <code>N</code> 根。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/brar.py"><code>brar</code></a><small>公开 · 1.0.0</small></th><td>BRAR 人气意愿指标</td>
+            <td>AR 和 BR 分别取 <code>100×向上幅度和/向下幅度和</code>，默认 <code>N=26</code>。窗口不完整或分母为 0 时该线为空。适用于股票日线不复权和前复权。</td>
+            <td>上游为 <a href="#brar-movement">开盘和前收的上下幅度</a>与 <a href="#rolling-sum">滚动求和</a>。</td>
+            <td>AR <code>N−1</code> 根，BR <code>N</code> 根，两线合算默认 26 根。</td>
           </tr>
           <tr id="cr-movement">
             <th scope="row"><code>cr_movement</code><small>内部 · 1.0.0</small></th><td>相对前典型价的幅度</td>
@@ -495,6 +513,7 @@
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第三批四项均已注册并通过验收。</strong> CCI、MFI、CR 与 KTN 共用典型价，MFI 与 CR 还共用前典型价，VR 与 RSI 共用收盘涨跌量。公式选型与验收见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第四批五项均已注册并通过验收。</strong> BIAS、BBI、DFMA 与 MA、BOLL 共用相同周期的收盘价均值。ROC、MTM 共用历史收盘价引用，DFMA 与 ROC、MTM 共用派生序列简单平均。公式及验收见<a href="technical-indicator-fourth-expansion-plan-v1.md">第四批方案</a>和<a href="technical-indicator-fourth-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第五批两项已注册并通过验收。</strong> PSY 与 RSI、VR 共用收盘涨跌量。BRAR 与一期 ROC、MTM 共用历史收盘价引用。默认联合请求前置 26 根。公式及验收见<a href="technical-indicator-fifth-expansion-plan-v1.md">第五批方案</a>和<a href="technical-indicator-fifth-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">

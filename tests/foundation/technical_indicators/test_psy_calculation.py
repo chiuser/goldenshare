@@ -118,10 +118,14 @@ def test_psy_distinguishes_short_source_history_from_a_resource_limit(tmp_path):
         _service(replace(config, max_input_rows=4)).calculate(request)
 
 
-def test_cancelled_psy_releases_state_and_retries(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_brar", [False, True])
+def test_cancelled_psy_releases_state_and_retries(tmp_path, monkeypatch, include_brar):
     days = _write_daily_lake(tmp_path, (10, 12, 10, 11, 15, 9, 9, 10, 11, 10))
     config = _config(tmp_path, batch_rows=2)
-    request = _request(days[-1], count=6, calculations=(instance("psy", period=3, signal=2),))
+    calculations = (instance("psy", period=3, signal=2),)
+    if include_brar:
+        calculations += (instance("brar", period=2),)
+    request = _request(days[-1], count=6, calculations=calculations)
     baseline = _service(config).calculate(request)
     control = ExecutionControl(arrived_at=monotonic(), config=config)
     execute = DuckDBExecutor.execute

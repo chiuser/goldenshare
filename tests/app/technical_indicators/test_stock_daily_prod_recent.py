@@ -129,6 +129,32 @@ def test_prod_stock_fourth_batch_uses_actual_close_sequence_and_adjustment(tmp_p
             assert engine.pool.checkedout() == 0
 
 
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("none", ((None, 0, 0), (None, None, 0), (500, 500, 500), (None, 500, 500))),
+    ("qfq", ((None, 0, 100), (None, None, 50), (500, 500, 500), (None, 500, None))),
+])
+def test_prod_stock_fifth_batch_uses_actual_close_sequence_and_adjustment(tmp_path, mode, expected):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        result = service.calculate(CalculationRequest(
+            security_type="stock", ts_code=CODE, period="day", adjustment=mode, latest_rows=3,
+            end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+            calculations=(
+                {"calculation_id": "psy", "parameters": {"period": 1, "signal": 2}},
+                {"calculation_id": "brar", "parameters": {"period": 1}},
+            ),
+        ))
+        # Section 5 of the fifth LLD derives these literals from OHLC and factors (1, 1, 2).
+        assert result.times == (DAYS[0], DAYS[1], DAYS[3])
+        assert result.statistics.source_rows == 3
+        fields = tuple(values for series in result.calculations for _, values in series.fields)
+        assert fields == expected
+        assert engine.pool.checkedout() == 0
+
+
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):
     with isolated_postgres(tmp_path) as engine:
         seed_stock(engine)

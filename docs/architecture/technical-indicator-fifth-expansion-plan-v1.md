@@ -1,6 +1,6 @@
 # 技术指标算子库第五批扩充方案 v1
 
-**2026-12-02 · 方案。** 第五批交付 PSY 心理线和 BRAR 人气意愿指标，支持股票日线不复权和前复权。已确认 PSY 首版同时提供主线和 6 期简单平均伴随线，BRAR 同时提供 AR、BR。DPO 暂缓，保留在候选清单。 [第五批扩充 LLD](technical-indicator-fifth-expansion-low-level-design-v1.md) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第四批实施记录](technical-indicator-fourth-expansion-low-level-design-v1.md)
+**2026-12-02 · 两阶段均已验收。** 第五批交付 PSY 心理线和 BRAR 人气意愿指标，支持股票日线不复权和前复权。PSY 同时提供主线和 6 期简单平均伴随线，BRAR 同时提供 AR、BR。DPO 暂缓，保留在候选清单。 [第五批扩充 LLD](technical-indicator-fifth-expansion-low-level-design-v1.md) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第四批实施记录](technical-indicator-fourth-expansion-low-level-design-v1.md)
 
 ## 1. 目标和范围
 
@@ -77,4 +77,4 @@ CodeGraph 与源码已核对原始行情批次、收盘涨跌量、历史收盘�
 - BRAR(2) 在第 2 根已能算 AR，向上合计为 4，向下合计为 3，结果为 `400/3`。此时 BR 缺窗口内的首根前收。第 3 根 AR 的上下合计为 3 和 2，结果 150。BR 的上下合计为 4 和 1，结果 400。
 - BRAR(1) 在第 2 根 AR 为 200，BR 分母零而为空。在第 5 根 AR 分母零而为空，BR 为 200。第 4 根两条线上方幅度为零且分母有值，两条都返回 0。
 
-注册定义、计算步骤和验收用例已在 LLD 中细化。真实行情执行、跨批表现和耗时按两阶段放行条件验收。 [第五批扩充 LLD](technical-indicator-fifth-expansion-low-level-design-v1.md)
+注册定义、计算步骤和验收用例见 LLD。两个阶段的真实行情、跨批与资源验收均已通过。 [阶段一独立审计](technical-indicator-fifth-expansion-low-level-design-v1.md#7-阶段一独立审计) · [阶段二独立审计及总回归](technical-indicator-fifth-expansion-low-level-design-v1.md#8-阶段二独立审计及总回归)
