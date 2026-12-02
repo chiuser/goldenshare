@@ -70,7 +70,7 @@ def test_d3_fixed_sql_resources_and_output_dependency_boundary():
                         "rolling_extrema.sql","kdj_rsv.sql","kdj_segment.sql",
                         "macd_warmup.sql","kdj_warmup.sql","nineturn_batch.sql",
                         "true_range.sql","wilder_first.sql","wilder_segment.sql","smoothing_warmup.sql",
-                        "ema_first.sql","ema_segment.sql","cci_window.sql","rolling_sum.sql"},
+                        "ema_first.sql","ema_segment.sql","cci_window.sql","rolling_sum.sql","trix_warmup.sql"},
         "output": {"merge_batch.sql","select_result.sql"},
     }
     for part, names in expected.items():

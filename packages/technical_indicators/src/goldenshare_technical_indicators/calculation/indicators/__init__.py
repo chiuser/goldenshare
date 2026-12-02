@@ -8,7 +8,8 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from . import (
         adjacent_typical_price, atr, bbi, bias, bollinger_bands, brar, cci, close_lag, cr, dfma, dmi,
         donchian_channel, ema, kdj, keltner_channel, macd, mfi, moving_average, mtm, nine_turn, price,
-        psy, roc, rolling_extrema, rolling_sum, rsi, series_sma, trend_channel, true_range, vr, wilder, williams_r,
+        psy, roc, rolling_extrema, rolling_sum, rsi, series_lag, series_sma, trend_channel, trix, true_range,
+        vr, wilder, williams_r,
     )
 
     nine_turn_definition = nine_turn.DEFINITION
@@ -51,6 +52,9 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (rolling_sum.DEFINITION, rolling_sum.RollingSumCalculation),
         (close_lag.DEFINITION, close_lag.CloseLagCalculation),
         (series_sma.DEFINITION, series_sma.SeriesSMACalculation),
+        (series_lag.DEFINITION, series_lag.SeriesLagCalculation),
+        (trix.VALUE_DEFINITION, trix.TRIXValueCalculation),
+        (trix.DEFINITION, trix.create_calculation),
         (psy.UP_DAY_DEFINITION, psy.PSYUpDayCalculation),
         (psy.VALUE_DEFINITION, psy.PSYValueCalculation),
         (psy.DEFINITION, psy.create_calculation),

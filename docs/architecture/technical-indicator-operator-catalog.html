@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>49 个已注册算子（25 个公开、24 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>9 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>52 个已注册算子（26 个公开、26 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>8 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,7 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">第二至五批与候选指标</a></li>
+      <li><a href="#backlog">第二至六批与候选指标</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -214,7 +214,7 @@
             <th scope="row"><code>ema</code><small>公开 · 1.0.0 · 内部复用 ema_series</small></th>
             <td>EMA 指数移动平均</td>
             <td><code>EMA=前 EMA+2/(N+1)×(x−前 EMA)</code>，从首个有效 <code>x</code> 起算。沿用各现有指标的初始化与精度口径。公开入口计算收盘价的 EMA，方案默认周期为 20。</td>
-            <td>上游可为收盘、最高、最低、<a href="#typical-price">典型价</a>或计算得到的序列，例如 DIF。下游为 EXPMA、KTN、MACD、趋势通道、TRIX、MASS。</td>
+            <td>上游可为收盘、最高、最低、<a href="#typical-price">典型价</a>或计算得到的序列，例如 DIF。下游包括 EXPMA、KTN、MACD、趋势通道和 <a href="#trix">TRIX</a>。</td>
             <td>按周期、初值误差和允许误差推导。经过 <code>k</code> 次更新，初值误差乘 <code>(1−2/(N+1))ᵏ</code>。派生序列另计其前置历史。</td>
           </tr>
           <tr id="expma">
@@ -255,7 +255,7 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二至五批与候选指标</h2>
+    <h2 id="backlog-title">第二至六批与候选指标</h2>
     <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
@@ -336,7 +336,7 @@
           <tr id="series-sma">
             <th scope="row"><code>series_sma</code><small>内部 · 1.0.0</small></th><td>派生序列简单平均</td>
             <td>对完整且无空值的 M 根窗口求和后除以 M。</td>
-            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a>、<a href="#dfma">DFMA</a> 和 <a href="#psy">PSY</a> 的伴随线。</td>
+            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a>、<a href="#dfma">DFMA</a>、<a href="#psy">PSY</a> 和 <a href="#trix">TRIX</a> 的伴随线。</td>
             <td><code>M−1</code> 个派生值，由滚动求和保留。整条链的前置量由组合算子声明。</td>
           </tr>
           <tr id="roc">
@@ -375,14 +375,26 @@
             <td>上游为 <a href="#dfma-difference">长短均线差</a>与 <a href="#series-sma">派生序列简单平均</a>。</td>
             <td>主线为长周期减 1，两线合算再加 <code>M−1</code> 根，默认 58 根。</td>
           </tr>
+          <tr id="series-lag">
+            <th scope="row"><code>series_lag</code><small>内部 · 1.0.0</small></th><td>派生序列前值</td>
+            <td>按原日期交付当前值和实际上一根的派生值，首根前值为空。</td>
+            <td>绑定上游输出列。下游为 <a href="#trix-value">TRIX 主线</a>。</td>
+            <td>跨批保留 1 根派生值。</td>
+          </tr>
+          <tr id="trix-value">
+            <th scope="row"><code>trix_value</code><small>内部 · 1.0.0</small></th><td>TRIX 主线</td>
+            <td><code>100×(第三层 EMA−上一根第三层 EMA)/上一根第三层 EMA</code>。缺前值或前值为 0 时为空。</td>
+            <td>上游为三层 <a href="#ema">EMA</a> 和 <a href="#series-lag">派生序列前值</a>，下游为 <a href="#trix">TRIX</a>。</td>
+            <td>三层 EMA 收敛后加 1 根前置，由公开算子声明。</td>
+          </tr>
           <tr id="trix">
-            <th scope="row"><code>trix</code></th><td>TRIX 三重指数平滑</td>
-            <td>对收盘价连续做三次 EMA，再取一期百分比变化。伴随线在简单平均和 EMA 间选型。<a href="https://www.tradingview.com/support/solutions/43000502331-trix/">公式参考</a></td>
-            <td>上游为 <a href="#ema">EMA</a>、变动率及伴随线平均。下游为指标图表。</td>
-            <td>合并三层递推误差，并计入一期变动与伴随线前置需求。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trix.py"><code>trix</code></a><small>公开 · 1.0.0</small></th><td>TRIX 三重指数平滑</td>
+            <td>对收盘价连续做三次 12 期 EMA，再取一期百分比变化。伴随线为 20 期简单平均。适用于股票日线不复权和前复权。</td>
+            <td>上游为 <a href="#trix-value">TRIX 主线</a>和 <a href="#series-sma">派生序列简单平均</a>。</td>
+            <td>按 EMA 周期推导三层收敛长度，再加伴随周期。默认 <code>246+20=266</code> 根。<a href="technical-indicator-sixth-expansion-low-level-design-v1.md#22-预热推导">预热推导</a></td>
           </tr>
           <tr id="mass">
-            <th scope="row"><code>mass</code></th><td>MASS 梅斯线</td>
+            <th scope="row"><code>mass</code><small>暂缓</small></th><td>MASS 梅斯线</td>
             <td>候选为 <code>SUMₙ(E₁/E₂)</code>，其中 <code>E₁=EMA(H−L)</code>、<code>E₂=EMA(E₁)</code>。另选伴随线平滑，并验证区间长期为零时的处理。<a href="https://www.tradingview.com/support/solutions/43000589169-mass-index/">指标参考</a></td>
             <td>上游为高低价差、<a href="#ema">EMA</a> 和滚动求和。下游为波动幅度观察。</td>
             <td>两层递推预热加 <code>N−1</code> 根窗口，伴随线另计。</td>
@@ -514,6 +526,7 @@
     <p><strong>第三批四项均已注册并通过验收。</strong> CCI、MFI、CR 与 KTN 共用典型价，MFI 与 CR 还共用前典型价，VR 与 RSI 共用收盘涨跌量。公式选型与验收见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第四批五项均已注册并通过验收。</strong> BIAS、BBI、DFMA 与 MA、BOLL 共用相同周期的收盘价均值。ROC、MTM 共用历史收盘价引用，DFMA 与 ROC、MTM 共用派生序列简单平均。公式及验收见<a href="technical-indicator-fourth-expansion-plan-v1.md">第四批方案</a>和<a href="technical-indicator-fourth-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第五批两项已注册并通过验收。</strong> PSY 与 RSI、VR 共用收盘涨跌量。BRAR 与一期 ROC、MTM 共用历史收盘价引用。默认联合请求前置 26 根。公式及验收见<a href="technical-indicator-fifth-expansion-plan-v1.md">第五批方案</a>和<a href="technical-indicator-fifth-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第六批 TRIX 已注册并通过验收。</strong> 复用三层 EMA、派生序列前值及简单平均。公式、前置量和验收见<a href="technical-indicator-sixth-expansion-plan-v1.md">第六批方案</a>和<a href="technical-indicator-sixth-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">

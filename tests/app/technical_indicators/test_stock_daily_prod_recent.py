@@ -155,6 +155,28 @@ def test_prod_stock_fifth_batch_uses_actual_close_sequence_and_adjustment(tmp_pa
         assert engine.pool.checkedout() == 0
 
 
+def test_prod_stock_trix_uses_actual_close_sequence_and_adjustment(tmp_path):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        # With factors 1, 1, 2, qfq closes become 10, 10, 20 and the third EMA
+        # becomes 10, 10, 11.25. The suspended day contributes no slot.
+        for mode, last_rate in (("none", 0), ("qfq", 12.5)):
+            result = service.calculate(CalculationRequest(
+                security_type="stock", ts_code=CODE, period="day", adjustment=mode, latest_rows=3,
+                end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+                calculations=({"calculation_id": "trix", "parameters": {"period": 3, "signal": 2}},),
+            ))
+            assert result.times == (DAYS[0], DAYS[1], DAYS[3])
+            assert result.statistics.source_rows == 3
+            assert dict(result.calculations[0].fields) == {
+                "value": (None, 0, last_rate), "signal": (None, None, last_rate / 2),
+            }
+            assert engine.pool.checkedout() == 0
+
+
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):
     with isolated_postgres(tmp_path) as engine:
         seed_stock(engine)
