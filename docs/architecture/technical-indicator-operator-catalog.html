@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>32 个已注册算子（17 个公开、15 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>17 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>34 个已注册算子（18 个公开、16 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>16 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,7 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">后续指标</a></li>
+      <li><a href="#backlog">第二、三批与候选指标</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -228,7 +228,7 @@
             <th scope="row"><code>typical_price</code><small>内部 · 1.0.0</small></th>
             <td>TP</td>
             <td><code>(H+L+C)/3</code>。</td>
-            <td>上游为高、低、收盘价。下游为 <a href="#ktn">肯特纳通道</a>、<a href="#cci">CCI</a>、<a href="#mfi">MFI</a>和 <a href="#cr">CR</a> 的候选公式。</td>
+            <td>上游为高、低、收盘价。下游为 <a href="#ktn">肯特纳通道</a>、<a href="#cci">CCI</a>、<a href="#mfi">MFI</a>与 <a href="#cr">CR</a>。</td>
             <td>0 根。</td>
           </tr>
           <tr id="ktn">
@@ -255,8 +255,8 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二批扩充与后续指标</h2>
-    <p>标为第二批的四项按<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>记录。其余条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
+    <h2 id="backlog-title">第二、三批与候选指标</h2>
+    <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
         <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
@@ -270,7 +270,7 @@
           <tr id="close-change">
             <th scope="row"><code>close_change</code><small>内部 · 1.0.0</small></th><td>收盘涨跌量</td>
             <td>对相邻收盘差分别取上涨量、下跌量。首根缺前收时两列为空，平盘为零。</td>
-            <td>上游为收盘价。下游经 <a href="#wilder-series">Wilder 平滑</a> 得到 <a href="#rsi">RSI</a>。</td>
+            <td>上游为收盘价。下游经 <a href="#wilder-series">Wilder 平滑</a> 得到 <a href="#rsi">RSI</a>，也供 <a href="#volume-by-direction">成交量分组</a>判断涨跌。</td>
             <td>1 根，跨批保留一根行情。</td>
           </tr>
           <tr id="rsi">
@@ -295,7 +295,7 @@
             <th scope="row"><code>cci</code><small>公开 · 1.0.0</small></th><td>CCI 顺势指标</td>
             <td><code>(TP−SMAₙ(TP))/(0.015×平均绝对偏差)</code>。窗口内每个 TP 都与当前窗口的同一个均值比较。默认 14，平价满窗取 0。<a href="https://ta-lib.org/functions/cci.html">公式参考</a></td>
             <td>上游为 <a href="#typical-price">典型价</a>、均值与平均绝对偏差。下游为指标图表。</td>
-            <td><code>N−1</code> 根。</td>
+            <td><code>N−1</code> 根，默认 13 根。</td>
           </tr>
           <tr id="directional-movement">
             <th scope="row"><code>directional_movement</code><small>内部 · 1.0.0</small></th><td>方向变动</td>
@@ -393,11 +393,17 @@
             <td>上游为 <a href="#money-flow">分组量价</a>及 <a href="#rolling-sum">滚动求和</a>。下游为量价指标图表。</td>
             <td><code>N</code> 根，默认 14 根。</td>
           </tr>
+          <tr id="volume-by-direction">
+            <th scope="row"><code>volume_by_direction</code><small>内部 · 1.0.0</small></th><td>按收盘涨跌分组成交量</td>
+            <td>按涨、跌、平盘把成交股数记入对应组，其余两组为 0。缺前收或成交量时三组为空。</td>
+            <td>上游为 <a href="#close-change">收盘涨跌量</a>与成交股数，下游求和后供 <a href="#vr">VR</a>。</td>
+            <td>前收信息由依赖交付。</td>
+          </tr>
           <tr id="vr">
-            <th scope="row"><code>vr</code></th><td>VR 成交量比率</td>
-            <td>候选为 <code>100×(上涨量+平盘量/2)/(下跌量+平盘量/2)</code>。三组均为 N 根内的成交量和，方向按相邻收盘决定。通过茅台不复权样本对照。</td>
-            <td>上游为相邻收盘比较、成交量和滚动求和。下游为量价指标图表。</td>
-            <td>完整方向窗口需要 <code>N</code> 根。</td>
+            <th scope="row"><code>vr</code><small>公开 · 1.0.0</small></th><td>VR 成交量比率</td>
+            <td><code>100×(上涨量+平盘量/2)/(下跌量+平盘量/2)</code>。默认 26，三组均为 N 根成交量和。缺量或分母为零时为空，有量的全平窗口取 100。</td>
+            <td>上游为 <a href="#volume-by-direction">三组成交量</a>及 <a href="#rolling-sum">滚动求和</a>。下游为量价指标图表。</td>
+            <td><code>N</code> 根，默认 26 根。</td>
           </tr>
           <tr id="emv">
             <th scope="row"><code>emv</code></th><td>EMV 简易波动指标</td>
@@ -457,7 +463,7 @@
       </table>
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
-    <p><strong>第三批阶段一至三已通过验收。</strong> CCI、MFI 和 CR 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第三批四项均已注册并通过验收。</strong> CCI、MFI、CR 与 KTN 共用典型价，MFI 与 CR 还共用前典型价，VR 与 RSI 共用收盘涨跌量。公式选型与验收见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">

@@ -103,7 +103,7 @@ docs/
 - [技术指标算子库首批扩充 LLD v1（实现位置、预热推导及样本、四阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-first-expansion-low-level-design-v1.md)
 - [技术指标算子库第二批扩充方案 v1（四阶段已验收，TAQ、WR、RSI、DMI 与 ADX）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-second-expansion-plan-v1.md)
 - [技术指标算子库第二批扩充 LLD v1（实现分工、预热实测及四阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-second-expansion-low-level-design-v1.md)
-- [技术指标算子库第三批扩充方案 v1（待实施，CCI、MFI、CR、VR）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-third-expansion-plan-v1.md)
+- [技术指标算子库第三批扩充方案 v1（已验收，CCI、MFI、CR、VR）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-third-expansion-plan-v1.md)
 - [技术指标算子库第三批扩充 LLD v1（跨批派生窗口、共享滚动求和与四阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-third-expansion-low-level-design-v1.md)
 - [技术指标算子库读取优化方案 v1（待评审；按截止日和根数取行情、减少重复查询）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-read-optimization-plan-v1.md)
 - [技术指标算子库读取优化 LLD v1（待评审；文件、SQL、接口和分阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md)

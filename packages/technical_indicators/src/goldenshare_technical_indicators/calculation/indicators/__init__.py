@@ -8,7 +8,7 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from . import (
         adjacent_typical_price, atr, bollinger_bands, cci, cr, dmi, donchian_channel, ema,
         kdj, keltner_channel, macd, mfi, moving_average, nine_turn, price,
-        rolling_extrema, rolling_sum, rsi, trend_channel, true_range, wilder, williams_r,
+        rolling_extrema, rolling_sum, rsi, trend_channel, true_range, vr, wilder, williams_r,
     )
 
     nine_turn_definition = nine_turn.DEFINITION
@@ -51,6 +51,8 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (mfi.DEFINITION, mfi.MFICalculation),
         (cr.MOVEMENT_DEFINITION, cr.CRMovementCalculation),
         (cr.DEFINITION, cr.CRCalculation),
+        (vr.VOLUME_DEFINITION, vr.VolumeByDirectionCalculation),
+        (vr.DEFINITION, vr.VRCalculation),
         (keltner_channel.DEFINITION, keltner_channel.KeltnerChannelCalculation),
     ):
         registry.register(definition, factory)

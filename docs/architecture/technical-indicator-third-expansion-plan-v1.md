@@ -1,12 +1,12 @@
 # 技术指标算子库第三批扩充方案 v1
 
-**2026-12-02 · 阶段一至三已通过独立验收。** 第三批交付 CCI、MFI、CR、VR，先验收跨批的派生窗口，再按依赖推进指标。§6 记录隔离验证，§7 记录确认的输出规则。 [第三批实施 LLD](technical-indicator-third-expansion-low-level-design-v1.md) · [第二批实施记录](technical-indicator-second-expansion-low-level-design-v1.md)
+**2026-12-02 · 四个阶段均已实现并通过独立验收。** 第三批交付 CCI、MFI、CR、VR，先验收跨批的派生窗口，再按依赖推进指标。§6 记录方案阶段的隔离验证，§7 记录确认的输出规则，实施验收见 LLD §8–11。 [第三批实施 LLD](technical-indicator-third-expansion-low-level-design-v1.md) · [第二批实施记录](technical-indicator-second-expansion-low-level-design-v1.md)
 
 ## 1. 目标与范围
 
 用同一批股票日线提供价格偏离、量价强弱和多空相对力量四项计算。KTN、CCI、MFI、CR 共用已有典型价。MFI、CR 共用上一根典型价。VR 复用 RSI 的收盘涨跌量判断方向。各算子沿用注册表、依赖顺序、历史计划和取消清理。
 
-拟支持库内入口的股票日线不复权与前复权。现行页面、HTTP 契约、数据源和存储沿各自合同。金额、成交量的标准化继续由行情入口处理。OBV 的累计起点和 BIAS、BBI 等均线组合留在各自专题。 [算子入口](../../packages/technical_indicators/src/goldenshare_technical_indicators/service.py) · [算子清单](technical-indicator-operator-catalog.html#backlog)
+本批支持库内入口的股票日线不复权与前复权。现行页面、HTTP 契约、数据源和存储沿各自合同。金额、成交量的标准化继续由行情入口处理。OBV 的累计起点和 BIAS、BBI 等均线组合留在各自专题。 [算子入口](../../packages/technical_indicators/src/goldenshare_technical_indicators/service.py) · [算子清单](technical-indicator-operator-catalog.html#backlog)
 
 ## 2. 公式、初值和默认参数
 
