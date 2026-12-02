@@ -9,6 +9,7 @@ from src.biz.queries.wealth.market.market_margin.market_margin_sql import (
     SHANGHAI_SQL,
     SHENZHEN_SQL,
     SUMMARY_SQL,
+    SZSE_STATISTICS_SQL,
 )
 from src.biz.schemas.wealth.market.market_margin import (
     MarketMarginPeriod,
@@ -102,11 +103,24 @@ def query_market_margin(
         row_counts[dataset] = sum(row[1] for row in rows)
         aggregation[dataset] = {row[0]: row[2:] for row in rows}
 
+    shenzhen = aggregation["sz_daily_info"]
+    supplement_days = [day for day in days if None in shenzhen.get(day, (None, None))]
+    paths = reader.szse_statistics_files(supplement_days, deadline=deadline)
+    if paths:
+        sql_started = monotonic()
+        rows = reader.query(SZSE_STATISTICS_SQL, [paths], deadline=deadline)
+        for day, _, official_cap, official_turnover in rows:
+            cap, turnover = shenzhen.get(day, (None, None))
+            shenzhen[day] = (official_cap if cap is None else cap, official_turnover if turnover is None else turnover)
+        sql_ms["szse_statistics"] = round((monotonic() - sql_started) * 1000, 2)
+        file_counts["szse_statistics"] = len(paths)
+        row_counts["szse_statistics"] = sum(row[1] for row in rows)
+
     points = []
     for day in days:
         financing, lending, margin = aggregation["margin"].get(day, (None, None, None))
         sh_market_cap, sh_turnover = aggregation["daily_info"].get(day, (None, None))
-        sz_market_cap, sz_turnover = aggregation["sz_daily_info"].get(day, (None, None))
+        sz_market_cap, sz_turnover = shenzhen.get(day, (None, None))
         _, financing_buy = aggregation["margin_detail"].get(day, (0, None))
         market_cap = _total(sh_market_cap, sz_market_cap)
         turnover = _total(sh_turnover, sz_turnover)

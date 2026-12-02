@@ -111,6 +111,7 @@ from orchestrator.defs.paths import (
     raw_stock_daily_path,
     raw_suspend_d_path,
     raw_sz_daily_info_path,
+    raw_szse_security_category_statistics_path,
     raw_top10_floatholders_path,
     raw_trade_calendar_path,
     silver_adj_factor_path,
@@ -183,6 +184,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_MAJOR_INDEX_MINS_SCHEMA,
     RAW_STK_MINS_SCHEMA,
     RAW_STK_PERIOD_BAR_ADJ_WEEK_SCHEMA,
+    RAW_SZSE_SECURITY_CATEGORY_STATISTICS_SCHEMA,
     RAW_TOP10_FLOAT_HOLDERS_SCHEMA,
     RAW_TUSHARE_ADJ_FACTOR_SCHEMA,
     RAW_TUSHARE_DC_DAILY_SCHEMA,
@@ -360,6 +362,13 @@ from orchestrator.defs.sz_daily_info_contract import (
     SZ_DAILY_INFO_DATA_CONTRACT,
     SZ_DAILY_INFO_SOURCE_DOC,
 )
+from orchestrator.defs.szse_security_category_statistics_contract import (
+    SZSE_STATISTICS_ASSET,
+    SZSE_STATISTICS_CHECK,
+    SZSE_STATISTICS_CONTRACT,
+    SZSE_STATISTICS_DATASET,
+    SZSE_STATISTICS_SOURCE_DOC,
+)
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_DATASET,
     ETF_SHARE_SIZE_SOURCE_DOC,
@@ -376,6 +385,7 @@ from orchestrator.tushare_download.contracts.top10_floatholders import (
 
 class DataContractSource(str, Enum):
     TUSHARE_RAW_CONTRACT = "tushare_raw_contract"
+    EXCHANGE_REPORT_CONTRACT = "exchange_report_contract"
     PROD_SERVING_CONTRACT = "prod_serving_contract"
     DERIVED_CONTRACT = "derived_contract"
     SEED_CONTRACT = "seed_contract"
@@ -384,6 +394,7 @@ class DataContractSource(str, Enum):
 
 class IngestionSource(str, Enum):
     TUSHARE_API = "tushare_api"
+    SZSE_OFFICIAL_REPORT = "szse_official_report"
     PROD_DB_READONLY = "prod_db_readonly"
     DERIVED_FROM_ASSETS = "derived_from_assets"
     SEED_FILE = "seed_file"
@@ -418,6 +429,7 @@ class PartitionModel(str, Enum):
     INDEX_CODE_MONTH_PARTITION_RAW_INDEX_WEIGHT = "index_code_month_partition_raw_index_weight"
     TRADE_DATE_PARTITION_RAW_INDEX_DAILY_BASIC = "trade_date_partition_raw_index_daily_basic"
     TRADE_DATE_PARTITION_RAW_ETF_SHARE_SIZE = "trade_date_partition_raw_etf_share_size"
+    TRADE_DATE_PARTITION_RAW_SZSE_SECURITY_CATEGORY_STATISTICS = "trade_date_partition_raw_szse_security_category_statistics"
     WEEK_END_PARTITION_SILVER_STOCK_WEEKLY = "week_end_partition_silver_stock_weekly"
     MONTH_PARTITION_SILVER_STOCK_MONTHLY = "month_partition_silver_stock_monthly"
     TRADE_DATE_PARTITION_RAW_MONEYFLOW = "trade_date_partition_raw_moneyflow"
@@ -888,6 +900,14 @@ def _model(
 
 
 PARTITION_MODEL_DEFINITIONS = (
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_SZSE_SECURITY_CATEGORY_STATISTICS,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.RAW,
+        SZSE_STATISTICS_DATASET,
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_RAW_ETF_SHARE_SIZE,
         PartitionModelFamily.TRADE_DATE_PARTITION,
@@ -2252,6 +2272,34 @@ LAKE_ASSET_CATALOG = (
         batch_grain="trade_date",
         source_request_policy="shared downloader, 2,000 rows/page for daily; one response per history quarter",
         performance_notes="季度完整校验后按日发原生物化及检查，事件按窗口批量读回。",
+    ),
+    _entry(
+        asset_key=SZSE_STATISTICS_ASSET,
+        dataset_id=SZSE_STATISTICS_DATASET,
+        layer=AssetLayer.RAW,
+        data_domain=DataDomain.QUOTE_DATA,
+        group_name="quote",
+        source_system=SourceSystem.SZSE,
+        data_contract=SZSE_STATISTICS_CONTRACT,
+        data_contract_source=DataContractSource.EXCHANGE_REPORT_CONTRACT,
+        column_schema=RAW_SZSE_SECURITY_CATEGORY_STATISTICS_SCHEMA,
+        path_template=lake_path_template(
+            raw_szse_security_category_statistics_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+        ),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_SZSE_SECURITY_CATEGORY_STATISTICS,
+        source_api="1803_sczm",
+        source_doc=SZSE_STATISTICS_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.SZSE_OFFICIAL_REPORT,),
+        default_daily_ingestion_source=None,
+        bootstrap_sources=(),
+        blocking_check_names=(SZSE_STATISTICS_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.DAGSTER_RUN_ONLY,
+        performance_contract=_perf(
+            batch_grain="trade_date",
+            compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="One official XLSX per approved date, supplied to the manual DG job.",
+        ),
     ),
     _tushare_raw_entry(
         asset_key=MARGIN_DETAIL_ASSET,

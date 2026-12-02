@@ -43,6 +43,15 @@ from orchestrator.tushare_download.contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_CONTRACT,
 )
 
+RAW_SZSE_SECURITY_CATEGORY_STATISTICS_SCHEMA = (
+    ColumnContract("trade_date", "VARCHAR", "官网报表日期，YYYY-MM-DD"),
+    ColumnContract("security_category", "VARCHAR", "证券类别"),
+    ColumnContract("security_count", "BIGINT", "证券数量，单位为只"),
+    ColumnContract("amount_yuan", "DECIMAL(24,2)", "成交金额，元"),
+    ColumnContract("total_market_cap_yuan", "DECIMAL(24,2)", "总市值，元"),
+    ColumnContract("float_market_cap_yuan", "DECIMAL(24,2)", "流通市值，元"),
+)
+
 RAW_TOP10_FLOAT_HOLDERS_SCHEMA = tuple(
     ColumnContract(field.name, "VARCHAR", field.description)
     for field in TOP10_FLOAT_HOLDERS_CONTRACT.fields

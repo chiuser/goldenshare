@@ -133,6 +133,13 @@ def lake_path_template(path: Path) -> str:
     return path.as_posix()
 
 
+def raw_szse_security_category_statistics_path(root: Path, trade_date: str) -> Path:
+    return lake_path(
+        root, RAW, "szse", "security_category_statistics",
+        f"trade_date={trade_date}", "part-000.parquet",
+    )
+
+
 def raw_etf_share_size_path(root: Path, partition_key: str) -> Path:
     from orchestrator.defs.etf_share_size_contract import etf_share_size_iso_day
 

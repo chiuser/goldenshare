@@ -84,6 +84,17 @@ class MarketMarginLakeReader:
                 files.append(str(path))
         return files
 
+    def szse_statistics_files(self, days: Sequence[date], *, deadline: float) -> list[str]:
+        root = self._required_root()
+        directory = root / "raw" / "szse" / "security_category_statistics"
+        files = []
+        for day in days:
+            remaining_market_margin_seconds(deadline)
+            path = directory / f"trade_date={day.isoformat()}" / "part-000.parquet"
+            if self._check_path(root, path, optional=True):
+                files.append(str(path))
+        return files
+
     @staticmethod
     def query(sql: str, params: Sequence[object], *, deadline: float) -> list[tuple]:
         remaining_market_margin_seconds(deadline)

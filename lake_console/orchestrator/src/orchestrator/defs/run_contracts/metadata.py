@@ -69,6 +69,7 @@ _LEGACY_METADATA_ALIASES = {
 
 class SourceSystem(str, Enum):
     TUSHARE = "tushare"
+    SZSE = "szse"
     PROD_CORE_DB = "prod_core_db"
     DERIVED = "derived"
     SEED = "seed"

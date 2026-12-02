@@ -226,6 +226,36 @@ def test_zero_denominator_is_a_gap(lake, client_factory):
     assert [result[f] for f in _FIELDS] == [100_000_000, 15_000_000, None, None, None]
 
 
+def test_same_day_exchange_report_repairs_only_invalid_shenzhen_fields(lake, client_factory):
+    _raw(lake, "sz_daily_info", _TARGET, [("主板A股", 0, 300_000_000),
+                                          ("创业板A股", 2_000_000_000, 200_000_000)])
+    client = client_factory()
+    prior = _get(client)
+    assert prior["points"][-1]["financeBalanceToFloatMarketCapPct"] is None
+    assert prior["points"][-1]["financeBuyToStockTurnoverPct"] == 5.0
+    # Projection of the independently registered, ISO-dated SZSE Raw report schema.
+    _write(
+        lake / "raw/szse/security_category_statistics" / f"trade_date={_TARGET}" / "part-000.parquet",
+        "trade_date VARCHAR, security_category VARCHAR, security_count BIGINT, amount_yuan DECIMAL(24,2), "
+        "total_market_cap_yuan DECIMAL(24,2), float_market_cap_yuan DECIMAL(24,2)",
+        [(str(_TARGET), "主板A股", 1492, 500_000_000, 6_000_000_000, 5_000_000_000),
+         (str(_TARGET), "创业板A股", 1398, 300_000_000, 4_000_000_000, 3_000_000_000),
+         (str(_TARGET), "主板B股", 38, 90_000_000, 3_000_000_000, 2_000_000_000)],
+    )
+    result = _get(client)
+    assert result["status"] == "ready"
+    assert result["points"][0] == prior["points"][0]
+    point = result["snapshot"]
+    assert point["tradeDate"] == str(_TARGET)
+    # Shanghai 5bn + SZSE A shares 8bn. Turnover still uses 500m from valid Tushare.
+    assert [point[field] for field in _FIELDS] == pytest.approx([100_000_000, 15_000_000, 10 / 13, 12 / 13, 5.0])
+    _raw_path(lake, "sz_daily_info", _TARGET).unlink()
+    assert _get(client)["snapshot"]["financeBuyToStockTurnoverPct"] == pytest.approx(50 / 13)
+    _raw(lake, "sz_daily_info", _TARGET, _SZ)
+    snapshot = _get(client)["snapshot"]
+    assert [snapshot[field] for field in _FIELDS[2:]] == [1.0, 1.2, 5.0]
+
+
 def test_historical_code_validity_excludes_the_end_date(lake, client_factory):
     _write_identity(lake, [("300001.SZ", "300002.SZ", _PREVIOUS, _TARGET, "namechange", "inferred")])
     data = _get(client_factory())

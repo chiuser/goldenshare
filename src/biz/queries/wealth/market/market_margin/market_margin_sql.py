@@ -11,21 +11,22 @@ def _source(columns: str) -> str:
     """
 
 
-def _valid_partition(keys: Sequence[str]) -> str:
+def _valid_partition(keys: Sequence[str], date_format: str = "%Y%m%d") -> str:
     present_keys = " AND ".join(f"count({key}) = count(*)" for key in keys)
     distinct_key = keys[0] if len(keys) == 1 else f"({', '.join(keys)})"
     return f"""
-        count(*) FILTER (WHERE trade_date IS DISTINCT FROM strftime(day, '%Y%m%d')) = 0
+        count(*) FILTER (WHERE trade_date IS DISTINCT FROM strftime(day, '{date_format}')) = 0
         AND {present_keys} AND count(*) = count(DISTINCT {distinct_key})
     """
 
 
-def _money(column: str) -> str:
-    return f"CASE WHEN isfinite({column}) AND {column} >= 0 THEN try_cast({column} AS DECIMAL(28,2)) END"
+def _money(column: str, *, positive: bool = False) -> str:
+    comparison = ">" if positive else ">="
+    return f"CASE WHEN isfinite({column}) AND {column} {comparison} 0 THEN try_cast({column} AS DECIMAL(28,2)) END"
 
 
-def _sum_two(column: str, selection: str) -> str:
-    money = _money(column)
+def _sum_two(column: str, selection: str, *, positive: bool = False) -> str:
+    money = _money(column, positive=positive)
     return f"""
         CASE WHEN count({money}) FILTER (WHERE {selection}) = 2
              THEN sum({money}) FILTER (WHERE {selection}) END
@@ -57,9 +58,18 @@ SHENZHEN_SQL = f"""
                        THEN '创业板A股' ELSE '创业板' END AS chinext_category
         FROM raw_statistics
     )
-    SELECT day, count(*), {_sum_two('float_mv', _SHENZHEN_A)} AS market_cap,
-           {_sum_two('amount', _SHENZHEN_A)} AS turnover
+    SELECT day, count(*), {_sum_two('float_mv', _SHENZHEN_A, positive=True)} AS market_cap,
+           {_sum_two('amount', _SHENZHEN_A, positive=True)} AS turnover
     FROM categories GROUP BY day HAVING {_valid_partition(('ts_code',))}
+"""
+
+_SZSE_A = "security_category IN ('主板A股', '创业板A股')"
+SZSE_STATISTICS_SQL = f"""
+    SELECT day, count(*),
+           {_sum_two('float_market_cap_yuan', _SZSE_A, positive=True)} AS market_cap,
+           {_sum_two('amount_yuan', _SZSE_A, positive=True)} AS turnover
+    FROM ({_source('trade_date, security_category, float_market_cap_yuan, amount_yuan')})
+    GROUP BY day HAVING {_valid_partition(('security_category',), '%Y-%m-%d')}
 """
 
 DETAIL_SQL = f"""
