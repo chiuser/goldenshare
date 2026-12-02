@@ -52,9 +52,11 @@ class WindowMeanCalculation:
     def consume(self, batch, session):
         period = dict(self.parameters)["period"]
         output = session.declare_owned_table("output")
+        # Even a partial aggregate over the entire input table must fit in HUGEINT.
+        term_limit = ((1 << 127) - 1) // session.executor.control.config.max_input_rows
         sql = render_sql(session.sql_templates["rolling_mean.sql"],
                          tables={"price": batch.table_name, "output": output},
-                         integers={"window_preceding": period - 1})
+                         integers={"window_preceding": period - 1, "term_limit": term_limit})
         session.execute(SqlStep("rolling_mean", sql,
                                 (period, batch.new_first_seq, batch.new_last_seq),
                                 (batch.table_name,), (output,),

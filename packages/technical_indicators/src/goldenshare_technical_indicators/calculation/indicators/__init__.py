@@ -6,7 +6,7 @@ from dataclasses import replace
 def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
     from ..registry import CalculationRegistry
     from . import (
-        adjacent_typical_price, atr, bbi, bias, bollinger_bands, cci, close_lag, cr, dmi,
+        adjacent_typical_price, atr, bbi, bias, bollinger_bands, cci, close_lag, cr, dfma, dmi,
         donchian_channel, ema, kdj, keltner_channel, macd, mfi, moving_average, mtm, nine_turn, price,
         roc, rolling_extrema, rolling_sum, rsi, series_sma, trend_channel, true_range, vr, wilder, williams_r,
     )
@@ -55,6 +55,8 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (roc.DEFINITION, roc.create_calculation),
         (mtm.VALUE_DEFINITION, mtm.create_value_calculation),
         (mtm.DEFINITION, mtm.create_calculation),
+        (dfma.VALUE_DEFINITION, dfma.DFMADifferenceCalculation),
+        (dfma.DEFINITION, dfma.create_calculation),
         (mfi.FLOW_DEFINITION, mfi.MoneyFlowCalculation),
         (mfi.DEFINITION, mfi.MFICalculation),
         (cr.MOVEMENT_DEFINITION, cr.CRMovementCalculation),

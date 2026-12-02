@@ -1,8 +1,9 @@
 """Stock detail through the real kernel and a disposable PostgreSQL database."""
 
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, time
 from time import monotonic
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import FastAPI
@@ -10,13 +11,17 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
 
+from goldenshare_technical_indicators.calculation.indicators import create_builtin_registry
+from goldenshare_technical_indicators.contracts import CalculationRequest
+from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.app.auth.dependencies import require_quote_access
 from src.app.dependencies import get_db_session
 from src.app.dependencies import stock_daily_technical_indicators as wiring
 from src.app.exceptions import install_exception_handlers
+from src.app.runtime.technical_indicators.composition import build_runtime_config
 from src.app.web.middleware.access_log import AccessLogMiddleware
 from src.biz.api.wealth.market.stock_detail import build_router
-from src.foundation.clients.technical_indicator_postgres import _PostgresPriceLocator
+from src.foundation.clients.technical_indicator_postgres import PostgresTechnicalIndicatorPriceSource, _PostgresPriceLocator
 from src.foundation.config.settings import Settings
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.models.core_serving.equity_adj_factor import EquityAdjFactor
@@ -90,6 +95,38 @@ def prod_stock_app(engine):
     install_exception_handlers(app)
     wiring.install_stock_daily_technical_indicators(app)
     return app
+
+
+def test_prod_stock_fourth_batch_uses_actual_close_sequence_and_adjustment(tmp_path):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        calculations = (
+            ("bias", {"period": 2}), ("bbi", {"period1": 1, "period2": 2, "period3": 2, "period4": 3}),
+            ("roc", {"period": 1, "signal": 2}), ("mtm", {"period": 1, "signal": 2}),
+            ("dfma", {"fast": 1, "slow": 2, "signal": 2}),
+        )
+        # Unadjusted closes are 20, 20, 20. With factors 1, 1, 2 they
+        # become 10, 10, 20. The suspended date has no sequence position.
+        for mode, expected in (
+            ("none", ((None, 0, 0), (None, None, 20), (None, 0, 0), (None, None, 0),
+                      (None, 0, 0), (None, None, 0), (None, 0, 0), (None, None, 0))),
+            ("qfq", ((None, 0, 100 / 3), (None, None, 95 / 6), (None, 0, 100), (None, None, 50),
+                     (None, 0, 10), (None, None, 5), (None, 0, 5), (None, None, 2.5))),
+        ):
+            result = service.calculate(CalculationRequest(
+                security_type="stock", ts_code=CODE, period="day", adjustment=mode, latest_rows=3,
+                end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+                calculations=tuple({"calculation_id": name, "parameters": params} for name, params in calculations),
+            ))
+            assert result.times == (DAYS[0], DAYS[1], DAYS[3])
+            assert result.statistics.source_rows == 3
+            fields = [values for series in result.calculations for _, values in series.fields]
+            for actual, reference in zip(fields, expected, strict=True):
+                assert actual == tuple(None if value is None else pytest.approx(value) for value in reference)
+            assert engine.pool.checkedout() == 0
 
 
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):

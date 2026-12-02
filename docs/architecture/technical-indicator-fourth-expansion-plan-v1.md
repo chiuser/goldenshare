@@ -1,6 +1,6 @@
 # 技术指标算子库第四批扩充方案 v1
 
-**2026-12-02 · 方案口径已确认。** 第四批交付范围为 BIAS、BBI、ROC、MTM、DFMA。先复用已有收盘价均值，再补历史值引用，最后让已经算出的指标序列也能继续做简单平均。第 7 节记录两个已确认的决定。 [第四批 LLD](technical-indicator-fourth-expansion-low-level-design-v1.md) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第三批实施记录](technical-indicator-third-expansion-low-level-design-v1.md)
+**2026-12-02 · 三个阶段均已验收。** 第四批交付 BIAS、BBI、ROC、MTM、DFMA。先复用已有收盘价均值，再补历史值引用，最后让已算出的指标序列继续做简单平均。第 7 节记录参数和输出决定，第 8 节记录共享均值改造。 [第四批 LLD](technical-indicator-fourth-expansion-low-level-design-v1.md) · [算子清单](technical-indicator-operator-catalog.html#backlog) · [第三批实施记录](technical-indicator-third-expansion-low-level-design-v1.md)
 
 ## 1. 目标和范围
 
@@ -54,7 +54,7 @@ ROC、MTM、DFMA 按主线和伴随线中所需历史较长的一条取数。500
 | --- | --- | --- |
 | 1. BIAS、BBI | 复用收盘价均值，交付单周期 BIAS 与四周期 BBI。 | 核对单周期和多周期 BIAS、BBI 最长窗口首值。两种行情口径的 BBI 默认周期均为 3、6、12、20。和 MA、BOLL 联合请求，验证同周期每批只算一次，原结果逐项一致。 |
 | 2. ROC、MTM | 验收共享的 N 根前收盘价引用，再交付 ROC、MTM 各自的主线和简单平均伴随线。 | 批大小小于 N 时仍准确引用前值。相同 N 共用一次，不同 N 各算一次。覆盖上涨、下跌、持平、分母为零，以及默认 6 期伴随线刚满和空值退出后的恢复。 |
-| 3. DFMA 与总验收 | 先复用短长均值形成差值，再复用派生序列简单平均形成伴随线。 | 核对主线与伴随线各自预热，验证不同主线的求和保持各自输入。完成五项联合读取、两种复权、跨批、同日分页、取消重试和既有算子回归。 |
+| 3. DFMA 与总验收 | 先按 §8 改造共享收盘均值，再由 DFMA 复用短长均值和派生序列简单平均。 | 核对主线与伴随线各自预热、三条伴随线输入隔离、原 MA/BOLL 的显示和耗时。完成五项联合读取、两种复权、跨批、同日分页、取消重试和总回归。 |
 
 各阶段的代码位置、回归用例和样本参数见 LLD。实施按阶段独立验收后推进。开发完成后，把选定公式、默认参数、输出、依赖和实测预热回填到同一份 HTML 算子清单。 [阶段验收](technical-indicator-fourth-expansion-low-level-design-v1.md#5-三个开发阶段及放行条件)
 
@@ -68,3 +68,11 @@ ROC、MTM、DFMA 按主线和伴随线中所需历史较长的一条取数。500
 
 1. **BBI 在不复权和前复权统一默认 `3/6/12/20`。** 切换复权时只换价格序列，四个周期保持一致。20 根收盘价均值可与默认 MA(20)、BOLL(20) 共用。Tushare 股票技术面因子（专业版）文档列出的前复权末档是 22，实际数值差异留到样本对照。 [Tushare BBI 字段](https://tushare.pro/document/2?doc_id=328) · [默认 MA(20)](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py) · [默认 BOLL(20)](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/bollinger_bands.py)
 2. **ROC、MTM 首版均交付主线和伴随线。** 默认主线回看 12 根。伴随线取最近 6 个主线读数的简单平均，与 DFMA 复用完整窗口求和。ROC、MTM 各自默认前置为 17 根，五项合算前置由 DFMA 的 58 根决定。 [Tushare 主线和伴随线字段](https://tushare.pro/document/2?doc_id=328)
+
+## 8. 阶段三的共享均值稳定性改造
+
+管理员同意将共享滚动均值的数值稳定性纳入阶段三。贵州茅台不复权样本的 477 个重叠交易日中，DFMA 主线有两天的末位浮点误差使显示相差一分。共享均值将可无损转换的收盘价按整数精确求和，不能无损转换的完整窗口按固定时间顺序做补偿平均。两种处理均由原共享节点完成，是否使用整数加总取决于窗口内的价格和现有输入容量。MA、BOLL、BIAS、BBI、DFMA 继续共用该节点。 [暂停时的样本记录](technical-indicator-fourth-expansion-low-level-design-v1.md#9-阶段三审计与暂停原因)
+
+完整窗口、简单平均公式、周期、单位、日期、来源及预热沿用本方案。均值浮点末位可能变化。验收用相同输入及复权基准比较旧 MA、BOLL 的未舍入差、两位小数显示、耗时和取数。显示差异逐项用独立参考检查舍入边界。DFMA 主线和伴随线须在两种复权的重叠日期分别通过两位显示一致性，覆盖已发现的两处差异。默认五项联合仍是返回 500 根、交付 558 根。
+
+性能核对包括默认 MA/BOLL 联合请求与长周期均值的隔离对照，使用现有内存和请求时限。正常、取消重试和最终参考读取分别计量。阶段三独立审计及总回归通过后单独提交。 [改造与验收细节](technical-indicator-fourth-expansion-low-level-design-v1.md#10-共享均值改造及验收)

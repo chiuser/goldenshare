@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>42 个已注册算子（22 个公开、20 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>12 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>44 个已注册算子（23 个公开、21 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>11 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -118,8 +118,8 @@
           <tr id="window-mean">
             <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/moving_average.py"><code>window_mean</code></a><small>内部 · 1.0.0</small></th>
             <td>收盘价滚动均值</td>
-            <td><code>SMAₙ(C)</code>。完整窗口才出值。</td>
-            <td>上游为收盘价。下游为 <a href="#ma">MA</a>、<a href="#boll">BOLL</a>、<a href="#bias">BIAS</a> 和 <a href="#bbi">BBI</a>。</td>
+            <td><code>SMAₙ(C)</code>。完整窗口才出值。可无损缩放的窗口用整数精确加总，其余用同一时间顺序做补偿平均。<a href="technical-indicator-fourth-expansion-low-level-design-v1.md#101-实现位置与影响面">数值稳定性</a></td>
+            <td>上游为收盘价。下游为 <a href="#ma">MA</a>、<a href="#boll">BOLL</a>、<a href="#bias">BIAS</a>、<a href="#bbi">BBI</a> 和 <a href="#dfma-difference">DFMA 长短均线差</a>。</td>
             <td><code>N−1</code> 根。</td>
           </tr>
           <tr id="ma">
@@ -336,7 +336,7 @@
           <tr id="series-sma">
             <th scope="row"><code>series_sma</code><small>内部 · 1.0.0</small></th><td>派生序列简单平均</td>
             <td>对完整且无空值的 M 根窗口求和后除以 M。</td>
-            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a> 的伴随线。</td>
+            <td>上游为 <a href="#rolling-sum">完整滚动求和</a>。供 <a href="#roc">ROC</a>、<a href="#mtm">MTM</a> 和 <a href="#dfma">DFMA</a> 的伴随线。</td>
             <td><code>M−1</code> 个派生值，由滚动求和保留。整条链的前置量由组合算子声明。</td>
           </tr>
           <tr id="roc">
@@ -363,11 +363,17 @@
             <td>上游为四条 <a href="#window-mean">收盘均值</a>。下游为指标图表。</td>
             <td>最长均线周期减 1 根，默认 19 根。</td>
           </tr>
+          <tr id="dfma-difference">
+            <th scope="row"><code>dfma_difference</code><small>内部 · 1.0.0</small></th><td>长短均线差</td>
+            <td><code>短 SMA(C)−长 SMA(C)</code>，两条均线有效时出值。</td>
+            <td>上游为两个 <a href="#window-mean">收盘均值</a>。供 <a href="#dfma">DFMA</a> 及其伴随线。</td>
+            <td>长周期减 1 根。</td>
+          </tr>
           <tr id="dfma">
-            <th scope="row"><code>dfma</code></th><td>DFMA 平行线差</td>
-            <td>候选为 <code>短 SMA(C)−长 SMA(C)</code>，伴随线为差值的 <code>SMAₘ</code>。已用源样本核对 <code>10/50/10</code>。</td>
-            <td>上游为两个 <a href="#ma">MA</a> 及差值均值。下游为指标图表。</td>
-            <td>主线为长周期减 1，伴随线再加 <code>M−1</code> 根。</td>
+            <th scope="row"><code>dfma</code><small>公开 · 1.0.0</small></th><td>DFMA 平行线差</td>
+            <td>主线为 <code>短 SMA(C)−长 SMA(C)</code>，伴随线为最近 M 根差值的简单平均。默认 <code>10/50/10</code>，两线均使用输入价格单位。</td>
+            <td>上游为 <a href="#dfma-difference">长短均线差</a>与 <a href="#series-sma">派生序列简单平均</a>。</td>
+            <td>主线为长周期减 1，两线合算再加 <code>M−1</code> 根，默认 58 根。</td>
           </tr>
           <tr id="trix">
             <th scope="row"><code>trix</code></th><td>TRIX 三重指数平滑</td>
@@ -402,7 +408,7 @@
           <tr id="rolling-sum">
             <th scope="row"><code>rolling_sum</code><small>内部 · 1.0.0</small></th><td>滚动求和</td>
             <td>最近 N 根指定序列均有值时求和。零为有效值，空值仍占据原序号。</td>
-            <td>绑定上游输出列。下游为使用分组和的指标。</td>
+            <td>绑定上游输出列。供使用分组和的指标与 <a href="#series-sma">派生序列简单平均</a>复用。</td>
             <td><code>N−1</code> 根。串联的总前置量由父算子声明。</td>
           </tr>
           <tr id="money-flow">
@@ -488,7 +494,7 @@
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第三批四项均已注册并通过验收。</strong> CCI、MFI、CR 与 KTN 共用典型价，MFI 与 CR 还共用前典型价，VR 与 RSI 共用收盘涨跌量。公式选型与验收见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
-    <p><strong>第四批阶段一、二已验收。</strong> BIAS、BBI 与 MA、BOLL 共用相同周期的收盘价均值。ROC、MTM 共用历史收盘价引用，并各自使用派生序列简单平均。见<a href="technical-indicator-fourth-expansion-low-level-design-v1.md">第四批 LLD</a>。</p>
+    <p><strong>第四批五项均已注册并通过验收。</strong> BIAS、BBI、DFMA 与 MA、BOLL 共用相同周期的收盘价均值。ROC、MTM 共用历史收盘价引用，DFMA 与 ROC、MTM 共用派生序列简单平均。公式及验收见<a href="technical-indicator-fourth-expansion-plan-v1.md">第四批方案</a>和<a href="technical-indicator-fourth-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
