@@ -2361,19 +2361,32 @@ LIMIT ?
 1. **确定实际日期。** `/page-init` 直接用已读出的 `quote_row`。`IndexDetailWeightsQueryService.query_weights()` 在本地复用 `IndexDailyLakeReader.index_identity()`、`MarketPageContextQuery.resolve_local_context()`、`IndexDailyLakeReader.latest_daily_quote()` 和 `dg_index_daily_origin(ts_code)`，取得与首屏相同口径的 `trade_date`、`pre_close`。有行情时该日为 `contributionTradeDate`。无行情时继续用 expected date 组装空结果。页签是独立请求，需要两个服务各自完成一次锚点读取。首屏同一请求内复用已有行情。 [现有日期与价锚逻辑](../../../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L75) |
 2. **选同一真实权重批次。** 新增 `src/foundation/clients/local_lake/index_weight_reader.py` 的 `IndexWeightLakeReader.read_latest_batch()`。先检查 `raw/tushare/index_weight/month=YYYY-MM/index_code=<code>/part-000.parquet` 的目标月文件。选择 `trade_date <= 实际行情日` 的最大真实批次，读出该批次四列。目标月缺文件或其中只有较晚批次时，按逆序找最近有该指数文件的更早月份，目录枚举只读分区名。更早月份的已发布文件按源合同非空，合法日期均属于该月。无更早文件则返回空。日期仍从物理列读取，保留同月多批语义。找到批次和返回其明细使用一次文件读取，同一文件不先单读日期再重读明细。日期或代码越界、批次内重复键、已发布文件为空或文件损坏属于来源错误，停止该请求。 [权重文件路径](../../../../lake_console/orchestrator/src/orchestrator/defs/paths.py#L186) |
 3. **一次补齐该批 A 股的事实。** 新增 `src/foundation/clients/local_lake/index_constituent_lake_reader.py`，负责按给定日期和一批股票代码读取普通日线及停牌。业务查询新增 `src/biz/queries/wealth/market/index_detail/index_detail_dg_constituents.py`，共享 `load_dg_constituents()`。从选中的权重批次提取代码，调用现有 `LakeSecurityReferenceReader.project_by_codes()` 一次，按 `EQUITY`、交易所 `SSE`／`SZSE`／`BSE` 和 `CNY` 精确筛选，名称空值不剔除已确认的 A 股。然后只对 A 股代码投影 `silver/quote/stock_daily` 指定日的 `ts_code, trade_date, pct_chg`。仍缺涨跌幅时，只查询剩余代码在 `silver/quote/stock_suspend_daily` 指定日的 `ts_code, trade_date, suspend_type`。沿现行规则优先取同日有效涨跌幅，后取同日 `S` 作为平盘证据，再缺则保持 null。成分当日缺记录沿现行缺值语义。若文件存在但不可读或违反合同，按原查询错误处理。 [证券参考读取器](../../../../src/foundation/clients/local_lake/reference_data_reader.py#L241) · [原 A 股及停牌口径](../../../../src/biz/queries/wealth/market/index_detail/index_detail_query.py#L19) |
-4. **完成原回包。** `IndexDetailPageQueryService` 从同一批已筛选结果统计 `up/flat/down/matched/missing/total`，空批次返回 null。`IndexDetailWeightsQueryService` 用这批结果校验权重、计数并组装列表，省去当前本地 `load_weight_batch_stats()` 与 `load_weight_rows()` 对同一批次的两次查表。权重为空按现有页签合同报错，首屏涨跌统计按成员资格和涨跌事实统计。复用 `calculate_contribution_point()`、原排序及状态计算，权重不重算。有指数昨收时，单独的成分行情缺失保留相应缺失计数和 `--`。普通和调试接口共用内容，诊断沿原投影。 [贡献公式](../../../../src/biz/services/wealth/market/index_detail/index_weight_contribution_builder.py#L10) · [现行状态规则](index-detail-api-contract-v1.md#63-日期完整性与贡献) |
+4. **完成原回包。** `IndexDetailPageQueryService` 从同一批已筛选结果统计 `up/flat/down/matched/missing/total`。`IndexDetailWeightsQueryService` 用这批结果校验权重、计数并组装列表，省去当前本地 `load_weight_batch_stats()` 与 `load_weight_rows()` 对同一批次的两次查表。已纳入的 A 股权重字段为空时，页签按现有合同报错。复用 `calculate_contribution_point()`、原排序及状态计算，沿用源端权重。有指数昨收时，单独的成分行情缺失保留相应缺失计数和 `--`。普通和调试接口共用内容，诊断沿原投影。 [贡献公式](../../../../src/biz/services/wealth/market/index_detail/index_weight_contribution_builder.py#L10) · [现行状态规则](index-detail-api-contract-v1.md#63-日期完整性与贡献)
+
+已有指数行情时，保留以下两种回包。普通和调试的首屏及页签都要分别回归，使用有盘口和完整每日指标的夹具单独验证成分行为。 [首屏现行统计](../../../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py#L130) · [页签现行分支](../../../../src/biz/queries/wealth/market/index_detail/index_detail_weights_query_service.py#L89)
+
+| 隔离样本 | 首屏 `/page-init` | 成分股页签 `/weights` |
+| --- | --- | --- |
+| 截止实际行情日没有可用权重批次 | `constituentBreadth=null`，页面为 `PARTIAL`，调试返回 `ID_WEIGHT_EMPTY` | HTTP 200，`weightTradeDate=null`，`rows=[]`，状态 `EMPTY`，调试返回 `ID_WEIGHT_EMPTY` |
+| 已选中有效批次，但成员均因证券身份不属于 A 股而被排除，例如已识别为非人民币计价的股票 | 保留 `weightTradeDate` 和 `constituentBreadth`，六项计数均为零。成分统计模块保持 `READY` | HTTP 500，错误码 `ID_QUERY_FAILED`，沿用「指数权重批次不完整」 |
 
 App 把同一 Lake 根装配的权重和成分读取依赖交给普通、调试 router。`src/biz/api/wealth/market/index_detail.py` 将原全局 `get_index_detail_weights()` 改为可接收本地依赖的路由接线，调试 `index_detail_debug.py` 的 `/weights` 传同一依赖。继续保留 `IndexDetailQuery` 供 Prod 调用。本地阶段 2 四条入口的业务读取对 `index_daily_basic`、`index_weight`、`index_daily_serving`、`equity_daily_bar`、`equity_suspend_d` 和 SQL 证券身份表为零。该项只核对本专项业务查询，鉴权和指数清单配置仍由原入口负责。
 
-阶段 2 开工前用同日、跨月和历史样本对齐证券身份与停牌来源。特别核实旧代码用 `suspend_type=S` 的正常覆盖，以及 DG 股票基础信息对历史成分代码的识别和交易货币。证券身份不能从代码前缀推断。有差异就记录代码、日期和来源，先解释会怎样改变纳入范围或涨跌分类，再确定实施口径。 [DG 股票普通日线](../../../../lake_console/orchestrator/src/orchestrator/defs/run_contracts/asset_column_schemas.py#L687) · [DG 停牌字段](../../../../lake_console/orchestrator/src/orchestrator/defs/run_contracts/asset_column_schemas.py#L853)
+<a id="local-index-detail-dg-facts-stage-2-readiness"></a>
+
+**阶段 2 开工审计（2026-12-02）。** 以盘口最新可用交易日为准。数据缺口仅统计目前仍上市、处于样本日有效上市期、样本日开市且没有全日停牌依据的 A 股成分。证券身份取 DG 股票基础信息，上市有效期取 DG 股票生命周期，交易日和全日停牌用同日正式 DG 事实确认。接口的 A 股纳入规则继续按证券类型、交易所和交易货币处理。 [DG 股票普通日线](../../../../lake_console/orchestrator/src/orchestrator/defs/run_contracts/asset_column_schemas.py#L687) · [DG 停牌字段](../../../../lake_console/orchestrator/src/orchestrator/defs/run_contracts/asset_column_schemas.py#L853)
+
+核对时十个主要指数的最新盘口日为 2026-12-01，均选中 11 月 30 日权重。涉及目前仍上市、当日处于有效上市期的 A 股成分共 3,150 只，跨指数去重。3,148 只有同日涨跌幅，2 只确认全日停牌，应有行情却缺记录为零。复核此前涉及的上证综指 2019-12-31、2020-01-02，两日各有 1,401 只符合上市条件的成员，均为 1,397 只有行情、4 只全日停牌，缺口为零。阶段 2 可以按本节开工。
+
+<a id="local-index-detail-dg-facts-acceptance"></a>
 
 ### 31.4 读取预算、失败和验收门禁
 
 | 验收项 | 阶段 1 | 阶段 2 |
 | --- | --- | --- |
 | 每个请求读几份文件 | 复用盘口现有行情结果，额外最多一个按实际行情日定位的指数每日指标文件。典型已核实日为 15 行。无行情时零份。无同日结果不向前扫描。 | 目标月最多一份权重文件。只在未得到合格日期时找最近存在的更早月份，最多再读一份。缺分区只检查路径，按指数筛选，最多遍历该月及更早月份的目录名。批次已取到时最多读取一份证券基础信息、一份当日股票普通日线，必要时一份同日停牌文件。零逐股查询，每种事实只读一次。盘口和页签各自的指数行情、参考日历读取单独计数。 |
-| 失败与恢复 | 无同日行沿原缺值状态。已有文件坏、数据库连接或来源错误沿原失败流程，重试原请求参数，保持日期一致。 | 无批次时首屏统计为空、页签为空结果。空权重、重复键或文件错误按现有错误流程或来源错误处理。成分缺涨跌幅时保留缺失计数。重试原请求参数，页签继续使用现有取消和迟到响应检查。 |
-| 隔离验证 | 临时 Parquet 测普通、调试及 Prod SQL 回归。对两套来源放入刻意不同的每日指标，确认只读环境对应的值。核对文件路径、投影、访问次数、诊断与原回包。 | 扩展 `tests/web/test_wealth_index_detail_local_daily_sources.py`，用 `tests/web/test_wealth_index_detail_api.py` 的既有业务断言作为基线。构造真实类型的跨月、同月多批、月份缺口、全无批次、A/B 股、盘口日和请求日不同、历史代码、停牌优先级、缺行情、缺指数昨收、空权重和重复行。两入口和普通/调试逐项核对日期、计数、完整列表、顺序、贡献值及 SQL 零访问。 |
+| 失败与恢复 | 无同日行沿原缺值状态。已有文件坏、数据库连接或来源错误沿原失败流程，重试原请求参数，保持日期一致。 | 无权重批次和有批次但无 A 股按 §31.3 分别回包。单条权重字段为空、重复键、已发布文件为空或文件损坏按现有错误流程或来源错误处理。成分缺涨跌幅时保留缺失计数。重试原请求参数，页签继续使用现有取消和迟到响应检查。 |
+| 隔离验证 | 临时 Parquet 测普通、调试及 Prod SQL 回归。对两套来源放入刻意不同的每日指标，确认只读环境对应的值。核对文件路径、投影、访问次数、诊断与原回包。 | 扩展 `tests/web/test_wealth_index_detail_local_daily_sources.py`，用 `tests/web/test_wealth_index_detail_api.py` 的既有业务断言作为基线。分别构造无可用权重批次和有效批次全部成员为非人民币计价股票，断言 §31.3 的状态、错误码、权重日期和计数。其它样本覆盖跨月、同月多批、月份缺口、A/B 股同批、盘口日和请求日不同、历史代码、停牌优先级、缺行情、缺指数昨收、空权重和重复行。两入口和普通/调试逐项核对日期、计数、完整列表、顺序、贡献值及 SQL 零访问。 |
 | 有界 DG HTTP 验收 | 四个样本各走普通与调试一次，共八次。样本为 2026-12-01 上证综指、科创 50、北证 50 和上证综指请求 2026-11-28（休市）。对照 DG 原字段和实际行情日期，同一日文件的验收结果复用。 | 上证综指 2026-11-27 和 2026-11-30 各请求普通、调试的 `/page-init` 及 `/weights`，共八次。前者应选择 10 月 30 日权重，后者应选择 11 月 30 日权重。对照两入口的实际日期、A 股范围和批次。复用回包验证前端显示和页签按需取数。 |
 
 实际读取用请求内连接，退出时关闭。文件按 DG 已发布路径读取，复用现有取消和错误处理方式，源错误不重试其它日期。候选月份的目录检查在缺批次时才发生，已检查过的目标月份不重复枚举和打开。按已交付的 2019 年 12 月至 2026 年 11 月，共有 84 个自然月，早于此范围的请求只会看到其截止日前的月份。记录月份目录及文件实际访问次数，延续历史可查询能力。
