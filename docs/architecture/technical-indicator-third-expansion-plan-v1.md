@@ -1,6 +1,6 @@
 # 技术指标算子库第三批扩充方案 v1
 
-**2026-12-02 · 阶段一已通过独立验收。** 第三批交付 CCI、MFI、CR、VR，先验收跨批的派生窗口，再按依赖推进指标。§6 记录隔离验证，§7 记录确认的输出规则。 [第三批实施 LLD](technical-indicator-third-expansion-low-level-design-v1.md) · [第二批实施记录](technical-indicator-second-expansion-low-level-design-v1.md)
+**2026-12-02 · 阶段一、二已通过独立验收。** 第三批交付 CCI、MFI、CR、VR，先验收跨批的派生窗口，再按依赖推进指标。§6 记录隔离验证，§7 记录确认的输出规则。 [第三批实施 LLD](technical-indicator-third-expansion-low-level-design-v1.md) · [第二批实施记录](technical-indicator-second-expansion-low-level-design-v1.md)
 
 ## 1. 目标与范围
 

@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>26 个已注册算子（15 个公开、11 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>19 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>30 个已注册算子（16 个公开、14 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>18 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -369,11 +369,29 @@
             <td>上游为相邻收盘比较。下游为需要连涨连跌次数的调用方。</td>
             <td>精确值需回溯到本段开始前的换向、平盘、真实起点或已有可靠状态。若选择计数上限，按该上限重新推导有限历史。</td>
           </tr>
+          <tr id="adjacent-typical-price">
+            <th scope="row"><code>adjacent_typical_price</code><small>内部 · 1.0.0</small></th><td>相邻典型价</td>
+            <td>在同一复权序列取当前和前一根典型价，首根前值为空。</td>
+            <td>上游为 <a href="#typical-price">典型价</a>，下游供 MFI 与 CR 分组。</td>
+            <td>1 根，跨批保留最后一根典型价。</td>
+          </tr>
+          <tr id="rolling-sum">
+            <th scope="row"><code>rolling_sum</code><small>内部 · 1.0.0</small></th><td>滚动求和</td>
+            <td>最近 N 根指定序列均有值时求和。零为有效值，空值仍占据原序号。</td>
+            <td>绑定上游输出列。下游为使用分组和的指标。</td>
+            <td><code>N−1</code> 根。串联的总前置量由父算子声明。</td>
+          </tr>
+          <tr id="money-flow">
+            <th scope="row"><code>money_flow</code><small>内部 · 1.0.0</small></th><td>单根分组量价</td>
+            <td>按典型价涨跌分组 <code>TP×成交股数</code>，平价时两组取 0，缺前价或缺量时为空。</td>
+            <td>上游为 <a href="#adjacent-typical-price">相邻典型价</a>与成交股数，下游求和后供 <a href="#mfi">MFI</a>。</td>
+            <td>前值由依赖交付。</td>
+          </tr>
           <tr id="mfi">
-            <th scope="row"><code>mfi</code></th><td>MFI 资金流量指标</td>
-            <td>计算 <code>TP×V</code>，按相邻 TP 的方向分为正、负两组，输出 <code>100×正组滚动总量/(正组滚动总量+负组滚动总量)</code>。<a href="https://ta-lib.org/functions/mfi.html">公式参考</a></td>
-            <td>上游为 <a href="#typical-price">典型价</a>、成交量和滚动求和。下游为量价指标图表。</td>
-            <td>完整方向窗口需要 <code>N</code> 根。首根方向约定会改变真实起点首值位置。</td>
+            <th scope="row"><code>mfi</code><small>公开 · 1.0.0</small></th><td>MFI 资金流量指标</td>
+            <td><code>100×正组滚动总量/(正组滚动总量+负组滚动总量)</code>，默认 14。无方向量价或缺量时为空。<a href="https://ta-lib.org/functions/mfi.html">公式参考</a></td>
+            <td>上游为 <a href="#money-flow">分组量价</a>及 <a href="#rolling-sum">滚动求和</a>。下游为量价指标图表。</td>
+            <td><code>N</code> 根，默认 14 根。</td>
           </tr>
           <tr id="vr">
             <th scope="row"><code>vr</code></th><td>VR 成交量比率</td>
@@ -433,7 +451,7 @@
       </table>
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
-    <p><strong>第三批阶段一已通过验收。</strong> 派生窗口与 CCI 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第三批阶段一、二已通过验收。</strong> 派生窗口、CCI、共享滚动求和与 MFI 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
