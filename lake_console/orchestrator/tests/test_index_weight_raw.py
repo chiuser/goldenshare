@@ -6,6 +6,7 @@ from pathlib import Path
 
 import dagster as dg
 import pytest
+from dagster._core.storage.tags import PARENT_RUN_ID_TAG, ROOT_RUN_ID_TAG
 
 from orchestrator.defs.assets.index_weight import raw_tushare_index_weight
 from orchestrator.defs.bootstrap import index_weight_history as history
@@ -147,17 +148,24 @@ def prepare(isolated, partitions, *, max_requests=4, **kwargs):
     return batch_id, pending
 
 
-def run_partition(isolated, partition, batch_id=None, *, max_source_requests=None):
+def run_partition(
+    isolated, partition, batch_id=None, *, max_source_requests=None, parent_run_id=None,
+    resume_from_checkpoint_only=False,
+):
     _, _, job, instance = isolated
     config = {}
     if batch_id is not None:
         config["history_batch_id"] = batch_id
     if max_source_requests is not None:
         config["max_source_requests"] = max_source_requests
+    if resume_from_checkpoint_only:
+        config["resume_from_checkpoint_only"] = True
     return job.execute_in_process(
         partition_key=partition,
         instance=instance,
         run_config={"ops": {INDEX_WEIGHT_ASSET: {"config": config}}} if config else None,
+        tags={PARENT_RUN_ID_TAG: parent_run_id, ROOT_RUN_ID_TAG: parent_run_id}
+        if parent_run_id else None,
         raise_on_error=False,
     )
 
@@ -372,6 +380,78 @@ def test_promoted_candidate_can_recover_missing_event_without_source(
         failed = run_partition(isolated, DEC, batch_id)
     assert not failed.success and not failed.get_asset_materialization_events()
     assert run_partition(isolated, DEC, batch_id).success and len(calls) == 1
+
+
+@pytest.mark.parametrize("after_promotion", [False, True])
+def test_checkpoint_only_resumes_the_monthly_job(isolated, source, monkeypatch, after_promotion):
+    calls = source({0: (SHORT,)})
+    write_checkpoint = index_weight_raw.write_index_weight_checkpoint
+
+    def interrupt(path, evidence):
+        if evidence["published"] == after_promotion:
+            if not after_promotion:
+                write_checkpoint(path, evidence)
+            raise OSError("interrupted")
+        write_checkpoint(path, evidence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index_weight_raw, "write_index_weight_checkpoint", interrupt)
+        first = run_partition(isolated, DEC, max_source_requests=4)
+    assert not first.success and len(calls) == 1
+
+    lake = isolated[0]
+    staging = index_weight_raw.index_weight_staging_root(lake)
+    candidate = index_weight_raw.raw_index_weight_staging_path(staging, DEC, run_id=first.run_id)
+    assert candidate.is_file() is not after_promotion
+    target = raw_index_weight_path(lake, DEC)
+    assert target.is_file() is after_promotion
+
+    recovered = run_partition(
+        isolated, DEC, parent_run_id=first.run_id, resume_from_checkpoint_only=True,
+    )
+    assert recovered.success and len(calls) == 1
+    assert len(recovered.get_asset_materialization_events()) == 1
+    checks = recovered.get_asset_check_evaluations()
+    assert len(checks) == 2 and all(check.passed for check in checks)
+
+
+@pytest.mark.parametrize("damage", ["checkpoint", "candidate", "wrong_target"])
+def test_checkpoint_only_fails_without_downloading_on_invalid_evidence(
+    isolated, source, monkeypatch, damage,
+):
+    calls = source({0: (SHORT,)})
+    write_checkpoint = index_weight_raw.write_index_weight_checkpoint
+
+    def interrupt(path, evidence):
+        write_checkpoint(path, evidence)
+        raise OSError("interrupted before promotion")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index_weight_raw, "write_index_weight_checkpoint", interrupt)
+        first = run_partition(isolated, DEC)
+    assert not first.success and len(calls) == 1
+
+    lake = isolated[0]
+    staging = index_weight_raw.index_weight_staging_root(lake)
+    candidate = index_weight_raw.raw_index_weight_staging_path(staging, DEC, run_id=first.run_id)
+    target = raw_index_weight_path(lake, DEC)
+    if damage == "checkpoint":
+        candidate.with_name("checkpoint.json").unlink()
+    elif damage == "candidate":
+        candidate.unlink()
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"different contents")
+
+    result = run_partition(
+        isolated, DEC, parent_run_id=first.run_id, resume_from_checkpoint_only=True,
+    )
+    assert not result.success and len(calls) == 1
+    assert not result.get_asset_materialization_events() and not result.get_asset_check_evaluations()
+    if damage == "wrong_target":
+        assert target.read_bytes() == b"different contents"
+    else:
+        assert not target.exists()
 
 
 def test_file_appearing_during_download_does_not_get_overwritten(

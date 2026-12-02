@@ -34,6 +34,7 @@ from orchestrator.tushare_download.contracts.index_weight import INDEX_WEIGHT_SO
 class IndexWeightConfig(dg.Config):
     history_batch_id: str | None = None
     max_source_requests: int | None = Field(default=None, gt=0)
+    resume_from_checkpoint_only: bool = False
 
 
 @dg.asset(
@@ -74,6 +75,7 @@ def raw_tushare_index_weight(
         previous_run_id=context.run.get_parent_run_id(),
         history_batch_id=config.history_batch_id,
         max_source_requests=config.max_source_requests,
+        resume_from_checkpoint_only=config.resume_from_checkpoint_only,
     )
     return dg.MaterializeResult(
         metadata=index_weight_delivery_metadata(target, evidence)

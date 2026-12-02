@@ -122,6 +122,7 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/raw_stock_monthly_update_job_sensor.py:raw_stock_monthly_update_job_sensor",
         "sensors/daily_basic_sensor.py:raw_tushare_daily_basic_update_job_sensor",
         "sensors/index_daily_basic_sensor.py:raw_tushare_index_daily_basic_update_job_sensor",
+        "sensors/index_weight_sensor.py:raw_tushare_index_weight_update_job_sensor",
         "sensors/raw_tushare_daily_info_update_job_sensor.py:raw_tushare_daily_info_update_job_sensor",
         "sensors/raw_tushare_sz_daily_info_update_job_sensor.py:raw_tushare_sz_daily_info_update_job_sensor",
         "sensors/raw_tushare_etf_share_size_update_job_sensor.py:raw_tushare_etf_share_size_update_job_sensor",

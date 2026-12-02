@@ -12,12 +12,14 @@ from pathlib import Path
 from tempfile import gettempdir
 
 import dagster as dg
+from dagster._core.storage.tags import PARTITION_NAME_TAG
 
 from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.index_weight_contract import (
     INDEX_WEIGHT_ASSET,
     INDEX_WEIGHT_COLUMN_TYPES,
     INDEX_WEIGHT_FIELDS,
+    INDEX_WEIGHT_JOB,
     index_weight_batch_id,
     index_weight_history_plan,
     index_weight_month_bounds,
@@ -381,6 +383,37 @@ def index_weight_materialization(instance, partition: str):
     return records[0] if records else None
 
 
+def index_weight_runs_in_flight(instance: dg.DagsterInstance, partitions: list[str]):
+    runs = instance.get_runs(
+        filters=dg.RunsFilter(
+            job_name=INDEX_WEIGHT_JOB,
+            tags={PARTITION_NAME_TAG: partitions},
+            statuses=[
+                dg.DagsterRunStatus.QUEUED,
+                dg.DagsterRunStatus.NOT_STARTED,
+                dg.DagsterRunStatus.STARTING,
+                dg.DagsterRunStatus.STARTED,
+                dg.DagsterRunStatus.CANCELING,
+            ],
+        ),
+        limit=len(partitions) + 1,
+    )
+    if len(runs) > len(partitions):
+        raise IndexWeightError("指数成分权重在途作业数超过目标分区数，请核对重复作业")
+    return {run.tags[PARTITION_NAME_TAG]: run for run in runs}
+
+
+def latest_index_weight_run(instance: dg.DagsterInstance, partition: str):
+    runs = instance.get_runs(
+        filters=dg.RunsFilter(
+            job_name=INDEX_WEIGHT_JOB,
+            tags={PARTITION_NAME_TAG: partition},
+        ),
+        limit=1,
+    )
+    return runs[0] if runs else None
+
+
 def index_weight_delivery_metadata(target, evidence):
     batch_rows = evidence["batch_rows"]
     return build_materialization_metadata(
@@ -415,6 +448,7 @@ def publish_index_weight_month(
     previous_run_id: str | None = None,
     history_batch_id: str | None = None,
     max_source_requests: int | None = None,
+    resume_from_checkpoint_only: bool = False,
 ) -> tuple[Path, dict]:
     staging = index_weight_staging_root(lake_root)
     target = raw_index_weight_path(lake_root, partition)
@@ -442,6 +476,8 @@ def publish_index_weight_month(
         if candidate.with_name("checkpoint.json").is_file():
             evidence = read_index_weight_checkpoint(candidate, target, partition, None)
         else:
+            if resume_from_checkpoint_only:
+                raise IndexWeightError(f"{partition} 无可用检查点，停止恢复")
             original_sha = index_weight_file_sha256(target)
             rows, download = download_index_weight_month(
                 partition, max_source_requests=max_source_requests

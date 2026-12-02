@@ -732,6 +732,15 @@
       <a href="dagster-index-daily-basic-raw-low-level-design-v1.md#index-daily-basic-sensor-contract">指数每日指标 Raw LLD</a>。
     </p>
 
+    <p>
+      指数成分权重 Raw 的 <code>raw_tushare_index_weight_update_job_sensor</code> 分类为
+      <code>quote_data / raw / asset_update</code>，定义默认 <code>STOPPED</code>。
+      月末北京时间 19:00 起连续七天评估目标月，在同一次评估中登记待补分区并请求现有单月作业。
+      用 <code>build_asset_update_run_key()</code> 按资产、指数月和提交日期去重。
+      取数上限放在作业配置，完成和待核摘要放在 cursor。
+      <a href="dagster-index-weight-raw-low-level-design-v1.md#index-weight-phase-four">指数成分权重 Raw LLD</a>。
+    </p>
+
     <div class="note">
       <strong>2026-10-10 同花顺行业资金流调度：</strong>
       <code>cn_a_moneyflow_ind_ths_trade_day_sensor</code> 分类为
