@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>17 个已注册算子（10 个公开、7 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>24 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>19 个已注册算子（12 个公开、7 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>22 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -255,7 +255,7 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">待实施指标与后续公式候选</h2>
+    <h2 id="backlog-title">第二批扩充与后续指标</h2>
     <p>标为第二批的四项按<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>记录。其余条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
@@ -268,13 +268,13 @@
             <td>默认额外取 270 根。非默认周期按 Wilder 衰减比例换算。</td>
           </tr>
           <tr id="taq">
-            <th scope="row"><code>taq</code><small>第二批 · 待实施</small></th><td>唐奇安通道</td>
+            <th scope="row"><code>taq</code><small>公开 · 1.0.0</small></th><td>唐奇安通道</td>
             <td>上轨为 N 根最高价、下轨为 N 根最低价，中轨为两者均值。默认 20，含当前根，窗口满后输出。突破判断使用前一根通道。<a href="https://www.tradingview.com/support/solutions/43000502253-donchian-channels-dc/">公式参考</a></td>
             <td>与 <a href="#wr">WR</a>、<a href="#kdj">KDJ</a> 共用滚动最高价、最低价。下游为通道图表或突破判断。</td>
             <td><code>N−1</code> 根，默认 19 根。</td>
           </tr>
           <tr id="wr">
-            <th scope="row"><code>wr</code><small>第二批 · 待实施</small></th><td>威廉指标</td>
+            <th scope="row"><code>wr</code><small>公开 · 1.0.0</small></th><td>威廉指标</td>
             <td><code>−100×(区间最高−C)/(区间最高−区间最低)</code>。默认 14，尺度为 −100 到 0。窗口未满或区间无宽度时为空。<a href="https://ta-lib.org/functions/willr.html">公式参考</a></td>
             <td>与 <a href="#taq">TAQ</a>、<a href="#kdj">KDJ</a> 共用滚动最高价、最低价，另用收盘价。下游为指标图表。</td>
             <td><code>N−1</code> 根，默认 13 根。</td>
@@ -408,7 +408,7 @@
         </tbody>
       </table>
     </div>
-    <p><strong>第二批设计完成，待实施。</strong> 先将 KDJ 的滚动最高、最低价抽出供 TAQ 和 WR 共用，再从 ATR 抽出 Wilder 平滑供 RSI、DMI 和 ADX 使用。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>滚动高低点、KDJ 迁移和 TAQ、WR 已通过验收。</strong> 接续从 ATR 抽出 Wilder 平滑供 RSI、DMI 和 ADX 使用。参数、首值、预热推导和验收要求见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">

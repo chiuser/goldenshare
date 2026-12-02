@@ -1,6 +1,6 @@
 # 技术指标算子库第二批扩充方案 v1
 
-**2026-12-02 · 阶段一已通过独立验收。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
+**2026-12-02 · 阶段一和二已通过独立验收。** 本批交付 TAQ、WR、RSI、DMI（含 ADX），先验收依赖，再验收组合指标。管理员已确认采用有限预热，按两位小数的展示效果验证分页一致性，并以约 270 根作为默认递推指标的起始预算。代码分工、样本依据和阶段放行见[本期 LLD](technical-indicator-second-expansion-low-level-design-v1.md)。首批的实现和验收见[首批实施 LLD](technical-indicator-first-expansion-low-level-design-v1.md)。
 
 ## 1. 目标与交付范围
 
