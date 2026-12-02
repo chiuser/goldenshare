@@ -1,5 +1,7 @@
 # 指数详情页技术实施方案 v1
 
+> 2026-12-02｜本地指数详情的每日指标和成分数据改读 DG，进入方案和 LLD 评审。见[§19](#local-index-detail-dg-facts-plan)和[LLD §31](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-lld)。
+
 > 2026-11-30｜主要指数日线趋势通道已随 `43e72c650` 同批发布，正式只读验收通过，需求已收尾。页面设计见 [§18](#major-index-daily-trend-channel-page-design)，验收见[扩展 LLD §10.9](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)。正文中的上证独立通道、旧接口参数及当时的验收要求按历史版本理解。
 
 > 2026-11-26 趋势通道专项阶段四（源码清理，未部署）：旧股票/上证独立通道接口、上证专用计算器与缓存、股票旧成品读取器和开关、前端旧请求已删除。现行四轨随日K接口返回；首批、续页、开关、摘要及环境差异沿专项LLD。下文涉及旧独立通道读取、请求或专用测试的内容仅保留为原阶段历史记录；本文其他功能与验收记录保持。现行依据及本次验收见[专项LLD §5](../../../../docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md#5-阶段四旧业务清理与总验收)。
@@ -811,3 +813,18 @@ XXM 实际页面验收发现，原提示覆盖层遮住了基本行情及预测�
 | 性能预算前置 | 首批用盘口日期请求 500 根，续页用后端游标。到头停翻。验收记录正常、同参重试和取消请求，正式读取为零。 |
 | 异常与诊断标准化 | 复用日 K 原错误流程和调试投影。首批失败保留盘口用于同参重试，续页失败保留原画面、已加载页和游标。 |
 | 测试面向页面结果 | 普通生产构建与开发调试页连接隔离后端，核对四轨、主图、摘要、网络请求和切换行为。 [逐文件要求和验收矩阵](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2) |
+
+<a id="local-index-detail-dg-facts-plan"></a>
+
+## 19. 本地指数详情改读 DG 每日指标和成分数据（2026-12-02）
+
+本专项把本地指数详情首屏的估值、换手率、市值和成分涨跌统计，以及「成分股」页签的数据来源切到 DG。指数盘口的价格、量额及实际行情日期已读 DG 普通指数日线。继续沿用现有普通和调试地址、请求参数、回包、页面交互以及日 K 的日期传递。Prod 路径沿用现有 PostgreSQL 查询，本专项范围为本地指数详情业务取数。 [当前来源审计](../../../../docs/architecture/technical-indicator-local-backend-source-audit-v1.html)
+
+两个 DG 数据集已按各自合同独立交付。指数每日指标 Raw 自 2020 年补到 2026-12-01，按实际交易日发布，源端确实缺少的行按已验收记录保留。指数成分权重 Raw 已验收到 2026 年 11 月，按指数和自然月保存，保留源端实际批次日期。现有文件足够做历史样本接入与有界验收，两个 Sensor 的加载、启用和首次触发继续按原数据集方案记录。 [指数每日指标 Raw](../../../../lake_console/docs/design/dagster-index-daily-basic-raw-onboarding-plan-v1.md) · [指数成分权重 Raw](../../../../lake_console/docs/design/dagster-index-weight-raw-onboarding-plan-v1.md)
+
+| 阶段 | 现有链路与修改 | 通过条件 |
+| --- | --- | --- |
+| 1. 首屏每日指标 | 普通和调试 `/page-init` 目前在得到实际行情日后共用 `IndexDetailQuery.load_daily_basic()` 查 Prod。改为按该指数和 `asOfTradeDate` 读取 DG 的当天文件，组装原 `dailyBasic` 六项。无同日行、源端少行或字段为空时沿用原缺值和状态规则。 | 有覆盖的指数逐字段与同日 DG 对照，核对有覆盖、源无覆盖、休市及日期滞后场景。本地两条入口对 `core_serving.index_daily_basic` 零查询。Prod 和成分数据保持现行取数。 |
+| 2. 首屏成分统计和成分页签 | `/page-init` 的 `constituentBreadth` 与 `/weights` 的成分名单、权重和贡献点共用 DG 批次选择和成分事实读取。以 DG 同口径指数日线确定实际行情日；权重选不晚于该日的最近真实批次，配上同日股票普通日线涨跌幅、证券身份、停牌依据。贡献点继续用同一根指数日线的昨收和现有公式。 | 同一个指数和实际行情日，首屏与页签使用相同权重批次、A 股范围及涨跌幅判断。核对跨月、B 股排除、停牌、缺行情、空批次、贡献和诊断。普通、调试各自的请求时机不变。本地四条入口对这几项原 Prod 业务查询零调用。 |
+
+本地直接读取已发布的 Raw 指数每日指标和 Raw 指数成分权重。Foundation 负责文件路径、投影和批量读，业务后端负责日期选择、成分业务规则及回包组装。每次请求只读本次需要的分区，已读出的同一批成分结果在该请求内复用。成分股页签继续在点开后加载。日 K、技术指标算子、DG 的数据生产以及通用 Quote 接口沿用原链路。 [逐文件设计、预算和验收](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-lld)
