@@ -8,7 +8,7 @@ from dataclasses import FrozenInstanceError, MISSING, fields, replace
 import pytest
 
 from src.foundation.config.settings import Settings, get_settings, technical_indicator_config_from_settings
-from goldenshare_technical_indicators.configuration import KernelConfig
+from goldenshare_technical_indicators.configuration import KernelConfig, output_row_limits
 
 
 # 预期字面值来自已冻结文档，不从待测类反向生成。
@@ -72,6 +72,23 @@ def test_config_has_no_defaults_and_cannot_be_changed():
         config.max_output_rows = 12
     with pytest.raises(TypeError):
         KernelConfig()
+
+
+def test_output_row_limits_match_foundation_and_kernel():
+    limits = output_row_limits()
+    assert (limits.default, limits.minimum, limits.maximum) == (500, 1, 500)
+    with pytest.raises(FrozenInstanceError):
+        limits.maximum = 501
+
+    assert default_config().max_output_rows == 500
+    for rows in (1, 200, 500):
+        settings = Settings(_env_file=None, TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS=rows)
+        assert technical_indicator_config_from_settings(settings, data_location="prod_pg").max_output_rows == rows
+    for rows in (0, 501):
+        with pytest.raises(ValueError, match="TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS"):
+            Settings(_env_file=None, TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS=rows)
+        with pytest.raises(ValueError, match="max_output_rows"):
+            replace(default_config(), max_output_rows=rows)
 
 
 @pytest.mark.parametrize("name", tuple(EXPECTED_DEFAULTS))

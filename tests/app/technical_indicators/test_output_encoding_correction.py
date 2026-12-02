@@ -29,7 +29,8 @@ from goldenshare_technical_indicators.errors import (
     RequestInvalidError, ResourceCleanupError,
 )
 from goldenshare_technical_indicators.output import encoding
-from goldenshare_technical_indicators.service import TechnicalIndicatorService
+from goldenshare_technical_indicators.request_parser import CalculationRequestParser
+from goldenshare_technical_indicators.service import PreparedCalculation, TechnicalIndicatorService
 
 
 class _Control:
@@ -102,24 +103,26 @@ def test_library_and_http_encode_only_their_final_output(monkeypatch):
     literal, expected = _result(), _expected_bytes()
     counts = {"prepare": 0, "core": 0, "json": 0, "encode": 0}
     mode = {"failure": None}
-    prepare = TechnicalIndicatorService._prepare_calculation
+    parse = CalculationRequestParser.parse
     iter_utf8, encode = encoding._iter_utf8, encoding.encode_response_utf8
 
     def prepare_once(self, request, *, include_source_facts=False):
         counts["prepare"] += 1
-        return prepare(self, request, include_source_facts=include_source_facts)
+        parsed = parse(self, request, include_source_facts=include_source_facts)
+        assert parsed.request is selected
+        assert parsed.plan.nodes[0].parameters == (("period", 20),)
+        return parsed
 
-    def core(self, prepared, *, control, collect_target_ohlc=False):
+    def core(self, prepared, *, control):
         counts["core"] += 1
-        assert prepared.request is selected
-        assert prepared.plan.nodes[0].parameters == (("period", 20),)
+        assert isinstance(prepared, PreparedCalculation)
         if mode["failure"] == "cleanup":
             raise ResourceCleanupError("literal cleanup failure")
         if mode["failure"] == "nan":
             return replace(literal, calculations=(replace(
                 literal.calculations[0], fields=(("value", (float("nan"),)),),
-            ),)), 0, None
-        return literal, 0, None
+            ),))
+        return literal
 
     def iter_once(*args, **kwargs):
         counts["json"] += 1
@@ -129,15 +132,14 @@ def test_library_and_http_encode_only_their_final_output(monkeypatch):
         counts["encode"] += 1
         return encode(*args, **kwargs)
 
-    monkeypatch.setattr(TechnicalIndicatorService, "_prepare_calculation", prepare_once)
-    monkeypatch.setattr(TechnicalIndicatorService, "_calculate_result", core)
+    monkeypatch.setattr(CalculationRequestParser, "parse", prepare_once)
+    monkeypatch.setattr(TechnicalIndicatorService, "calculate_prepared", core)
     monkeypatch.setattr(encoding, "_iter_utf8", iter_once)
     monkeypatch.setattr(execution, "encode_response_utf8", encode_once)
     monkeypatch.setattr(execution, "ExecutionControl", _Control)
 
-    service = TechnicalIndicatorService(source=object(), registry=create_builtin_registry(),
-        config=config, control=_Control(config=config))
-    assert service.calculate(selected) is literal
+    service = TechnicalIndicatorService(source=object(), registry=create_builtin_registry(), config=config)
+    assert service.calculate_prepared(service.prepare(selected), control=_Control(config=config)) is literal
     assert counts == {"prepare": 1, "core": 1, "json": 0, "encode": 0}
 
     async def http_case(error=None):

@@ -2,8 +2,10 @@
 
 import argparse
 import subprocess
+import sysconfig
 import tomllib
 from importlib import metadata, util
+from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,12 +35,15 @@ def check_versions(root):
     return release
 
 
-def check_version_bump(root, baseline, release):
-    # Resolve a revision to a commit before passing it to the commands below.
-    commit = subprocess.check_output(
-        ["git", "rev-parse", "--verify", "--end-of-options", f"{baseline}^{{commit}}"],
+def git_commit(root, revision):
+    return subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
         cwd=root, text=True,
     ).strip()
+
+
+def compare_releases(root, baseline):
+    commit = git_commit(root, baseline)
     version_file = PROJECT / "pyproject.toml"
     previous = tomllib.loads(subprocess.check_output(
         ["git", "show", f"{commit}:{version_file.as_posix()}"], cwd=root, text=True,
@@ -49,7 +54,12 @@ def check_version_bump(root, baseline, release):
     )
     if changed.returncode not in (0, 1):
         raise ValueError("Could not compare the technical indicator package against the baseline")
-    if changed.returncode == 1 and tuple(map(int, release.split("."))) <= tuple(map(int, previous.split("."))):
+    return previous, changed.returncode == 1
+
+
+def check_version_bump(root, baseline, release):
+    previous, changed = compare_releases(root, baseline)
+    if changed and tuple(map(int, release.split("."))) <= tuple(map(int, previous.split("."))):
         raise ValueError(f"Technical indicator release changed and must advance beyond {previous}")
 
 
@@ -57,7 +67,16 @@ def package_files(path):
     return {file.relative_to(path) for file in path.rglob("*") if file.is_file() and file.suffix in {".py", ".sql"}}
 
 
-def check_installed(root, release):
+def snapshot_version(root, release):
+    paths = [PROJECT / "pyproject.toml", *(PACKAGE / file for file in sorted(package_files(root / PACKAGE)))]
+    digest = sha256()
+    for path in paths:
+        digest.update(path.as_posix().encode() + b"\0")
+        digest.update(sha256((root / path).read_bytes()).digest())
+    return f"{release}+snapshot.g{digest.hexdigest()}"
+
+
+def check_installed(root, release, *, require_installation_directory=True, quiet=False):
     installed = metadata.version(DISTRIBUTION)
     if installed != release:
         raise ValueError(f"Expected {DISTRIBUTION} {release}, found {installed}")
@@ -66,12 +85,17 @@ def check_installed(root, release):
         raise ValueError(f"Could not locate the files imported for {MODULE}")
     origin = Path(spec.origin).resolve()
     source, target = root / PACKAGE, origin.parent
+    if require_installation_directory:
+        installation_dirs = {Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib")}
+        if not any(origin.is_relative_to(path) for path in installation_dirs):
+            raise ValueError(f"Expected an installed wheel in this interpreter, found {origin}")
     expected, actual = package_files(source), package_files(target)
     different = expected ^ actual
     different.update(file for file in expected & actual if (source / file).read_bytes() != (target / file).read_bytes())
     if different:
         raise ValueError(f"Technical indicator files differ at {target}: {', '.join(map(str, sorted(different)))}")
-    print(f"{DISTRIBUTION} {installed} verified at {origin}")
+    if not quiet:
+        print(f"{DISTRIBUTION} {installed} verified at {origin}")
 
 
 def check_before_install(root, release):
@@ -80,7 +104,7 @@ def check_before_install(root, release):
     except metadata.PackageNotFoundError:
         return
     if installed == release:
-        check_installed(root, release)
+        check_installed(root, release, require_installation_directory=False)
 
 
 def main():
@@ -89,6 +113,7 @@ def main():
     installation = parser.add_mutually_exclusive_group()
     installation.add_argument("--before-install", action="store_true", help="Prevent replacing a release with different files")
     installation.add_argument("--installed", action="store_true", help="Verify the package imported by this interpreter")
+    parser.add_argument("--expected-version", help="Exact version selected by the sync step")
     args = parser.parse_args()
     try:
         release = check_versions(ROOT)
@@ -97,8 +122,12 @@ def main():
         if args.before_install:
             check_before_install(ROOT, release)
         if args.installed:
-            check_installed(ROOT, release)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            allowed = (release, snapshot_version(ROOT, release))
+            installed = args.expected_version or metadata.version(DISTRIBUTION)
+            if installed not in allowed:
+                raise ValueError(f"Expected {DISTRIBUTION} {release} or its current snapshot, found {installed}")
+            check_installed(ROOT, installed)
+    except (OSError, ValueError, metadata.PackageNotFoundError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
 

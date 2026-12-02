@@ -20,6 +20,7 @@ from goldenshare_technical_indicators.errors import (
     CalculationCancelledError, ResourceLimitError, SourceContractError, SourceReadError, SourceUnsupportedError,
 )
 from goldenshare_technical_indicators.execution_control import ExecutionControl
+from goldenshare_technical_indicators.request_parser import CalculationRequestParser
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from goldenshare_technical_indicators.sources.read_context import SourceReadContext
 from src.foundation.clients.local_lake.technical_indicator_price_source import (
@@ -62,14 +63,15 @@ def _read(root, last, *, max_output=2, batch_rows=1, calculations=(PRICE,), late
     ), data_location="dg", dataset_locations=locations)
     control = ExecutionControl(arrived_at=monotonic(), config=config)
     source = LakeTechnicalIndicatorPriceSource(config)
-    service = TechnicalIndicatorService(config=config, source=source, registry=create_builtin_registry())
+    registry = create_builtin_registry()
+    service = TechnicalIndicatorService(config=config, source=source, registry=registry)
     request = CalculationRequest(
         security_type="stock", ts_code=CODE, period="day", adjustment="none",
         end=datetime.combine(last, datetime.min.time(), tzinfo=timezone.utc),
         calculations=calculations,
         latest_rows=latest_rows,
     )
-    prepared = service._prepare_calculation(request)
+    prepared = CalculationRequestParser(config, registry).parse(request)
     read_context = SourceReadContext(config)
     connection, executor = service._open_execution(control)
     engine = CalculationEngine(executor, prepared.plan)

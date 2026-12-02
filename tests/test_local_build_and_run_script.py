@@ -25,6 +25,13 @@ def launcher(tmp_path):
     stub = bin_dir / "python3"
     stub.write_text(
         """#!/bin/bash
+if [[ "$1" == "-I" ]]; then
+  if [[ "$3" == "scripts/technical_indicator_release.py" ]]; then
+    echo "test sync" >&2
+    echo "0.2.0+snapshot.g1"
+  fi
+  exit 0
+fi
 if [[ "$1" == "-" ]]; then
   [[ -e "$TEST_LISTENER" ]]
   exit $?
@@ -45,6 +52,10 @@ exit 7
     )
     stub.chmod(0o755)
     (bin_dir / "npm").symlink_to(stub)
+    venv = tmp_path / ".venv/bin"
+    venv.mkdir(parents=True)
+    for name in ("python", "python3"):
+        (venv / name).symlink_to(stub)
 
     def run(mode, service):
         if mode == "occupied":
@@ -67,6 +78,7 @@ def test_waits_for_listener_then_propagates_child_exit(launcher, service, name):
     assert result.returncode == 7
     assert result.stdout.index("test listener ready") < result.stdout.index("已启动服务")
     assert f"{name} 进程已退出，状态码=7" in result.stdout
+    assert ("test sync" in result.stderr) == (service == "web")
 
 
 @pytest.mark.parametrize("mode,child_status,launcher_status", [("failed", 7, 7), ("early-zero", 0, 1)])
@@ -82,3 +94,4 @@ def test_occupied_port_does_not_start_a_child(launcher):
     assert result.returncode == 1
     assert "Web 端口已在监听" in result.stdout
     assert "test child spawned" not in result.stdout
+    assert "test sync" not in result.stderr

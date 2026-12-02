@@ -26,7 +26,6 @@ PERIODS: tuple[Period, ...] = ("1m", "5m", "15m", "30m", "60m", "90m", "120m", "
 TIMEZONE = "Asia/Shanghai"
 KERNEL_VERSION = "4.0.0"
 MAX_MINUTE_PAGE_ROWS = 500
-_MAX_OUTPUT_ROWS = 500
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _SECURITY = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)\Z")
 

@@ -103,14 +103,14 @@ def test_prod_sse_daily_four_rails_normal_debug_and_next_page(tmp_path, monkeypa
                 ),
             )
         calls = []
-        calculate = execution.TechnicalIndicatorService._calculate_result
+        calculate = execution.TechnicalIndicatorService.calculate_with_source
 
-        def observe(service, prepared, **kwargs):
-            calls.append(prepared.request)
-            return calculate(service, prepared, **kwargs)
+        def observe(service, request, **kwargs):
+            calls.append(request)
+            return calculate(service, request, **kwargs)
 
         monkeypatch.setattr(
-            execution.TechnicalIndicatorService, "_calculate_result", observe
+            execution.TechnicalIndicatorService, "calculate_with_source", observe
         )
         settings = Settings(
             _env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2

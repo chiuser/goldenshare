@@ -12,7 +12,7 @@
 
 [local-build-and-run.sh](/Users/congming/github/goldenshare/scripts/local-build-and-run.sh)默认编译后端、构建运营 frontend、启动 Web 和前端 dev；不是 Wealth 启动工具，也不会默认运行完整发版预检。
 
-默认环境文件 .env.web.local，Web 127.0.0.1:8000，frontend 127.0.0.1:5173。调用当前 PATH 中的 python3/npm；执行前确认使用既有正确环境、端口及配置，避免覆盖其他进程。
+默认环境文件 .env.web.local，Web 127.0.0.1:8000，frontend 127.0.0.1:5173。后端使用仓库根的 .venv，前端使用 PATH 中的 npm。后端启动前按工作区源码核对已安装的算子包，必要时离线构建并更新这一个包。执行前确认该环境、端口及配置已获准使用。构建工具和 Prod 流程见[技术指标包就地构建](release-process-v1.md#87-本机和-prod-就地构建技术指标包)。
 
 **安装风险：即使不传安装选项，只要需要构建或启动 frontend 且 frontend/node_modules 不存在，脚本仍会自动 npm install。** 根 AGENTS 禁止未经批准安装；缺依赖时先停止并说明用途/范围，不能先运行再看结果。本轮未修脚本。
 
@@ -22,6 +22,7 @@
 | --- | --- |
 | --web-only | 不启动/构建 frontend，保留后端编译与 Web 启动 |
 | --frontend-only | 不启动 Web、不编译后端，仍构建/启动 frontend |
+| --indicator-version <版本> | 用已提交的源码就地构建指定的正式版。默认使用当前工作区源码构建 snapshot |
 | --skip-frontend-build | 仅跳过构建；frontend 仍默认启动，缺 node_modules 仍可能安装 |
 | --with-preflight | 额外执行 release-preflight；测试与环境隔离需先确认 |
 | --install-python-deps / --install-frontend-deps | 显式安装，必须事先获得管理员允许 |
@@ -32,7 +33,7 @@ INSTALL_PY_DEPS/INSTALL_FE_DEPS 环境变量也可触发安装；不能只检查
 
 等待和运行时共用进程退出处理。记录 `wait` 返回的真实退出码，非零值直接向调用方返回。进程在端口就绪前以零退出时，脚本返回 1，日志仍记录进程的真实退出码。等待沿用原中断清理，不另设脚本总启动时限，以免先于 Web 自身的初始化判定中止。失败后清理本次子进程，修复原因后手动重跑。回归用隔离替身验证慢启动、失败退出码和端口占用，正式连接由管理员执行。
 
-如需手工启动，复用已核实的环境执行 `GOLDENSHARE_ENV_FILE=.env.web.local python3 -m src.app.web.run` 和 `npm --prefix frontend run dev`；同样先取得启动授权，不借手工命令绕过安装或写库限制。
+如需手工启动，先校验仓库 .venv 安装的算子包，再执行 `GOLDENSHARE_ENV_FILE=.env.web.local .venv/bin/python -m src.app.web.run` 和 `npm --prefix frontend run dev`；同样先取得启动授权，不借手工命令绕过安装或写库限制。
 
 ## 3. 远程生产
 

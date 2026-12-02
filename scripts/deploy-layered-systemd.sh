@@ -248,7 +248,7 @@ load_runtime_env() {
 
 verify_technical_indicator_installation() {
   log "校验技术指标包与主工程配置"
-  .venv/bin/python -I -B scripts/check_technical_indicator_package.py --installed
+  .venv/bin/python -I -B scripts/check_technical_indicator_package.py --installed --expected-version "$1"
   GOLDENSHARE_ENV_FILE="${ENV_FILE}" .venv/bin/python - <<'PY'
 from src.app.runtime.technical_indicators.composition import build_runtime_config
 from src.foundation.config.settings import get_settings
@@ -385,15 +385,14 @@ main() {
   git pull --ff-only origin "${BRANCH}"
 
   log "2/12 安装后端依赖（target=${PIP_INSTALL_TARGET}）"
-  local indicator_package_status
-  indicator_package_status="$(git status --porcelain --untracked-files=all -- packages/technical_indicators)"
-  if [[ -n "${indicator_package_status}" ]]; then
-    log "技术指标包目录存在未提交的改动，停止安装"
-    exit 1
+  local selected_indicator
+  local -a indicator_args=(--committed)
+  if [[ -n "${INDICATOR_VERSION:-}" ]]; then
+    indicator_args+=(--version "${INDICATOR_VERSION}")
   fi
-  .venv/bin/python -I -B scripts/check_technical_indicator_package.py --before-install
-  .venv/bin/pip install ./packages/technical_indicators -e "${PIP_INSTALL_TARGET}"
-  verify_technical_indicator_installation
+  selected_indicator="$(.venv/bin/python -I -B scripts/technical_indicator_release.py sync "${indicator_args[@]}")"
+  .venv/bin/pip install -e "${PIP_INSTALL_TARGET}"
+  verify_technical_indicator_installation "${selected_indicator}"
 
   if [[ "${RUN_FRONTEND_BUILD}" == "1" ]]; then
     log "3/12 构建前端"

@@ -25,6 +25,7 @@ from goldenshare_technical_indicators.errors import (
     CalculationCancelledError, CalculationDeadlineError, CapacityBusyError,
     RequestInvalidError, WaitExpiredError,
 )
+from goldenshare_technical_indicators.service import PreparedCalculation, TechnicalIndicatorService
 
 
 def make_config(**overrides):
@@ -121,7 +122,8 @@ def test_normal_grant_and_prewait_validation(monkeypatch):
                 await execution.execute_library(runtime, bad, arrived_at=monotonic())
             assert not admission.waiters and len(admission.active_leases) == 2
             good = replace(bad, calculations=({"calculation_id": "ma", "parameters": {"period": 20}},))
-            assert execution._validate_request_before_wait(runtime, good).request == good
+            service = TechnicalIndicatorService(source=runtime.source, registry=runtime.registry, config=config)
+            assert isinstance(service.prepare(good), PreparedCalculation)
             queued = asyncio.create_task(admission.acquire(FakeControl(config=config)))
             await asyncio.sleep(0)
             assert len(admission.waiters) == 1

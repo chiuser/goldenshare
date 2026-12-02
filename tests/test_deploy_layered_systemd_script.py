@@ -266,7 +266,7 @@ def test_qtf_sudo_permissions_are_checked_before_any_deploy_mutation() -> None:
     qtf_preflight = main_body.index("ensure_qtf_sudo_ready")
     lock = main_body.index("acquire_deploy_lock")
     git_fetch = main_body.index("git fetch --all --prune")
-    dependency_install = main_body.index('.venv/bin/pip install ./packages/technical_indicators -e "${PIP_INSTALL_TARGET}"')
+    dependency_install = main_body.index('scripts/technical_indicator_release.py sync')
     migration = main_body.index('.venv/bin/goldenshare init-db')
 
     assert qtf_preflight < lock < git_fetch < dependency_install < migration
@@ -368,8 +368,14 @@ exit "${DEPLOY_TEST_INSTALL_STATUS:-0}"
     # The old package contract lacks the deployment data location.
     executable(binaries / "python", f'''if [[ "$1" == "-I" ]]; then
     echo "python package-check $*" >> "$DEPLOY_TEST_LOG"
-    if [[ "${{@: -1}}" == "--before-install" ]]; then
-        exit "${{DEPLOY_TEST_BEFORE_INSTALL_STATUS:-0}}"
+    if [[ "$3" == "scripts/technical_indicator_release.py" ]]; then
+        if [[ -n "${{DEPLOY_TEST_DIRTY_PACKAGE:-}}" ]]; then
+            echo "Commit the technical indicator package before building" >&2
+            exit 1
+        fi
+        if [[ "${{DEPLOY_TEST_SYNC_STATUS:-0}}" != "0" ]]; then exit "$DEPLOY_TEST_SYNC_STATUS"; fi
+        if [[ "$#" -gt 5 ]]; then echo "$7"; else echo "0.2.0+snapshot.g1"; fi
+        exit 0
     fi
     exit "${{DEPLOY_TEST_PACKAGE_CHECK_STATUS:-0}}"
 fi
@@ -417,6 +423,9 @@ exec(compile(sys.stdin.read(), "<deploy-config-check>", "exec"))
     return run, env_file
 
 
+SYNC = "python package-check -I -B scripts/technical_indicator_release.py sync --committed"
+
+
 @pytest.mark.parametrize("mode,restarted", [
     ((), {"web", "ops-worker", "ops-scheduler", "date-completeness-worker", "ops-task-completion-worker",
           "ops-stk-mins-worker", "ops-index-mins-worker", "qtf-worker", "realtime-collector"}),
@@ -431,12 +440,13 @@ def test_one_command_installs_package_and_checks_before_mutations(deployment, mo
     run, _ = deployment
     result, commands = run(*mode)
     assert result.returncode == 0, result.stdout + result.stderr
-    clean = commands.index("git status --porcelain --untracked-files=all -- packages/technical_indicators")
-    before = commands.index("python package-check -I -B scripts/check_technical_indicator_package.py --before-install")
-    install = commands.index("pip install ./packages/technical_indicators -e .")
-    package = commands.index("python package-check -I -B scripts/check_technical_indicator_package.py --installed")
+    pull = commands.index("git pull --ff-only origin dev-interface")
+    sync = commands.index(SYNC)
+    app_install = commands.index("pip install -e .")
+    package = commands.index("python package-check -I -B scripts/check_technical_indicator_package.py "
+                             "--installed --expected-version 0.2.0+snapshot.g1")
     check = commands.index("python config-check")
-    assert clean < before < install < package < check < commands.index("cli init-db")
+    assert pull < sync < app_install < package < check < commands.index("cli init-db")
     assert sum(line.startswith("pip ") for line in commands) == 1
     for index, line in enumerate(commands):
         if line.startswith(("npm ", "sudo install ", "systemctl daemon-reload", "systemctl restart ")):
@@ -453,23 +463,34 @@ def test_dirty_indicator_package_stops_before_installation(deployment):
     run, _ = deployment
     result, commands = run(extra_env={"DEPLOY_TEST_DIRTY_PACKAGE": " M packages/technical_indicators/pyproject.toml"})
     assert result.returncode == 1
-    assert "技术指标包目录存在未提交的改动" in result.stdout
-    assert not any(line.startswith(("pip ", "python ", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
+    assert "Commit the technical indicator package" in result.stderr
+    assert SYNC in commands
+    assert not any(line.startswith(("pip ", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
 
 
 def test_package_content_check_failure_stops_before_configuration_and_deploy(deployment):
     run, _ = deployment
     result, commands = run(extra_env={"DEPLOY_TEST_PACKAGE_CHECK_STATUS": "23"})
     assert result.returncode == 23
-    assert "pip install ./packages/technical_indicators -e ." in commands
+    assert "pip install -e ." in commands
     assert not any(line.startswith(("python config-check", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
 
 
-def test_reused_release_version_with_different_content_stops_before_installation(deployment):
+def test_build_failure_stops_before_app_install(deployment):
     run, _ = deployment
-    result, commands = run(extra_env={"DEPLOY_TEST_BEFORE_INSTALL_STATUS": "23"})
-    assert result.returncode == 23
+    result, commands = run(extra_env={"DEPLOY_TEST_SYNC_STATUS": "25"})
+    assert result.returncode == 25
+    assert SYNC in commands
     assert not any(line.startswith(("pip ", "python config-check", "npm ", "cli ", "sudo ", "systemctl ")) for line in commands)
+
+
+def test_formal_version_is_forwarded_to_sync_and_checked_after_app_install(deployment):
+    run, _ = deployment
+    result, commands = run("--platform-only", "--indicator-version", "0.2.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{SYNC} --version 0.2.0" in commands
+    assert ("python package-check -I -B scripts/check_technical_indicator_package.py "
+            "--installed --expected-version 0.2.0") in commands
 
 
 @pytest.mark.parametrize("app_env,backend", [("dev", "dg"), ("local", "dg"), ("production", "prod_pg")])
@@ -494,7 +515,7 @@ def test_install_preserves_existing_target_options(deployment, options, target):
     run, _ = deployment
     result, commands = run("--platform-only", *options)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"pip install ./packages/technical_indicators -e {target}" in commands
+    assert f"pip install -e {target}" in commands
 
 
 @pytest.mark.parametrize("failure,status,environment,message", [

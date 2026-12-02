@@ -95,18 +95,18 @@ def local_daily_client(root, monkeypatch):
             raise AssertionError("the migrated route must not access technical-factor data")
 
     encode = integration.encode_response_utf8
-    calculate = integration.TechnicalIndicatorService._calculate_result
+    calculate = integration.TechnicalIndicatorService.calculate_with_source
 
     def observe_encoding(*args, **kwargs):
         encoded.append(True)
         return encode(*args, **kwargs)
 
-    def observe_calculation(self, *args, **kwargs):
-        calculated.append(args[0].request)
-        return calculate(self, *args, **kwargs)
+    def observe_calculation(self, request, **kwargs):
+        calculated.append(request)
+        return calculate(self, request, **kwargs)
 
     monkeypatch.setattr(integration, "encode_response_utf8", observe_encoding)
-    monkeypatch.setattr(integration.TechnicalIndicatorService, "_calculate_result", observe_calculation)
+    monkeypatch.setattr(integration.TechnicalIndicatorService, "calculate_with_source", observe_calculation)
     @asynccontextmanager
     async def lifespan(app):
         runtime = create_runtime(Settings(_env_file=None, APP_ENV="local", GOLDENSHARE_LAKE_ROOT=str(root)))

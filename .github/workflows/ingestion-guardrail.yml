@@ -27,6 +27,7 @@ on:
       - "lake_console/orchestrator/pyproject.toml"
       - "lake_console/orchestrator/uv.lock"
       - "scripts/check_technical_indicator_package.py"
+      - "scripts/technical_indicator_release.py"
       - "tests/test_technical_indicator_package_release.py"
       - ".github/workflows/ingestion-guardrail.yml"
   push:
@@ -58,6 +59,7 @@ on:
       - "lake_console/orchestrator/pyproject.toml"
       - "lake_console/orchestrator/uv.lock"
       - "scripts/check_technical_indicator_package.py"
+      - "scripts/technical_indicator_release.py"
       - "tests/test_technical_indicator_package_release.py"
       - ".github/workflows/ingestion-guardrail.yml"
   workflow_dispatch:

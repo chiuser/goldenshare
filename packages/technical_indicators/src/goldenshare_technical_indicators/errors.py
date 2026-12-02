@@ -1,9 +1,9 @@
-"""Internal kernel errors; HTTP error codes belong to the consumer."""
+"""Calculation errors and traceback cleanup shared with callers."""
 
 import traceback
 
 
-def _clear_error_frames(error: BaseException) -> None:
+def clear_error_frames(error: BaseException) -> None:
     """Release ended frames while preserving error identity and diagnostics."""
     pending, seen = [error], set()
     while pending:

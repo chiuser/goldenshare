@@ -13,7 +13,7 @@ from goldenshare_technical_indicators.contracts import (
     CalculationRequest, CalculationResult,
 )
 from goldenshare_technical_indicators.errors import (
-    CalculationCancelledError, OutputContractError, _clear_error_frames,
+    CalculationCancelledError, OutputContractError, clear_error_frames,
 )
 from goldenshare_technical_indicators.execution_control import ExecutionControl
 from goldenshare_technical_indicators.output.encoding import encode_response_utf8
@@ -21,14 +21,6 @@ from goldenshare_technical_indicators.service import TechnicalIndicatorService
 
 from .composition import TechnicalIndicatorRuntime
 from .response import send_encoded_body
-
-
-def _validate_request_before_wait(
-    runtime: TechnicalIndicatorRuntime, request: CalculationRequest,
-):
-    return TechnicalIndicatorService(
-        source=runtime.source, registry=runtime.registry, config=runtime.config,
-    )._prepare_calculation(request)
 
 
 async def _execute(
@@ -158,7 +150,7 @@ async def _execute(
                     primary_error = error
             if primary_error is not None:
                 return_result = None
-                _clear_error_frames(primary_error)
+                clear_error_frames(primary_error)
             if lease is not None:
                 try:
                     runtime.admission.release(lease)
@@ -168,24 +160,25 @@ async def _execute(
                         primary_error = error
                     else:
                         primary_error.add_note(f"Admission release: {type(error).__name__}: {error}")
-                    _clear_error_frames(primary_error)
+                    clear_error_frames(primary_error)
     if primary_error is not None:
         raise primary_error
     return return_result
 
 
-def _calculate_request(runtime, request, control) -> CalculationResult:
-    return TechnicalIndicatorService(
-        source=runtime.source, registry=runtime.registry,
-        config=runtime.config, control=control,
-    )._calculate_library(request, control=control)[0]
-
-
-def _calculate_http_payload(runtime, prepared, control) -> CalculationResult:
-    return TechnicalIndicatorService(
-        source=runtime.source, registry=runtime.registry,
-        config=runtime.config, control=control,
-    )._calculate_result(prepared, control=control)[0]
+async def _execute_calculation(
+    runtime: TechnicalIndicatorRuntime, request: CalculationRequest, *, arrived_at: float,
+    receive: Receive | None = None, send: Send | None = None,
+) -> object | None:
+    service = TechnicalIndicatorService(
+        source=runtime.source, registry=runtime.registry, config=runtime.config,
+    )
+    return await _execute(
+        runtime, arrived_at=arrived_at,
+        validate_before_wait=lambda: service.prepare(request),
+        work=lambda prepared, control: service.calculate_prepared(prepared, control=control),
+        receive=receive, send=send,
+    )
 
 
 async def execute_library(
@@ -193,11 +186,7 @@ async def execute_library(
 ) -> CalculationResult:
     result = None
     try:
-        result = await _execute(
-            runtime, arrived_at=arrived_at,
-            validate_before_wait=lambda: _validate_request_before_wait(runtime, request),
-            work=lambda normalized, control: _calculate_request(runtime, normalized, control),
-        )
+        result = await _execute_calculation(runtime, request, arrived_at=arrived_at)
         if not isinstance(result, CalculationResult):
             raise OutputContractError(
                 "Library entry requires CalculationResult", reason="type_mismatch",
@@ -212,9 +201,4 @@ async def execute_http(
     runtime: TechnicalIndicatorRuntime, request: CalculationRequest, *, arrived_at: float,
     receive: Receive, send: Send,
 ) -> None:
-    await _execute(
-        runtime, arrived_at=arrived_at,
-        validate_before_wait=lambda: _validate_request_before_wait(runtime, request),
-        work=lambda prepared, control: _calculate_http_payload(runtime, prepared, control),
-        receive=receive, send=send,
-    )
+    await _execute_calculation(runtime, request, arrived_at=arrived_at, receive=receive, send=send)

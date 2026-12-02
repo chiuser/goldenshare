@@ -47,6 +47,8 @@
 
 保留现有类名。这个类属于算子库整体，不属于下列任何一个业务模块。它调用指令解析、行情读取、算子计算和输出检查，并管理整次请求的资源，不再亲自解析指令。
 
+**2026-12-02 公开接口。** 同步调用方使用 `calculate()` 或 `calculate_with_source()`。App 在排队前用同一个服务实例调用 `prepare()`，拿到并发名额后将准备结果交给工作线程调用 `calculate_prepared()`。准备结果可以跨线程交接，算子计划和数据读取位置只供库内使用。App 管理并发名额、客户端断开、HTTP 编码与发送。库管理读取、计算、计算资源和返回类型。Foundation 通过 `configuration.output_row_limits()` 获得配置默认值、最小值和最大值。入口、影响面和验收见[实施 LLD](technical-indicator-operator-library-implementation-lld-v1.md#public-calculation-interface)。
+
 ~~~python
 class TechnicalIndicatorService:
     # 库的统一入口。持有各模块的依赖，不负责解析指令。
@@ -61,16 +63,21 @@ class TechnicalIndicatorService:
         ...
 
     def calculate(self, request: CalculationRequest) -> CalculationResult:
-        # 唯一计算入口：先 parser.parse(request)，再执行整条计算链。
+        # 同步入口：解析一次，再执行整条计算链。
+        ...
+
+    def prepare(self, request: CalculationRequest) -> PreparedCalculation:
+        # 校验请求与计算位置，返回只交回同一个服务执行的准备结果。
+        ...
+
+    def calculate_prepared(self, prepared: PreparedCalculation, *,
+                           control: ExecutionControl) -> CalculationResult:
+        # 使用调用方提供的请求控制，执行已校验的请求并返回标准结果。
         ...
 
     @staticmethod
     def _describe_output_instances(plan: CalculationPlan) -> tuple[OutputInstanceDescription, ...]:
         # 从计划复制标准输出说明，交给输出检查；不是解析器的职责。
-        ...
-
-    def _prepare_calculation(self, request: CalculationRequest) -> _PreparedCalculation:
-        # 交给解析器准备指令。App 也复用这个入口在排队前校验通用请求。
         ...
 
     def _calculate_library(
@@ -743,7 +750,7 @@ result = service.calculate(request)
 
 **共享合同切换。** 新指令要求带时区的 `start/end` 并移除 `before/limit/instance_id`。受影响的正式调用方在 D 阶段随新合同一起迁移。单次请求仍以 500 根目标 K 线为硬上限，部署配置可更低。目标根数超限时报错，预热另受现有输入上限约束。产品分页由业务维持现有合同。
 
-**本地编译与启动。** 本地一键脚本应让 Web 和由它触发的预检加载当前工作树中的算子库源码。代码更新后，重跑同一启动命令即可。该规则仅作用于本地脚本派生的这两个进程。生产继续按正式发布流程从候选代码安装并检查实际加载的包。 [本地启动实施细节](technical-indicator-operator-library-implementation-lld-v1.md#本地启动加载当前工作树源码)
+**本地编译与启动。** 本地一键脚本从当前工作树构建算子 wheel 并核验目标 .venv 的安装。Web、后端编译与预检均使用该环境。代码更新后重跑同一启动命令即可。Prod 用经既有发布流程拉取的提交在服务器上构建。 [就地构建实施细节](../release/release-process-v1.md#87-本机和-prod-就地构建技术指标包)
 
 ## 8. 代码证据和影响面
 

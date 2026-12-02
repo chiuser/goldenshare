@@ -14,6 +14,7 @@ RUN_FRONTEND_BUILD="${RUN_FRONTEND_BUILD:-1}"
 RUN_PREFLIGHT="${RUN_PREFLIGHT:-0}"
 INSTALL_PY_DEPS="${INSTALL_PY_DEPS:-0}"
 INSTALL_FE_DEPS="${INSTALL_FE_DEPS:-0}"
+INDICATOR_VERSION=""
 
 START_WEB=1
 START_FRONTEND=1
@@ -56,12 +57,14 @@ usage() {
   --skip-frontend-build        跳过前端构建
   --with-preflight             先执行 scripts/release-preflight.sh
   --install-python-deps        安装本地计算算子包和主工程的 Python 依赖
+  --indicator-version <版本>   就地构建指定的正式算子版本，默认使用源码 snapshot
   --install-frontend-deps      执行 npm --prefix frontend install
   -h, --help                   显示帮助
 
 示例:
   bash scripts/local-build-and-run.sh
   bash scripts/local-build-and-run.sh --web-only
+  bash scripts/local-build-and-run.sh --web-only --indicator-version 0.3.0
   bash scripts/local-build-and-run.sh --env-file .env.web.local --web-port 8001
 EOF
 }
@@ -91,6 +94,11 @@ parse_args() {
         shift
         [[ $# -gt 0 ]] || { echo "缺少 --env-file 参数值"; exit 1; }
         ENV_FILE="$1"
+        ;;
+      --indicator-version)
+        shift
+        [[ $# -gt 0 && -n "$1" && "$1" != -* ]] || { echo "缺少 --indicator-version 版本号"; exit 1; }
+        INDICATOR_VERSION="$1"
         ;;
       --web-host)
         shift
@@ -216,13 +224,25 @@ main() {
   parse_args "$@"
   cd "${ROOT_DIR}"
 
-  local indicator_pythonpath="${ROOT_DIR}/packages/technical_indicators/src${PYTHONPATH:+:${PYTHONPATH}}"
+  local indicator_python="${ROOT_DIR}/.venv/bin/python"
+  local -a indicator_args=()
+  if [[ -n "${INDICATOR_VERSION}" ]]; then
+    indicator_args+=(--version "${INDICATOR_VERSION}")
+  fi
+  if [[ "${INSTALL_PY_DEPS}" == "1" ]]; then
+    indicator_args+=(--install-app)
+  fi
 
   if [[ "${START_WEB}" == "0" && "${START_FRONTEND}" == "0" ]]; then
     echo "web 与 frontend 均未启用，无需执行。"
     exit 1
   fi
 
+  if [[ "${START_WEB}" == "1" || "${RUN_BACKEND_COMPILE}" == "1" || "${INSTALL_PY_DEPS}" == "1" ]]; then
+    require_cmd "${indicator_python}"
+    require_cmd "${ROOT_DIR}/.venv/bin/python3"
+    export PATH="${ROOT_DIR}/.venv/bin:${PATH}"
+  fi
   require_cmd python3
   if [[ "${START_FRONTEND}" == "1" || "${RUN_FRONTEND_BUILD}" == "1" || "${INSTALL_FE_DEPS}" == "1" ]]; then
     require_cmd npm
@@ -239,9 +259,15 @@ main() {
 
   log "本地编译并启动流程开始"
 
-  if [[ "${INSTALL_PY_DEPS}" == "1" ]]; then
-    log "1/6 安装 Python 依赖"
-    python3 -m pip install -e ./packages/technical_indicators -e .
+  if [[ "${START_WEB}" == "1" ]]; then
+    require_free_port "Web" "${WEB_HOST}" "${WEB_PORT}"
+  fi
+  local selected_indicator=""
+  if [[ "${START_WEB}" == "1" || "${RUN_BACKEND_COMPILE}" == "1" || "${INSTALL_PY_DEPS}" == "1" ]]; then
+    selected_indicator="$("${indicator_python}" -I -B scripts/technical_indicator_release.py sync ${indicator_args[@]+"${indicator_args[@]}"})"
+  fi
+  if [[ -n "${selected_indicator}" ]]; then
+    "${indicator_python}" -I -B scripts/check_technical_indicator_package.py --installed --expected-version "${selected_indicator}"
   fi
 
   if [[ "${INSTALL_FE_DEPS}" == "1" ]]; then
@@ -254,12 +280,12 @@ main() {
 
   if [[ "${RUN_PREFLIGHT}" == "1" ]]; then
     log "3/6 执行发版预检"
-    PYTHONPATH="${indicator_pythonpath}" bash scripts/release-preflight.sh
+    PYTHONPATH="" bash scripts/release-preflight.sh
   fi
 
   if [[ "${RUN_BACKEND_COMPILE}" == "1" ]]; then
     log "4/6 后端编译检查"
-    python3 -m compileall src/foundation src/ops src/biz src/app src/shared src/scripts src/platform src/operations packages/technical_indicators/src
+    PYTHONPATH="" python3 -m compileall src/foundation src/ops src/biz src/app src/shared src/scripts src/platform src/operations packages/technical_indicators/src
   fi
 
   if [[ "${RUN_FRONTEND_BUILD}" == "1" ]]; then
@@ -270,7 +296,7 @@ main() {
   if [[ "${START_WEB}" == "1" ]]; then
     require_free_port "Web" "${WEB_HOST}" "${WEB_PORT}"
     log "6/6 启动 Web: http://${WEB_HOST}:${WEB_PORT}"
-    GOLDENSHARE_ENV_FILE="${ENV_FILE}" PYTHONPATH="${indicator_pythonpath}" \
+    GOLDENSHARE_ENV_FILE="${ENV_FILE}" PYTHONPATH="" \
       python3 -m src.app.web.run --host "${WEB_HOST}" --port "${WEB_PORT}" --no-reload &
     WEB_PID=$!
     wait_for_listener "${WEB_HOST}" "${WEB_PORT}"

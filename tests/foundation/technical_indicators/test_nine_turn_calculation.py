@@ -11,7 +11,9 @@ import pytest
 from goldenshare_technical_indicators import CalculationRequest
 from goldenshare_technical_indicators.calculation.indicators import create_builtin_registry
 from goldenshare_technical_indicators.discovery import SourceCapability, describe_calculation, list_calculations
-from goldenshare_technical_indicators.errors import CalculationCancelledError, CalculationUnsupportedError
+from goldenshare_technical_indicators.errors import (
+    CalculationCancelledError, CalculationUnsupportedError, RequestInvalidError,
+)
 from goldenshare_technical_indicators.execution_control import ExecutionControl
 from goldenshare_technical_indicators.executor import DuckDBExecutor
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
@@ -189,6 +191,29 @@ def test_sixteenth_preceding_close_changes_the_first_output(tmp_path, first_clos
     assert result.times == (days[-1],)
     assert result.statistics.source_rows == 17
     assert result.calculations[0].fields == (("up_count", (count,)), ("down_count", (0,)))
+
+
+def test_prepared_calculation_only_reads_data_when_executed_by_its_service(tmp_path):
+    config = _config(tmp_path)
+    service = _service(config)
+    last = date(2026, 1, 27)
+    request = _request(last)
+    prepared = service.prepare(request)
+
+    control = ExecutionControl(arrived_at=monotonic(), config=config)
+    with pytest.raises(RequestInvalidError, match="prepared by this service"):
+        _service(config).calculate_prepared(prepared, control=control)
+    assert control.resources_released_at is None
+
+    days = _write_daily_lake(tmp_path, tuple(range(1, 18)))
+    assert days[-1] == last
+    control = ExecutionControl(arrived_at=monotonic(), config=config)
+    result = service.calculate_prepared(prepared, control=control)
+    direct = service.calculate(request)
+    assert result.times == direct.times == (last,)
+    assert result.calculations == direct.calculations
+    assert result.calculations[0].fields == (("up_count", (13,)), ("down_count", (0,)))
+    assert control.resources_released_at is not None
 
 
 def test_adding_nine_turn_shares_the_existing_adjusted_prices(tmp_path, up_then_down_lake):

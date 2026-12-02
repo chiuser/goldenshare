@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import isfinite
 from typing import TYPE_CHECKING
 from time import monotonic
 
 from .configuration.settings import KernelConfig
 from .calculation.history import INITIALIZATION_ERROR_BUDGET, STOCK_WEEKLY_INITIALIZATION_ERROR_BUDGET
-from .errors import OutputContractError, RequestInvalidError, ResourceCleanupError, ResourceLimitError, _clear_error_frames
+from .contracts import CalculationRequest, CalculationResult
+from .errors import OutputContractError, RequestInvalidError, ResourceCleanupError, ResourceLimitError, clear_error_frames
 from .execution_control import ExecutionControl
 from .executor import DuckDBExecutor
-from .request_parser import CalculationRequestParser, _build_read_requirement
+from .request_parser import CalculationRequestParser, _PreparedCalculation, _build_read_requirement
 from .sources.contracts import CalculationWithSource
 
 if TYPE_CHECKING:
@@ -48,6 +49,14 @@ def raise_primary_or_cleanup_error_if_any(
         raise error from cleanup_errors[0]
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedCalculation:
+    """A validated request to hand back to the service that prepared it."""
+
+    _owner: object
+    _calculation: _PreparedCalculation
+
+
 class TechnicalIndicatorService:
     def __init__(
         self, *, source: PriceSource, registry: CalculationRegistry,
@@ -57,6 +66,7 @@ class TechnicalIndicatorService:
         self.parser = CalculationRequestParser(config, registry)
         self.config = config
         self.control = control
+        self._preparation_owner = object()
 
     @staticmethod
     def _describe_output_instances(plan):
@@ -76,7 +86,22 @@ class TechnicalIndicatorService:
             ) for calculation_index, index in plan.instances
         )
 
-    def calculate(self, request, *, output_rows=None, warmup_error_budget=None):
+    def prepare(self, request: CalculationRequest) -> PreparedCalculation:
+        """Validate a calculation request without opening a data source."""
+        return PreparedCalculation(self._preparation_owner, self.parser.parse(request))
+
+    def calculate_prepared(
+        self, prepared: PreparedCalculation, *, control: ExecutionControl,
+    ) -> CalculationResult:
+        """Run a prepared request using the caller's deadline and cancellation control."""
+        if not isinstance(prepared, PreparedCalculation) or prepared._owner is not self._preparation_owner:
+            raise RequestInvalidError("The calculation must be prepared by this service")
+        try:
+            return self._calculate_library(prepared._calculation, control=control)[0]
+        finally:
+            prepared = None
+
+    def calculate(self, request, *, output_rows=None, warmup_error_budget=None) -> CalculationResult:
         """Compute the requested region and return a detached immutable result."""
         return self._calculate_request(
             request, output_rows=output_rows, warmup_error_budget=warmup_error_budget,
@@ -99,7 +124,7 @@ class TechnicalIndicatorService:
         prepared = None
         try:
             control.check_active()
-            prepared = self._prepare_calculation(request, include_source_facts=include_source_facts)
+            prepared = self.parser.parse(request, include_source_facts=include_source_facts)
             if output_rows is not None:
                 if type(output_rows) is not int or output_rows not in (100, 500):
                     raise RequestInvalidError("output_rows must select 100 or 500")
@@ -116,10 +141,6 @@ class TechnicalIndicatorService:
             return self._calculate_library(prepared, control=control)
         finally:
             prepared = None
-
-    def _prepare_calculation(self, request, *, include_source_facts=False):
-        """Prepare parameters and resolve the dataset without opening resources."""
-        return self.parser.parse(request, include_source_facts=include_source_facts)
 
     def _build_input_session(self, prepared, engine, executor, read_context, *, collect_target_ohlc=False):
         from .sources.session import PriceInputSession
@@ -141,7 +162,7 @@ class TechnicalIndicatorService:
             return result
         except BaseException as error:
             result = prepared = None
-            _clear_error_frames(error)
+            clear_error_frames(error)
             raise
         finally:
             result = prepared = None

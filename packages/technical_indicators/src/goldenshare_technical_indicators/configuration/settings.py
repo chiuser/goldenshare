@@ -9,7 +9,7 @@ import re
 from types import MappingProxyType
 from typing import Literal
 
-from ..contracts import Adjustment, Period, SecurityType, PERIODS, _MAX_OUTPUT_ROWS
+from ..contracts import Adjustment, Period, SecurityType, PERIODS
 from ..errors import SourceUnsupportedError
 from ..sources.contracts import DatasetReadTarget
 
@@ -22,6 +22,21 @@ _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 _DATE_PARTITIONS = {"trade_date", "week_end", "month"}
+
+
+@dataclass(frozen=True, slots=True)
+class OutputRowLimits:
+    default: int
+    minimum: int
+    maximum: int
+
+
+_OUTPUT_ROW_LIMITS = OutputRowLimits(default=500, minimum=1, maximum=500)
+
+
+def output_row_limits() -> OutputRowLimits:
+    """Describe the deployment setting for calculation output rows."""
+    return _OUTPUT_ROW_LIMITS
 
 
 def _freeze_conditions(values: Mapping[str, object]) -> Mapping[str, int | str]:
@@ -99,21 +114,23 @@ class KernelConfig:
     market_datasets: Mapping[tuple[SecurityType, Period], str]
 
     def __post_init__(self) -> None:
+        output_limits = output_row_limits()
+        minimums = {"max_waiting_requests": 0, "max_output_rows": output_limits.minimum}
         for field in fields(self):
             if field.name in _CONFIG_FIELDS:
                 continue
             value = getattr(self, field.name)
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"{field.name} must be an integer, not bool")
-            minimum = 0 if field.name == "max_waiting_requests" else 1
+            minimum = minimums.get(field.name, 1)
             if value < minimum:
                 raise ValueError(f"{field.name} must be >= {minimum}")
         if self.cleanup_reserve_ms >= self.total_target_ms:
             raise ValueError("cleanup_reserve_ms must be smaller than total_target_ms")
         if self.control_poll_ms >= self.cleanup_reserve_ms:
             raise ValueError("control_poll_ms must be smaller than cleanup_reserve_ms")
-        if self.max_output_rows > _MAX_OUTPUT_ROWS:
-            raise ValueError(f"max_output_rows must be <= {_MAX_OUTPUT_ROWS}")
+        if self.max_output_rows > output_limits.maximum:
+            raise ValueError(f"max_output_rows must be <= {output_limits.maximum}")
         if self.data_location not in _BACKENDS:
             raise ValueError("data_location must be dg or prod_pg")
         if self.data_location == "dg" and (

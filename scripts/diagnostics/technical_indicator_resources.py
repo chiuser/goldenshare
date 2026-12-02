@@ -350,14 +350,14 @@ class _Node:
                     raise
                 return connection, executor
 
-            def _calculate_result(self, prepared, *, control):
-                entry = state.call_for(self.control)
+            def calculate_prepared(self, prepared, *, control):
+                entry = state.call_for(control)
                 with state.lock:
                     entry["worker_thread"] = threading.get_ident()
                     entry["calculation_started_at"] = monotonic()
                 try:
                     try:
-                        result = super()._calculate_result(prepared, control=control)
+                        result = super().calculate_prepared(prepared, control=control)
                     finally:
                         with state.lock:
                             entry["calculation_finished_at"] = monotonic()

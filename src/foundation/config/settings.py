@@ -8,10 +8,13 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from goldenshare_technical_indicators.configuration import KernelConfig
+from goldenshare_technical_indicators.configuration import KernelConfig, output_row_limits
 from goldenshare_technical_indicators.configuration.datasets import DATASET_LOCATIONS, MARKET_DATASETS
 from goldenshare_technical_indicators.configuration.settings import DataLocation
-from goldenshare_technical_indicators.contracts import Period, SecurityType, _MAX_OUTPUT_ROWS
+from goldenshare_technical_indicators.contracts import Period, SecurityType
+
+
+_TECHNICAL_INDICATOR_OUTPUT_ROWS = output_row_limits()
 
 
 class Settings(BaseSettings):
@@ -106,7 +109,9 @@ class Settings(BaseSettings):
         default=10000, alias="TECHNICAL_INDICATOR_MAX_SOURCE_FILES",
     )
     technical_indicator_max_output_rows: int = Field(
-        default=_MAX_OUTPUT_ROWS, ge=1, le=_MAX_OUTPUT_ROWS,
+        default=_TECHNICAL_INDICATOR_OUTPUT_ROWS.default,
+        ge=_TECHNICAL_INDICATOR_OUTPUT_ROWS.minimum,
+        le=_TECHNICAL_INDICATOR_OUTPUT_ROWS.maximum,
         alias="TECHNICAL_INDICATOR_MAX_OUTPUT_ROWS",
     )
     technical_indicator_max_indicator_instances: int = Field(

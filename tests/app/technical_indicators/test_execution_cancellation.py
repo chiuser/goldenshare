@@ -139,16 +139,16 @@ def test_execution_cancelled(monkeypatch):
 
             def controlled_calculate(service, prepared, *, control):
                 is_a = not controls
-                controls.append(service.control)
+                controls.append(control)
                 anyio.from_thread.run_sync((started_a if is_a else started_b).set)
                 try:
                     assert (release_a if is_a else release_b).wait(1), "Test did not release its controlled worker"
-                    service.control.check_active()
-                    return literal_result(), 0, None
+                    control.check_active()
+                    return literal_result()
                 finally:
                     order.append("worker_a_exit" if is_a else "worker_b_exit")
 
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_library", controlled_calculate)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", controlled_calculate)
             original_release = rt.admission.release
 
             def release(lease):
@@ -215,14 +215,14 @@ def test_execution_deadline(monkeypatch):
                                       on_stop=lambda control: stopped.set())
 
             def controlled_calculate(service, prepared, *, control):
-                calls.append(service.control)
+                calls.append(control)
                 if len(calls) == 1:
                     anyio.from_thread.run_sync(started.set)
                     assert release_worker.wait(1), "Test did not release the controlled deadline worker"
-                    service.control.check_active()
-                return literal_result(), 0, None
+                    control.check_active()
+                return literal_result()
 
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_library", controlled_calculate)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", controlled_calculate)
 
             async def call():
                 try:
@@ -272,9 +272,9 @@ def test_cleanup_failure(monkeypatch):
                             raise cause
                         except OSError:
                             raise primary from cause
-                    return result, 0, None
+                    return result
 
-                monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_library", failing_calculate)
+                monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", failing_calculate)
                 original_release = rt.admission.release
 
                 def release(lease):
@@ -325,14 +325,14 @@ def test_shutdown(monkeypatch):
             created = install_control(monkeypatch, on_stop=lambda control: stopped.set())
 
             def controlled_calculate(service, prepared, *, control):
-                calls.append(service.control)
+                calls.append(control)
                 if len(calls) == 1:
                     anyio.from_thread.run_sync(started.set)
                     assert release_worker.wait(1), "Test did not release the controlled shutdown worker"
-                    service.control.check_active()
-                return literal_result(), 0, None
+                    control.check_active()
+                return literal_result()
 
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_library", controlled_calculate)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", controlled_calculate)
 
             async def active_call():
                 try:

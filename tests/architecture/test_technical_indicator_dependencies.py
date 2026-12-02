@@ -27,6 +27,23 @@ def test_kernel_has_no_reverse_or_dg_dependencies():
                 assert roots <= sys.stdlib_module_names, path
 
 
+def test_callers_use_public_calculation_and_output_limit_interfaces():
+    former_private_names = {
+        "_prepare_calculation", "_calculate_library", "_calculate_result",
+        "_MAX_OUTPUT_ROWS", "_clear_error_frames",
+    }
+    for directory in ("src/app", "src/foundation", "scripts/diagnostics"):
+        for path in (ROOT / directory).rglob("*.py"):
+            source = path.read_text()
+            if not any(name in source for name in former_private_names):
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Attribute):
+                    assert node.attr not in former_private_names, (path, node.lineno)
+                elif isinstance(node, ast.ImportFrom):
+                    assert not former_private_names.intersection(alias.name for alias in node.names), (path, node.lineno)
+
+
 def test_d1_import_requires_no_database_or_arrow():
     """Import in a fresh interpreter, blocking optional runtime imports explicitly."""
     import subprocess

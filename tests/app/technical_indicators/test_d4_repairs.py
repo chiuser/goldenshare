@@ -126,10 +126,10 @@ def _exercise_cancel_order(monkeypatch, *, feedback, original_failure=None):
                 assert release_worker.wait(1), "The controlled worker was not released"
                 if original_failure is not None:
                     raise original_failure
-                assert service.control.stop_reason == "cancel"
+                assert control.stop_reason == "cancel"
                 if feedback == "framework_cancel":
                     raise cancelled_type("Controlled worker cancellation feedback")
-                service.control.check_active()
+                control.check_active()
                 raise AssertionError("The stopped worker unexpectedly continued")
             except BaseException as error:
                 outcomes["worker_error"] = error
@@ -137,7 +137,7 @@ def _exercise_cancel_order(monkeypatch, *, feedback, original_failure=None):
             finally:
                 order.append("worker_exit")
 
-        monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_result", calculate)
+        monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", calculate)
         original_release = rt.admission.release
 
         def release(lease):

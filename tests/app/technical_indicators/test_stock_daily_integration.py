@@ -84,21 +84,32 @@ def test_single_work_and_existing_entries(monkeypatch, record_property):
             calls, releases, weak_values, faults = [], [], [], []
             mode = "normal"
 
+            prepare = execution.TechnicalIndicatorService.prepare
+            preparations = {}
+
+            def prepare_before_wait(service, incoming):
+                assert threading.get_ident() == main_thread
+                assert not rt.admission.active_leases
+                prepared = prepare(service, incoming)
+                assert incoming is request and len(incoming.calculations) == 13
+                preparations[id(prepared)] = (prepared, service)
+                return prepared
+
             def calculate(service, prepared, *, control):
                 metrics["calculate_stub_calls"] += 1
                 assert threading.get_ident() != main_thread
-                assert service.control is control is controls[-1]
-                assert prepared.request is request
-                assert len(prepared.request.calculations) == 13
-                calls.append(prepared.request)
+                assert control is controls[-1]
+                original_prepared, original_service = preparations.pop(id(prepared))
+                assert prepared is original_prepared and service is original_service
+                calls.append(request)
                 if mode == "wrong_library_type":
                     value = _Payload(result="unsupported library result")
                     weak_values.append(weakref.ref(value))
-                    return value, 0, None
-                return reference, 0, None
+                    return value
+                return reference
 
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_library", calculate)
-            monkeypatch.setattr(execution.TechnicalIndicatorService, "_calculate_result", calculate)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "prepare", prepare_before_wait)
+            monkeypatch.setattr(execution.TechnicalIndicatorService, "calculate_prepared", calculate)
             original_release = rt.admission.release
 
             def release(lease):
@@ -449,7 +460,7 @@ def test_fixed_stock_definitions_checked_once_at_startup(monkeypatch):
     from goldenshare_technical_indicators.calculation.calculation import CalculationDefinition
     from goldenshare_technical_indicators.calculation.indicators import create_builtin_registry
     from goldenshare_technical_indicators.errors import CalculationUnsupportedError
-    from goldenshare_technical_indicators.service import TechnicalIndicatorService
+    from goldenshare_technical_indicators.service import PreparedCalculation, TechnicalIndicatorService
 
     registry = create_builtin_registry()
     rt = SimpleNamespace(registry=registry, source=object(), config=make_config())
@@ -487,11 +498,11 @@ def test_fixed_stock_definitions_checked_once_at_startup(monkeypatch):
 
     service = TechnicalIndicatorService(source=rt.source, registry=registry, config=rt.config)
     stamp = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Shanghai"))
-    prepared = service._prepare_calculation(CalculationRequest(
+    prepared = service.prepare(CalculationRequest(
         security_type="stock", ts_code="600000.SH", period="day", adjustment="qfq",
         end=stamp, latest_rows=1, calculations=STOCK_DAILY_CALCULATIONS,
     ))
-    assert len(prepared.plan.instances) == 13
+    assert isinstance(prepared, PreparedCalculation)
     assert validated == expected
 
     # Deliberately inconsistent definitions exercise the existing startup contract.

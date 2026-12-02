@@ -29,6 +29,7 @@ usage() {
   --skip-sync-units       关闭“systemd unit 差异检测 + 按需同步”
   --with-dev-deps         安装开发依赖（等价 pip install -e '.[dev]'）
   --pip-install-target <spec> 覆盖 pip 安装目标（默认 .）
+  --indicator-version <版本> 就地构建指定的正式算子版本，默认使用源码 snapshot
   --skip-build            跳过前端构建
   --skip-wealth-build     跳过财势乾坤行情系统前端构建
   --with-realtime         显式发布/重启 realtime collector（*-only 模式默认不处理）
@@ -154,6 +155,11 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -gt 0 ]] || { echo "缺少 --pip-install-target 参数值"; exit 1; }
       export PIP_INSTALL_TARGET="$1"
+      ;;
+    --indicator-version)
+      shift
+      [[ $# -gt 0 && -n "$1" && "$1" != -* ]] || { echo "缺少 --indicator-version 版本号"; exit 1; }
+      export INDICATOR_VERSION="$1"
       ;;
     --skip-migration)
       export RUN_DB_MIGRATION=0

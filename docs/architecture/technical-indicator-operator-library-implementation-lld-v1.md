@@ -249,6 +249,8 @@ DG 分区日期为 `YYYY-MM-DD`，股票每日指标文件内的 `trade_date` �
 
 ### 本地启动加载当前工作树源码
 
+**历史记录。** 本节保留曾用的源码导入方案及验收。现行启动从源码就地构建并安装 wheel，见[发布流程 §8.7](../release/release-process-v1.md#87-本机和-prod-就地构建技术指标包)。
+
 **目标与现状。** 本地执行 `scripts/local-build-and-run.sh` 时，Web 和可选预检应加载同一工作树的算子库。已复现本机前端构建成功后，Web 从 `.venv` 载入同为发行版本 `0.1.0` 的旧包，结果合同仍为 `3.0.0`，缺少当前主工程导入的 `configuration.datasets`。直接指定仓库源码目录后，Web 入口可导入，加载结果合同 `4.0.0` 并通过 DG 配置检查。 [本地入口](../../scripts/local-build-and-run.sh) · [配置导入](../../src/foundation/config/settings.py#L12)
 
 **实现与影响。** 在脚本内根据既有 `ROOT_DIR` 构造源码目录 `packages/technical_indicators/src`，把它加到 `PYTHONPATH` 首位并保留继承的其余路径。只在调用本地 Web 和 `--with-preflight` 触发的预检时传入该路径。既有命令行参数、端口检测、启动失败和退出处理继续适用。此改动不增加自动安装、文件写入或行情查询，生产发布脚本及直接运行的正式发布预检仍依原方式检查其已安装包。
@@ -344,3 +346,24 @@ DG 分区日期为 `YYYY-MM-DD`，股票每日指标文件内的 `trade_date` �
 - **声明历史需求。** `HistoryRequirement` 只需要 `close`，请求起点最多向前取 16 根实际 K 线。以首根目标行情位置 `i` 为例，判定是否达到 13 要检查 `i` 到 `i−12` 的 13 次比较，最早比较用 `i−16`。到达真实行情起点时用已有 K 线，前 4 根输出零计数。同一次请求中批次之间保留前 4 根收盘价、上一根方向及封顶后的计数。按新行递推进度，保留的旧行只供比较。[历史需求合并](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/history.py#L12) · [共享批次与状态](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/engine.py#L122)
 - **行情和分页。** 沿用股票不复权日线与股票复权因子计算前复权收盘价。与 MA、BOLL、MACD、KDJ 同请求时，读取层取各算子所需历史的最大范围，新行情每批统一复权一次。现有股票日 K 请求的预热已覆盖 16 根，不为九转单独取数或复权。独立请求九转时按其自身历史需求读入。输出仍只收集目标区间，业务首批和续页各自计算并接上更早的结果。[股票日 K 默认算子](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py#L16) · [复权与历史保留](../../packages/technical_indicators/src/goldenshare_technical_indicators/sources/session.py#L253) · [目标行输出](../../packages/technical_indicators/src/goldenshare_technical_indicators/output/collector.py#L325)
 - **验收。** 用可手算的收盘价覆盖向上、向下、相等归零、到 9 后继续计数、到 13 后保持、换向重启。覆盖同向计数跨请求起点和执行批次，以及真实行情起点不足 4 根。以同一份收盘序列跑从头计算、从中间请求和分批计算，三种结果在重叠日期逐根相等。再用同一输入将算子结果与 DG 的完整计数逐根对照，DG 超过 13 的计数以 13 为对照值。核对单算历史读取范围、与现有指标合算时的行情读取和复权次数，以及每页输出范围和 1–9 标记。
+
+<a id="public-calculation-interface"></a>
+
+## 10. 算子库公开调用与配置接口
+
+**目标。** App 通过公开接口准备和执行请求，Foundation 通过公开配置接口读取行数规则。业务路由、行情和指标合同沿用原口径。范围以实际调用链为准，包括直接使用这两项能力的诊断和测试。
+
+| 位置 | 实施要求 |
+| --- | --- |
+| 算子库 `service.py` | `prepare(request)` 调用现有解析器一次，返回带服务归属的只读 `PreparedCalculation`，内部保留已解析请求。准备阶段不借连接、不读行情。工作线程调用 `calculate_prepared(prepared, control=...)`，内部沿用现有计算和清理过程，返回 `CalculationResult`。其他服务的准备结果在读取行情前以 `RequestInvalidError` 拒绝，以免沿用另一套数据源或配置的校验结论。同一服务的直接同步调用继续使用 `calculate()` 和 `calculate_with_source()`，保留选取源事实、输出范围及预热选项。 |
+| App `runtime/technical_indicators/execution.py` | 通用 Python 和 HTTP 执行入口为每次请求装配一个服务，排队前准备，取得并发名额后将同一个准备结果与原 `ExecutionControl` 交给工作线程。App 沿用已有断开监听、错误传播、编码和发送过程，工作线程及发送结束后归还名额。业务自有请求的现有装配仍使用同一通用执行流程。异常帧清理由 App 与库共用公开的 `clear_error_frames()`，保留异常身份、原因链和异常组。 |
+| 算子库 `configuration` 与 Foundation `config/settings.py` | `output_row_limits()` 提供不可变的默认值、最小值和最大值。现有默认 500、范围 1–500，同一份规格用于 `KernelConfig` 和 Foundation 的环境变量声明。实际输出上限仍取本次部署配置。 |
+| 诊断和回归用例 | D4 诊断的整次计算观测改用 `calculate_prepared()`，按显式传入的请求控制记录工作线程及结果校验。已有连接级采样属于诊断自身的内部观测。App 测试在公开计算入口观测执行，行情集成测试在 `calculate_with_source()` 观察正式读数请求；解析和行情定位的白盒测试继续在各自负责的位置观察。 |
+
+**影响面和读写。** CodeGraph `codegraph_explore` 核对服务、准备及执行方法、配置和调用者，引用搜索补齐诊断、App 和 Foundation 测试。现有股票、指数行情入口与相关集成验证继续走原调用。准备结果只在单次请求内传递。改动无持久化状态或新增外部配置。隔离测试使用临时资源。正式安装、部署和服务切换按发版流程另行执行。
+
+**失败、中断和成本。** 无效请求在排队前返回错误。工作超时和客户端断开沿用同一控制对象，库完成本次连接清理，App 等实际工作线程退出后再归还名额。失败重试重新准备请求并使用当次资源。一条请求只调用一次解析器、一次计算入口，准备阶段无额外行情读入；预热和读取、单位、分页、响应编码及清理预算沿用现行合同。对照一次失败后的新请求，核对解析、数据读取和并发名额均按请求独立计量。
+
+**验收。** 用现有独立金样核对同步调用和两段执行的指标结果，覆盖跨服务传入准备结果被拒绝、错误不抢名额、解析一次、工作线程与响应结束后才能释放并发名额、超时和断开后下一次可继续计算。配置分别覆盖默认值、允许的下限和上限、部署降低上限以及越界拒绝。用现有页面集成测试核对行情与指标对齐。最后搜索全部生产及诊断调用，确认这些公开接口覆盖本次涉及的私有访问。
+
+**2026-12-02 实施验收。** 以工作区的算子库源码运行 340 项 App、Foundation 和依赖边界回归，另有 12 项股票及指数回归通过临时 PostgreSQL 验证。合成 Parquet 行情上的九转结果与原同步入口、独立预期相同。引用核对确认 App、Foundation 和诊断的目标调用已迁移。D4 历史诊断脚本仍使用旧请求和结果结构，本次只核查调用替换，未重新执行该脚本。正式安装由发版流程完成，App 与提供这些公开接口的算子库版本须一同交付。

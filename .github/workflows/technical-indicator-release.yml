@@ -1,0 +1,68 @@
+name: Technical Indicator Build
+
+on:
+  push:
+    branches:
+      - dev-interface
+      - main
+    paths:
+      - packages/technical_indicators/**
+      - scripts/technical_indicator_release.py
+      - scripts/check_technical_indicator_package.py
+      - .github/workflows/technical-indicator-release.yml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional formal version already committed in package metadata
+        type: string
+      previous_release:
+        description: Full Git SHA of the previous formal release, required with version
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    if: github.ref == 'refs/heads/dev-interface' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      BASE_REVISION: ${{ inputs.previous_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build and verify the indicator wheel
+        run: |
+          args=()
+          if [[ -n "$RELEASE_VERSION" || -n "$BASE_REVISION" ]]; then
+            [[ -n "$RELEASE_VERSION" && "$BASE_REVISION" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'Formal builds require a version and the previous release Git SHA'; exit 1;
+            }
+            args=(--version "$RELEASE_VERSION")
+          fi
+          python -m pip install 'setuptools==78.1.1' 'wheel==0.45.1'
+          bundle="$RUNNER_TEMP/indicators"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            python -I -B scripts/technical_indicator_release.py build "${args[@]}" --base-ref "$BASE_REVISION" "$bundle"
+          else
+            python -I -B scripts/technical_indicator_release.py build "$bundle"
+          fi
+          wheel="$(python -I -B scripts/technical_indicator_release.py verify "${args[@]}" "$bundle")"
+          python -m pip install --no-index --no-deps "$wheel"
+          python -I -B scripts/check_technical_indicator_package.py --installed
+          cat "$bundle/manifest.json"
+
+      - name: Save the wheel and build manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: technical-indicators-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/indicators
+          if-no-files-found: error
