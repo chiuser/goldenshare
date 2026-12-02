@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-02">2026-12-02</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>30 个已注册算子（16 个公开、14 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>18 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>32 个已注册算子（17 个公开、15 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>17 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -417,11 +417,17 @@
             <td>上游为开高低价、前收盘及滚动求和。下游为指标图表。</td>
             <td>AR <code>N−1</code> 根，BR <code>N</code> 根。</td>
           </tr>
+          <tr id="cr-movement">
+            <th scope="row"><code>cr_movement</code><small>内部 · 1.0.0</small></th><td>相对前典型价的幅度</td>
+            <td>输出 <code>max(H−前 TP,0)</code> 与 <code>max(前 TP−L,0)</code>。首根无前值时为空。</td>
+            <td>上游为 <a href="#adjacent-typical-price">相邻典型价</a>和当前高低价，下游为 CR 的两条滚动和。</td>
+            <td>前值由依赖交付。</td>
+          </tr>
           <tr id="cr">
-            <th scope="row"><code>cr</code></th><td>CR 价格动量</td>
-            <td><code>100×SUMₙ(max(H−前 TP,0))/SUMₙ(max(前 TP−L,0))</code>。用前一根典型价通过茅台不复权 <code>N=20</code> 样本对照。</td>
-            <td>上游为 <a href="#typical-price">典型价</a>、高低价及滚动求和。下游为指标图表。</td>
-            <td><code>N</code> 根。</td>
+            <th scope="row"><code>cr</code><small>公开 · 1.0.0</small></th><td>CR 价格动量</td>
+            <td><code>100×SUMₙ(max(H−前 TP,0))/SUMₙ(max(前 TP−L,0))</code>。默认 20，向下合计为零时为空。</td>
+            <td>上游为 <a href="#cr-movement">上下幅度</a>及 <a href="#rolling-sum">滚动求和</a>。下游为指标图表。</td>
+            <td><code>N</code> 根，默认 20 根。</td>
           </tr>
           <tr id="dpo">
             <th scope="row"><code>dpo</code></th><td>DPO 区间震荡线</td>
@@ -451,7 +457,7 @@
       </table>
     </div>
     <p><strong>第二批四项均已注册。</strong> TAQ、WR 和 KDJ 共享滚动高低点。ATR、RSI、DMI 和 ADX 共享 Wilder 平滑。参数、首值、预热推导和验收见<a href="technical-indicator-second-expansion-plan-v1.md">第二批扩充方案</a>和<a href="technical-indicator-second-expansion-low-level-design-v1.md">LLD</a>。</p>
-    <p><strong>第三批阶段一、二已通过验收。</strong> 派生窗口、CCI、共享滚动求和与 MFI 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
+    <p><strong>第三批阶段一至三已通过验收。</strong> CCI、MFI 和 CR 已实现。后续公式与验收顺序见<a href="technical-indicator-third-expansion-plan-v1.md">第三批扩充方案</a>和<a href="technical-indicator-third-expansion-low-level-design-v1.md">LLD</a>。</p>
   </section>
 
   <section id="sources">
