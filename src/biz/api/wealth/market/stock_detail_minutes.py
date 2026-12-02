@@ -13,10 +13,7 @@ from goldenshare_technical_indicators.errors import SourceContractError, SourceR
 from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
 from src.app.exceptions import WebAppError
-from src.biz.schemas.wealth.market.stock_detail_minutes import (
-    StockMinuteChartResponseDto,
-    StockMinuteIndicatorsResponseDto,
-)
+from src.biz.schemas.wealth.market.stock_detail_minutes import StockMinuteChartResponseDto
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import NineTurnContractError
 from src.foundation.clients.local_lake.stock_mins_reader import MinuteReadRequest, MinuteRequestError
 
@@ -39,31 +36,10 @@ def build_router(*, run_page: Callable[..., Awaitable[Response]]) -> APIRouter:
             if "startDate" in request.query_params:
                 raise MinuteRequestError("不支持的查询参数：startDate")
             return await run_page(
-                request, output="chart", arrived_at=monotonic(), debug=bool(debug),
+                request, arrived_at=monotonic(), debug=bool(debug),
                 query=MinuteReadRequest(ts_code, freq, None, end_date, limit, cursor),
             )
         except (MinuteRequestError, NineTurnContractError, TechnicalIndicatorError) as exc:
-            raise _http_error(exc) from exc
-
-    @router.get("/minute-indicators", response_model=StockMinuteIndicatorsResponseDto)
-    async def get_stock_minute_indicators(
-        request: Request,
-        ts_code: str = Query(alias="tsCode"),
-        freq: int = Query(),
-        end_date: date | None = Query(default=None, alias="endDate"),
-        limit: int = Query(default=MAX_MINUTE_PAGE_ROWS, ge=1, le=MAX_MINUTE_PAGE_ROWS),
-        cursor: str | None = Query(default=None),
-        debug: int = Query(default=0, ge=0, le=1),
-        _user: AuthenticatedUser | None = Depends(require_quote_access),
-    ) -> Response:
-        try:
-            if "startDate" in request.query_params:
-                raise MinuteRequestError("不支持的查询参数：startDate")
-            return await run_page(
-                request, output="indicators", arrived_at=monotonic(), debug=bool(debug),
-                query=MinuteReadRequest(ts_code, freq, None, end_date, limit, cursor),
-            )
-        except (MinuteRequestError, TechnicalIndicatorError) as exc:
             raise _http_error(exc) from exc
 
     return router

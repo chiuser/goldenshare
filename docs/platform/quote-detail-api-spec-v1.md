@@ -3,6 +3,8 @@
 > 文档状态：保留，作为 Quote Detail API v1 核心接口专题；不是全量业务 API 的唯一基线。
 >
 > 权威来源：当前实现代码、契约测试和当前消费者；本文档只描述已列明的 Quote v1 接口。
+>
+> 2026-12-02 清退候选已移除 `/api/v1/quote/detail/page-init` 和 `/api/v1/quote/detail/kline`。两条旧地址的取数、参数、回包及指标语义保留为历史记录，正式发布状态见[清退 LLD](../architecture/technical-indicator-unused-http-retirement-low-level-design-v1.md)。相关信息、公告和交易日历仍提供服务。
 
 ## 1. 目标与边界
 
@@ -79,7 +81,7 @@
 
 ---
 
-## 3. 数据能力映射（基于当前数据基座）
+## 3. 数据能力映射（含历史行情接口）
 
 可直接支撑：
 
@@ -102,11 +104,11 @@
 
 ## 4. 接口清单（v1）
 
-1. `GET /api/v1/quote/detail/page-init`
-2. `GET /api/v1/quote/detail/kline`
-3. `GET /api/v1/quote/detail/related-info`
-4. `GET /api/v1/quote/detail/announcements`
-5. `GET /api/v1/market/trade-calendar`
+1. `GET /api/v1/quote/detail/related-info`
+2. `GET /api/v1/quote/detail/announcements`
+3. `GET /api/v1/market/trade-calendar`
+
+已从候选移除的旧路由为 `GET /api/v1/quote/detail/page-init` 和 `GET /api/v1/quote/detail/kline`，原合同见 §6.1 和 §6.2。
 
 ---
 
@@ -124,10 +126,9 @@
 ### 5.2 枚举值
 
 - `security_type`: `stock | index | etf`；未传时由服务端按标的事实自动识别
-- `period`: `day | week | month | minute5 | minute15 | minute30 | minute60 | timeline`
-- `adjustment`: `none | forward | backward`
+- 旧 K 线接口的 `period` 和 `adjustment` 取值见 §6.2 历史合同。
 
-### 5.3 参数校验
+### 5.3 旧 K 线参数校验（历史）
 
 - `index`/`etf` 请求 `forward/backward` 时：
   - v1 返回 `400`（`UNSUPPORTED_ADJUSTMENT`）
@@ -139,7 +140,7 @@
 
 ## 6. 接口详细定义
 
-## 6.1 页面初始化
+## 6.1 页面初始化（历史，候选已移除）
 
 ### 路由
 
@@ -212,7 +213,7 @@
 
 ---
 
-## 6.2 K线与指标序列（核心）
+## 6.2 K线与指标序列（历史，候选已移除）
 
 ### 路由
 
@@ -407,17 +408,12 @@
 错误码表：
 
 - `INVALID_SYMBOL`：标的不存在或无法识别
-- `UNSUPPORTED_PERIOD`：请求分钟周期（v1 不支持）
-- `INVALID_ADJUSTMENT`：请求了不支持的复权枚举值
-- `UNSUPPORTED_ADJUSTMENT`：指数/ETF 请求复权
-- `INVALID_DATE_RANGE`：日期区间非法
-- `INVALID_ARGUMENT`：查询服务无法按当前参数构造结果
+- 旧 K 线请求的周期、复权和日期区间错误保留在 §6.2 历史合同。
 
 ---
 
 ## 8. v1 能力降级说明
 
-- 分钟线：返回 `501/UNSUPPORTED_PERIOD`
 - 公告：返回空数组 + `capability.status=placeholder`，并提供 `capability.reason=announcement_source_not_ready`
 - 相关 ETF：在 `capability` 中标记不可用，不影响主流程
 
@@ -425,16 +421,16 @@
 
 ## 9. 当前实现状态
 
-- `page-init`、`kline`、`related-info`、`trade-calendar`：当前代码已实现，并有接口测试覆盖。
+- `related-info`、`trade-calendar`：当前代码继续提供，并有接口测试覆盖。
 - `announcements`：当前代码已实现为占位接口，返回空列表和 `announcement_source_not_ready` 能力状态。
-- 分钟线/分时：Quote v1 的 `kline` 接口仍按约定返回 `501/UNSUPPORTED_PERIOD`。
+- `page-init`、`kline`：候选返回 404，OpenAPI 移除对应路径。
 - 新增接口或能力的优先级，应在对应专题方案中单独确定，不在本 v1 清单中保留 P0/P1/P2 排序。
 
 ---
 
 ## 10. 验收标准
 
-- 客户端无需自行计算指标，切周期即可直接绘图
-- 同一标的在日/周/月下字段语义一致
+- 验证相关信息、公告和交易日历的响应合同及鉴权。
+- 隔离应用核对两条旧地址返回 404，OpenAPI 移除。
 - 非支持能力返回明确中文错误，不出现内部术语
 - 业务接口与内部运维接口边界清晰，路由不混用

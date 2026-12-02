@@ -6,24 +6,48 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from src.app.auth.dependencies import get_current_user_optional
 from src.app.auth.dependencies import get_web_settings as auth_settings
-from src.app.dependencies import get_db_session
 from src.app.dependencies.stock_minute_technical_indicators import run_stock_minute_page
 from src.app.exceptions import install_exception_handlers
 from src.app.runtime.technical_indicators.composition import create_runtime
-from src.biz.api.wealth.market import stock_detail_minute_nine_turn, stock_detail_minutes
-from src.biz.queries.wealth.market.stock_detail_minutes.stock_minute_calculation_reader import StockMinuteCalculationReader
-from src.biz.queries.wealth.market.stock_minute_nine_turn import stock_minute_nine_turn_query_service
+from src.biz.api.wealth.market import stock_detail_minutes
+from src.biz.services.wealth.market.nine_turn import stock_minute_nine_turn_response
 from src.biz.services.wealth.market.nine_turn.nine_turn_response_policy import NineTurnContractError
+from src.foundation.config.local_minute_capability import LocalMinuteCapability
 from src.foundation.config.settings import Settings
 from tests.foundation.technical_indicators.test_stock_minutes_recent import CODE, _write_factor, _write_minutes, minute
 
 PREFIX = "/wealth/market/stock-detail"
 DAY = "2026-11-17"
+
+
+@pytest.mark.parametrize("minutes_enabled", [True, False], ids=["local", "prod"])
+def test_stock_standalone_minute_routes_retired_from_app_router(monkeypatch, tmp_path, minutes_enabled):
+    from importlib import import_module
+
+    app_router = import_module("src.app.api.v1.router")
+    capability = LocalMinuteCapability(
+        enabled=minutes_enabled, lake_root=tmp_path if minutes_enabled else None, reason_code=None,
+    )
+    monkeypatch.setattr(app_router, "resolve_local_minute_capability", lambda _: capability)
+    monkeypatch.setattr(app_router, "resolve_index_minute_capability", lambda _: capability)
+    target = APIRouter(prefix="/api/v1")
+    app_router._include_local_minute_router(target)
+    app = FastAPI()
+    app.include_router(target)
+
+    with TestClient(app) as client:
+        routes = client.get("/openapi.json").json()["paths"]
+        for endpoint in ("minute-indicators", "minute-nine-turn"):
+            retired = f"/api/v1{PREFIX}/{endpoint}"
+            assert retired not in routes
+            assert client.get(retired).status_code == 404
+            assert (f"/api/v1/wealth/market/index-detail/{endpoint}" in routes) is minutes_enabled
+        assert (f"/api/v1{PREFIX}/minutes" in routes) is minutes_enabled
 
 
 @pytest.fixture
@@ -45,11 +69,7 @@ def minute_client(tmp_path):
     app = FastAPI(lifespan=lifespan)
     install_exception_handlers(app)
     app.include_router(stock_detail_minutes.build_router(run_page=run_stock_minute_page))
-    app.include_router(stock_detail_minute_nine_turn.build_router(run_page=run_stock_minute_page))
     app.dependency_overrides[get_current_user_optional] = lambda: SimpleNamespace(id=1)
-    app.dependency_overrides[get_db_session] = lambda: SimpleNamespace(
-        info={}, get=lambda _, code: SimpleNamespace(security_type="EQUITY") if code == CODE else None,
-    )
     with TestClient(app) as client:
         yield client
 
@@ -74,7 +94,7 @@ def _get(client, path, **params):
     return client.get(f"{PREFIX}/{path}", params={"tsCode": CODE, "freq": 90, "endDate": DAY, **params})
 
 
-def test_stock_minutes_chart_and_standalone_routes_match_one_calculation(minute_client, tmp_path):
+def test_stock_minutes_indicators_and_nine_turn_match_chart_bars(minute_client, tmp_path):
     _sample(tmp_path)
     response = _get(minute_client, "minutes", debug=1)
     assert response.status_code == 200, response.text
@@ -87,15 +107,27 @@ def test_stock_minutes_chart_and_standalone_routes_match_one_calculation(minute_
     assert body["meta"]["limit"] == 500
     assert body["dataStatus"]["status"] == "READY"
     assert body["debugInfo"]["sourceDatasets"] == ["silver/quote/stk_mins", "silver/quote/adj_factor"]
-    indicators = _get(minute_client, "minute-indicators")
-    nine_turn = _get(minute_client, "minute-nine-turn", debug=1)
-    assert indicators.status_code == nine_turn.status_code == 200
-    assert indicators.json()["items"] == body["indicators"]
-    standalone = nine_turn.json()
-    assert standalone.pop("debugInfo")["sourceDatasets"] == body["debugInfo"]["sourceDatasets"]
-    assert standalone == {key: value for key, value in body["nineTurn"].items() if key != "debugInfo"}
+    assert body["nineTurn"]["debugInfo"]["sourceDatasets"] == body["debugInfo"]["sourceDatasets"]
     assert body["nineTurn"]["meta"]["sourceRowCount"] == body["nineTurn"]["meta"]["matchedRowCount"] == 3
     assert body["nineTurn"]["meta"]["missingRowCount"] == 0
+
+
+def test_stock_minutes_retains_nine_turn_markers_on_their_chart_bars(minute_client, tmp_path):
+    closes = zip(((10, 0), (10, 30), (11, 0), (11, 30), (13, 30), (14, 0)), range(10, 16), strict=True)
+    _write_minutes(tmp_path, 30, 17, [
+        (minute(17, hour, minutes), close, close, close, close, 1, close)
+        for (hour, minutes), close in closes
+    ])
+    _write_factor(tmp_path, 17, 2)
+    response = _get(minute_client, "minutes", freq=30)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Both the baseline and current reader return the same five-bar window.
+    assert [row["close"] for row in body["bars"]] == [11, 12, 13, 14, 15]
+    assert [(row["tradeTime"], row["direction"], row["sequenceNumber"]) for row in body["nineTurn"]["markers"]] == [
+        (f"{DAY}T14:00:00+08:00", "UP", 1),
+    ]
+    assert body["bars"][-1]["tradeTime"] == body["nineTurn"]["markers"][0]["tradeTime"]
 
 
 def test_stock_minutes_read_a_legacy_cursor_and_preserve_earlier_same_day_bars(minute_client, tmp_path):
@@ -113,9 +145,15 @@ def test_stock_minutes_read_a_legacy_cursor_and_preserve_earlier_same_day_bars(m
     assert page.json()["bars"][0]["tradeTime"] == f"{DAY}T14:00:00+08:00"
     assert page.json()["meta"]["hasMore"]
     assert _get(minute_client, "minutes", cursor=first["meta"]["nextCursor"]).json()["meta"]["count"] == 2
-    assert _get(minute_client, "minute-indicators", cursor=cursor).status_code == 400
-    nine_cursor = first["nineTurn"]["meta"]["nextCursor"]
-    assert _get(minute_client, "minute-nine-turn", cursor=nine_cursor).json()["meta"]["sourceRowCount"] == 2
+    nested = first["nineTurn"]["meta"]
+    assert nested["hasMore"] is True
+    encoded = nested["nextCursor"]
+    wire = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    assert wire == {
+        "v": 1, "dataset": "stock_minute_nine_turn", "subjectType": "stock", "tsCode": CODE,
+        "freq": 90, "startDate": None, "endDate": DAY, "beforeTradeDate": DAY,
+        "beforeTradeTime": "15:00:00.000000",
+    }
 
 
 def test_stock_minutes_short_period_has_no_nine_turn_and_large_limit_returns_actual_count(minute_client, tmp_path):
@@ -146,41 +184,19 @@ def test_stock_minutes_empty_delayed_and_source_contract_failure(minute_client, 
     response = _get(minute_client, "minutes")
     assert response.status_code == 503
     assert response.json()["code"] == "SM_SOURCE_CONTRACT_INVALID"
-    nine_turn = _get(minute_client, "minute-nine-turn")
-    assert nine_turn.status_code == 500
-    assert nine_turn.json()["code"] == "NT_SOURCE_CONTRACT_INVALID"
 
 
-@pytest.mark.parametrize("security", [None, SimpleNamespace(security_type="INDEX")], ids=["missing", "not-stock"])
-def test_minute_nine_turn_checks_stock_identity_before_reading(minute_client, monkeypatch, security):
-    monkeypatch.setitem(minute_client.app.dependency_overrides, get_db_session,
-                        lambda: SimpleNamespace(info={}, get=lambda *_: security))
-
-    def unexpected_read(*args, **kwargs):
-        pytest.fail("An unsupported stock identity reached the minute reader")
-
-    monkeypatch.setattr(StockMinuteCalculationReader, "read", unexpected_read)
-    response = _get(minute_client, "minute-nine-turn", tsCode="600999.SH")
-    assert response.status_code == 404
-    assert response.json()["code"] == "NT_NOT_FOUND"
-    assert response.json()["message"] == "未找到股票标的：600999.SH"
-
-
-def test_stock_minute_routes_keep_their_contract_error_responses(minute_client, tmp_path, monkeypatch):
+def test_stock_minute_chart_keeps_nine_turn_contract_error_response(minute_client, tmp_path, monkeypatch):
     _sample(tmp_path)
 
     def invalid_marker(**kwargs):
         raise NineTurnContractError("Invalid marker input to the shared assembler")
 
-    monkeypatch.setattr(stock_minute_nine_turn_query_service, "build_nine_turn_response", invalid_marker)
-    for path, status, code, message in (
-        ("minutes", 503, "SM_SOURCE_CONTRACT_INVALID", "分钟源数据合同校验失败。"),
-        ("minute-nine-turn", 500, "NT_SOURCE_CONTRACT_INVALID", "股票分钟九转源数据合同校验失败。"),
-    ):
-        response = _get(minute_client, path)
-        assert response.status_code == status
-        assert response.json()["code"] == code
-        assert response.json()["message"] == message
+    monkeypatch.setattr(stock_minute_nine_turn_response, "build_nine_turn_response", invalid_marker)
+    response = _get(minute_client, "minutes")
+    assert response.status_code == 503
+    assert response.json()["code"] == "SM_SOURCE_CONTRACT_INVALID"
+    assert response.json()["message"] == "分钟源数据合同校验失败。"
 
 
 @pytest.mark.parametrize("params", [{"freq": 2}, {"startDate": "2023-12-31"}, {"startDate": "2026-11-18"}])
@@ -207,9 +223,8 @@ def test_stock_minutes_use_existing_auth_and_reject_oversized_final_body(minute_
     assert response.json()["code"] == "SM_REQUEST_INVALID"
 
 
-@pytest.mark.parametrize("route", ("minutes", "minute-indicators", "minute-nine-turn"))
 @pytest.mark.parametrize("limit", (None, "1", "300", "500", "501", "0", "1.5"))
-def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, route, limit):
+def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, limit):
     from goldenshare_technical_indicators.service import TechnicalIndicatorService
     from src.app.dependencies import stock_minute_technical_indicators as dependency
 
@@ -229,18 +244,14 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
     monkeypatch.setattr(dependency, "_execute", execute)
     monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", calculate)
     if limit is None:
-        spec = minute_client.get("/openapi.json").json()["paths"][f"{PREFIX}/{route}"]["get"]
+        spec = minute_client.get("/openapi.json").json()["paths"][f"{PREFIX}/minutes"]["get"]
         assert all(item["name"] != "startDate" for item in spec["parameters"])
         parameter = next(param for param in spec["parameters"] if param["name"] == "limit")
-        if route == "minute-nine-turn":
-            assert "默认 500，范围 1–500" in parameter["description"]
-        else:
-            schema = parameter["schema"]
-            assert (schema["minimum"], schema["maximum"], schema["default"]) == (1, 500, 500)
-    response = _get(minute_client, route, **({"limit": limit} if limit is not None else {}))
+        schema = parameter["schema"]
+        assert (schema["minimum"], schema["maximum"], schema["default"]) == (1, 500, 500)
+    response = _get(minute_client, "minutes", **({"limit": limit} if limit is not None else {}))
     if limit in {"501", "0", "1.5"}:
-        expected = (400, "NT_REQUEST_INVALID") if route == "minute-nine-turn" else (422, "validation_error")
-        assert (response.status_code, response.json()["code"]) == expected
+        assert (response.status_code, response.json()["code"]) == (422, "validation_error")
         assert submitted == calculated == []
     else:
         assert response.status_code == 200, response.text
@@ -248,12 +259,7 @@ def test_stock_minute_page_request_size(minute_client, tmp_path, monkeypatch, ro
         assert calculated == [int(limit) if limit is not None else 500]
 
 
-@pytest.mark.parametrize("route,dataset,error", (
-    ("minutes", "bars", "SM_REQUEST_INVALID"),
-    ("minute-indicators", "indicators", "SM_REQUEST_INVALID"),
-    ("minute-nine-turn", "stock_minute_nine_turn", "NT_REQUEST_INVALID"),
-))
-def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, monkeypatch, route, dataset, error):
+def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, monkeypatch):
     from goldenshare_technical_indicators.service import TechnicalIndicatorService
     from src.app.dependencies import stock_minute_technical_indicators as dependency
 
@@ -273,23 +279,21 @@ def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, 
     monkeypatch.setattr(dependency, "_execute", observe_execute)
     monkeypatch.setattr(TechnicalIndicatorService, "calculate_with_source", observe_calculate)
     params = [("tsCode", CODE), ("freq", "90"), ("endDate", DAY), ("limit", "2")]
-    path = f"{PREFIX}/{route}"
+    path = f"{PREFIX}/minutes"
     for values in ((DAY,), ("",), ("bad",), (DAY, DAY)):
         response = minute_client.get(path, params=[*params, *(("startDate", value) for value in values)])
-        assert (response.status_code, response.json()["code"]) == (400, error)
+        assert (response.status_code, response.json()["code"]) == (400, "SM_REQUEST_INVALID")
     assert submitted == calculated == []
 
     def cursor(start):
-        payload = {"v": 1, "dataset": dataset, "tsCode": CODE, "freq": 90, "startDate": start, "endDate": DAY,
+        payload = {"v": 1, "dataset": "bars", "tsCode": CODE, "freq": 90, "startDate": start, "endDate": DAY,
                    "beforeTradeDate": DAY, "beforeTradeTime": "14:00:00.000000"}
-        if route == "minute-nine-turn":
-            payload["subjectType"] = "stock"
         return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
 
-    rejected = _get(minute_client, route, limit=2, cursor=cursor(DAY))
-    assert (rejected.status_code, rejected.json()["code"]) == (400, error)
+    rejected = _get(minute_client, "minutes", limit=2, cursor=cursor(DAY))
+    assert (rejected.status_code, rejected.json()["code"]) == (400, "SM_REQUEST_INVALID")
     assert calculated == []
-    first = _get(minute_client, route, limit=2)
+    first = _get(minute_client, "minutes", limit=2)
     assert first.status_code == 200
     meta = first.json()["meta"]
     assert meta["startDate"] is None
@@ -297,12 +301,10 @@ def test_stock_minute_retired_start_date_and_v1_cursor(minute_client, tmp_path, 
     assert json.loads(base64.urlsafe_b64decode(encoded+"="*(-len(encoded)%4))) == json.loads(
         base64.urlsafe_b64decode(cursor(None)+"="*(-len(cursor(None))%4))
     )
-    continued = _get(minute_client, route, limit=2, cursor=cursor(None))
+    continued = _get(minute_client, "minutes", limit=2, cursor=cursor(None))
     assert continued.status_code == 200, continued.text
     assert continued.json()["meta"]["nextCursor"] is None
-    if route != "minute-nine-turn":
-        field = "bars" if route == "minutes" else "items"
-        assert continued.json()[field][-1]["tradeTime"] < first.json()[field][0]["tradeTime"]
+    assert continued.json()["bars"][-1]["tradeTime"] < first.json()["bars"][0]["tradeTime"]
     assert calculated == [(DAY, 2), (DAY, 2)]
 
 

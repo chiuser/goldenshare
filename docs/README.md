@@ -112,6 +112,8 @@ docs/
 - [趋势通道算子及股票、上证接入方案 v1（阶段一算子已实现；股票、上证业务未接入）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-trend-channel-plan-v1.md)
 - [趋势通道算子及股票、上证接入 LLD v1（四轨、0.01 误差、500 根分页和独立清理阶段）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-trend-channel-low-level-design-v1.md)
 - [本地后端股票与指数技术指标来源（HTML）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-local-backend-source-audit-v1.html)
+- [股票分钟独立接口与通用行情旧接口清退方案](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-unused-http-retirement-plan-v1.md)
+- [股票分钟独立接口与通用行情旧接口清退 LLD](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-unused-http-retirement-low-level-design-v1.md)
 - [本地股票分钟线接入技术指标算子库方案 v1（已完成本地接口及页面验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-stock-minute-plan-v1.md)
 - [本地股票分钟线接入技术指标算子库 LLD v1（含三个阶段验收记录）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-stock-minute-low-level-design-v1.md)
 - [计算算子共享包落地方案 v1（0.1.0 已完成迁移及本地验收）](/Users/congming/github/goldenshare/docs/architecture/calculation-operator-shared-package-plan-v1.md)

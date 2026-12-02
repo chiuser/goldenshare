@@ -66,16 +66,6 @@ def parse_debug(raw_value: str | None) -> bool:
     return value == "1"
 
 
-def parse_stock_nine_turn_freq(raw_value: str | None) -> int:
-    value = "" if raw_value is None else raw_value
-    if not value.isdigit():
-        raise NineTurnParameterError("freq 必须是整数分钟频率。")
-    normalized = int(value)
-    if normalized not in {30, 60, 90, 120}:
-        raise NineTurnParameterError("股票九转 freq 只允许 30/60/90/120。")
-    return normalized
-
-
 def parse_index_nine_turn_freq(raw_value: str | None) -> int:
     value = "" if raw_value is None else raw_value
     if not value.isdigit():

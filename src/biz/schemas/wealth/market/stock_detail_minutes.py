@@ -80,14 +80,3 @@ class StockMinutesResponseDto(BaseModel):
 class StockMinuteChartResponseDto(StockMinutesResponseDto):
     indicators: list[StockMinuteIndicatorDto]
     nine_turn: NineTurnSeriesDto | None = Field(alias="nineTurn")
-
-
-class StockMinuteIndicatorsResponseDto(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    ts_code: str = Field(alias="tsCode")
-    freq: MinuteFrequency
-    items: list[StockMinuteIndicatorDto]
-    meta: MinutePageMeta
-    data_status: MinuteDataStatus = Field(alias="dataStatus")
-    debug_info: dict[str, Any] | None = Field(default=None, alias="debugInfo")

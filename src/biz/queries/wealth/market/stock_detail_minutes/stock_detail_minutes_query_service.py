@@ -1,23 +1,22 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any
 
 from src.biz.queries.wealth.market.stock_detail_minutes.stock_minute_calculation_reader import (
     SHANGHAI,
-    STOCK_MINUTE_SOURCES,
     StockMinuteCalculationReader,
-)
-from src.biz.queries.wealth.market.stock_minute_nine_turn.stock_minute_nine_turn_query_service import (
-    StockMinuteNineTurnQueryService,
 )
 from src.biz.schemas.wealth.market.stock_detail_minutes import (
     MinuteDataStatus,
     MinutePageMeta,
     StockMinuteBarDto,
     StockMinuteIndicatorDto,
-    StockMinuteIndicatorsResponseDto,
     StockMinuteChartResponseDto,
+)
+from src.biz.services.wealth.market.nine_turn.stock_minute_nine_turn_response import (
+    STOCK_MINUTE_SOURCES,
+    build_stock_minute_nine_turn_response,
 )
 from src.foundation.clients.local_lake.stock_mins_reader import (
     MinuteReadPage,
@@ -31,9 +30,11 @@ class StockMinuteQueryService:
         self._reader = reader
 
     def read_chart(self, request: MinuteReadRequest, *, debug: bool) -> StockMinuteChartResponseDto:
-        page, window = self._reader.read(request, output="chart")
+        page, window = self._reader.read(request)
         nine_turn = (
-            StockMinuteNineTurnQueryService.to_response(page, window, request, debug=debug)
+            build_stock_minute_nine_turn_response(
+                page, request, end_date=window.query_end_date, expected_end_date=window.expected_end_date, debug=debug,
+            )
             if request.freq in SUPPORTED_STOCK_NINE_TURN_FREQS else None
         )
         return StockMinuteChartResponseDto(
@@ -44,18 +45,7 @@ class StockMinuteQueryService:
             nineTurn=nine_turn,
             meta=self._to_meta(page, end_date=window.query_end_date, limit=request.limit),
             dataStatus=self._to_status(page, expected_end_date=window.expected_end_date),
-            debugInfo=self._debug_info(page, debug=debug, dataset="bars", expected_end_date=window.expected_end_date),
-        )
-
-    def read_indicators(self, request: MinuteReadRequest, *, debug: bool) -> StockMinuteIndicatorsResponseDto:
-        page, window = self._reader.read(request, output="indicators")
-        return StockMinuteIndicatorsResponseDto(
-            tsCode=request.ts_code.strip().upper(),
-            freq=request.freq,
-            items=[self._to_indicator(row) for row in page.rows],
-            meta=self._to_meta(page, end_date=window.query_end_date, limit=request.limit),
-            dataStatus=self._to_status(page, expected_end_date=window.expected_end_date),
-            debugInfo=self._debug_info(page, debug=debug, dataset="indicators", expected_end_date=window.expected_end_date),
+            debugInfo=self._debug_info(page, debug=debug, expected_end_date=window.expected_end_date),
         )
 
     @staticmethod
@@ -138,13 +128,12 @@ class StockMinuteQueryService:
         page: MinuteReadPage,
         *,
         debug: bool,
-        dataset: Literal["bars", "indicators"],
         expected_end_date: date | None,
     ) -> dict[str, Any] | None:
         if not debug:
             return None
         return {
-            "dataset": dataset,
+            "dataset": "bars",
             "sourceDatasets": list(STOCK_MINUTE_SOURCES),
             "expectedEndDate": expected_end_date,
             "scannedFileCount": page.scanned_file_count,

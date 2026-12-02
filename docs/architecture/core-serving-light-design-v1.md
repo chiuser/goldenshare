@@ -2,6 +2,8 @@
 
 更新时间：2026-09-08。状态：当前代码说明与原设计目标的区分记录。本专题保留仍在使用的 Light 能力，不新增表、开关、任务或刷新机制。
 
+2026-12-02 补记。通用行情旧页面初始化和 K 线的业务读取已从清退候选删除，§2 记录的是原读取行为。股票日线实体、配置和刷新入口见后续各节，实际发布状态见[清退 LLD](technical-indicator-unused-http-retirement-low-level-design-v1.md)。
+
 ## 1. 范围与定位
 
 数据分层、是否保留 Raw、数值类型、主键、分区与索引统一遵守 [Foundation 研发基线](/Users/congming/github/goldenshare/docs/architecture/foundation-current-standards.md)。不能从早期 Light 方案推出“所有数据集必须存 Raw”“所有价格默认 DOUBLE”或“所有主键都是 ts_code/trade_date”。
@@ -10,14 +12,14 @@
 
 | 现行场景 | 实际职责 |
 | --- | --- |
-| `equity_daily_bar_light` | 从 `core_serving.equity_daily_bar` 刷新的股票日线实体投影，部分 Quote 查询优先读取 |
+| `equity_daily_bar_light` | 从 `core_serving.equity_daily_bar` 刷新的股票日线实体投影，旧通用行情曾优先读取 |
 | news、major_news、st 等 Raw-backed 视图 | 由对应 Definition 的 Raw 写入与视图提供查询；不能一律套用日线实体刷新任务 |
 
 具体交付、路径和 writer 分别读取 `storage.delivery_mode/layer_plan/write_path`；不能只根据 schema 名称判断是否需要刷新。定义入口：[news.py](/Users/congming/github/goldenshare/src/foundation/datasets/definitions/news.py)、[reference_master.py](/Users/congming/github/goldenshare/src/foundation/datasets/definitions/reference_master.py)。
 
 新增物理性能投影仍须有明确高频瓶颈及字段/一致性设计，不强制所有数据集接入 Light。多源映射与发布见 [多源专题](/Users/congming/github/goldenshare/docs/architecture/dataset-publish-governance-spec-v1.md)，不新增一套 pipeline mode 或强制物理 Std 层。
 
-## 2. 股票日线的读取开关
+## 2. 旧通用行情的股票日线读取开关（历史）
 
 以下配置已存在，不是“建议新增”，定义在 [Settings](/Users/congming/github/goldenshare/src/foundation/config/settings.py)：
 
@@ -26,7 +28,7 @@
 | `BIZ_USE_SERVING_LIGHT` | `true` | 在接入该开关的股票日线读取方法中优先用 Light |
 | `BIZ_SERVING_FALLBACK` | `true` | 在上述读取方法中允许 Light 未命中或捕获到 SQLAlchemy 错误后尝试 Serving |
 
-实际消费者：[QuoteQueryService](/Users/congming/github/goldenshare/src/biz/queries/quote_query_service.py)的 `_stock_daily_models_for_read()` 及其读取方法。
+原消费者是 `QuoteQueryService._stock_daily_models_for_read()` 及其读取方法。
 
 - use=false：该读取路径只选 `EquityDailyBar`。
 - use=true、fallback=true：按 Light、Serving 顺序尝试。

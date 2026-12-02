@@ -273,7 +273,7 @@ class StockMinuteChartResponseDto(StockMinutesResponseDto):
 实现 §6 并更新当前 HTTP 说明。在真实只读 DG 和临时本地服务上验证三条入口。
 
 - 用正常鉴权和配置矩阵回归 local 开／关与 Prod 路由。测试一次回包含行情和指标，原有行情字段仍可读取，覆盖原 v1 游标、日期窗口、默认 500 根、跨年、空态和延迟。代表性大 limit 不足时返回实际根数，触及 5 MB 的请求按合同拒绝。
-- 用浏览器验证一只代表股票的 30／1／90／120 分钟，以及另外三档的 HTTP 结果。核对一次请求内 K 线、MACD／KDJ、九转时间对齐，产品周期和图层开关正确，原先三次请求收敛成一次。断开或切换频率之后完成重试与资源审计。 [行情 API 回归](../../tests/web/test_stock_detail_minutes_api.py) · [九转 API 回归](../../tests/web/test_wealth_stock_minute_nine_turn_api.py) · [页面消费用例](../../wealth/src/features/stock-detail/api/stockMinuteViewModelAdapter.test.ts)
+- 用浏览器验证一只代表股票的 30／1／90／120 分钟，以及另外三档的 HTTP 结果。核对一次请求内 K 线、MACD／KDJ、九转时间对齐，产品周期和图层开关正确，原先三次请求收敛成一次。断开或切换频率之后完成重试与资源审计。 [行情 API 回归](../../tests/web/test_stock_detail_minutes_api.py) · [九转随合并接口回归及独立入口的清退记录](technical-indicator-unused-http-retirement-low-level-design-v1.md) · [页面消费用例](../../wealth/src/features/stock-detail/api/stockMinuteViewModelAdapter.test.ts)
 - 用真实调用路径和引用清单确认三条股票分钟详情接口不再读 DG 前复权成品。记录各成品还服务的其他接口、研究和 DG 下游依赖。停止生产或回刷属于后续单独动作。
 
 ## 9. 阶段 1 独立验收记录

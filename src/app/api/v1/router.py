@@ -184,10 +184,9 @@ def _include_local_minute_router(target_router: APIRouter) -> None:
     capability = resolve_local_minute_capability(get_settings())
     if capability.enabled:
         from src.app.dependencies.stock_minute_technical_indicators import run_stock_minute_page
-        from src.biz.api.wealth.market import stock_detail_minute_nine_turn, stock_detail_minutes
+        from src.biz.api.wealth.market import stock_detail_minutes
 
         target_router.include_router(stock_detail_minutes.build_router(run_page=run_stock_minute_page))
-        target_router.include_router(stock_detail_minute_nine_turn.build_router(run_page=run_stock_minute_page))
 
     index_capability = resolve_index_minute_capability(get_settings())
     if index_capability.enabled:

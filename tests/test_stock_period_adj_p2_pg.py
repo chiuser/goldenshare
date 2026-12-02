@@ -515,11 +515,8 @@ def test_ambiguous_identity_mapping_is_reported_not_chosen(pg):
             period_inputs(session,day=date(2026,11,13),freq='month')
 
 
-@pytest.mark.parametrize('adjustment,expected',[('forward',Decimal('11.14')),('backward',Decimal('1582.95'))])
-def test_quote_real_unique_period_pagination_and_indicator_input(pg,adjustment,expected):
-    from src.biz.queries.quote_query_service import QuoteQueryService,ResolvedInstrument
+def test_replication_publishes_unique_periods_and_both_adjustments(pg):
     from src.foundation.ingestion.stock_period_adj_delivery import republish_groups,bounded_transaction,acquire_writer
-    from src.foundation.datasets.stock_period_adj_contracts import period_start
     rows=literal_rows()
     older={**rows[0],'trade_date':date(2020,1,31)}
     policy=get_dataset_definition('stk_period_bar_adj_month').planning.stock_period_adj_policy
@@ -529,18 +526,13 @@ def test_quote_real_unique_period_pagination_and_indicator_input(pg,adjustment,e
             acquire_writer(session,'month')
             republish_groups(session,[('000001.SZ',date(2020,1,1)),('000001.SZ',date(2020,2,1))],'month',policy,lambda:None)
             session.commit()
-        instrument=ResolvedInstrument(ts_code='000001.SZ',symbol='000001',market='CN',security_type='stock',
-            name='平安银行',exchange='SZSE',industry=None,list_status='L')
-        query=QuoteQueryService()
-        latest=query.build_kline(session,instrument=instrument,period='month',adjustment=adjustment,start_date=None,end_date=None,limit=1)
-        assert latest.meta.bar_count==1 and latest.bars[0].close==expected
-        assert latest.meta.has_more_history and latest.meta.next_start_date==date(2020,1,31)
-        before=query.build_kline(session,instrument=instrument,period='month',adjustment=adjustment,start_date=None,end_date=latest.meta.next_start_date,limit=1)
-        assert before.meta.bar_count==1 and not before.meta.has_more_history
-        assert before.bars[0].trade_date==date(2020,1,31)
-        both=query._load_stock_period_points(session,ts_code='000001.SZ',period='month',adjustment=adjustment,
-            start_date=None,end_date=None,limit=100)
-        assert [point.trade_date for point in both]==[date(2020,1,31),date(2020,2,29)]
+        published = session.scalars(
+            select(Serving).where(Serving.ts_code == '000001.SZ', Serving.freq == 'month')
+            .order_by(Serving.trade_date)
+        ).all()
+        assert [row.trade_date for row in published] == [date(2020, 1, 31), date(2020, 2, 29)]
+        assert published[-1].close_qfq == Decimal('11.14')
+        assert published[-1].close_hfq == Decimal('1582.95')
 
 
 def test_cancel_immediately_after_commit_reports_committed_unit(pg,monkeypatch):

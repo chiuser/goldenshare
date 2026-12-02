@@ -1,4 +1,4 @@
-"""LLD13.30: real API/worker/client/PostgreSQL/Quote chain on isolated resources.
+"""LLD13.30: real API/worker/client/PostgreSQL publication chain on isolated resources.
 
 Only external platform responses, authentication and unrelated app lifespan are
 replaced. Fault injection acts after a real business commit or in observations;
@@ -160,12 +160,12 @@ def view(api, task_id):
     return response.json()
 
 
-def quote(api, *, code=CODES[0],freq='month',adjustment='forward',limit=300,end=None):
-    params={'ts_code':code,'security_type':'stock','period':freq,'adjustment':adjustment,'limit':limit}
-    if end: params['end_date']=end
-    response=api.get('/api/v1/quote/detail/kline',params=params)
-    assert response.status_code==200,response.text
-    return response.json()
+def published_bars(pg, *, code=CODES[0], freq='month'):
+    with Session(pg) as session:
+        return session.scalars(
+            select(Serving).where(Serving.ts_code == code, Serving.freq == freq)
+            .order_by(Serving.trade_date)
+        ).all()
 
 
 def removal(code=CODES[0],stamp='2020-02-29',freq='month'):
@@ -241,7 +241,7 @@ def test_cancel_after_real_commit_resume_remaining_and_replay(pg,api,platform,re
         assert session.scalar(select(func.count()).select_from(Delivery).where(Delivery.record_kind=='unit'))==2
         assert session.scalar(select(func.count()).select_from(Raw))==4
         assert session.scalar(select(func.count()).select_from(Serving))==2
-    assert all(quote(api,code=code)['meta']['bar_count']==1 for code in CODES)
+    assert all(len(published_bars(pg, code=code)) == 1 for code in CODES)
     record_property('final_readback_seconds',time.perf_counter()-started)
 
 
@@ -265,7 +265,7 @@ def test_process_exit_reconciles_node_and_resume_uses_committed_business_fact(pg
     resumed=submit(api,resume=task); assert run(pg,resumed)=='success'
     assert [req['params']['ts_code'] for req in platform['requests']]==list(CODES)
     assert view(api,resumed)['progress']['unit_done']==2
-    assert all(quote(api,code=code)['meta']['bar_count']==1 for code in CODES)
+    assert all(len(published_bars(pg, code=code)) == 1 for code in CODES)
 
 
 def test_schedule_api_binds_dual_probes_current_then_shared_daily_history(pg,api,platform):
@@ -328,7 +328,7 @@ def test_schedule_api_binds_dual_probes_current_then_shared_daily_history(pg,api
 
 
 @pytest.mark.parametrize('freq,period',[('week','20261113'),('month','20261130')])
-def test_formal_api_current_client_database_and_quote_chain(pg,api,platform,freq,period):
+def test_formal_api_current_client_and_serving_publication(pg,api,platform,freq,period):
     platform['reply']=lambda req:[source_row(code=code,freq=freq,stamp=date.fromisoformat('2026-11-13' if freq=='week' else '2026-11-30')) for code in CODES]
     task_id=submit(api,freq=freq,kind='current_period',day=date(2026,11,13))
     assert view(api,task_id)['run']['status']=='queued'
@@ -343,38 +343,37 @@ def test_formal_api_current_client_database_and_quote_chain(pg,api,platform,freq
     result=view(api,task_id)
     assert (result['progress']['unit_done'],result['progress']['unit_total'],result['progress']['rows_saved'])==(1,1,2)
     assert result['nodes'][0]['status']=='success'
-    bars=quote(api,freq=freq)
-    assert bars['meta']['bar_count']==1 and Decimal(str(bars['bars'][0]['close']))==Decimal('11.14')
-    assert bars['bars'][0]['trade_date']==('2026-11-13' if freq=='week' else '2026-11-30')
+    bars = published_bars(pg, freq=freq)
+    assert len(bars) == 1 and bars[0].close_qfq == Decimal('11.14')
+    assert bars[0].trade_date == (date(2026, 11, 13) if freq == 'week' else date(2026, 11, 30))
     with Session(pg) as session:
         assert session.scalar(select(func.count()).select_from(Raw).where(Raw.freq==freq))==2
         assert session.scalar(select(func.count()).select_from(Serving).where(Serving.freq==freq))==2
 
 
-def test_history_to_quote_pagination_withdrawal_and_combination(pg,api,platform):
+def test_history_publication_withdrawal_and_combination(pg,api,platform):
     platform['reply']=lambda req:[*history_reply(req),source_row(code=req['params']['ts_code'],stamp=date(2020,1,31))]
     initial=submit(api,codes=list(CODES)); assert run(pg,initial)=='success'
     assert [req['params'] for req in platform['requests']]==[
         {'ts_code':code,'freq':'month','limit':6000,'offset':0} for code in CODES]
-    latest=quote(api,limit=1)
-    assert latest['meta']=={'bar_count':1,'has_more_history':True,'next_start_date':'2020-01-31'}
-    assert latest['bars'][0]['trade_date']=='2020-02-29' and Decimal(str(latest['bars'][0]['close']))==Decimal('11.14')
-    older=quote(api,limit=1,end=latest['meta']['next_start_date'])
-    assert older['bars'][0]['trade_date']=='2020-01-31' and not older['meta']['has_more_history']
-    assert Decimal(str(quote(api,adjustment='backward')['bars'][-1]['close']))==Decimal('1582.95')
+    bars = published_bars(pg)
+    assert [bar.trade_date for bar in bars] == [date(2020, 1, 31), date(2020, 2, 29)]
+    assert bars[-1].close_qfq == Decimal('11.14')
+    assert bars[-1].close_hfq == Decimal('1582.95')
     previous_calls=len(platform['requests'])
     withdraw=submit(api,kind='remove_keys',keys=[removal()]); assert run(pg,withdraw)=='success'
     assert len(platform['requests'])==previous_calls
-    remaining=quote(api,limit=1)
-    assert remaining['bars'][0]['trade_date']=='2020-02-28' and Decimal(str(remaining['bars'][0]['close']))==Decimal('12.01')
+    remaining = published_bars(pg)
+    assert remaining[-1].trade_date == date(2020, 2, 28)
+    assert remaining[-1].close_qfq == Decimal('12.01')
     combination=submit(api,kind='stock_history_and_remove',codes=[CODES[0]],keys=[removal(),removal(CODES[1])])
     assert run(pg,combination)=='success'
     assert len(platform['requests'])==previous_calls+1
     for code in CODES:
-        assert quote(api,code=code,limit=1)['bars'][0]['trade_date']=='2020-02-28'
+        assert published_bars(pg, code=code)[-1].trade_date == date(2020, 2, 28)
     empty=submit(api,kind='remove_keys',keys=[removal(stamp='2020-02-28'),removal(stamp='2020-01-31')])
-    assert run(pg,empty)=='success' and quote(api)['bars']==[]
-    assert quote(api,code=CODES[1])['meta']['bar_count']==2
+    assert run(pg,empty)=='success' and published_bars(pg) == []
+    assert len(published_bars(pg, code=CODES[1])) == 2
 
 
 def test_closed_period_full_market_and_older_history_cannot_overwrite_current(pg,api,platform):
@@ -382,7 +381,7 @@ def test_closed_period_full_market_and_older_history_cannot_overwrite_current(pg
     period=submit(api,kind='period',period=date(2020,2,29)); assert run(pg,period)=='success'
     platform['reply']=lambda req:[source_row(code=req['params']['ts_code'],end=date(2026,11,13),qfq='9.99')]
     history=submit(api,codes=[CODES[0]]); assert run(pg,history)=='success'
-    assert Decimal(str(quote(api,limit=1)['bars'][0]['close']))==Decimal('11.14')
+    assert published_bars(pg)[-1].close_qfq == Decimal('11.14')
     with Session(pg) as session:
         fact=session.scalar(select(Delivery).where(Delivery.record_kind=='unit',Delivery.purpose=='stock_history'))
         assert fact.payload['raw_written']==0 and fact.payload['raw_protected']==1
@@ -399,7 +398,7 @@ def test_real_http_full_page_then_short_page_counts_and_deduplicates(pg,api,plat
     with Session(pg) as session:
         fact=session.scalar(select(Delivery).where(Delivery.record_kind=='unit'))
         assert (fact.payload['source_received'],fact.payload['source_unique'],fact.payload['pages'])==(6001,1,2)
-    assert quote(api)['meta']['bar_count']==1
+    assert len(published_bars(pg)) == 1
 
 
 @pytest.mark.parametrize('failure',['api_error','missing_field'])
@@ -416,7 +415,7 @@ def test_source_failure_is_not_zero_and_original_scope_can_resume(pg,api,platfor
     assert len(platform['requests'])==1
     platform['reply']=history_reply
     recovered=submit(api,resume=task); assert run(pg,recovered)=='success'
-    assert quote(api)['bars'][0]['trade_date']=='2020-02-29'
+    assert published_bars(pg)[0].trade_date == date(2020, 2, 29)
 
 
 def test_observation_failure_does_not_rollback_real_client_business_commit(pg,api,platform,monkeypatch):
@@ -428,4 +427,4 @@ def test_observation_failure_does_not_rollback_real_client_business_commit(pg,ap
     assert view(api,task)['nodes'][0]['status']=='success'
     calls=len(platform['requests']); replay=submit(api,resume=task)
     assert run(pg,replay)=='success' and len(platform['requests'])==calls
-    assert quote(api)['meta']['bar_count']==1
+    assert len(published_bars(pg)) == 1

@@ -80,7 +80,7 @@
 2. 普通发布检查 /api/health 与 /api/v1/health；QTF-only 和维护模式不能据脚本结束宣称 Web 已验收。
 3. 对受影响服务独立检查 active/enabled 和日志。当前 print_service_status 对失败也返回成功，因此“分层发版完成”不证明所有服务 active。
 4. 核对登录、受保护接口和权限错误；按实际改动验证页面/任务链，而非只看健康 HTTP 200。
-5. Quote 专题按[现行 API 合同](/Users/congming/github/goldenshare/docs/platform/quote-detail-api-spec-v1.md)与测试验证 page-init、kline、related-info、announcements、交易日历及错误语义，不在发布文档复制可能漂移的周期/复权限制。Wealth/Ops/QTF 分别补受影响合同验收。
+5. Quote 专题按[现行 API 合同](/Users/congming/github/goldenshare/docs/platform/quote-detail-api-spec-v1.md)与测试验证 related-info、announcements、交易日历及错误语义。发布清退候选时另按[清退 LLD](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-unused-http-retirement-low-level-design-v1.md)核对旧 page-init、kline 返回 404 和 OpenAPI 退出。Wealth/Ops/QTF 分别补受影响合同验收。
 6. 记录未检查项、失败和后续恢复，不把本轮文档静态核对当作生产验收。
 
 ## 6. 回退与失败处理

@@ -1,8 +1,7 @@
-"""Run the local stock minute APIs in the shared calculation runtime."""
+"""Run the local stock minute chart in the shared calculation runtime."""
 
 import anyio
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
-from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -11,10 +10,6 @@ from src.app.runtime.technical_indicators.execution import _execute
 from src.biz.queries.wealth.market.stock_detail_minutes.stock_detail_minutes_query_service import StockMinuteQueryService
 from src.biz.queries.wealth.market.stock_detail_minutes.stock_minute_calculation_reader import (
     StockMinuteCalculationReader,
-    StockMinuteOutput,
-)
-from src.biz.queries.wealth.market.stock_minute_nine_turn.stock_minute_nine_turn_query_service import (
-    StockMinuteNineTurnQueryService,
 )
 from src.foundation.clients.local_lake.stock_mins_reader import MinuteReadRequest, MinuteRequestError
 
@@ -23,8 +18,7 @@ MAX_RESPONSE_BYTES = 5_000_000
 
 
 async def run_stock_minute_page(
-    request: Request, *, output: StockMinuteOutput, arrived_at: float,
-    query: MinuteReadRequest, debug: bool, session: Session | None = None,
+    request: Request, *, arrived_at: float, query: MinuteReadRequest, debug: bool,
 ) -> Response:
     runtime = getattr(request.app.state, "technical_indicator_runtime", None)
     if runtime is None:
@@ -38,14 +32,7 @@ async def run_stock_minute_page(
         )
 
         reader = StockMinuteCalculationReader(service.calculate_with_source)
-        if output == "nine_turn":
-            result = StockMinuteNineTurnQueryService(reader).read(session, options, debug=debug)
-        else:
-            query_service = StockMinuteQueryService(reader)
-            result = (
-                query_service.read_chart(options, debug=debug) if output == "chart"
-                else query_service.read_indicators(options, debug=debug)
-            )
+        result = StockMinuteQueryService(reader).read_chart(options, debug=debug)
         body = result.model_dump_json(by_alias=True).encode("utf-8")
         if len(body) > MAX_RESPONSE_BYTES:
             raise MinuteRequestError("响应超过 5MB，请降低 limit 或使用 cursor 分页。")
