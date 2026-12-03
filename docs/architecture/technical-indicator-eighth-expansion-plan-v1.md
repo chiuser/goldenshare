@@ -1,6 +1,6 @@
 # 技术指标算子库第八批扩充方案 v1
 
-**2026-12-03 · 业务口径已确认，待开工。** 依次交付连涨连跌计数、新高新低计数和 XSII 薛斯通道 II。三项首版均适用于股票日线不复权及前复权。DPO、MASS、OBV 沿用暂缓决定。 [第八批 LLD](technical-indicator-eighth-expansion-low-level-design-v1.md) · [第七批 XSII 复算记录](technical-indicator-seventh-expansion-plan-v1.md#4-xsii-薛斯通道-ii)
+**2026-12-03 · 三阶段已验收。** 已交付连涨连跌计数、新高新低计数和 XSII 薛斯通道 II。三项首版均适用于股票日线不复权及前复权。DPO、MASS、OBV 沿用暂缓决定。 [第八批 LLD 与验收](technical-indicator-eighth-expansion-low-level-design-v1.md#9-阶段三独立审计与总回归) · [第七批 XSII 复算记录](technical-indicator-seventh-expansion-plan-v1.md#4-xsii-薛斯通道-ii)
 
 ## 1. 计数从本次返回页开始
 

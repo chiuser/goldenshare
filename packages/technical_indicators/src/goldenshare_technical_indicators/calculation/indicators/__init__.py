@@ -9,7 +9,7 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         adjacent_typical_price, asi, atr, bbi, bias, bollinger_bands, brar, cci, close_lag, cr, dfma, dmi,
         donchian_channel, ema, emv, extreme_days, kdj, keltner_channel, macd, mfi, moving_average, mtm, nine_turn, price,
         psy, roc, rolling_extrema, rolling_sum, rsi, series_lag, series_sma, streak, trend_channel, trix, true_range,
-        vr, wilder, williams_r,
+        vr, wilder, williams_r, xsii,
     )
 
     nine_turn_definition = nine_turn.DEFINITION
@@ -67,6 +67,9 @@ def create_builtin_registry(*, enable_index_minute_nine_turn: bool = False):
         (psy.DEFINITION, psy.create_calculation),
         (streak.DEFINITION, streak.StreakCalculation),
         (extreme_days.DEFINITION, extreme_days.ExtremeDaysCalculation),
+        (xsii.WEIGHTED_PRICE_DEFINITION, xsii.XSIIWeightedPriceCalculation),
+        (xsii.DMA_DEFINITION, xsii.XSIIDMACalculation),
+        (xsii.DEFINITION, xsii.XSIICalculation),
         (brar.MOVEMENT_DEFINITION, brar.BRARMovementCalculation),
         (brar.DEFINITION, brar.BRARCalculation),
         (roc.VALUE_DEFINITION, roc.create_value_calculation),

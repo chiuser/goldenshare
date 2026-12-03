@@ -78,7 +78,7 @@
     <p class="meta">更新于 <time datetime="2026-12-03">2026-12-03</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>59 个已注册算子（28 个公开、31 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>6 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>64 个已注册算子（31 个公开、33 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>3 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,7 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">第二至七批与候选指标</a></li>
+      <li><a href="#backlog">第二至八批与候选指标</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -255,7 +255,7 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二至七批与候选指标</h2>
+    <h2 id="backlog-title">第二至八批与候选指标</h2>
     <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
@@ -418,10 +418,10 @@
             <td>主线 <code>N</code> 根，两线合算 <code>N+M−1</code> 根，默认 17 根。</td>
           </tr>
           <tr id="streak">
-            <th scope="row">连涨连跌计数</th><td><code>updays/downdays</code></td>
-            <td>候选按相邻收盘差判断方向。同向加一、换向重新从 1 起算、平盘归零。上市首值和遇停牌后如何续算待确认。</td>
-            <td>上游为相邻收盘比较。下游为需要连涨连跌次数的调用方。</td>
-            <td>精确值需回溯到本段开始前的换向、平盘、真实起点或已有可靠状态。若选择计数上限，按该上限重新推导有限历史。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/streak.py"><code>streak</code></a><small>公开 · 1.0.0</small></th><td>连涨连跌计数</td>
+            <td>比较业务页相邻两根实际收盘。同向加一、换向从 1 起算、平盘归零。交付 <code>updays</code>、<code>downdays</code> 及各自的 <code>_exact</code> 标记。页首为空，计数到页首仍无停止条件时交付下限。</td>
+            <td>上游为股票日线收盘与业务页首序号。跨批保留页内前收和最近的停止位置。</td>
+            <td>零额外预热。返回 500 根时最多确认 499 次比较。</td>
           </tr>
           <tr id="adjacent-typical-price">
             <th scope="row"><code>adjacent_typical_price</code><small>内部 · 1.0.0</small></th><td>相邻典型价</td>
@@ -537,17 +537,29 @@
             <td>上游为 <a href="#asi-value">ASI 主线</a>和<a href="#series-sma">派生序列简单平均</a>。</td>
             <td>两线合算 <code>N+M−1</code> 根，默认 35 根。窗口均有效时最早第 27、36 根出值。</td>
           </tr>
+          <tr id="xsii-weighted-price">
+            <th scope="row"><code>xsii_weighted_price</code><small>内部 · 1.0.0</small></th><td>XSII 加权价</td>
+            <td><code>P=(2×C+H+L)/4</code>。</td>
+            <td>上游为收盘、最高和最低价。供 <a href="#xsii">短轨均值</a>及<a href="#xsii-dma">长轨权重</a>共用。</td>
+            <td>只用当前根。</td>
+          </tr>
+          <tr id="xsii-dma">
+            <th scope="row"><code>xsii_dma</code><small>内部 · 1.0.0</small></th><td>XSII 长轨中值</td>
+            <td>用 20 根收盘均值 <code>S</code> 得到当根权重 <code>a=|P−S|/S</code>。中值 <code>Y=a×C+(1−a)×前 Y</code>。前 19 根的中值取各自收盘。</td>
+            <td>上游为 <a href="#xsii-weighted-price">XSII 加权价</a>、<a href="#window-mean">20 根收盘均值</a>和当前收盘。为 <a href="#xsii">XSII</a> 提供长轨中值。</td>
+            <td>从目标首根之前 750 根起算。跨批保存最后的递推状态。</td>
+          </tr>
           <tr id="xsii">
-            <th scope="row"><code>xsii</code></th><td>XSII 薛斯通道 II</td>
-            <td>四轨公式已用有界样本复算。短轨基于 5 根加权价均值，长轨基于收盘的动态移动平均。完整四轨接入仍为候选。<a href="technical-indicator-seventh-expansion-plan-v1.md#4-xsii-薛斯通道-ii">公式与样本验证</a></td>
-            <td>上游为最高、最低和收盘价。短轨可复用定长均值。长轨权重使用 20 根收盘均值，逐根更新长轨中值。</td>
-            <td>短轨前置 4 根。长轨跨页样本中 500 根出现显示差，750 根通过。通用预热长度待验证。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/xsii.py"><code>xsii</code></a><small>公开 · 1.0.0</small></th><td>XSII 薛斯通道 II</td>
+            <td>5 根加权价均值分别乘 <code>1.02、0.98</code> 得到短轨 <code>td1、td2</code>。动态移动平均中值乘 <code>1.07、0.93</code> 得到长轨 <code>td3、td4</code>。<a href="technical-indicator-seventh-expansion-plan-v1.md#4-xsii-薛斯通道-ii">公式与样本验证</a></td>
+            <td>短轨复用<a href="#series-sma">派生简单平均</a>，长轨使用<a href="#xsii-dma">动态移动平均中值</a>。支持股票日线不复权和前复权。</td>
+            <td>短轨前置 4 根，四轨合算前置 750 根。返回 500 根且历史充足时用 1,250 根。</td>
           </tr>
           <tr id="extreme">
-            <th scope="row">新高新低计数</th><td><code>topdays/lowdays</code></td>
-            <td>候选为向前回看当前高点或低点保持区间极值的长度。需明确同价判定、包含当前根与否及历史起点。简单逐根回看规则与茅台样本存在差异，暂按待选型记录。</td>
-            <td>上游为最高、最低价和极值比较。下游为需要新高新低计数的调用方。</td>
-            <td>由极值定义决定。先确认是否需要有限比较窗口、真实起点或保留状态。</td>
+            <th scope="row"><a href="../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/extreme_days.py"><code>extreme_days</code></a><small>公开 · 1.0.0</small></th><td>新高新低计数</td>
+            <td>比较业务页内的最高价和最低价，同高或更高、同低或更低分别停止。计数包含当前根，回到页首仍无停止位置时交付下限。输出 <code>topdays</code>、<code>lowdays</code> 及各自的 <code>_exact</code> 标记。</td>
+            <td>上游为股票日线最高、最低价和业务页首序号。跨批保留页内的高低价。</td>
+            <td>零额外预热。返回 500 根时最多确认 500 根。</td>
           </tr>
         </tbody>
       </table>
@@ -558,6 +570,7 @@
     <p><strong>第五批两项已注册并通过验收。</strong> PSY 与 RSI、VR 共用收盘涨跌量。BRAR 与一期 ROC、MTM 共用历史收盘价引用。默认联合请求前置 26 根。公式及验收见<a href="technical-indicator-fifth-expansion-plan-v1.md">第五批方案</a>和<a href="technical-indicator-fifth-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第六批 TRIX 已注册并通过验收。</strong> 复用三层 EMA、派生序列前值及简单平均。公式、前置量和验收见<a href="technical-indicator-sixth-expansion-plan-v1.md">第六批方案</a>和<a href="technical-indicator-sixth-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第七批 EMV 与滚动 ASI 已注册并通过验收。</strong> 两项复用滚动求和和派生序列简单平均。合查共用一份行情，默认前置 35 根。公式与验收见<a href="technical-indicator-seventh-expansion-plan-v1.md">第七批方案</a>和<a href="technical-indicator-seventh-expansion-low-level-design-v1.md#7-阶段二独立审计与总回归">LLD</a>。</p>
+    <p><strong>第八批连涨连跌、新高新低与 XSII 已注册并通过验收。</strong> 两组计数只使用返回页行情。三项合查共用一份行情，前置 750 根。公式和验收见<a href="technical-indicator-eighth-expansion-plan-v1.md">第八批方案</a>和<a href="technical-indicator-eighth-expansion-low-level-design-v1.md#9-阶段三独立审计与总回归">LLD</a>。</p>
   </section>
 
   <section id="sources">

@@ -199,6 +199,38 @@ def test_prod_stock_emv_and_asi_share_adjusted_prices_across_suspension(tmp_path
             assert engine.pool.checkedout() == 0
 
 
+def test_prod_stock_page_counts_and_xsii_share_adjusted_prices_across_suspension(tmp_path):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod", TECHNICAL_INDICATOR_BATCH_ROWS=2))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        for mode, closes in (("none", (20, 20, 20)), ("qfq", (10, 10, 20))):
+            result = service.calculate(CalculationRequest(
+                security_type="stock", ts_code=CODE, period="day", adjustment=mode, latest_rows=3,
+                end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+                calculations=tuple({"calculation_id": name, "parameters": {}}
+                                   for name in ("streak", "extreme_days", "xsii")),
+            ))
+            assert result.times == (DAYS[0], DAYS[1], DAYS[3])
+            assert result.statistics.source_rows == 3
+            adjusted = mode == "qfq"
+            assert dict(result.calculations[0].fields) == {
+                "updays": (None, 0, int(adjusted)), "downdays": (None, 0, 0),
+                "updays_exact": (None, 1, 1), "downdays_exact": (None, 1, 1),
+            }
+            assert dict(result.calculations[1].fields) == {
+                "topdays": (1, 1, 3 if adjusted else 1), "lowdays": (1, 1, 1),
+                "topdays_exact": (0, 1, 0 if adjusted else 1), "lowdays_exact": (0, 1, 1),
+            }
+            assert dict(result.calculations[2].fields) == {
+                "td1": (None,)*3, "td2": (None,)*3,
+                "td3": tuple(pytest.approx(value*1.07) for value in closes),
+                "td4": tuple(pytest.approx(value*0.93) for value in closes),
+            }
+            assert engine.pool.checkedout() == 0
+
+
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):
     with isolated_postgres(tmp_path) as engine:
         seed_stock(engine)

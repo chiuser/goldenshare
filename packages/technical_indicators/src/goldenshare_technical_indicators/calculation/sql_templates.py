@@ -22,7 +22,7 @@ _PACKAGE_FILES = MappingProxyType({
         "macd_warmup.sql", "trix_warmup.sql", "kdj_warmup.sql", "nineturn_batch.sql",
         "true_range.sql", "wilder_first.sql", "wilder_segment.sql", "smoothing_warmup.sql",
         "ema_first.sql", "ema_segment.sql",
-        "cci_window.sql", "rolling_sum.sql", "streak_batch.sql",
+        "cci_window.sql", "rolling_sum.sql", "streak_batch.sql", "xsii_dma.sql",
     }),
     "goldenshare_technical_indicators.output": frozenset({
         "merge_batch.sql", "select_result.sql",
