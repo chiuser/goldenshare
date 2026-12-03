@@ -8056,3 +8056,30 @@ cd /Users/congming/github/goldenshare/lake_console/orchestrator
 | Silver | `1531fb26-c18c-4b6e-a824-4c3a325a88fb` | 8554474 | 5,220 | 339,557 |
 
 Raw 实际 6 次源请求，两轮间隔 60.05 秒。原记录缺码为 `002819.SZ`，有记录的股票字段空值名单为空。两层验收明细见 `/private/tmp/dg-moneyflow-ths-20261127-recovery.tIVi9v/acceptance.json`。
+
+<a id="moneyflow-ths-nov30-dec01-recovery"></a>
+
+## 88. 2026年11月30日和12月1日同花顺个股资金流向补齐
+
+### 88.1 范围和正式入口
+
+范围为已登记的 `2026-11-30`、`2026-12-01` 两日 Raw 和 Silver。12 月 3 日 08:29 的原预检分别应有 5,221、5,216 只，源端返回 5,214、5,211 只，逐代码对账缺 8、11 只。执行前沿第 87.1 节复核已有任务、分区、正式文件、Lake 和 staging 可用且同设备。对已有合格交付不重复提交。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。使用 `moneyflow_continuation.plan.request_for` 构造空配置的原任务请求，Raw 修复尝试日为 `2026-12-03`，Silver 使用对应 Raw 摘要。由 `/usr/bin/curl --fail-with-body -sS http://127.0.0.1:3000/graphql --max-time 25 -H 'Content-Type: application/json' --data-binary @<请求文件> --output <响应文件>` 提交至正式队列。每个交易日先完成 `raw_tushare_moneyflow_ths_update_job` 及关联原检查，再跟踪同日自动接续的 `silver_moneyflow_ths_update_job`，未自动提交时经同一队列人工接续。按 11 月 30 日、12 月 1 日顺序执行。正式发布、检查和文件回读沿原链路，保持现有 sensor、分区、游标和覆盖门槛。
+
+### 88.2 开销、失败处理和验收
+
+按本次源端每日期约 5,200 只及原每页 2,000 条估算，每日两轮各 3 页、预计 6 个源请求，两日预计 12 个。每个 Raw 沿原 13 字段、至少 60 秒稳定间隔及已有单次 64 请求、300 秒和内存上限；预检不替代正式两轮。Silver 只读同日 Raw，原候选均经校验后按文件原子发布。共最多四次原任务、四份正式文件。异常时先按同日原任务、分区及 run key 查重，保留已有成功层及现场，重试从未验收层开始，未验收 Raw 仍按两轮成本计，未验收 Silver 只重读同日 Raw。某日失败不推进该日下游，另一个授权日期仍可独立核对后推进。
+
+最终核对四个目标任务的成功状态及原检查与物化的关联，用当日文件核验 schema、日期、行数、唯一键及摘要。Silver 记录的 Raw 输入摘要须与实际 Raw 一致，记录每个正式 Raw 的真实缺码、字段空值和源请求数。验收只读四个目标文件及本次运行记录。
+
+### 88.3 正式执行及验收
+
+北京时间 12 月 3 日 08:42:05 验收通过。两日依次通过正式队列人工提交，各层各运行一次，原阻断检查均通过并指向对应物化。四个文件的 schema、日期、行数、唯一键及摘要均通过读回核对。两日 Silver 的 Raw 输入摘要分别对应实际 Raw 文件。
+
+| 交易日 | Raw 运行及物化 | Silver 运行及物化 | 两层各自的行数 | Silver 完成时间 |
+| --- | --- | --- | ---: | --- |
+| 11 月 30 日 | `88ad026d-6533-435e-9653-6b986566db15`，8594803 | `d3b5018c-40e2-4953-a726-b50ca00c4e90`，8594831 | 5,213 | 08:40:17 |
+| 12 月 1 日 | `a5746d62-add9-46ae-8a9f-eae738e6bb26`，8594875 | `d461656a-770d-4eba-92b0-f1f4a095adcd`，8594903 | 5,210 | 08:42:04 |
+
+两日 Raw 各实际发送 6 个源请求，两轮间隔分别为 60.03 秒、60.02 秒。正式缺码依次为 8 只、11 只，已有记录的字段空值名单均为空。缺码列表、文件摘要及运行明细见 `/private/tmp/dg-moneyflow-ths-recovery-20261130-20261201.qtMaJa/acceptance.json`。
