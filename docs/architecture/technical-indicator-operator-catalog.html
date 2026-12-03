@@ -539,9 +539,9 @@
           </tr>
           <tr id="xsii">
             <th scope="row"><code>xsii</code></th><td>XSII 薛斯通道 II</td>
-            <td>待选型。现有源资料提供四轨字段、行情输入和 102、7 两个参数。需先取得可复算的四轨定义，并核实轨道含义与平移。</td>
-            <td>上游候选为最高、最低和收盘价。具体中间算子由四轨公式确定。</td>
-            <td>待公式确认后逐轨推导。</td>
+            <td>四轨公式已用有界样本复算。短轨基于 5 根加权价均值，长轨基于收盘的动态移动平均。完整四轨接入仍为候选。<a href="technical-indicator-seventh-expansion-plan-v1.md#4-xsii-薛斯通道-ii">公式与样本验证</a></td>
+            <td>上游为最高、最低和收盘价。短轨可复用定长均值。长轨权重使用 20 根收盘均值，逐根更新长轨中值。</td>
+            <td>短轨前置 4 根。长轨跨页样本中 500 根出现显示差，750 根通过。通用预热长度待验证。</td>
           </tr>
           <tr id="extreme">
             <th scope="row">新高新低计数</th><td><code>topdays/lowdays</code></td>

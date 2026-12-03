@@ -114,6 +114,8 @@ docs/
 - [技术指标算子库第六批扩充 LLD v1（TRIX 预热、分页与总回归）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-sixth-expansion-low-level-design-v1.md)
 - [技术指标算子库第七批扩充方案 v1（EMV、滚动 ASI，OBV 暂缓）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-seventh-expansion-plan-v1.md)
 - [技术指标算子库第七批扩充 LLD v1（EMV、滚动 ASI 与两阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-seventh-expansion-low-level-design-v1.md)
+- [技术指标算子库第八批扩充方案 v1（连涨连跌、新高新低、薛斯通道 II）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-eighth-expansion-plan-v1.md)
+- [技术指标算子库第八批扩充 LLD v1（整页计数、XSII 预热与三阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-eighth-expansion-low-level-design-v1.md)
 - [技术指标算子库读取优化方案 v1（待评审；按截止日和根数取行情、减少重复查询）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-read-optimization-plan-v1.md)
 - [技术指标算子库读取优化 LLD v1（待评审；文件、SQL、接口和分阶段验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md)
 - [股票与指数 K 线指标组装架构改进方案 v1（待评审；日线、周月线调用流程与行为等价验收）](/Users/congming/github/goldenshare/docs/architecture/technical-indicator-kline-composition-refactor-plan-v1.md)
