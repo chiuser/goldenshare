@@ -158,7 +158,7 @@ def test_new_calculation_and_kdj_boundaries_use_existing_engine(d3_data):
             batch = PriceBatch(
                 table, 1, 3, 3, 0,
                 ("trade_date", "period_start", "period_end", "source_as_of"),
-                ("open", "high", "low", "close", "volume", "amount"), "none",
+                ("open", "high", "low", "close", "volume", "amount"), "none", target_first_seq=1,
             )
             engine = CalculationEngine(executor, plan)
             engine.prepare()

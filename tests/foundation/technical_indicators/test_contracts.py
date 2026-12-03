@@ -238,7 +238,7 @@ def test_output_descriptions_copy_fields_and_instance_pairs():
     output = CalculationOutput("ma_output", fields_input, 1, 3)
     fields_input.clear()
     assert output.fields == (field,)
-    price = PriceBatch("prices", 1, 3, 3, 0, ("trade_date",), ("close",), "qfq")
+    price = PriceBatch("prices", 1, 3, 3, 0, ("trade_date",), ("close",), "qfq", target_first_seq=1)
     instances = [[0, output]]
     batch = BatchCalculationOutputs(price, instances)
     instances[0][0] = 1

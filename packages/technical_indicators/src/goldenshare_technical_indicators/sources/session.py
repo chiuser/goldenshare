@@ -286,7 +286,8 @@ class PriceInputSession:
             if self._history_rows:
                 self._execute("input_window", sql, inputs, "ti_price_window", new_rows + self._history_rows)
             self._batch = PriceBatch("ti_price_window", self._rows-new_rows+1, self._rows,
-                new_rows, self._history_rows, self.time_fields, self.fields, self.requirement.target_adjustment)
+                new_rows, self._history_rows, self.time_fields, self.fields, self.requirement.target_adjustment,
+                target_first_seq=self.description.selection.preceding_rows + 1)
             self._retained = False
             return self._batch
         except BaseException:

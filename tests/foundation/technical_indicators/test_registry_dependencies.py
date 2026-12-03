@@ -322,7 +322,7 @@ def test_plans_and_dependency_maps_are_immutable_and_nodes_are_not_shared_across
 def test_test_calculation_has_a_complete_borrowed_table_contract_without_numerical_execution():
     calculation = BorrowedPriceCalculation(())
     session = CalculationSession(object(), 0, (), {}, [], [])
-    price_batch = PriceBatch("prepared_prices", 10, 12, 3, 0, ("trade_date",), ("close",), "qfq")
+    price_batch = PriceBatch("prepared_prices", 10, 12, 3, 0, ("trade_date",), ("close",), "qfq", target_first_seq=10)
     calculation.prepare(session)
     result = calculation.consume(price_batch, session)
     assert result == CalculationOutput("prepared_prices", (FIELD,), 10, 12)

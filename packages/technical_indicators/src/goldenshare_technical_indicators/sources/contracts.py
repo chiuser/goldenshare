@@ -174,6 +174,7 @@ class PriceBatch:
     time_fields: tuple[str, ...]
     fields: tuple[str, ...]
     adjustment: Adjustment
+    target_first_seq: int
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "time_fields", tuple(self.time_fields))

@@ -89,7 +89,8 @@ def _engine_values(pairs, *, batch_rows=None, overlap=0):
                 executor.execute(SqlStep("fixture_input", "CREATE TEMP TABLE ti_prices AS SELECT * FROM ti_fixture",
                                          (), ("ti_fixture",), ("ti_prices",), end - first))
                 executor.unregister_arrow("ti_fixture")
-                batch = PriceBatch("ti_prices", start + 1, end, end - start, start - first, (), ("high", "low"), "none")
+                batch = PriceBatch("ti_prices", start + 1, end, end - start, start - first,
+                                   (), ("high", "low"), "none", target_first_seq=1)
                 engine.consume(batch)
                 output = engine.output_for(batch).instances[0][1]
                 rows = connection.execute(f"SELECT seq,{','.join(FIELDS)} FROM {output.table_name} ORDER BY seq").fetchall()

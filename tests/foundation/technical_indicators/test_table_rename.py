@@ -208,7 +208,7 @@ def test_session_history_rename_and_cleanup(rename_execution, mode):
                                    date(2026, 1, 5), date(2026, 2, 4), rows + 1, 0, True, ())
     inputs.description = SimpleNamespace(selection=selection)
     inputs._prepared, inputs._rows = True, rows
-    inputs._batch = PriceBatch("ti_price_window", 1, rows, rows, 0, (), ("close",), "qfq")
+    inputs._batch = PriceBatch("ti_price_window", 1, rows, rows, 0, (), ("close",), "qfq", target_first_seq=1)
     if mode != "normal":
         class StopOrFailRename:
             def execute(self, sql, *args):
