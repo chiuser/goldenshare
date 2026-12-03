@@ -682,3 +682,9 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 按管理员确认的范围，在原执行目录补齐 2015-05-20 的 Silver 候选和 2026-02-03 的 Raw、Silver 候选。2015-05-20 的 Raw 候选已含核定值。更新这两天的逐日回执、候选校验结果及封存摘要后，沿用原执行标识发布。其余日期直接使用原候选。文件发布按日先 Raw 后 Silver，逐份原子替换并读回。[本次发布方式和恢复](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-factor-refresh-publish-20261125)
 
 北京时间 2026-11-25 14:53，正式发布和读回完成。覆盖 3,134 个交易日，Raw 和 Silver 各替换 3,133 份文件，各核验一份同值文件，阻塞日期为 0。复查专项补齐的六个键，两层值与已核定源值一致。DG 事件写入为 0。
+
+## 17. 2026年12月3日天广实复权因子补齐
+
+管理员授权在 Tushare 返回同日真实值后先补 Raw，再重跑原 Silver job。单代码查询确认 `920319.BJ` 当日复权因子为 `1.0`。单日整分区对账显示源端新增这一条，同时修订 5,401 条已有值。按[修复 LLD §28](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-factor-20261203-one-key)只补已确认的一条 Raw，再以完整覆盖和两层值一致验收。
+
+北京时间 12 月 4 日 00:22:01 验收通过。Raw 新增天广实一条，原有 5,587 条逐值保留。Raw、Silver 各 5,588 行，天广实的因子均为 `1.0`，两层合计七项原检查通过。
