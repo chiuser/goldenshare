@@ -245,6 +245,10 @@ from orchestrator.defs.duckdb_sql import (
     TRADE_CALENDAR_RAW_REQUIRED_COLUMNS,
     TRADE_CALENDAR_SILVER_REQUIRED_COLUMNS,
 )
+from orchestrator.defs.jobs.szse_security_category_statistics import (
+    check_szse_security_category_statistics,
+    raw_szse_security_category_statistics,
+)
 from orchestrator.defs.partitions import (
     cn_a_index_trade_days,
     cn_a_stk_nineturn_trade_days,
@@ -342,6 +346,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_margin,
     raw_tushare_daily_info,
     raw_tushare_sz_daily_info,
+    raw_szse_security_category_statistics,
     raw_tushare_margin_detail,
     raw_tushare_trade_calendar,
     silver_trade_calendar,
@@ -486,7 +491,10 @@ def _catalog_entries_by_key():
 
 def _blocking_check_names_by_asset_key() -> dict[str, set[str]]:
     check_names: dict[str, set[str]] = {}
-    for definition in ACTIVE_ASSET_DEFINITIONS:
+    for definition in (
+        *ACTIVE_ASSET_DEFINITIONS,
+        check_szse_security_category_statistics,
+    ):
         for spec in getattr(definition, "check_specs", ()):
             if spec.blocking:
                 check_names.setdefault(spec.asset_key.to_user_string(), set()).add(spec.name)
