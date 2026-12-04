@@ -27,6 +27,7 @@ CONFIRMED_FACTS_READ_FAILED = "confirmed_business_facts_read_failed"
 class FactType(StrEnum):
     FUND_LIQUIDATION_STARTED = "fund_liquidation_started"
     FUND_DELISTED = "fund_delisted"
+    FUND_FULL_DAY_SUSPENSION = "fund_full_day_suspension"
 
 
 class ConfirmedFactsError(ValueError):

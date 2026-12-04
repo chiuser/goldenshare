@@ -2392,3 +2392,75 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home curl --fail-with-body -sS
 该交易日在 21:06:58 的分区登记评估后已读回。两份日线文件计数均与物化一致，唯一代码数分别为 2,220 和 1,741。ETF 日线 Silver 使用当日 ETF 基础信息快照。快照仍将天弘上证180ETF（530080.SH）标为上市，检查目标 1,742 只中仅此一只在源端缺行。本机基金日线 Raw 样本显示该代码 11 月 12 日有一行，11 月 13 日、26 日和 27 日均无行。基金管理人公告显示基金自 11 月 13 日开市停牌，终止上市议案通过后不再复牌，故 27 日缺行符合停牌事实，保留原 WARN 记录。 [上交所披露的停牌公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-11-12/530080_20261112_N1G8.pdf) [天弘基金表决结果公告](https://qcloud.fund.eastmoney.com/gonggao/530080,AN202611141831712627.html)
 
 19:00 代码在隔离环境通过 112 项相关回归和 113 项静态门禁测试，另有 5 项子测试通过。Ruff、本次新增文档链接检查和提交前全仓文档完整性复查均通过。正式读回覆盖 11 月 27 日更新，新的运行窗口待正式代码位置加载后验收。
+
+<a id="etf-daily-full-day-suspension-coverage"></a>
+
+## 2026-12-04 ETF 日线全日停牌覆盖检查
+
+2026-12-05 已确认实施、正式登记两条停牌事实、仅重跑 12 月 4 日的覆盖检查。
+
+### 目标和业务凭据
+
+已确认全日停牌的 ETF 在没有当日日线时不计缺失。修正前，正式的 `silver_etf_daily_basic_coverage_check` 只按物化绑定的 ETF 基础信息筛选沪深已上市 ETF。12 月 4 日的物化 `8608875` 使用的基础信息仍将下列两只标为上市。基金日线 Raw 和 ETF 日线 Silver 都没有这两只当日的记录。
+
+| ETF | 公告确认的首个全日停牌日 | 登记依据 |
+|---|---|---|
+| 平安中证粤港澳大湾区发展主题 ETF（`512970.SH`） | 2026-12-03 | 表决结果确认不再复牌，12 月 7 日才进入清算。 [上交所停牌公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-12-01/512970_20261201_2QI0.pdf) · [基金管理人表决结果公告](https://fund.pingan.com/nasfile/1796345021296.pdf) |
+| 天弘上证180ETF（`530080.SH`） | 2026-11-13 | 计票日开市起停牌，表决通过后不再复牌，11 月 16 日才进入清算。 [上交所停牌公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-11-12/530080_20261112_N1G8.pdf) · [基金管理人表决结果公告转载](https://qcloud.fund.eastmoney.com/gonggao/530080%2CAN202611141831712627.html) |
+
+登记前只读核对时，`512970.SH` 尚无记录，`530080.SH` 只有 11 月 16 日生效的第 1 版清算事实 `30a33ad9-6684-4824-b818-b7fb05352339`。两只均独立登记全日停牌，依据各自不再复牌的公告留空结束日。
+
+### 代码和读取边界
+
+1. `defs/confirmed_business_facts.py` 增加 `fund_full_day_suspension`。复用现有日期区间、公告、版本、更正和撤销，无须变更表结构或连接权限。`confirmed_business_facts_cli.py` 的维护命令支持新事实类型，基金清算和退市状态查询继续只读原有两类事实。全日停牌的复牌日使用不含该日的结束边界。盘中停复牌和暂停申购赎回不登记为该类型。
+2. `defs/checks/etf_daily_checks.py` 只为 ETF 日线 Silver 的现有覆盖检查绑定已注册的 `confirmed_business_facts` 只读资源，输入为 `subject_type=etf`、全日停牌类型及一个上海交易日窗口。只使用当前有效的按日事实。其检查名、分区和 WARN 级别沿用原定义，故障时报告登记库读取失败。检查结果使用现有事实版本字段记录凭据。
+3. `defs/io/etf_daily_silver_writer.py` 中共用的 `audit_etf_daily_basic_coverage` 接收全日停牌代码。将公告确认全日停牌且当日 Raw、Silver 都没有日线的代码从覆盖期望中排除。任何实际已有的日线仍参与原结构及源数据一致性核验。复权因子的 `liquidating_codes` 继续按原规则处理。冻结的 ETF 基础信息、源筛选、文件生成、阻断检查和全历史 Bootstrap 统计口径继续按既有合同执行。
+4. `defs/daily_data_audit/summary.py` 按被核验资产说明检查引用的是基金全日停牌还是清算事实。只重跑覆盖检查时，日审计仍要求检查指向原 Silver 物化，原一致性检查与该物化同一次运行，并要求新覆盖检查实际读取的 Raw 和 Silver 内容指纹、ETF 基础信息指纹分别与原版本相同。检查任一凭据不匹配时保留未核实状态。旧检查依照原有的同次运行证据规则读取。
+
+### 性能与失败处理
+
+| 项目 | 范围和依据 |
+|---|---|
+| 正常检查及重查 | 每次 1 个日期、1 次已有只读资源查询、无源请求和分页。沿用同一 DuckDB 连接、原覆盖计数及样本两次 SQL。新增代码名单只参与原关系的集合运算。sensor 不读取登记表。 |
+| 12 月 4 日样本 | 1 个交易日、3 份现有文件。ETF 基础信息 119,679 字节、基金日线 Raw 73,879 字节、ETF 日线 Silver 58,806 字节，合计 252,364 字节。旧期望 1,745 只，基金日线 Raw 有 2,215 个不同代码，ETF 日线 Silver 有 1,743 个不同代码。 |
+| 写入和续跑 | 检查本身不请求 Tushare、不生成候选、不写数据库业务表或 Lake。隔离测试使用 `/private/tmp` 的项目独立目录和隔离实例。登记事实属于单独操作，仍由现有登记命令逐只追加并以查回事实版本为验收。查不到输入文件、版本不符或登记库读取失败时当次不能给通过结论，恢复后仅重查此日。 |
+| 实测和发布边界 | 隔离验证与最后复核均限一日。记录新增查询次数及耗时，按原读连接超时与单日范围约束。缺少凭据或检查结论与正常样本不符时停止发布。正式登记、代码位置刷新及正式事件产生另行按操作范围获准。 |
+
+### 验收
+
+隔离回归覆盖全日停牌起始日、复牌日、范围外日期、未登记、盘中停牌、撤销、登记库读取失败、Raw 有而 Silver 漏写，以及原 ETF 复权因子覆盖规则。检查资产选择验证只执行覆盖检查，并核对检查级别和使用的事实版本。日审计应将两层的覆盖差异和凭据正确归属。
+
+实施前对 12 月 4 日正式文件做了独立的只读对账。原检查列出 2 只缺失代码，按两份全日停牌凭据处理后，应有和实有都为 1,743 只，差异为 0。对账查询中模拟移除 Raw 确有日线的沪深300ETF（`510300.SH`）的 Silver 记录，仍识别出其缺失。正式检查结果见下方。
+
+### 2026-12-05 正式登记与 12 月 4 日检查复跑
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`。使用现有项目解释器、`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home` 及事实登记库已配置的独立读写身份。正式前确认检查通过隔离验证、代码位置无在途任务、原物化和三份文件的指纹已读回。正式任务晚于原产出，只检查该分区的一条覆盖检查。
+
+```sh
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli register \
+  --subject-key 512970.SH --fact-type fund_full_day_suspension --effective-from 2026-12-03 \
+  --reason '2026-12-03 起停牌，终止上市议案通过后不再复牌' \
+  --evidence '平安基金' 'https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-12-01/512970_20261201_2QI0.pdf' \
+  --evidence '平安基金' 'https://fund.pingan.com/nasfile/1796345021296.pdf'
+
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli register \
+  --subject-key 530080.SH --fact-type fund_full_day_suspension --effective-from 2026-11-13 \
+  --reason '2026-11-13 开市起停牌，终止上市议案通过后不再复牌' \
+  --evidence '天弘基金' 'https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-11-12/530080_20261112_N1G8.pdf' \
+  --evidence '天弘基金' 'https://fund.eastmoney.com/gonggao/530080%2CAN202611141831712627.html' 'AN202611141831712627'
+```
+
+登记命令独立提交两次短事务，随后以只读资源查回两条有效记录。中断后按对象和事实类型读回，已登记的相同记录可复用。有冲突时停止。对正式 `http://127.0.0.1:3000/graphql` 执行现有代码位置 `orchestrator` 的 `reloadRepositoryLocation`，读回覆盖检查的登记库资源绑定及代码位置状态。使用 `executionPlanOrError` 预览 `orchestrator / __repository__ / silver_etf_daily_update_job`，`assetSelection=[]`，`assetCheckSelection=[{"assetKey":{"path":["silver_etf_daily"]},"name":"silver_etf_daily_basic_coverage_check"}]`，空运行配置，确认唯一执行步为 `silver_etf_daily_silver_etf_daily_basic_coverage_check`。然后使用同一选择调用 `launchRun`，标签 `dagster/partition=2026-12-04`，`goldenshare/operator_intent=etf_full_day_suspension_20261204`。网络中断时用这两项标签检查是否已提交，取得运行号后跟到终态。
+
+验收要求仅产出一条检查事件，指向物化 `8608875`，包含本次两条事实的编号和版本。读回覆盖计数、原物化及三份文件的指纹。若原数据版本变更，停止运行或按实际新版本重新核对。操作读取和验收都限 12 月 4 日，保留旧告警事件以便追溯。
+
+### 正式验收结果
+
+| ETF | 全日停牌生效日 | 已登记事实 |
+|---|---|---|
+| `512970.SH` | 2026-12-03 | `c7f449f5-af89-455a-b9c8-410643fee4cc` 第 1 版 |
+| `530080.SH` | 2026-11-13 | `5dd3edfa-8a49-4cf4-90b0-2629b3ffd053` 第 1 版 |
+
+2026-12-05 00:10:56（北京时间）正式检查通过，运行耗时 0.339 秒，新增检查记录 `1934555`，指向 12 月 4 日原 Silver 物化 `8608875`。应有 1,743 只，基金日线 Raw 匹配和 ETF 日线 Silver 实有各 1,743 只，缺失及 Silver 多余均为 0。通过日审计的只读汇总再核对，Raw 和 Silver 完整性均为 `complete`。两份行情文件及冻结的 ETF 基础信息文件的 SHA-256 与运行前一致，运行未产生新物化事件。 [正式运行](http://127.0.0.1:3000/runs/653afb5c-5e14-4de7-877c-bad6cb36fa12)
+
+隔离验证共 161 项通过，其中 7 项使用临时 PostgreSQL，另 154 项覆盖 Dagster 检查选择、停牌与缺码边界、旧复权因子规则和日审计。Dagster Definitions、Ruff 和文档完整性检查通过。正式登记后的单日只读查询含连接耗时 5.98 毫秒。代码位置刷新前后，现有 sensor 和 schedule 状态核对一致。

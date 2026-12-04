@@ -137,7 +137,7 @@ def _fund_status(args: argparse.Namespace, lake_root: Path) -> dict:
         facts = find_effective_facts(
             db,
             subject_type="etf",
-            fact_types=tuple(FactType),
+            fact_types=(FactType.FUND_LIQUIDATION_STARTED, FactType.FUND_DELISTED),
             window_start=args.date,
             window_end_exclusive=args.date + timedelta(days=1),
             subject_keys=(args.subject_key,),

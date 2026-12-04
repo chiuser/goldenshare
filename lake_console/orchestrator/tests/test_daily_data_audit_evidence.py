@@ -34,7 +34,7 @@ from orchestrator.defs.daily_data_audit.evidence import (
     read_summary,
 )
 from orchestrator.defs.daily_data_audit.registry import targets_for_day
-from orchestrator.defs.daily_data_audit.summary import make_summary
+from orchestrator.defs.daily_data_audit.summary import _etf_daily, make_summary
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET, INDEX_WEIGHT_JOB
 from orchestrator.defs.paths import (
     gold_stock_daily_qfq_path,
@@ -109,6 +109,73 @@ def _materialize(
 def _targets(day=DAY):
     result = targets_for_day(day, CALENDAR)
     return {target.asset_key: target for target in result}
+
+
+@pytest.mark.parametrize("different_input", [None, "raw_content_hash", "silver_content_hash"])
+def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(different_input):
+    raw_key, silver_key = "raw_tushare_fund_daily", "silver_etf_daily"
+    coverage_key = "silver_etf_daily_basic_coverage_check"
+    raw_hash, silver_hash = "a" * 64, "b" * 64
+    basic = {
+        "basic_silver_content_hash": "c" * 64,
+        "basic_reference_fingerprint": "d" * 64,
+    }
+    facts = [{"ts_code": "530080.SH", "fact_id": "fact-1", "revision": 1}]
+    fields = {
+        **basic,
+        "reason_code": "ready",
+        "expected_code_count": 1743,
+        "raw_matching_code_count": 1743,
+        "missing_expected_code_count": 0,
+        "silver_extra_code_count": 0,
+        "raw_content_hash": raw_hash,
+        "silver_content_hash": silver_hash,
+        "confirmed_business_fact_versions": facts,
+    }
+    if different_input:
+        fields[different_input] = "e" * 64
+
+    def check(run_id, metadata):
+        return SimpleNamespace(
+            run_id=run_id, id=41, event=SimpleNamespace(timestamp=1),
+            evaluation=dg.AssetCheckResult(passed=True, metadata=metadata),
+        )
+
+    evidence = {
+        raw_key: SimpleNamespace(
+            materialization=SimpleNamespace(storage_id=7),
+            checks={"source": check("raw-run", {"content_hash": raw_hash})},
+        ),
+        silver_key: SimpleNamespace(
+            materialization=SimpleNamespace(
+                run_id="silver-run",
+                asset_materialization=dg.AssetMaterialization(
+                    asset_key=silver_key, metadata=basic,
+                    tags={f"dagster/input_event_pointer/{raw_key}": "7"},
+                ),
+            ),
+            checks={
+                f"{silver_key}_source_parity_check": check("silver-run", {}),
+                coverage_key: check("coverage-recheck", fields),
+            },
+        ),
+    }
+    rows = {
+        key: {
+            "completeness": {"status": "pending", "evidence": []},
+            "scope": {"asset_key": key},
+            "version": {"target_version": version, "inputs": []},
+        }
+        for key, version in ((raw_key, raw_hash), (silver_key, silver_hash))
+    }
+
+    _etf_daily(silver_key, evidence, rows, set(rows))
+
+    for row in rows.values():
+        assert row["completeness"]["status"] == ("pending" if different_input else "complete")
+        if different_input is None:
+            assert row["completeness"]["exceptions"] == facts
+            assert row["version"]["inputs"][1]["asset_key"] == "基金全日停牌事实"
 
 
 def test_audit_scope_pauses_exact_keys_on_the_effective_date(monkeypatch):

@@ -111,8 +111,9 @@ class EtfDailySilverFileAudit:
     error_type: str | None
     history: FactorHistoryAudit | None = None
     missing_file_paths: tuple[Path, ...] = ()
-    liquidation_facts: tuple[FactRevision, ...] | None = None
+    coverage_facts: tuple[FactRevision, ...] | None = None
     confirmed_facts_read_failed: bool = False
+    raw_content_hash: str | None = None
 
 
 def _metadata_scalar(value: Any) -> Any:
@@ -516,8 +517,9 @@ def audit_etf_daily_silver_partition(
     source_parity: EtfDailySourceParityAudit | None = None
     domain: EtfDailyDomainAudit | None = None
     coverage: EtfDailyCoverageAudit | None = None
-    liquidation_facts: tuple[FactRevision, ...] | None = None
+    coverage_facts: tuple[FactRevision, ...] | None = None
     confirmed_facts_read_failed = False
+    raw_content_hash: str | None = None
     raw_errors: tuple[str, ...] = ("raw_file_missing",) if raw_missing else ()
     error_type: str | None = None
     try:
@@ -550,6 +552,7 @@ def audit_etf_daily_silver_partition(
                         partition_key=partition_key,
                     )
                     raw_errors = raw_relation.error_codes
+                    raw_content_hash = raw_relation.content_hash
                 except Exception as error:  # noqa: BLE001 - independent input failure.
                     raw_errors = (f"raw_file_{type(error).__name__}",)
                     raw_sql = None
@@ -599,30 +602,37 @@ def audit_etf_daily_silver_partition(
                     and not raw_errors
                     and not relation.error_codes
                 ):
-                    if (
-                        spec is FUND_ADJ_SILVER_SPEC
-                        and confirmed_business_facts is not None
-                    ):
+                    is_daily_bar = spec is FUND_DAILY_SILVER_SPEC
+                    if confirmed_business_facts is not None:
                         day = date.fromisoformat(partition_key)
+                        fact_type = (
+                            FactType.FUND_FULL_DAY_SUSPENSION
+                            if is_daily_bar
+                            else FactType.FUND_LIQUIDATION_STARTED
+                        )
                         try:
-                            liquidation_facts = confirmed_business_facts.read_facts(
+                            coverage_facts = confirmed_business_facts.read_facts(
                                 subject_type="etf",
-                                fact_types=(FactType.FUND_LIQUIDATION_STARTED,),
+                                fact_types=(fact_type,),
                                 window_start=day,
                                 window_end_exclusive=day + timedelta(days=1),
                             )
                         except ConfirmedFactsError:
                             confirmed_facts_read_failed = True
+                        if is_daily_bar and coverage_facts is not None:
+                            coverage_facts = tuple(
+                                fact for fact in coverage_facts if fact.time_precision == "day"
+                            )
                     if not confirmed_facts_read_failed:
+                        codes = tuple(fact.subject_key for fact in coverage_facts or ())
                         coverage = audit_etf_daily_basic_coverage(
                             connection,
                             raw_relation_sql=raw_sql,
                             silver_relation_sql=silver_sql,
                             basic_relation_sql=basic_sql,
                             partition_key=partition_key,
-                            liquidating_codes=tuple(
-                                fact.subject_key for fact in liquidation_facts or ()
-                            ),
+                            liquidating_codes=() if is_daily_bar else codes,
+                            full_day_suspended_codes=codes if is_daily_bar else (),
                         )
     except Exception as error:  # noqa: BLE001 - checks report corrupt files.
         error_type = type(error).__name__
@@ -647,8 +657,9 @@ def audit_etf_daily_silver_partition(
         basic_reference_errors=tuple(dict.fromkeys(reference_errors)),
         raw_errors=raw_errors,
         error_type=error_type,
-        liquidation_facts=liquidation_facts,
+        coverage_facts=coverage_facts,
         confirmed_facts_read_failed=confirmed_facts_read_failed,
+        raw_content_hash=raw_content_hash,
         missing_file_paths=(
             *missing_paths,
             *(
@@ -949,6 +960,7 @@ def evaluate_etf_daily_silver_check(
     duckdb_resource: DuckDBResource,
     spec: EtfDailySilverSpec,
     check_kind: str,
+    confirmed_business_facts: ConfirmedBusinessFactsResource | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = _partition_key(context)
     is_coverage = check_kind == "coverage"
@@ -983,6 +995,7 @@ def evaluate_etf_daily_silver_check(
         partition_key=partition_key,
         check_kind=check_kind,
         current_run_id=getattr(getattr(context, "run", None), "run_id", None),
+        confirmed_business_facts=confirmed_business_facts,
     )
     return build_etf_daily_silver_check_result(audit, check_kind=check_kind)
 
@@ -1104,10 +1117,18 @@ def build_etf_daily_silver_check_result(
                                 "fact_id": fact.fact_id,
                                 "revision": fact.revision,
                             }
-                            for fact in audit.liquidation_facts
+                            for fact in audit.coverage_facts
                         ]
                     }
-                    if is_coverage and audit.liquidation_facts is not None
+                    if is_coverage and audit.coverage_facts is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "raw_content_hash": audit.raw_content_hash,
+                        "silver_content_hash": relation.content_hash,
+                    }
+                    if coverage_warn_only and coverage is not None and relation is not None
                     else {}
                 ),
                 "raw_row_count": parity.raw_row_count if parity is not None else 0,
@@ -1204,13 +1225,12 @@ def _build_silver_check(
     spec: EtfDailySilverSpec,
     name: str,
     check_kind: str,
-    blocking: bool,
 ) -> dg.AssetsDefinition:
     @dg.asset_check(
         asset=asset,
         name=name,
         partitions_def=cn_a_etf_mins_trade_days,
-        blocking=blocking,
+        blocking=True,
     )
     def check(
         context: dg.AssetCheckExecutionContext,
@@ -1234,29 +1254,48 @@ def _build_silver_check(
     silver_etf_daily_source_parity_check,
     silver_etf_daily_key_integrity_check,
     silver_etf_daily_bar_domain_check,
-    silver_etf_daily_basic_coverage_check,
 ) = tuple(
     _build_silver_check(
         asset=silver_etf_daily,
         spec=FUND_DAILY_SILVER_SPEC,
         name=name,
         check_kind=kind,
-        blocking=blocking,
     )
-    for name, kind, blocking in zip(
-        (*SILVER_ETF_DAILY_BLOCKING_CHECKS, SILVER_ETF_DAILY_COVERAGE_CHECK),
+    for name, kind in zip(
+        SILVER_ETF_DAILY_BLOCKING_CHECKS,
         (
             "contract",
             "source_filter",
             "source_parity",
             "key_integrity",
             "domain",
-            "coverage",
         ),
-        (True, True, True, True, True, False),
         strict=True,
     )
 )
+
+
+@dg.asset_check(
+    asset=silver_etf_daily,
+    name=SILVER_ETF_DAILY_COVERAGE_CHECK,
+    partitions_def=cn_a_etf_mins_trade_days,
+    blocking=False,
+)
+def silver_etf_daily_basic_coverage_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    confirmed_business_facts: ConfirmedBusinessFactsResource,
+) -> dg.AssetCheckResult:
+    return evaluate_etf_daily_silver_check(
+        context=context,
+        lake_root=lake_root,
+        duckdb_resource=duckdb,
+        spec=FUND_DAILY_SILVER_SPEC,
+        check_kind="coverage",
+        confirmed_business_facts=confirmed_business_facts,
+    )
+
 
 _FACTOR_CHECK_KINDS = (
     "contract",

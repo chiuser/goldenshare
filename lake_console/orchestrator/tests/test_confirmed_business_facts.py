@@ -5,7 +5,7 @@ import os
 import secrets
 import subprocess
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -179,6 +179,34 @@ def _read_day(day, key=ETF):
             window_end_exclusive=date.fromordinal(day.toordinal() + 1),
             subject_keys=(key,),
         )
+
+
+def test_full_day_suspension_expires_on_resumption_and_can_be_revoked(registry, capsys):
+    code = "512970.SH"
+    fact_type = FactType.FUND_FULL_DAY_SUSPENSION
+    assert main([
+        "register", "--subject-key", code, "--fact-type", fact_type.value,
+        "--effective-from", DAY_16.isoformat(), "--effective-until", DAY_18.isoformat(),
+        "--reason", "测试公告确认两个整日停牌",
+        "--evidence", EVIDENCE.publisher, EVIDENCE.url,
+    ]) == 0
+    registered = json.loads(capsys.readouterr().out)
+    assert registered["time_precision"] == "day"
+
+    def active_on(day):
+        with connect_confirmed_facts() as db:
+            return find_effective_facts(
+                db, subject_type="etf", fact_types=(fact_type,), subject_keys=(code,),
+                window_start=day, window_end_exclusive=day + timedelta(days=1),
+            )
+
+    assert not active_on(DAY_16 - timedelta(days=1))
+    assert active_on(DAY_16)[0].fact_id == registered["fact_id"]
+    assert active_on(DAY_17)[0].revision == 1
+    assert not active_on(DAY_18)
+    with connect_confirmed_facts(writable=True) as db:
+        revoke_fact(db, fact_id=registered["fact_id"], expected_revision=1, reason="测试撤销")
+    assert not active_on(DAY_16)
 
 
 def test_registry_history_and_fresh_retry(registry):

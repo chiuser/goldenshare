@@ -662,20 +662,29 @@ def _etf_daily(key, evidence, rows, recalculated):
     details = materialization_fields(silver)
     raw_row, silver_row = rows[raw_key], rows[key]
     raw_version = raw_row["version"]["target_version"]
+    silver_version = silver_row["version"]["target_version"]
     fields = metadata(check.evaluation)
+    facts = fields.get("confirmed_business_fact_versions")
+    is_daily_bar = key == "silver_etf_daily"
     frozen_reference = details.get("basic_reference_fingerprint")
     basic_version = details.get("basic_silver_content_hash")
     pointer = (silver.materialization.asset_materialization.tags or {}).get(
         f"dagster/input_event_pointer/{raw_key}"
     )
-    # These checks reread the Raw partition. The check in the publication run
-    # can be associated with the input pointer and the Raw file contract hash
-    # only while that pointer still identifies the selected Raw publication.
+    # A later coverage-only run must prove which files it actually checked.
+    # Evidence loading has already checked its target materialization.
+    coverage_bound = check.run_id == silver.materialization.run_id or (
+        is_daily_bar
+        and facts is not None
+        and fields.get("raw_content_hash") == raw_version
+        and fields.get("silver_content_hash") == silver_version
+    )
     if not (
         raw_version
-        and silver_row["version"]["target_version"]
+        and silver_version
         and pointer == str(raw.materialization.storage_id)
-        and check.run_id == parity.run_id == silver.materialization.run_id
+        and parity.run_id == silver.materialization.run_id
+        and coverage_bound
         and any(
             item.evaluation.passed
             and metadata(item.evaluation).get("content_hash") == raw_version
@@ -692,8 +701,7 @@ def _etf_daily(key, evidence, rows, recalculated):
         and fields.get("expected_code_count", 0) > 0
     ):
         return
-    facts = fields.get("confirmed_business_fact_versions")
-    if key == "silver_etf_adj_factor" and facts is None:
+    if not is_daily_bar and facts is None:
         return
     inputs = [
         {
@@ -704,7 +712,7 @@ def _etf_daily(key, evidence, rows, recalculated):
     ]
     inputs.extend(
         {
-            "asset_key": "基金清算事实",
+            "asset_key": "基金全日停牌事实" if is_daily_bar else "基金清算事实",
             "target_version": f"{fact['fact_id']}:{fact['revision']}",
             "scope": {"ts_code": fact["ts_code"]},
         }

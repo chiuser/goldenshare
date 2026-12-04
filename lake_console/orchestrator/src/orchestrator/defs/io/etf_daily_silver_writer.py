@@ -663,6 +663,7 @@ def audit_etf_daily_basic_coverage(
     basic_relation_sql: str,
     partition_key: str,
     liquidating_codes: Sequence[str] = (),
+    full_day_suspended_codes: Sequence[str] = (),
 ) -> EtfDailyCoverageAudit:
     """Return coverage facts; callers apply the daily WARN or factor ERROR policy."""
 
@@ -681,14 +682,19 @@ def audit_etf_daily_basic_coverage(
     """
     coverage_relations = f"""
     WITH eligible AS ({eligible_sql}),
+    raw_codes AS (SELECT DISTINCT ts_code FROM ({raw_sql}) rows),
+    silver_codes AS (SELECT DISTINCT ts_code FROM ({silver_sql}) rows),
+    suspended_without_bars AS (
+      SELECT unnest(?::VARCHAR[]) AS ts_code
+      EXCEPT (SELECT ts_code FROM raw_codes UNION SELECT ts_code FROM silver_codes)
+    ),
     required AS (
       SELECT ts_code FROM eligible
       WHERE ts_code NOT IN (SELECT unnest(?::VARCHAR[]))
-    ),
-    raw_codes AS (SELECT DISTINCT ts_code FROM ({raw_sql}) rows),
-    silver_codes AS (SELECT DISTINCT ts_code FROM ({silver_sql}) rows)
+        AND ts_code NOT IN (SELECT ts_code FROM suspended_without_bars)
+    )
     """
-    excluded = list(liquidating_codes)
+    coverage_parameters = [list(full_day_suspended_codes), list(liquidating_codes)]
     counts = connection.execute(
         f"""
         {coverage_relations}
@@ -712,7 +718,7 @@ def audit_etf_daily_basic_coverage(
             EXCEPT SELECT ts_code FROM eligible
           ) rows)
         """,
-        [excluded],
+        coverage_parameters,
     ).fetchone()
     samples = connection.execute(
         f"""
@@ -739,7 +745,7 @@ def audit_etf_daily_basic_coverage(
         ORDER BY reason_code, ts_code
         LIMIT ?
         """,
-        [excluded, ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT],
+        [*coverage_parameters, ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT],
     ).fetchall()
     return EtfDailyCoverageAudit(
         expected_code_count=int(counts[0] or 0),

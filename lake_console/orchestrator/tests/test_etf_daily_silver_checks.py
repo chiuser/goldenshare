@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import os
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import dagster as dg
 import pytest
 
+from orchestrator.defs.assets.etf_daily import silver_etf_daily
 from orchestrator.defs.checks.etf_daily_checks import (
     evaluate_etf_daily_silver_check,
     silver_etf_adj_factor_checks,
@@ -15,6 +18,13 @@ from orchestrator.defs.checks.etf_daily_checks import (
     silver_etf_daily_key_integrity_check,
     silver_etf_daily_source_filter_check,
     silver_etf_daily_source_parity_check,
+)
+from orchestrator.defs.confirmed_business_facts import (
+    CONFIRMED_FACTS_READ_FAILED,
+    SHANGHAI,
+    ConfirmedFactsError,
+    FactRevision,
+    FactType,
 )
 from orchestrator.defs.duckdb_sql import duckdb_string, read_parquet
 from orchestrator.defs.io.etf_daily_raw_writer import (
@@ -29,6 +39,7 @@ from orchestrator.defs.io.etf_daily_silver_writer import (
     write_etf_adj_factor_silver_partition,
     write_etf_daily_silver_partition,
 )
+from orchestrator.defs.jobs.etf_daily import silver_etf_daily_update_job
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.etf_daily import (
     FUND_ADJ_SOURCE_COLUMNS,
@@ -319,6 +330,81 @@ def test_daily_coverage_difference_is_warn_and_does_not_become_blocking(
     assert check_result.metadata["goldenshare/failed_rule_names"].value == [
         "missing_expected_codes"
     ]
+
+
+@pytest.mark.parametrize(
+    ("precision", "raw_present", "expected_missing"),
+    [("day", False, 0), ("day", True, 1), ("timestamp", False, 1), (None, False, 0)],
+)
+def test_daily_coverage_check_only_uses_confirmed_full_day_suspensions(
+    tmp_path: Path, precision: str | None, raw_present: bool, expected_missing: int
+) -> None:
+    suspended = "159919.SZ"
+    rows = (_daily_row(), _daily_row(suspended)) if raw_present else (_daily_row(),)
+    lake_root, written = _write_daily(
+        tmp_path, rows=rows, basic_rows=(basic_row("510330.SH"), basic_row(suspended))
+    )
+    if raw_present:
+        _replace_target(written, "SELECT * FROM {relation} WHERE ts_code = '510330.SH'")
+    day = date.fromisoformat(PARTITION)
+    started = datetime.fromisoformat(PARTITION).replace(tzinfo=SHANGHAI)
+    fact_id = "12345678-1234-1234-1234-123456789012"
+    calls = []
+
+    def read_facts(**kwargs):
+        calls.append(kwargs)
+        if precision is None:
+            raise ConfirmedFactsError("isolated registry failure")
+        return (
+            FactRevision(
+                fact_id, 1, "confirm", "etf", suspended, FactType.FUND_FULL_DAY_SUSPENSION,
+                precision, started, None, (), "fixture", "test", started,
+            ),
+        )
+
+    check_key = silver_etf_daily_basic_coverage_check.check_key
+    definitions = dg.Definitions(
+        assets=[silver_etf_daily],
+        asset_checks=[silver_etf_daily_basic_coverage_check],
+        jobs=[silver_etf_daily_update_job],
+        resources={
+            "lake_root": LakeRootResource(root_path=str(lake_root)),
+            "duckdb": DuckDBResource(),
+            "confirmed_business_facts": dg.ResourceDefinition.hardcoded_resource(
+                SimpleNamespace(read_facts=read_facts)
+            ),
+        },
+    )
+    with dg.DagsterInstance.ephemeral(tempdir=str(tmp_path)) as instance:
+        _report_materialization(instance, written)
+        instance.add_dynamic_partitions(silver_etf_daily.partitions_def.name, [PARTITION])
+        job = definitions.resolve_job_def("silver_etf_daily_update_job").get_subset(
+            asset_selection=set(), asset_check_selection={check_key}
+        )
+        assert not job.asset_layer.executable_asset_keys
+        result = job.execute_in_process(instance=instance, partition_key=PARTITION)
+        assert not result.get_asset_materialization_events()
+
+    assert calls == [{
+        "subject_type": "etf",
+        "fact_types": (FactType.FUND_FULL_DAY_SUSPENSION,),
+        "window_start": day,
+        "window_end_exclusive": day + timedelta(days=1),
+    }]
+    evaluation, = result.get_asset_check_evaluations()
+    metadata = evaluation.metadata
+    assert evaluation.partition == PARTITION
+    assert evaluation.severity is dg.AssetCheckSeverity.WARN
+    assert evaluation.passed is (precision == "day" and not raw_present)
+    assert metadata["goldenshare/missing_expected_code_count"].value == expected_missing
+    if precision is None:
+        assert metadata["goldenshare/reason_code"].value == CONFIRMED_FACTS_READ_FAILED
+    else:
+        assert metadata["goldenshare/confirmed_business_fact_versions"].value == (
+            [{"ts_code": suspended, "fact_id": fact_id, "revision": 1}]
+            if precision == "day"
+            else []
+        )
 
 
 @pytest.mark.parametrize(
