@@ -1,6 +1,6 @@
 # DG 每日涨跌停名单低层设计 v1
 
-2026-12-04，待评审。依据方案提交 `499d3e852`。文中的定义和模块为拟建位置。历史范围及省略 `exchange` 已确认，正式分页、空日发布证据及 sensor 时点待验收。
+2026-12-05，口径已确认，待开发。原方案提交为 `499d3e852`，本 LLD 与当前接入方案同步。下列名单专用定义和模块为拟建位置。
 
 [每日涨跌停名单接入方案](dagster-limit-list-d-onboarding-plan-v1.md) · [每日涨跌停价格低层设计](dagster-stk-limit-onboarding-low-level-design-v1.md) · [DG 接入模板 §7A](../templates/dagster-dataset-onboarding-template.html#source-contract-budget)
 
@@ -8,41 +8,41 @@
 
 | 位置 | 职责 |
 |---|---|
-| `tushare_download/contracts/limit_list_d.py`、现有 `contracts/__init__.py` 和 `dataset_transport_mapping.py` | 注册交易日请求、19 列、分页和 HTTP transport。是否按事件类型请求由开工前源验证确定为正式合同。 |
+| `tushare_download/contracts/limit_list_d.py`、现有 `contracts/__init__.py` 和 `dataset_transport_mapping.py` | 注册单交易日、全类别、显式 19 列、2,500 条一页的 HTTP 下载合同。 |
 | `defs/assets/limit_list_d.py`、`defs/io/limit_list_d.py` | Raw 采集和保存三类源事件，Silver 按同交易日读取 Raw、标准化日期和数值类型。空结果语义在数据集内判断。 |
 | `defs/paths.py`、`defs/catalog/lake_assets.py`、`defs/catalog/name_mapping.py`、`defs/run_contracts/asset_column_schemas.py` | 登记来源、稳定路径、资产血缘、中文名称和 19 列 schema。definition 声明字段合同，物化 metadata 记录实际结果。 |
 | `defs/checks/limit_list_d_checks.py`、`defs/jobs/limit_list_d.py`、`defs/sensors/limit_list_d_sensor.py` | 定义实际检查、只做 selection 的日更 job 及独立 sensor。 |
-| `defs/prod_db/limit_list_d.py`、`defs/bootstrap/limit_list_d_history.py`、`limit_list_d_history_cli.py`、`limit_list_d_history_events.py` | 冻结历史范围、Prod 有界捕获、Tushare 补充和对账、分批交付及独立历史事件补录。 |
+| `defs/prod_db/limit_list_d.py`、`defs/bootstrap/limit_list_d_history.py`、`defs/bootstrap/limit_list_d_history_cli.py`、`defs/bootstrap/limit_list_d_history_events.py` | 冻结历史范围、按月只读封存 Prod、按日取得完整 Tushare 数据及对账和交付，单独补录历史事件。 |
 
-资产为 `raw_tushare_limit_list_d`、`silver_limit_list_d`，使用 `cn_a_stock_trade_days` 的 `YYYY-MM-DD` 分区。Raw 路径为 `raw/tushare/limit_list_d/trade_date=YYYY-MM-DD/part-000.parquet`，Silver 拟按价格方案的同类目录登记为 `silver/stock/limit_list_d/trade_date=YYYY-MM-DD/part-000.parquet`。正式根为 `/Volumes/datasource/data_lake`。日更 job `raw_limit_list_d_update_job` 选择 Raw、同日 Silver 和两层检查，Silver 声明同日 Raw 依赖。价格资产供独立对账使用，两张表各自更新。
+资产为 `raw_tushare_limit_list_d`、`silver_limit_list_d`，使用 `cn_a_stock_trade_days` 的 `YYYY-MM-DD` 分区。Raw 路径为 `raw/tushare/limit_list_d/trade_date=YYYY-MM-DD/part-000.parquet`，Silver 路径为 `silver/stock/limit_list_d/trade_date=YYYY-MM-DD/part-000.parquet`。正式根为 `/Volumes/datasource/data_lake`。日更 job `raw_limit_list_d_update_job` 选择 Raw、同日 Silver 和两层检查，Silver 只读同日 Raw。历史文件入口和日更 job 各按批准的日期范围写两层。每日涨跌停价格资产可独立对账，两套任务各自更新。
 
-拟定检查名为 `raw_tushare_limit_list_d_partition_contract_check`、`silver_limit_list_d_partition_contract_check`。候选、日常检查和历史事件以相同的字段、交易日、事件键、分类和空分区合同验收。上游交易日历由既有链路维护，遇日历未就绪显示阻塞原因。
+两层 blocking check 为 `raw_tushare_limit_list_d_partition_contract_check`、`silver_limit_list_d_partition_contract_check`。候选、日常检查和历史事件统一验收 19 列及类型、分区日期、事件键唯一、事件类别、非零行和类别计数。Silver 对同日 Raw 核对全部业务值，按约定标准化交易日。物理 schema 校验关闭路径分区列推断。历史另查 Tushare 源记录和 Prod 差异记录。交易日历由既有链路维护，日历未就绪时显示阻塞原因。下游可用要求同日文件和其物化对应的检查通过。
 
-[公共下载器入口](../../orchestrator/src/orchestrator/tushare_download/download_api.py) · [Dagster 交易日分区定义](../../orchestrator/src/orchestrator/defs/partitions.py) · [资产字段合同](dagster-asset-schema-contract-design.md)
+[公共下载器入口](../../orchestrator/src/orchestrator/tushare_download/download_api.py) · [Definitions 自动加载入口](../../orchestrator/src/orchestrator/definitions.py) · [Dagster 交易日分区定义](../../orchestrator/src/orchestrator/defs/partitions.py) · [资产字段合同](dagster-asset-schema-contract-design.md)
 
 ## 2. 请求、分页及结果判定
 
-1. 调用的必需输入是目标交易日 `D`，日更由显式 `partition_key` 提供，补录由冻结的开市日集合提供。通过公共 `TushareDownloader` 提交 `DownloadTask(contract_name="limit_list_d", mode=BY_POINT, points=(D,))`，由现有请求 builder 把 `YYYY-MM-DD` 转为 Tushare 的 `trade_date=YYYYMMDD`。优先验收一次全类别日请求。单证券、起止区间属于源查询能力，常规日更和历史逐日期调用只用必需条件。
-2. 生产请求始终省略 `exchange`，事件归属以响应的完整 `ts_code` 和 `limit` 为准。样本 `920092.BJ` 与 `920564.BJ` 在 2026-12-02 全名单中存在，`exchange=BJ` 查不到，`exchange=SZ` 反而能查到。历史对账也按输出键，不依赖 Prod 的请求扇出维度。
-3. 开工前以 2026-12-01（三类均有）和 2026-12-02（零跌停、有北交所记录）为最小样本，把所有页的全类别请求与逐类 `U/D/Z`（均不传 `exchange`）对比。比较业务键双向差集、三类行数和共有字段，处理真实修订。若全类别结果漏项，正式注册使用按 `limit_type` 枚举的计划，以数据集合同固定三类请求。所有类下载完成后才封存当日结果。该选择写入合同及其测试，运行中不为某天临时换口径。
-4. 策略 2 从 `offset=0` 起，`limit=2500` 是官方文档提供的初值。直连已证实 `limit=3, offset=0/3` 返回不同页。正式页长用有界真实样本补验有效满页、续页、短页和空末页，比较不同页长的键集合。重复页、任何最终页缺列、错日或业务键冲突使该日无法交付。使用 `UnitResult.observed_field_sets` 核对实际列。按名称组装已确认顺序，始终显式请求以下 19 列。
+1. 唯一业务参数是目标交易日 `D`。日更由显式 `partition_key` 提供，补录由冻结的开市日集合提供。通过公共 `TushareDownloader` 提交 `DownloadTask(contract_name="limit_list_d", mode=BY_POINT, points=(D,))`，由现有请求 builder 把 `YYYY-MM-DD` 转为 `trade_date=YYYYMMDD`。日更与历史均每个 unit 一个交易日，请求全部事件类别，省略 `limit_type`、`exchange`、证券和起止区间过滤条件。
+2. 事件归属以响应的完整 `ts_code` 和 `limit` 为准。2026-12-01（65 涨停、16 跌停、38 炸板）、2026-12-02（85、0、29）和 2025-04-07（24、2,804、8）的全类别结果，与逐类 `U/D/Z` 并集的事件键、各类计数和字段值一致。2026-12-02 的 `920092.BJ`、`920564.BJ` 在全名单和 `exchange=SZ` 的结果中出现，`exchange=BJ` 返回零条。逐类与交易所查询仅保留为源合同的有界核验样本。
+3. 使用策略 2，`offset=0` 起，`limit=2500`，`offset_step=2500`。满页必续取，短页或结构完整的空末页结束。2025-04-07 的 `offset=0/2500/5000` 分别为 2,500／336／0 条，前两页无重叠，与用 6,000 条页长取得的同日结果及逐类并集一致。正常运行第二页已结束，第三个偏移量只用于验证。2,500 是经实测采用的页长。测试另覆盖结果恰好满页后空末页。
+4. 使用 `UnitResult.observed_field_sets` 核对每页实际字段集合，按字段名重排为 §3 顺序，始终显式请求 19 列。重复页、任何页缺列、日期不符或事件键重复均使当日无法交付。下载必须正常结束且 `UnitResult.termination.all_scopes_complete` 成立。空末页也须带齐源字段。
 
 ### 开市日零行和源端未发布
 
 | 情形 | 处理和证据 |
 |---|---|
-| 数据完整，某一类为空 | 在当日名单发布且约定的请求均完成后允许按类计数为零，例如 2026-12-02 的 `D=0`。 |
-| 三类均空，能证明该日名单已完整发布 | 接纳真正零行，按 19 列 schema 生成空 Raw、Silver。审计记录当日发布证据和响应列，物化记录行数为零。开工前确认独立证据的来源和能说明的事实。 |
-| 三类均空，缺当日完整发布证据 | 保留待发布状态。HTTP 成功、到了 19:30、Prod 样本无行或其它行情已发布，各自不能作为单独的确认依据。没有可核实证据时，进入已批准的后续核验或重试。 |
-| 休市日或任一请求失败 | 休市日由交易日历跳过。权限、限流耗尽、错误页或缺列返回明确失败，属于请求问题。 |
+| 同日有记录，一类为空 | 全类别分页完成且数据合同检查通过时，允许单类计数为零，例如 2026-12-02 的 `D=0`。 |
+| 开市日三个类别合计零行，响应结构完整 | 首版一律记为待发布。日更在生成 Raw 候选前终止本次运行，报告日期和待发布原因。历史回执记该日待发布，不进入文件验收和发布。不产出两层零行文件、物化或通过的检查，保留该日缺口。 |
+| 休市日 | 根据交易日历跳过，不发源请求。 |
+| 权限、限流重试耗尽、错页、错日或缺列 | 保持明确的请求或合同错误。响应字段清单为空属于结构错误。 |
 
-公共 downloader 应允许返回结构完整的空下载单元，以便业务层区分上表的含义。`ModeRule.allow_empty_points` 控制是否接受空日期输入，保留默认值，明确要求一个目标日。响应是否完整按每路结束证据及 `UnitResult.termination.all_scopes_complete` 核对。合法空文件的审核证据随候选和物化记录保留。检查空文件时还要核对路径日期、发布证据所指交易日与文件指纹的关联。
+公共 downloader 已能解析字段齐全的零行响应。`ModeRule.allow_empty_points` 控制输入日期集合是否允许为空，名单继续要求目标日。提前查询未来开市日 2026-12-07，与直接查询休市日 2026-11-29，源端都曾成功返回相同的 19 列和零行。HTTP 成功、当前时点、Prod 零行或其他行情已更新均无法区分当日名单状态。恢复待发布日时重新下载该日，后续按非零的完整源结果验收。
 
 [本地 Tushare 名单文档](../../../docs/sources/tushare/股票数据/打板专题数据/0298_涨跌停列表（新）.md) · [分页结束判定](../../orchestrator/src/orchestrator/tushare_download/page_download.py) · [HTTP 响应解析](../../orchestrator/src/orchestrator/tushare_download/source_response.py)
 
 ## 3. 字段和单位
 
-业务键为 `(trade_date, ts_code, limit)`，同日同证券不同类别可以同时存在。日更与 bootstrap 使用同一字段合同。必填只有日期、证券代码与事件类型，其他字段允许真实空值。以下数值物理类型是 LLD 初值，以 Prod 对应列、源数值样本和现有比例列为依据，正式固定前验证源数值无损回读，出现精度、宽度或类型偏差先重核样本。Raw 保留源单位与表示，Silver 只标准化下列类型。
+业务键为 `(trade_date, ts_code, limit)`，同日同证券不同类别可以同时存在。日更与历史直写使用同一字段合同。必填只有日期、证券代码与事件类型，其他字段保留 Tushare 返回的真实空值。Raw 保留源单位和文本表示，Silver 只执行下表的类型规范化。采用下列物理类型，2024-01-02、2024-10-08、2025-04-07 的有界本地样本已完成双层无损读回。任何格式、精度或宽度越界先定位并停止该日，不静默舍入或填充值。
 
 | 字段 | 源类型 | Raw → Silver 物理类型 | 含义与落盘规则 |
 |---|---|---|---|
@@ -66,29 +66,29 @@
 | `limit` | string | `VARCHAR → VARCHAR` | 必填，原始输出 `U`、`D` 或 `Z`。 |
 | `swing` | number | `DECIMAL(12,4) → DECIMAL(12,4)` | 源振幅数值。以同接口比例列作初始容量依据，保留源值和真实空值。 |
 
-保留三类各自有值和为空的字段。2026-12-01 的炸板记录显示 `swing` 可用，其他类别的样本为空。把空值语义纳入按类别验收，不把一次观测当成所有日期必须适用的过滤规则。格式或业务键错误定位到日期、类别和证券，无法可信修正时停在该日。金额、市值与比例的展示单位不从字段名推算。
+保留三类各自有值和为空的字段。2026-12-01 的 38 条炸板和 2026-12-02 的 29 条炸板有 `swing` 实值，这两天的涨跌停记录对应字段为空。按样本验收空值和实值，字段合同不按事件类型改写其值。金额、市值与比例保留源单位。
 
 [Prod 名单字段类型](../../../src/foundation/models/raw/raw_limit_list.py)
 
 ## 4. 补录、恢复与切换
 
-1. 从 **2024-01-02** 起生成开市日期集合，冻结最后历史交易日 `H`、各日候选来源、Prod 查询边界、目标状态和审批范围。2024 年以前若需补录，与每日涨跌停价格统一另定范围。首次正式验收核对 2024-01-02 的日期、分类和记录键，之后由日更自 `H` 后首个开市日接手。
-2. Prod 白名单为 `raw_tushare.limit_list` 的上述 18 个源列（除 `swing`）。`trade_date >= start AND trade_date < end` 使用绑定参数。源端主键为证券、日期、事件类型，现有证据未见单列日期索引。手工审计先按规定入口做有界计数与执行计划，确定能在批准成本内完成的批次。优先每批一只读事务、服务端游标、有限 fetch，列式捕获按批封存。若按日重复扫描全表，先改按经验证的有界较大日期批次流式读取，并用候选按日拆分。写入批次与 SQL 读取批次各自对账。
-3. 从 Tushare 按日取得 `swing` 与源业务字段，以 `(trade_date, ts_code, limit)` 核对共有键和值。可一次取齐的日期使用完整 19 列源结果，Prod 作对账参照。分别记录键差异、共有字段变化和源端真实空值。Prod 少采 `swing` 时按已验证的源结果补齐，不用 Prod 的缺列替代源端空值。全日为空按第 2 节处理。
-4. 按日将捕获、候选、执行回执放在 `/Volumes/datasource/data_lake_staging/limit_list_d/<operation_id>/`。历史、日更持同一个数据集日期写锁，候选校验通过后记录原目标及候选指纹，同文件系统逐文件原子替换并读回复核。中断在已封存之前重读当批，在已封存之后复用捕获。目标等于候选时补记提交，等于基线时续推，有外部变化时暂停该日对账。Raw 已提升而 Silver 未提升时只补 Silver。每页、fetch、候选确认、提升前后均为取消检查点。
-5. 文件验收结束后单独冻结事件清单，按资产批量核对分区注册、文件指纹、物化和检查。使用现行 runless event 入口补已验收分区缺失的物化和检查，检查绑定对应物化。事件中断只续缺失部分。已有完好的当前物化不得解绑，恢复无需重新复制已验收 Parquet。
+1. **冻结日期。** 从 **2024-01-02** 起生成开市日集合，正式补录前冻结最后历史交易日 `H`、Prod 月查询边界、目标基线和审批范围。截至审计，2024-01-02 至 2026-12-04 的候选范围对上 708 个开市日，Prod 聚合为 82,890 行。该范围用于本次设计测量，`H` 在正式接续前重新核对。首个正式样本日为 2024-01-02。日更从最终 `H` 之后的首个开市日接手。
+2. **Prod 按月只读封存。** 一个读取批次为一个自然月与冻结范围的交集，`trade_date >= start AND trade_date < end` 两端使用绑定参数。固定投影 `raw_tushare.limit_list` 的 18 个共有业务列，SQL 引用事件类型列时写作 `"limit"`。每月一条明细查询，同一连接中的只读 `REPEATABLE READ` 事务先取逐日与逐类别计数，再用服务端游标有限 `fetchmany`，按 `(trade_date, ts_code, limit)` 稳定排序并流式写入月度 staging 捕获。逐日汇总回执、行数、列合同、业务键、范围和捕获指纹核对通过后才封存。封存文件及回执作为同一批次的续跑依据，未封存的部分不进入按日发布。Prod 的证券优先主键不能以交易日作索引前缀，2024 年 2 月样本执行计划为并行顺序扫描。按月读取为避免逐日重复扫描，Prod 表和索引保持现状。
+3. **以 Tushare 按日对账。** 从封存捕获取该日 Prod 记录，用同日完整分页的 Tushare 19 列作 Raw、Silver 的唯一输入。先比较 `(trade_date, ts_code, limit)` 两侧键集合，再逐字段比较共有的 18 列。对账记录独立于业务 Parquet，包含目标日期、事件键、差异类别、字段名、Tushare 值、Prod 值及处置状态，并关联当日源和月度捕获指纹。实测 2024-01-02 `688525.SH / D` 的 Tushare 板上成交金额为空、Prod 为 `3383224881`。2024-01-02 和 2025-04-07 分别有 1 条和 317 条同类差异。共有值其余一致时，该已核实情形可验收，两层仍保存源空值。其他源空值也按原值保留，差异照实登记。未解释的单边键、两边非空仍异值等中止该日发布。Prod 缺振幅列是已知结构差异，单列说明，逐值拿 Tushare 和两层读回结果核对。开市日整日零行按 §2 记待发布。
+4. **验收和发布按日，恢复按文件。** 捕获、每日源结果、差异记录、候选和回执位于 `/Volumes/datasource/data_lake_staging/limit_list_d/<operation_id>/`。按日期顺序检查日候选，未通过的日期停下处理，之前已验收的文件保留。月捕获未封存时重读当月，已封存且指纹仍匹配时从该批次续跑。历史入口与日更沿用同一日期写入保护。用统一 DuckDB 连接生成并校验完整候选，记录原目标与候选指纹，同文件系统分别 `os.replace()`，每层读回后记 checkpoint。目标等于候选时只补回执，等于基线时续推，其他变化暂停对账。Raw 已发布而 Silver 未发布时只补 Silver，已通过的日期不重下载、不重写。月度源抓取前后、每次 fetch、Tushare 每页和各次提升前后检查取消。
+5. **事件单独登记。** 先对文件及差异记录做最终集合审计，再另行审批并冻结事件清单。dry-run 按资产批量核对注册日期、文件指纹、已有物化和对应检查，列出待补数量。使用现行 runless event 入口，只补已验收文件缺失的物化和检查，检查绑定对应物化。事件中断只续缺失部分。误登记按现行治理追加更正事实。待发布日期从事件清单排除。
 
-[Prod 只读导出规范](dagster-data-pipeline-performance-governance.md#prod-readonly-export) · [历史事件目标绑定参考](../../orchestrator/src/orchestrator/defs/bootstrap/major_news_history_events.py)
+[Prod 只读导出规范](dagster-data-pipeline-performance-governance.md#prod-readonly-export) · [现有价格历史的只读游标](../../orchestrator/src/orchestrator/defs/prod_db/stk_limit.py) · [历史事件目标绑定参考](../../orchestrator/src/orchestrator/defs/bootstrap/major_news_history_events.py)
 
 ## 5. Sensor 和可观测性
 
-`raw_limit_list_d_update_job_sensor` 默认 `STOPPED`。候选时点为开市日北京时间 **19:30**，用于覆盖 MCP 标注的 18:30–19:30 更新窗口。现行 `cn_a_stock_trade_days` 从 17:00 开始注册当天，实际触发仍取决于分区已注册、最早缺口和源就绪情况。启用前用真实交易日观测源端发布／补发证据。
+`raw_limit_list_d_update_job_sensor` 默认 `STOPPED`。候选时点为开市日北京时间 **19:30**，依据 MCP 标注的 18:30–19:30 更新窗口。现行交易日注册器从 17:00 开始注册当天，分区先注册，名单 job 再验证真实源结果。启用前用真实交易日观察何时能取到完整名单及是否补发，据此确认时间。
 
-每 tick 先检查 Lake 挂载、时间窗口、最近 10 个预期交易日和注册集合，再进行有界批量 readiness 核对。一次最多提交最早可行动日期的一个 run，前序未完成时显示阻塞原因。以 `build_asset_update_run_key(subject="raw_limit_list_d", unit_id=D)` 生成常规更新身份，传显式日期分区键。cursor 仅保存目标日、提交和阻塞摘要，源 API 分页、请求重试、合法空日和事件键校验由 job 处理。已提交失败通过既有重执行或有界修复处理，长停机缺口不扩张热路径扫描。
+每 tick 先检查 Lake 挂载、时间窗口、最近 10 个预期交易日和注册集合，再批量核对两层资产物化及关联的两项 blocking check。一次最多提交最早可行动日期的一个 run。以 `build_asset_update_run_key(subject="raw_limit_list_d", unit_id=D)` 生成常规更新身份，传显式日期分区键。cursor 保存目标日、提交和阻塞摘要。源 API 请求、重试、待发布判定及事件键校验都在 job 内。已提交但待发布或失败时，显示原因，由既有重执行或获准的有界修复处理该日。保持原常规 run key，不在后续 tick 反复提交，也不越过待发布日。长停机缺口进入有界恢复。
 
-用 `build_sensor_tags` 设置 `goldenshare/sensor_domain=quote_data`、`goldenshare/sensor_target_layer=raw_silver`、`goldenshare/sensor_role=asset_update`。数据 sensor 仅读取分区注册状态。启用前对账历史至 `H` 的物理文件、空日证据及事件。若 `H` 和日常窗口之间仍有缺口，先走有界恢复。
+用 `build_sensor_tags` 设置 `goldenshare/sensor_domain=quote_data`、`goldenshare/sensor_target_layer=raw_silver`、`goldenshare/sensor_role=asset_update`。分区仍由现有注册器维护。启用前对账历史至 `H` 的物理文件、检查和事件，确认没有待发布缺口。若 `H` 和日常窗口之间仍有缺口，先走有界恢复。
 
-运行显示目标日、下载模式、请求与重试数、三类源计数、缺字段或页的原因、发布就绪证据及两层文件已交付数量。事件 metadata 记录来源、文件指纹和该日实际字段，不增减业务列。
+运行显示目标日、下载模式、请求与重试数、三类源计数、字段或页错误、待发布原因及两层交付状态。历史回执再记录月度查询行数、游标取数次数、封存指纹、逐日差异计数与发布耗时。物化 metadata 记录来源、文件指纹和实际字段，业务列保持 §3 的定义。
 
 [股票交易日注册器](../../orchestrator/src/orchestrator/defs/sensors/stock_trade_day_sensor.py) · [DG 日常连续性规则](dagster-data-pipeline-performance-governance.md#81-日常-sensor-只推进最早可行动日期)
 
@@ -96,18 +96,23 @@
 
 | 项目 | 计算与边界 |
 |---|---|
-| 请求量 | 固定页长 `L`，无可靠总数且以短页／空页终止时，每路 `R` 行对应 `floor(R/L)+1` 次请求，含整除时的空末页。全类别为一路，核验证实需要逐类时累加三路。重试另计。119、114 行的样本低于文档 2,500 条页长，实际生产页长须验收。 |
-| SQL 与缓冲 | 统计每批连接、执行计划扫描范围、实际游标取数次数、读取字节和耗时。无日期索引的样本下避免逐日重复扫描，记入预设上限，并以隔离或获准有界实测确定批次。内存预算包含单日源下载、有限捕获和 DuckDB 写出／spill。 |
-| 文件与事件 | 冻结范围 `N` 个交易日且发布证据齐全时，两层各 `N` 个文件，含证据明确的合法零行文件。每层每日期一条物化和一条合同检查，历史新增事件每层至多 `2N`，用集合推导实际待补数。超过 100 个分区或分区数乘阻塞检查数超过 1,000 时，依 DG 治理禁止逐分区深扫。 |
-| 中断与最终验收 | 测量未封存批次重读、封存后未提升日重建、目标读回与事件集合对账成本。用实际账号配额、单位时间请求数、空间、内存／spill 和耗时确定停止条件。超过已确认上限即停该批保留回执，按批准范围缩小批次或调整执行计划。 |
+| Tushare 请求与缓冲 | 串行下载，每个 unit 只保留一个交易日。无可靠总数时，`R` 行用 `floor(R/2500)+1` 次请求，含整除时的空末页，重试另计。2025-04-07 的正常两页响应共 463,201 字节。沿用公共 downloader 的每页最多 3 次重试、单次请求 45 秒、原始响应 64 MiB 和单 unit 2 GiB 下载器计量上限。配额超限走现有错误及退避机制，实际账号限额与可用余量在正式运行前确认。 |
+| Prod SQL 与缓冲 | 每月一个只读连接和事务，一次计数查询和一次游标明细查询。每次最多取 `min(当月计数, 10,000)` 行，10,000 采用现有公告 Prod 流式读取的缓冲上限。月度明细行数以同一只读事务中的计数为核对边界，空月不打开明细游标。2024 年 2 月样本实际 4,161 行，数据库端执行 18.607 毫秒，读取 4,184 个 8 KiB 共享缓冲块，不含网络与本地封存。隔离月度试跑记录实际 fetch 次数、捕获字节、耗时和峰值内存。正式批次使用执行计划确认的 SQL 超时与行数预算。 |
+| Sensor 热路径 | 日常窗口至多 10 个预期交易日、2 个资产、2 个检查，结果分别至多 20 个当前物化和 20 个对应检查。按资产、检查和窗口过滤并批量读取，取证不足时该日保持阻塞。每 tick 源请求为 0，run 请求至多 1。隔离回归记录实际 Dagster 查询次数、返回记录数及耗时，验证没有逐日深扫。 |
+| 写出与磁盘 | DuckDB 按月保存 Prod 捕获，正式候选按日分别生成和验收。2025-04-07 的 2,836 行本地样本，Raw 与 Silver 合计 394,546 字节，双层写出及读回约 0.634 秒。这是单日隔离样本。正式批次开始前用代表性月份实测捕获、候选、差异回执和读回所需空间、内存及 spill，在执行计划中记录上限与可用空间，超出确认上限即停并保留回执。 |
+| 文件与事件 | `N` 为通过文件验收的交易日数，两层各 `N` 个文件，每层每日期一条物化和一条合同检查，待补事件合计至多 `4N`。实际待补数用集合差异推导，排除待发布日期。超过 100 个分区或分区数乘阻塞检查数超过 1,000 时，遵循 DG 治理，不逐分区深扫。 |
+| 中断与最终验收 | 量测封存前最多重读一个月、封存后最多重做一个未完成日期或其未完成层的成本。最终以批量日期、行数与回执集合核对两层文件，再独立核对已登记事件和代表日期的检查绑定。正式补录预算计入这些步骤。超过确认上限时暂停对应批次，保留原文件、已验收结果和回执。 |
 
 | 口径 | 正反例与验收证据 |
 |---|---|
-| 日期和类别 | 2024-01-02 起始日。2026-12-01 验证三类及炸板振幅，2026-12-02 验证零跌停和北交所两条记录。分区日期与文件日期一致，休市日和超范围日期不会进入批次。 |
-| 交易所过滤与事件键 | 比对全类别和逐类 `U/D/Z` 的双向键差集，两边都省略 `exchange`。隔离反例覆盖日更意外携带 `exchange`、重复分页导致漏数据，以及同键异值，同证券不同事件应正常落盘。 |
-| 全字段和空日 | 断言显式 19 列和顺序，覆盖振幅实际数值、合法空值、最终页缺列、空字段清单、三类都空有证据，以及三类都空但证据不足。零行文件须能读回完整 schema 并核对当日证据。 |
-| 调度与恢复 | 覆盖窗口前、已到但未注册、最早缺口阻塞、已经提交、下载取消、Raw 已提升和事件重放。最终以源键、两层文件指纹及同一物化目标的检查读回为准。 |
+| 日期和类别 | 2024-01-02 核对起始日及 75 个实际事件。2026-12-01 验证三类及炸板振幅，2026-12-02 验证零跌停和北交所两条记录。休市日不请求，错日和超范围日期不交付。 |
+| 请求与事件键 | 2025-04-07 验证 2,500＋336 条的续页，另用隔离夹具验证满页后的空末页。测试意外携带交易所或事件过滤、重复页和重复事件键，并验证同证券不同类别可分别落盘。 |
+| 全字段、空值和差异 | 双层读回显式 19 列、列顺序、振幅实值和源空值。用已核样本验证板上成交金额空值留存且差异独立记账，另测单边事件键、未知值差异和缺列能阻止该日发布。 |
+| 待发布与调度 | 验证整日零行只有待发布回执，结构错误明确失败，两种情形均无候选和通过事件。覆盖窗口前、已到但未注册、首个待发布日阻塞、已提交身份以及后续同日有完整结果时的恢复。 |
+| 封存、发布和恢复 | 月封存前中断只重读该月，封存后恢复复用捕获。跨月裁剪、取消、Raw 已发布只补 Silver、目标外部变化和事件补登记续跑均有正反例。最终对照源键、差异记录、两层文件指纹及同一物化的检查。 |
 
-已核对公共 downloader、现行交易日分区、Prod 模型和历史事件绑定。正式页长及是否逐类下载，合法整日空名单的独立发布证据，历史截止日和实际运行预算仍是开工前核验项。正式历史文件、历史事件和 sensor 启用分别验收。
+**开发准入。** 公共 downloader 的分页和零行解析、现行交易日分区、Prod 模型及历史事件绑定已有代码依据。真实分页、共同字段差异和物理类型有样本。允许据此开发下载合同、资产、检查、日更和历史工具及隔离测试。代码落地后，隔离试跑须记录每月 SQL 和读回、日候选、续跑及最终对账的成本，测试结果须覆盖上表。
+
+**正式执行准入。** 正式历史补录前，另行确认 `H`、账号可用配额和月度执行预算，先 dry-run，再按批准范围做正式首日。其余批次在首日验收后执行。事件登记在文件验收后单独 dry-run 和批准。启用 sensor 前另验历史接续和真实交易日晚间发布时点，确认待发布缺口处理路径。
 
 进入代码实施时，隔离测试需覆盖 Definitions 加载、目录、路径和两层 schema，核对 sensor 标签、选日及每 tick 请求上限。代码登记后同步 [运行合同治理](dagster-run-contract-governance.html) 与 [资产和任务拓扑](../architecture/dagster-asset-job-topology.html)。
