@@ -1,6 +1,6 @@
 # DG 新闻通讯接入方案 v1
 
-日期 2026-12-04。管理员已确认直接接入 Silver、三项独立实现、Prod 历史导入和日常文件检查。本方案只覆盖新闻通讯（`major_news`）。代码和隔离验收已完成，2026-01-01 至 2026-12-03 的正式历史已交付。Dagster 事件补录已完成只读预审，正式补录和调度启用分别确认。 [隔离验收](dagster-major-news-onboarding-low-level-design-v1.md#9-实施与隔离验收结果) · [正式历史及事件预审](dagster-major-news-onboarding-low-level-design-v1.md#11-正式历史补齐与事件预审)
+日期 2026-12-04。管理员已确认直接接入 Silver、三项独立实现、Prod 历史导入和日常文件检查。本方案只覆盖新闻通讯（`major_news`）。代码和隔离验收已完成，2026-01-01 至 2026-12-03 的正式历史文件和 Dagster 历史事件均已交付。日更调度为 `STOPPED`。 [隔离验收](dagster-major-news-onboarding-low-level-design-v1.md#9-实施与隔离验收结果) · [正式历史](dagster-major-news-onboarding-low-level-design-v1.md#11-正式历史补齐与事件预审) · [事件补录](dagster-major-news-onboarding-low-level-design-v1.md#12-正式历史事件补录)
 
 ## 目标与边界
 
@@ -72,3 +72,5 @@ Prod 保存的是归一化结果，首期直接落 Silver。日更以相同合�
 2026-12-04 管理员授权正式补齐 2026-01-01 至 2026-12-03 的新闻通讯历史。首批用 Prod 行数最多的 2026-03-06 校准，随后逐日封存、审计、提交。12 月 2 日以已验收文件作为历史合并基线。完成后只读审计事件补录条件。 [正式历史补齐与事件预审](dagster-major-news-onboarding-low-level-design-v1.md#11-正式历史补齐与事件预审)
 
 历史对账确认 337 个日文件、536,348 条，日期无缺口。只读预审确认正式 DG 已加载资产和文件检查，待补 337 条物化和 337 条文件存在检查事件。调度为 `STOPPED`，正式日更 checkpoint 尚未建立。 [正式对账与事件预审结果](dagster-major-news-onboarding-low-level-design-v1.md#正式对账与事件预审结果)
+
+2026-12-04 管理员批准补齐上述 337 天的历史事件，日更调度继续暂停。先登记首日和 12 月 2 日的事件，再按月串行登记其余日期。正式库对账确认 337 条物化、337 条通过的文件存在检查，每天各一条且关联正确，无遗漏或重复。 [正式历史事件补录](dagster-major-news-onboarding-low-level-design-v1.md#12-正式历史事件补录)
