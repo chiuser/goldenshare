@@ -17,6 +17,7 @@ DATASETS = load_datasets()
     ("行业上涨家数", {"dc_index", "dc_daily"}),
     ("同花顺概念板块净流入", {"moneyflow_cnt_ths"}),
     ("北向资金净流入", set()),
+    ("深圳市场每日交易概况", {"sz_daily_info"}),
     ("前复权分钟线 MACD", set()),
     ("stock_daily_qfq", set()),
 ])
@@ -34,6 +35,30 @@ def test_generated_documents():
         assert actual == expected
         for link in re.findall(r"\]\(([^)]+)\)", actual):
             assert (path.parent / link).is_file()
+
+
+def test_sz_daily_info_reads_trade_date_from_parquet_not_from_directory(tmp_path):
+    from data_tools import select_partition
+
+    entry = DATASETS["sz_daily_info"]
+    scope = {"partition_key": "2026-12-03"}
+    path, _, _ = select_partition(entry, entry.assets[0], tmp_path, scope)
+    path.parent.mkdir(parents=True)
+    # The source contract uses YYYYMMDD VARCHAR dates inside a YYYY-MM-DD directory.
+    with duckdb.connect() as con:
+        con.sql("SELECT '20261203'::VARCHAR AS trade_date, 'TEST'::VARCHAR AS ts_code").write_parquet(str(path))
+    args = {"scope": scope, "fields": ["trade_date"], "limit": 1}
+    result = query_dataset(entry, root=tmp_path, **args)
+    assert result["rows"] == [{"trade_date": "20261203"}]
+    assert result["data_date_range"] == ["20261203", "20261203"]
+    aggregate = query_dataset(entry, root=tmp_path, scope=scope, fields=[], limit=1, aggregations=[{"op": "count"}])
+    assert aggregate["rows"] == [{"count": 1}]
+    assert aggregate["data_date_range"] == ["20261203", "20261203"]
+    wrong_format = query_dataset(
+        entry, root=tmp_path, **args,
+        filters=[{"field": "trade_date", "op": "eq", "value": "2026-12-03"}],
+    )
+    assert wrong_format["status"] == "no_match"
 
 
 def test_one_partition_grouped_query_and_rejections(tmp_path):

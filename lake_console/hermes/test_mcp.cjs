@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
@@ -28,6 +29,9 @@ test("read-only data tools and validation over stdio", async () => {
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((tool) => tool.name), dataTools);
     assert.ok(tools.every((tool) => tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
+    const query = tools.find((tool) => tool.name === "query_dataset").inputSchema;
+    assert.equal(query.additionalProperties, false);
+    assert.equal(Object.hasOwn(query.properties, "offset"), false);
     const call = (name, args) => client.callTool({ name, arguments: args });
     const search = await call("search_datasets", { query: "行业上涨家数" });
     assert.deepEqual(
@@ -36,9 +40,19 @@ test("read-only data tools and validation over stdio", async () => {
     );
     const description = await call("describe_dataset", { dataset_id: "dc_daily" });
     assert.deepEqual(description.structuredContent.keys, ["trade_date", "ts_code", "category"]);
+    const detail = (await call("describe_dataset", { dataset_id: "sz_daily_info" })).structuredContent;
+    assert.deepEqual(detail.keys, ["trade_date", "ts_code"]);
+    assert.deepEqual(detail.scope, ["partition_key (YYYY-MM-DD)"]);
+    assert.equal(detail.assets[0].fields.find((field) => field.name === "trade_date").type, "VARCHAR");
+    assert.equal(detail.assets[0].fields.find((field) => field.name === "amount").description, "成交金额，元");
+    const doc = fs.readFileSync(path.join(__dirname, "skills", "biz_dg_market_data", detail.document), "utf8");
+    assert.match(doc, /\| `trade_date` \| `VARCHAR` \|/);
     const args = { dataset_id: "stock_daily_qfq", scope: {}, fields: ["close"], limit: 1 };
     assert.equal((await call("query_dataset", args)).isError, true);
     assert.equal((await call("query_dataset", { ...args, dataset_id: "daily", sql: "SELECT 1" })).isError, true);
+    assert.equal((await call("query_dataset", {
+      ...args, dataset_id: "daily", scope: { partition_key: "2026-12-03" }, offset: 0,
+    })).isError, true);
   });
 });
 

@@ -9,7 +9,7 @@ from orchestrator.defs.catalog.lake_assets import (
 )
 
 DIRECTORY = Path(__file__).resolve().parent
-SKILL = DIRECTORY / "skills" / "dg-market-data"
+SKILL = DIRECTORY / "skills" / "biz_dg_market_data"
 
 
 @dataclass(frozen=True)

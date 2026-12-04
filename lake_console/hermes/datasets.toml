@@ -41,6 +41,7 @@ fund_adj = { assets = ["raw_tushare_fund_adj"], source = "Tushare", grain = "基
 
 ["市场统计"]
 daily_info = { assets = ["raw_tushare_daily_info"], source = "Tushare", grain = "市场或证券分类 × 交易日的汇总", aliases = ["市场交易统计", "交易所统计", "市场总市值"], note = "按字段区分市场和统计类别。跨类别比较前检查统计对象是否重叠。" }
+sz_daily_info = { assets = ["raw_tushare_sz_daily_info"], source = "Tushare，深圳市场", grain = "深圳市场分类 × 交易日", aliases = ["深圳市场每日交易概况", "深市交易概况", "深市分类成交额"], keys = ["trade_date", "ts_code"], note = "分区传 YYYY-MM-DD，返回的源字段 trade_date 为 YYYYMMDD。ts_code 是市场分类代码。成交金额和市值单位为元。比较或汇总前核对分类是否重叠。" }
 market_breadth = { assets = ["gold_market_breadth_daily"], source = "DG，由股票日线汇总", grain = "交易日", aliases = ["市场宽度", "红盘率", "上涨家数", "涨跌家数", "下跌家数", "平盘家数", "赚钱效应"], keys = ["trade_date"], note = "对目标日的标准股票日线以 pct_chg 的正、负、零分类。total_count 是参与统计行数，red_rate 是 up_count / total_count × 100 后保留两位，单位为百分比。统计对象随当日日线覆盖变化。" }
 stock_return_distribution = { assets = ["gold_stock_return_distribution"], source = "DG，由股票日线汇总", grain = "交易日 × 涨跌幅区间", aliases = ["涨跌幅分布", "涨跌分布", "赚钱效应", "收益率分布"], note = "用来区分涨跌家数与涨跌幅度。比较前先读区间边界和包含端点的约定。" }
 wealth_market_turnover = { assets = ["gold_wealth_market_turnover"], source = "DG 市场成交额汇总", grain = "交易日的市场成交额统计", aliases = ["市场成交额", "全市场成交额", "两市成交额", "市场缩量", "市场放量"], note = "使用资产既有成交额单位，和个股或板块成交额汇总时说明所用范围。" }

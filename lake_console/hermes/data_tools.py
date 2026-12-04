@@ -280,12 +280,14 @@ def query_dataset(entry: Dataset, *, root: Path = Path(DEFAULT_LAKE_ROOT), **req
         return result | {"status": "missing_partition"}
     result["file_bytes"] = path.stat().st_size
     with duckdb.connect(":memory:", config={"threads": "1", "max_temp_directory_size": "0B"}) as connection:
-        sql = f'SELECT {", ".join(projections)} FROM read_parquet(?){where}{group}{order} LIMIT ?'
+        # The selected directory locates the file. Its name must not override source columns.
+        parquet = "read_parquet(?, hive_partitioning = false)"
+        sql = f'SELECT {", ".join(projections)} FROM {parquet}{where}{group}{order} LIMIT ?'
         cursor = connection.execute(sql, [str(path), *values, limit + 1])
         rows = cursor.fetchmany(limit + 1)
         empty_match = not rows or (check_count and rows[0][-1] == 0)
         if empty_match:
-            empty_file = connection.execute("SELECT count(*) FROM read_parquet(?)", [str(path)]).fetchone()[0] == 0
+            empty_file = connection.execute(f"SELECT count(*) FROM {parquet}", [str(path)]).fetchone()[0] == 0
             result["status"] = "empty_file" if empty_file else "no_match"
         else:
             result["status"] = "ok"

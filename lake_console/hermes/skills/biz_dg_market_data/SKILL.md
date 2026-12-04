@@ -1,5 +1,5 @@
 ---
-name: dg-market-data
+name: biz_dg_market_data
 description: 用 DG 正式数据湖研究 A 股、指数、板块、ETF、资金流、两融和公告。按中文问题发现数据集，核对字段和日期，再查询行情及计算技术指标。
 version: 1.0.0
 metadata:

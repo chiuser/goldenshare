@@ -12,9 +12,21 @@ DG 负责生产和维护数据。MCP 是本机独立的只读消费者，读取�
 
 ## 2. 对外数据集范围
 
+### 2026-12-04 目录更正与契约验收
+
+本次将目录型业务 Skill 更名为 `biz_dg_market_data`，并补入已核验正在维护的深圳市场每日交易概况（`sz_daily_info`）。12 月 2 日初版的 49 项是当时的清单。12 月 4 日正式实例显示实际更新 sensor 为 RUNNING，12 月 1 日至 3 日的正式分区各有 14 行。代码中的 STOPPED 是新实例默认值，运维状态以正式实例为准。目录开放后合计 50 项。保留原始历史证据，以本节及下表作为当前说明。
+
+`sz_daily_info` 只复用现有 Raw 资产 `raw_tushare_sz_daily_info` 和正式列合同。查询使用 `scope.partition_key` 的交易日，源字段 `trade_date` 仍为 `YYYYMMDD`，`ts_code` 是市场分类代码，成交金额和市值单位为元。服务仍从 `datasets.toml` 发现数据、生成字段文档并执行同一只读查询。此步不改数据生产、sensor、引擎环境和既有工具的参数形状。
+
+验收在本机用现有 Python 文档校验和 Node.js SDK stdio 测试。文档重新生成必须与目录、实际详情和示例一致。通过 `tools/list` 读取参数，用正式 MCP 查询一个已核实交易日并只返回分类总数，验证 `offset` 及未知字段被拒绝。一次验收读取一个已确认有 14 行的分区，不发送给模型。中断时从同样的本地校验及单分区查询重跑，正式数据无需恢复。
+
+首次真实查询复现了日期类型冲突。DuckDB 将目录 `trade_date=2026-12-03` 推断为 DATE，并将它当成文件里的同名列，`min/max` 聚合还触发了内核异常。查询路径已经由 DG 的分区合同精确选择，读取 Parquet 时关闭目录列推断，以文件合同保留实际字段值和类型。回归测试用同名目录和 VARCHAR 日期验证原样返回、聚合和筛选。实际读回仍限上述同一分区。
+
+复验确认文档与 50 项目录一致，DG Python 契约测试 13 项通过。以 STDIO 启动正式 MCP 脚本，搜索命中 `sz_daily_info`，详情声明源日期为 VARCHAR，12 月 3 日的查询返回 14 行计数，额外传入 `offset` 在参数校验阶段被拒绝。
+
 ### 2.1 核对口径
 
-2026-12-02 已重新枚举现行 `LAKE_ASSET_CATALOG`，其中 188 个带正式湖路径的 Raw、Silver、Gold 资产对应 74 个 `dataset_id`。一个业务数据集可能有多个层、频率或原始与标准版本。17:28（北京时间）只读复核了正式 Dagster 的 sensor、schedule、目标作业和资产关联。下表 49 个是已确认方向下的对外候选，其中 47 个关联运行中的自动更新链，另有交易日历和按需维护的东方财富行业层级。具体可查的层、对象、日期和质量状态，在各项开放前核验。 [DG 资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py) · [DG 与 Prod 历史对照表](../../../docs/datasets/dg-prod-dataset-inventory-2026-11-18.md) · [交易日历更新作业](../../orchestrator/src/orchestrator/defs/jobs/calendar_update.py) · [东方财富行业层级维护说明](dagster-dc-industry-hierarchy-low-level-design.md)
+2026-12-02 已重新枚举现行 `LAKE_ASSET_CATALOG`，其中 188 个带正式湖路径的 Raw、Silver、Gold 资产对应 74 个 `dataset_id`。一个业务数据集可能有多个层、频率或原始与标准版本。17:28（北京时间）只读复核了正式 Dagster 的 sensor、schedule、目标作业和资产关联。初版 49 项是已确认方向下的对外候选，其中 47 个关联运行中的自动更新链，另有交易日历和按需维护的东方财富行业层级。具体可查的层、对象、日期和质量状态，在各项开放前核验。 [DG 资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py) · [DG 与 Prod 历史对照表](../../../docs/datasets/dg-prod-dataset-inventory-2026-11-18.md) · [交易日历更新作业](../../orchestrator/src/orchestrator/defs/jobs/calendar_update.py) · [东方财富行业层级维护说明](dagster-dc-industry-hierarchy-low-level-design.md)
 
 ### 2.2 候选清单
 
@@ -24,7 +36,7 @@ DG 负责生产和维护数据。MCP 是本机独立的只读消费者，读取�
 | 股票行情与复权 | `daily`、`daily_basic`、`adj_factor`、`stock_weekly`、`stock_monthly`、`stk_period_bar_adj_week`、`stk_period_bar_adj_month`、`stk_mins` |
 | 指数资料与行情 | `index_basic`、`index_daily_basic`、`index_weight`、`index_daily`、`index_weekly`、`index_monthly`、`index_global`、`index_mins`、`major_index_mins`、`market_major_indices_daily` |
 | 基金与 ETF | `etf_basic`、`etf_share_size`、`etf_daily`、`etf_mins`、`etf_adj_factor`、`fund_daily`、`fund_adj` |
-| 市场统计 | `daily_info`、`market_breadth`、`stock_return_distribution`、`wealth_market_turnover` |
+| 市场统计 | `daily_info`、`sz_daily_info`、`market_breadth`、`stock_return_distribution`、`wealth_market_turnover` |
 | 板块与行业 | `dc_index`、`dc_member`、`dc_daily`、`dc_industry_hierarchy` |
 | 资金流向 | `moneyflow`、`moneyflow_dc`、`moneyflow_ths`、`moneyflow_mkt_dc`、`moneyflow_ind_dc`、`moneyflow_ind_ths`、`moneyflow_cnt_ths` |
 | 融资融券 | `margin`、`margin_detail` |
@@ -36,12 +48,12 @@ DG 负责生产和维护数据。MCP 是本机独立的只读消费者，读取�
 
 | 原因 | 数据集 ID |
 | --- | --- |
-| 对应的更新链已关闭 | `stock_daily_qfq`、`stk_mins_qfq`、`sz_daily_info`、`top10_floatholders`、`stock_top10_floatholders`。前十大流通股东 Silver 依赖已关闭自动更新的 Raw，近期物化记录不改变该维护结论。 |
+| 对应的更新链已关闭 | `stock_daily_qfq`、`stk_mins_qfq`、`top10_floatholders`、`stock_top10_floatholders`。前十大流通股东 Silver 依赖已关闭自动更新的 Raw，近期物化记录不改变该维护结论。 |
 | 技术指标及量化结构 | `stk_nineturn`、`stock_nineturn_daily`、`stock_daily_qfq_nineturn`、`stk_mins_qfq_nineturn`、`major_index_daily_nineturn`、`major_index_mins_nineturn`、`stock_daily_trend_channel`、`stk_mins_qfq_macd_kdj`、`major_index_mins_technical`、`dc_daily_technical`、`stk_factor_pro`、`stock_factor_pro`、`idx_factor_pro`、`index_factor_pro`、`major_index_quantitative_structure`。本期通过算子提供经核验的技术指标。主要指数量化结构二期再设计。 |
 | 计算中间状态 | `stock_daily_trend_channel_state`、`stk_mins_qfq_macd_kdj_state`、`major_index_mins_technical_state` |
 | 专项补录与合并用事实 | `szse_security_category_statistics` 是批准日期的专项补录。历史确认全日停牌 `stock_suspend_confirmed` 已由正式资产合入 `suspend_d`。 |
 
-以上 25 个 ID 留作工程审计记录。Hermes 随包文档、搜索、详情及查询共用对外清单，不能通过直接传 ID 或别名绕过范围。正式关闭更新链或恢复维护时，复核实际生产入口及上游依赖后更新清单。分区注册、修复和通知 sensor 各有职责，判断维护状态要核对实际写出目标数据的链路。交易日历、分类等非每日快照按自身合同核对，单次漏跑、迟到或历史补录分别记录。 [深交所专项补录](dagster-sz-daily-info-raw-low-level-design-v1.md) · [停复牌事实规则](../../AGENTS.md)
+以上 24 个 ID 留作工程审计记录。Hermes 随包文档、搜索、详情及查询共用对外清单，不能通过直接传 ID 或别名绕过范围。正式关闭更新链或恢复维护时，复核实际生产入口及上游依赖后更新清单。分区注册、修复和通知 sensor 各有职责，判断维护状态要核对实际写出目标数据的链路。交易日历、分类等非每日快照按自身合同核对，单次漏跑、迟到或历史补录分别记录。 [深交所专项补录](dagster-sz-daily-info-raw-low-level-design-v1.md) · [停复牌事实规则](../../AGENTS.md)
 
 ## 3. 数据 Skill 文档
 
@@ -167,7 +179,7 @@ DG 负责生产和维护数据。MCP 是本机独立的只读消费者，读取�
 
 ### 8.1 数据 Skill 和目录实施细则
 
-在 `lake_console/hermes` 放独立消费端。数据 Skill 位于 `skills/dg-market-data`，Hermes 可独立阅读或安装其中的 Markdown。目录文件 `datasets.toml` 保存经批准的数据集 ID、主分类、中文别名、来源、业务粒度和拟使用的正式资产。每条明确列出资产名。第一组用交易日历、股票日线、市场宽度和东方财富板块三表补齐字段单位、业务键和关联说明。其余候选的文档标记查询待验收，按正式字段合同生成参考，实施查询时逐项补齐筛选和可用范围。查询实际开放以服务端完成接入的集合为准。
+在 `lake_console/hermes` 放独立消费端。数据 Skill 位于 `skills/biz_dg_market_data`，Hermes 可独立阅读或安装其中的 Markdown。目录文件 `datasets.toml` 保存经批准的数据集 ID、主分类、中文别名、来源、业务粒度和拟使用的正式资产。每条明确列出资产名。第一组用交易日历、股票日线、市场宽度和东方财富板块三表补齐字段单位、业务键和关联说明。其余候选的文档标记查询待验收，按正式字段合同生成参考，实施查询时逐项补齐筛选和可用范围。查询实际开放以服务端完成接入的集合为准。
 
 `render_dataset_docs.py` 从当前 `LAKE_ASSET_CATALOG` 读取资产和字段，生成数据集索引及逐项字段说明。中文别名和业务补充由目录维护，正式字段类型只引用现有合同。生成器对数据集和资产归属、正式路径、非空字段合同进行核对，且检查同一业务键字段适用于已登记的资产。手写 Skill 只用相对链接引用同一目录内的文件。发布包不依赖原仓库路径阅读说明。原有数据生产、字段、目录及 API 保持现行合同。
 
