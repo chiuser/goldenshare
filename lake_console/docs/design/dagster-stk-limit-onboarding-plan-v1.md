@@ -1,6 +1,6 @@
 # DG 每日涨跌停价格接入方案 v1
 
-2026-12-04，首批历史起点和股票范围已确认。执行细节待 LLD 验收。
+2026-12-04，首批历史起点、股票范围和早盘更新已确认。执行细节见低层设计。
 
 ## 1. 目标与范围
 
@@ -8,7 +8,7 @@
 
 本方案覆盖 Raw、Silver、历史初始化、日更 job、sensor 和验收。DG 日更直接读 Tushare，Prod 仅用于获准的历史抽取和对账。收盘涨跌停可用同日同股未复权收盘价和当日限价计算，并用每日涨跌停名单交叉核对。两张表独立交付。
 
-[每日涨跌停名单方案](dagster-limit-list-d-onboarding-plan-v1.md) · [原涨跌停资产族设计](dagster-stock-limit-assets-design.md)
+[每日涨跌停价格低层设计](dagster-stk-limit-onboarding-low-level-design-v1.md) · [每日涨跌停名单方案](dagster-limit-list-d-onboarding-plan-v1.md) · [原涨跌停资产族设计](dagster-stock-limit-assets-design.md)
 
 ## 2. 源接口与字段
 
@@ -40,14 +40,14 @@ Tushare doc_id 183 的查询参数为 `trade_date`、`ts_code`、`start_date`、
 
 ## 3. 历史初始化与交接
 
-拟新增 `raw_tushare_stk_limit` 与 `silver_stk_limit` 两个资产，复用 `cn_a_stock_trade_days`。Raw 路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`，两层正式路径由 DG 路径表统一登记。
+拟新增 `raw_tushare_stk_limit` 与 `silver_stk_limit` 两个资产，两层复用早盘股票交易日分区 `cn_a_stock_current_trade_days`。Raw 路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`，两层正式路径由 DG 路径表统一登记。
 
 截至 2026-12-04 的有界调研，Prod `raw_tushare.stk_limit` 可查日期从 2024-01-02 到 2026-12-03，业务列只有 `trade_date`、`ts_code`、`pre_close`、`up_limit`、`down_limit`。2026-05-15 Prod 有 7,599 行，当前 Tushare 有 5,596 行，2,003 行差额均落在沪深基金相关代码段，直连同日 `offset=5800` 无后续记录。2026-12-02 两侧各 5,659 行，行数相同仍需核验逐键与价格。同日 `510300.SH` 可通过独立的 ETF 每日涨跌停价格接口 `etf_limit` 查询。
 
 1. **冻结范围。** 两张表首批历史统一从 **2024-01-02** 开始。如需补 2024 年以前的历史，再一起确定范围。执行前按交易日历生成应有日期，核实 Prod 和 Tushare 的股票覆盖，并冻结最后一个历史交易日。
 2. **补齐并对账。** Prod 只读投影限定为上述五个业务列。按日期与证券键核对 Tushare 原始记录，补齐 `exchange`、`asset_type`，使用与日更相同的股票范围。Tushare 可一次完整取齐的日期直接使用源端七列，并用 Prod 对账。仅在证券类别、键和值对得上时使用 Prod 的五列。对仅存在于某一侧的记录、共有字段差异和源端真实空值分别取证。基金记录、类别待核项及其他差异的依据留在执行记录。
-3. **逐日交付。** 复用 `cn_a_stock_trade_days`。Raw 资产为 `raw_tushare_stk_limit`，路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。Silver 资产为 `silver_stk_limit`，建议路径为 `silver/stock/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。正式路径以 `/Volumes/datasource/data_lake` 为根。候选放在 `/Volumes/datasource/data_lake_staging` 的执行专属目录，用 DuckDB 校验物理字段、分区日期、唯一键、行数和范围后，同文件系统逐文件原子替换。文件各自记录完成状态，恢复时比对目标文件与 checkpoint。Raw 已提升、Silver 未完成时只续后者。
-4. **补登记 Dagster 事件。** 先验收文件，再按已批准分区补登记物化和检查事实，检查事件绑定对应的物化。文件、历史事件分别验收。事件阶段中断只重放缺失事件。日更从历史截止日之后的首个开市日接手，历史空洞由有界补录处理。
+3. **逐日交付。** Raw 资产为 `raw_tushare_stk_limit`，路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。Silver 资产为 `silver_stk_limit`，建议路径为 `silver/stock/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。正式路径以 `/Volumes/datasource/data_lake` 为根。候选放在 `/Volumes/datasource/data_lake_staging` 的执行专属目录，用 DuckDB 校验物理字段、分区日期、唯一键、行数和范围后，同文件系统逐文件原子替换。文件各自记录完成状态，恢复时比对目标文件与 checkpoint。Raw 已提升、Silver 未完成时只续后者。
+4. **补登记 Dagster 事件。** 先验收文件，将冻结交易日与早盘分区的已注册日期对账。早盘注册器只处理近期缺口，更早的历史缺键先单独审计，与共享该分区的股票复权因子核对后再按批准范围补注册。随后补登记物化和对应检查事实。事件阶段中断只重放缺失事件。日更从历史截止日后的首个开市日接手。
 
 [Prod 字段和分页配置](../../../src/foundation/datasets/definitions/market_equity.py) · [Tushare ETF 每日涨跌停价格](https://tushare.pro/document/2?doc_id=491) · [DG 历史补录规范](dagster-data-pipeline-performance-governance.md)
 
@@ -57,11 +57,11 @@ Prod 数字是前次有界调研样本。正式基线由本机规定的 Prod 只
 
 复用 `major_news` 使用的公共 `TushareDownloader` 及其分页、请求重试、取消能力。日更 job 接收显式交易日，按日下载完整源响应，按股票范围校验后写 Raw，再转入 Silver。公告专用 `ann_date` 和自然日回看窗口属于公告的取数策略。
 
-独立 sensor 建议在开市日 **09:00 北京时间起**评估，依据官方公布的约 09:00 更新，启用前观察真实发布时点。sensor 默认停止，复用现行交易日历、分区注册和统一 `build_asset_update_run_key`。按共同的最近 10 个预期交易日窗口批量查状态，一次推进本数据集最早可行动的日期。sensor 只选择日期和发起 job，当日 Tushare 分页、完整性核验及重试由 job 执行。
+开市日按北京时间从 **09:00 起**评估并拉取，数据齐备后在早盘发布。复用 `stock_current_trade_day_sensor`，它从 **06:00** 起按交易日历注册同日的 `cn_a_stock_current_trade_days`。价格 sensor 默认停止，首次启用前核验这个注册器已运行且当天分区可用。按最近 10 个预期交易日批量查状态，一次推进最早可行动的日期。sensor 负责选日和发起 job，当日 Tushare 分页、完整性核验及重试由 job 执行。若源端在 09:00 后仍未发布，job 在经实测确定的早盘窗口内重查同一日。
 
-价格表开市日预期非空。使用可验证的当期证券范围和上市／退市事实核对覆盖，业务预期与来源范围应先用正常、停牌和缺数样本确认，避免固定行数门槛误挡。失败、不完整或不符合字段合同的响应不发布。重试优先复用已封存的成功结果，未封存的日期重新下载。UI 显示选中日期、阶段、已处理页数、行数和失败原因。更早缺口超出日常窗口时进入有界恢复。
+价格表开市日预期非空。早盘用届时可核实的证券范围和有效的上市／退市信息核对覆盖，当日收盘行情和盘后停牌资产供后续对账使用。业务预期及来源范围应先用正常、停牌和缺数样本确认，避免固定行数门槛误挡。失败、不完整或不符合字段合同的响应不发布。重试优先复用已封存的成功结果，未封存的日期重新下载。UI 显示选中日期、阶段、已处理页数、行数和失败原因。更早缺口超出日常窗口时进入有界恢复。
 
-[公共下载器现有调用](../../orchestrator/src/orchestrator/defs/assets/major_news.py) · [股票交易日分区注册](../../orchestrator/src/orchestrator/defs/sensors/stock_trade_day_sensor.py) · [Dagster sensors](https://docs.dagster.io/guides/automate/sensors)
+[公共下载器现有调用](../../orchestrator/src/orchestrator/defs/assets/major_news.py) · [早盘股票交易日分区注册](../../orchestrator/src/orchestrator/defs/sensors/stock_current_trade_day_sensor.py) · [Dagster sensors](https://docs.dagster.io/guides/automate/sensors)
 
 ## 5. 性能与验收
 
@@ -78,4 +78,4 @@ Prod 数字是前次有界调研样本。正式基线由本机规定的 Prod 只
 
 ## 6. 开工前核验
 
-具体历史截止日、09:00 的正式启用时点及执行预算由开工前核验确定，分别记录在 LLD 和执行计划中。
+核验历史截止日、早盘分区注册状态、09:00 后源端可用时点、同日重查窗口及执行预算，分别记录在 LLD 和执行计划中。上线验收目标是开市日北京时间 09:00 至 10:00 前完成当日 Raw、Silver 发布，迟于目标的运行记录阻塞环节和实际发布时间。
