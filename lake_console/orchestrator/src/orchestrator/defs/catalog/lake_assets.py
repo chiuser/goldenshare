@@ -77,6 +77,7 @@ from orchestrator.defs.paths import (
     gold_stock_return_distribution_path,
     gold_wealth_market_turnover_path,
     lake_path_template,
+    silver_major_news_path,
     raw_adj_factor_path,
     raw_anns_d_path,
     raw_daily_basic_path,
@@ -172,6 +173,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     PROD_CORE_STOCK_DAILY_QFQ_NINETURN_SCHEMA,
     PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA,
     RAW_ANNS_D_SCHEMA,
+    SILVER_MAJOR_NEWS_SCHEMA,
     RAW_DAILY_BASIC_SCHEMA,
     RAW_ETF_MINS_SCHEMA,
     RAW_ETF_SHARE_SIZE_SCHEMA,
@@ -314,6 +316,15 @@ from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_DATASET,
 )
 from orchestrator.defs.run_contracts.metadata import SourceSystem
+from orchestrator.defs.run_contracts.major_news import (
+    MAJOR_NEWS_ASSET,
+    MAJOR_NEWS_CHECK,
+    MAJOR_NEWS_CONTRACT_NAME,
+)
+from orchestrator.tushare_download.contracts.major_news import (
+    MAJOR_NEWS_DATASET,
+    MAJOR_NEWS_SOURCE_DOC,
+)
 from orchestrator.defs.run_contracts.moneyflow import (
     MONEYFLOW_CNT_THS_RAW_CHECK,
     MONEYFLOW_CNT_THS_SILVER_CHECK,
@@ -448,6 +459,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_SILVER_MONEYFLOW_MKT_DC = "trade_date_partition_silver_moneyflow_mkt_dc"
     MONTH_PARTITION_RAW_STK_PERIOD_BAR_ADJ_MONTH = "month_partition_raw_stk_period_bar_adj_month"
     ANN_DATE_PARTITION_RAW_ANNS_D = "ann_date_partition_raw_anns_d"
+    NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS = "news_date_partition_silver_major_news"
     NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD = (
         "non_partitioned_raw_top10_floatholders_by_report_period"
     )
@@ -1017,6 +1029,11 @@ PARTITION_MODEL_DEFINITIONS = (
         "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(PartitionModel.ANN_DATE_PARTITION_RAW_ANNS_D, PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.RAW, "anns_d", "ann_date", PartitionPhysicalLayout.PARTITION_FILE, notes="自然日；空日合法；不依赖交易日或股票池"),
+    _model(
+        PartitionModel.NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS,
+        PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.SILVER,
+        MAJOR_NEWS_DATASET, "news_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
     _model(
         PartitionModel.NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD,
         PartitionModelFamily.NON_PARTITIONED, AssetLayer.RAW, TOP10_FLOAT_HOLDERS_DATASET,
@@ -2130,6 +2147,28 @@ LAKE_ASSET_CATALOG = (
         event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="Same-day green Raw with matching physical hash; only normalize trade_date to DATE; no source requests.",
+    ),
+    _entry(
+        asset_key=MAJOR_NEWS_ASSET, dataset_id=MAJOR_NEWS_DATASET,
+        layer=AssetLayer.SILVER, data_domain=DataDomain.NEWS, group_name="news",
+        source_system=SourceSystem.TUSHARE, data_contract=MAJOR_NEWS_CONTRACT_NAME,
+        data_contract_source=DataContractSource.DERIVED_CONTRACT,
+        column_schema=SILVER_MAJOR_NEWS_SCHEMA,
+        path_template=lake_path_template(silver_major_news_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS,
+        source_api=MAJOR_NEWS_DATASET, source_doc=MAJOR_NEWS_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.TUSHARE_API,),
+        default_daily_ingestion_source=IngestionSource.TUSHARE_API,
+        bootstrap_sources=(IngestionSource.PROD_DB_READONLY,),
+        blocking_check_names=(MAJOR_NEWS_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
+        performance_contract=_perf(
+            batch_grain="one Shanghai publication day or one half-hour advance",
+            compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="TushareDownloader source window, split at 400 rows",
+            notes="30 分钟同步及 270 分钟回看，历史单日 128 行游标，逐日原子交付。",
+        ),
     ),
     _entry(
         asset_key=ANNOUNCEMENT_ASSET, dataset_id="anns_d", layer=AssetLayer.RAW,

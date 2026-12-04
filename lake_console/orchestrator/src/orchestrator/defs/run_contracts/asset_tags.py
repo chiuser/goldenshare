@@ -16,6 +16,7 @@ class AssetLayer(str, Enum):
 
 
 class DataDomain(str, Enum):
+    NEWS = "news"
     BASIC_DATA = "basic_data"
     QUOTE_DATA = "quote_data"
     INDEX_TOPIC = "index_topic"

@@ -298,6 +298,8 @@ docs/
 - [新闻快讯](/Users/congming/github/goldenshare/docs/datasets/news-dataset-development.md)
 - [新闻联播文字稿](/Users/congming/github/goldenshare/docs/datasets/cctv-news-dataset-development.md)
 - [新闻通讯](/Users/congming/github/goldenshare/docs/datasets/major-news-dataset-development.md)
+- [DG 新闻通讯接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-major-news-onboarding-plan-v1.md)
+- [DG 新闻通讯低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-major-news-onboarding-low-level-design-v1.md)
 - [上市公司公告](/Users/congming/github/goldenshare/docs/datasets/anns-d-dataset-development.md)
 - [DG 上市公司公告接入技术方案 v1（单job九日更新；中断与隔离验收完成，未重载）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-anns-d-onboarding-plan-v1.md)
 - [DG 上市公司公告接入 LLD v1（613项回归；取消、九日恢复及测量结果见第17节）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-anns-d-onboarding-low-level-design-v1.md)

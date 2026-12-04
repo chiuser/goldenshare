@@ -14,6 +14,7 @@ from orchestrator.defs.assets.adj_factor import (
     silver_adj_factor,
 )
 from orchestrator.defs.assets.anns_d import raw_tushare_anns_d
+from orchestrator.defs.assets.major_news import silver_major_news
 from orchestrator.defs.assets.calendar import (
     TRADE_CALENDAR_RAW_COLUMN_TYPES,
     raw_tushare_trade_calendar,
@@ -333,6 +334,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_moneyflow_mkt_dc,
     raw_tushare_stk_period_bar_adj_month,
     raw_tushare_anns_d,
+    silver_major_news,
     raw_tushare_top10_floatholders,
     silver_stock_top10_floatholders,
     raw_tushare_stk_period_bar_adj_week,

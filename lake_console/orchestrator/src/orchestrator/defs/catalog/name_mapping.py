@@ -20,6 +20,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "szse_security_category_statistics": "深交所官网证券类别统计",
         "margin_detail": "融资融券交易明细",
         "anns_d": "上市公司公告",
+        "major_news": "新闻通讯",
         "top10_floatholders": "前十大流通股东",
         "stock_top10_floatholders": "前十大流通股东 Silver",
         "stk_nineturn": "神奇九转",

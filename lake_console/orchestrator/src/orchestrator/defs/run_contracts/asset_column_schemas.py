@@ -1088,6 +1088,15 @@ CH_SHARE_FACT_MARKET_BREADTH_DAILY_SCHEMA = (
 )
 
 
+SILVER_MAJOR_NEWS_SCHEMA = (
+    ColumnContract("src", "VARCHAR", "新闻通讯来源"),
+    ColumnContract("pub_time", "TIMESTAMPTZ", "新闻通讯发布时间"),
+    ColumnContract("title", "VARCHAR", "新闻通讯标题，可空"),
+    ColumnContract("content", "VARCHAR", "新闻通讯正文，可空"),
+    ColumnContract("url", "VARCHAR", "原文链接，可空"),
+    ColumnContract("row_key_hash", "VARCHAR", "归一化来源、发布时间、标题、正文和链接的 SHA-256"),
+)
+
 RAW_ANNS_D_SCHEMA = (
     ColumnContract("ann_date", "VARCHAR", "源公告日期YYYYMMDD；用于自然日分区校验"),
     ColumnContract("ts_code", "VARCHAR", "源上市公司或债券代码；允许NULL"),

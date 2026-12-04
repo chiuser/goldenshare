@@ -10,6 +10,7 @@ from .index_daily_basic import INDEX_DAILY_BASIC_CONTRACT
 from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
 from .index_weight import INDEX_WEIGHT_CONTRACT
+from .major_news import MAJOR_NEWS_CONTRACT
 from .margin import MARGIN_CONTRACT
 from .margin_detail import MARGIN_DETAIL_CONTRACT, MARGIN_DETAIL_HISTORY_CONTRACT
 from .moneyflow_ths import MONEYFLOW_THS_CONTRACT
@@ -18,6 +19,7 @@ from .sz_daily_info import SZ_DAILY_INFO_CONTRACT, SZ_DAILY_INFO_HISTORY_CONTRAC
 from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
 
 CONTRACTS = (
+    MAJOR_NEWS_CONTRACT,
     ETF_SHARE_SIZE_CONTRACT,
     STK_FACTOR_PRO_CONTRACT, MONEYFLOW_THS_CONTRACT,
     INDEX_WEEKLY_CONTRACT, INDEX_MONTHLY_CONTRACT,
