@@ -21,6 +21,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "margin_detail": "融资融券交易明细",
         "anns_d": "上市公司公告",
         "major_news": "新闻通讯",
+        "news": "新闻快讯",
         "stk_limit": "每日涨跌停价格",
         "top10_floatholders": "前十大流通股东",
         "stock_top10_floatholders": "前十大流通股东 Silver",

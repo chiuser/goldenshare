@@ -78,6 +78,7 @@ from orchestrator.defs.paths import (
     gold_wealth_market_turnover_path,
     lake_path_template,
     silver_major_news_path,
+    silver_news_path,
     raw_adj_factor_path,
     raw_anns_d_path,
     raw_daily_basic_path,
@@ -174,6 +175,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA,
     RAW_ANNS_D_SCHEMA,
     SILVER_MAJOR_NEWS_SCHEMA,
+    SILVER_NEWS_SCHEMA,
     RAW_DAILY_BASIC_SCHEMA,
     RAW_ETF_MINS_SCHEMA,
     RAW_ETF_SHARE_SIZE_SCHEMA,
@@ -335,10 +337,12 @@ from orchestrator.defs.run_contracts.major_news import (
     MAJOR_NEWS_CHECK,
     MAJOR_NEWS_CONTRACT_NAME,
 )
+from orchestrator.defs.run_contracts.news import NEWS_ASSET, NEWS_CHECK, NEWS_CONTRACT_NAME
 from orchestrator.tushare_download.contracts.major_news import (
     MAJOR_NEWS_DATASET,
     MAJOR_NEWS_SOURCE_DOC,
 )
+from orchestrator.tushare_download.contracts.news import NEWS_DATASET, NEWS_SOURCE_DOC
 from orchestrator.defs.run_contracts.moneyflow import (
     MONEYFLOW_CNT_THS_RAW_CHECK,
     MONEYFLOW_CNT_THS_SILVER_CHECK,
@@ -474,6 +478,7 @@ class PartitionModel(str, Enum):
     MONTH_PARTITION_RAW_STK_PERIOD_BAR_ADJ_MONTH = "month_partition_raw_stk_period_bar_adj_month"
     ANN_DATE_PARTITION_RAW_ANNS_D = "ann_date_partition_raw_anns_d"
     NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS = "news_date_partition_silver_major_news"
+    NEWS_DATE_PARTITION_SILVER_NEWS = "news_date_partition_silver_news"
     NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD = (
         "non_partitioned_raw_top10_floatholders_by_report_period"
     )
@@ -1049,6 +1054,11 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModel.NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS,
         PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.SILVER,
         MAJOR_NEWS_DATASET, "news_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.NEWS_DATE_PARTITION_SILVER_NEWS,
+        PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.SILVER,
+        NEWS_DATASET, "news_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD,
@@ -2194,6 +2204,28 @@ LAKE_ASSET_CATALOG = (
             compute_engine=ComputeEngine.DUCKDB_SQL,
             source_request_policy="TushareDownloader source window, split at 400 rows",
             notes="30 分钟同步及 270 分钟回看，历史单日 128 行游标，逐日原子交付。",
+        ),
+    ),
+    _entry(
+        asset_key=NEWS_ASSET, dataset_id=NEWS_DATASET,
+        layer=AssetLayer.SILVER, data_domain=DataDomain.NEWS, group_name="news",
+        source_system=SourceSystem.TUSHARE, data_contract=NEWS_CONTRACT_NAME,
+        data_contract_source=DataContractSource.DERIVED_CONTRACT,
+        column_schema=SILVER_NEWS_SCHEMA,
+        path_template=lake_path_template(silver_news_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.NEWS_DATE_PARTITION_SILVER_NEWS,
+        source_api=NEWS_DATASET, source_doc=NEWS_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.TUSHARE_API,),
+        default_daily_ingestion_source=IngestionSource.TUSHARE_API,
+        bootstrap_sources=(IngestionSource.PROD_DB_READONLY, IngestionSource.TUSHARE_API),
+        blocking_check_names=(NEWS_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
+        performance_contract=_perf(
+            batch_grain="Shanghai publication day for history and catch-up; 30 minutes in routine updates",
+            compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="TushareDownloader per source, limit/offset 1500",
+            notes="历史明细按日捕获，每次游标取 512 行。按日原子交付，日更回看 30 分钟。",
         ),
     ),
     _entry(

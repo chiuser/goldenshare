@@ -51,6 +51,7 @@ class DatasetTransportMapping:
 BINDINGS = (
     TransportBinding(dataset_id="stk_limit", source_api_name="stk_limit"),
     TransportBinding(dataset_id="major_news", source_api_name="major_news"),
+    TransportBinding(dataset_id="news", source_api_name="news"),
     TransportBinding(dataset_id="etf_share_size", source_api_name="etf_share_size"),
     TransportBinding(dataset_id="index_daily_basic", source_api_name="index_dailybasic"),
     TransportBinding(dataset_id="index_weekly", source_api_name="index_weekly"),

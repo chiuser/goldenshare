@@ -1100,6 +1100,16 @@ SILVER_MAJOR_NEWS_SCHEMA = (
     ColumnContract("row_key_hash", "VARCHAR", "归一化来源、发布时间、标题、正文和链接的 SHA-256"),
 )
 
+SILVER_NEWS_SCHEMA = (
+    ColumnContract("src", "VARCHAR", "新闻快讯来源"),
+    ColumnContract("news_time", "TIMESTAMPTZ", "新闻快讯发布时间"),
+    ColumnContract("title", "VARCHAR", "新闻快讯标题，可空"),
+    ColumnContract("content", "VARCHAR", "新闻快讯正文，可空"),
+    ColumnContract("channels", "VARCHAR", "来源分类，可空"),
+    ColumnContract("score", "VARCHAR", "来源分值文本，可空"),
+    ColumnContract("row_key_hash", "VARCHAR", "归一化来源、发布时间、标题、正文、分类和分值的 SHA-256"),
+)
+
 RAW_ANNS_D_SCHEMA = (
     ColumnContract("ann_date", "VARCHAR", "源公告日期YYYYMMDD；用于自然日分区校验"),
     ColumnContract("ts_code", "VARCHAR", "源上市公司或债券代码；允许NULL"),
