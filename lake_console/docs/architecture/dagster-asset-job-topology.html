@@ -1021,6 +1021,13 @@
           <td>自动触发前必须等 raw stock daily、stock basic、suspend_d ready；silver 写前仍保留 stock basic freshness guard。</td>
         </tr>
         <tr>
+          <td><code>raw_stk_limit_update_job</code></td>
+          <td><code>raw_tushare_stk_limit</code>、<code>silver_stk_limit</code> 与两层分区检查。</td>
+          <td>同一早盘股票交易日，Raw 保留股票的七个源字段，Silver 将交易日转为 DATE。</td>
+          <td><code>raw_stk_limit_update_job_sensor</code> 在 09:00 后单条探测，收到有效当日记录后提交。</td>
+          <td>按 <code>cn_a_stock_current_trade_days</code> 分区。整日分页、覆盖核验和逐文件原子提升由作业负责。</td>
+        </tr>
+        <tr>
           <td><code>raw_adj_factor_update_job</code></td>
           <td><code>raw_tushare_adj_factor</code> + raw checks</td>
           <td>单个股票当前交易日复权因子 raw。</td>

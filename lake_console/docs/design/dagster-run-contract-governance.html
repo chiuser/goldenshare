@@ -702,6 +702,12 @@
       上海时间 18:00 起检查。日更确认目标日九项上游产出及其阻断检查通过后，提交单日作业。
     </p>
     <p>
+      <code>raw_stk_limit_update_job_sensor</code> 使用
+      <code>quote_data / raw_silver / asset_update</code>，默认 <code>STOPPED</code>。
+      北京时间 09:00 后检查早盘股票交易日分区与最近交易日的交付状态，每轮最多一次目标日单条探测。
+      仅同日有效记录触发一次持续按交易日去重的更新作业，完整分页及文件检查归于作业。
+    </p>
+    <p>
       ETF 日线与复权因子 P4 的四个生产 sensor 使用同一套低基数分类：
       <code>raw_fund_daily_update_job_sensor</code> 与 <code>raw_fund_adj_update_job_sensor</code>
       使用 <code>quote_data / raw / asset_update</code>；

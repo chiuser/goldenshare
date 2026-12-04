@@ -338,6 +338,14 @@ def silver_stock_identity_map_path(root: Path) -> Path:
     return lake_path(root, SILVER, "basic", "stock_identity_map", "part-000.parquet")
 
 
+def raw_stk_limit_path(root: Path, partition_key: str) -> Path:
+    return lake_path(root, RAW, "tushare", "stk_limit", f"trade_date={partition_key}", "part-000.parquet")
+
+
+def silver_stk_limit_path(root: Path, partition_key: str) -> Path:
+    return lake_path(root, SILVER, "stock", "stk_limit", f"trade_date={partition_key}", "part-000.parquet")
+
+
 def raw_stock_daily_path(root: Path, partition_key: str) -> Path:
     return lake_path(
         root,

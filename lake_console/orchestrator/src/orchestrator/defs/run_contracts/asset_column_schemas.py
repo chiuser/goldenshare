@@ -1,6 +1,8 @@
 """Stable column schema contracts for Dagster asset definitions."""
 
 from orchestrator.defs.daily_basic_contract import DAILY_BASIC_COLUMN_SPECS
+from orchestrator.defs.run_contracts.stk_limit import RAW_TYPES as STK_LIMIT_RAW_TYPES
+from orchestrator.defs.run_contracts.stk_limit import SILVER_TYPES as STK_LIMIT_SILVER_TYPES
 from orchestrator.defs.run_contracts.column_schema import ColumnContract
 from orchestrator.defs.run_contracts.etf_daily import (
     FUND_ADJ_RAW_COLUMN_TYPES,
@@ -27,6 +29,7 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     StockWeeklySource,
     weekly_column_specs,
 )
+from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_CONTRACT
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_CONTRACT,
 )
@@ -1299,4 +1302,13 @@ SILVER_MONEYFLOW_IND_DC_SCHEMA = tuple(
     ColumnContract(column.name, "DATE", "标准化交易日，不得为空")
     if column.name == "trade_date" else column
     for column in RAW_TUSHARE_MONEYFLOW_IND_DC_SCHEMA
+)
+
+RAW_TUSHARE_STK_LIMIT_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(STK_LIMIT_CONTRACT.fields, STK_LIMIT_RAW_TYPES, strict=True)
+)
+SILVER_STK_LIMIT_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(STK_LIMIT_CONTRACT.fields, STK_LIMIT_SILVER_TYPES, strict=True)
 )

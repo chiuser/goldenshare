@@ -6,6 +6,7 @@ import unittest
 import dagster as dg
 
 import orchestrator.defs.checks as checks_pkg
+from orchestrator.defs.assets.stk_limit import raw_tushare_stk_limit, silver_stk_limit
 from orchestrator.defs.assets.adj_factor import (
     ADJ_FACTOR_COLUMNS,
     ADJ_FACTOR_RAW_COLUMN_TYPES,
@@ -368,6 +369,8 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_stock_nineturn_daily,
     silver_stock_daily,
     raw_tushare_adj_factor,
+    raw_tushare_stk_limit,
+    silver_stk_limit,
     silver_adj_factor,
     gold_stock_daily_qfq,
     gold_stock_daily_trend_channel_assets,
