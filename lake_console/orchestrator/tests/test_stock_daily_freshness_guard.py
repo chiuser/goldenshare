@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import dagster as dg
@@ -43,6 +44,13 @@ class _FakeContext:
     def __init__(self, *, instance: object, partition_key: str = PARTITION_KEY) -> None:
         self.instance = instance
         self.partition_key = partition_key
+        self.run = SimpleNamespace(run_id="stock-daily-test", root_run_id=None)
+
+
+class _RegisteredTradingDay:
+    def get_dynamic_partitions(self, name: str) -> list[str]:
+        assert name == "cn_a_stock_trade_days"
+        return [PARTITION_KEY]
 
 
 def _status(
@@ -383,11 +391,10 @@ class StockDailyFreshnessGuardTests(unittest.TestCase):
                 "silver_stock_basic_ready_for_trade_date",
                 return_value=_status(ready=True),
             ):
-                result = _call_silver_asset(lake_root, instance=object())
+                result = _call_silver_asset(lake_root, instance=_RegisteredTradingDay())
 
             self.assertIsInstance(result, dg.MaterializeResult)
             self.assertEqual(_target_ts_codes(target_path), ["000001.SZ"])
-
 
 if __name__ == "__main__":
     unittest.main()

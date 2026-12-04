@@ -10,9 +10,8 @@ from orchestrator.defs.assets.stock_identity_map import (
     STOCK_LIFECYCLE_IDENTITY_CONFIDENCE,
     STOCK_LIFECYCLE_IDENTITY_SOURCE,
     build_stock_identity_map_rows,
-    write_stock_identity_map_snapshot,
+    write_stock_identity_map_candidate,
 )
-from orchestrator.defs.resources import DuckDBResource
 from orchestrator.defs.run_contracts.cursors import load_sensor_cursor
 from orchestrator.defs.sensors.readiness import AssetReadinessStatus
 from orchestrator.defs.sensors.stock_identity_map_sensor import (
@@ -143,7 +142,7 @@ class StockIdentityMapActiveAssetTests(unittest.TestCase):
                 created_at=datetime.now(ZoneInfo("Asia/Shanghai")),
             )
 
-    def test_write_snapshot_is_atomic_and_keeps_contract_columns(self) -> None:
+    def test_write_candidate_keeps_contract_columns(self) -> None:
         seed_rows = load_stock_identity_mapping_seed(_write_seed_fixture())
         result = build_stock_identity_map_rows(
             lifecycle_rows=(
@@ -158,11 +157,10 @@ class StockIdentityMapActiveAssetTests(unittest.TestCase):
             created_at=datetime(2026, 5, 31, 16, 30, tzinfo=ZoneInfo("Asia/Shanghai")),
         )
         with tempfile.TemporaryDirectory() as temp_dir:
-            target_path = Path(temp_dir) / "silver/basic/stock_identity_map/part-000.parquet"
-            row_count, columns = write_stock_identity_map_snapshot(
-                duckdb=DuckDBResource(),
+            target_path = Path(temp_dir) / "part-000.parquet"
+            row_count, columns = write_stock_identity_map_candidate(
                 rows=result.rows,
-                target_path=target_path,
+                candidate_path=target_path,
             )
 
             self.assertTrue(target_path.exists())

@@ -116,8 +116,10 @@ def _combined_check_result(
 
 def silver_stock_identity_map_file_exists(
     lake_root: LakeRootResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     return dg.AssetCheckResult(
         passed=path.exists(),
         metadata=build_check_metadata(
@@ -131,8 +133,10 @@ def silver_stock_identity_map_file_exists(
 def silver_stock_identity_map_row_count_positive(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -150,16 +154,22 @@ def silver_stock_identity_map_row_count_positive(
 def silver_stock_identity_map_schema_matches_contract(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
         observed_schema = _describe_schema(connection, path)
         checked_row_count = _row_count(connection, path)
     expected_schema = STOCK_IDENTITY_COLUMN_TYPES
-    missing_columns = [column for column in expected_schema if column not in observed_schema]
-    extra_columns = [column for column in observed_schema if column not in expected_schema]
+    missing_columns = [
+        column for column in expected_schema if column not in observed_schema
+    ]
+    extra_columns = [
+        column for column in observed_schema if column not in expected_schema
+    ]
     type_mismatches = {
         column: {"expected": expected_type, "actual": observed_schema.get(column)}
         for column, expected_type in expected_schema.items()
@@ -185,8 +195,10 @@ def silver_stock_identity_map_schema_matches_contract(
 def silver_stock_identity_map_source_ts_code_present(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -214,8 +226,10 @@ def silver_stock_identity_map_source_ts_code_present(
 def silver_stock_identity_map_source_ts_code_unique(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -263,8 +277,10 @@ def silver_stock_identity_map_source_ts_code_unique(
 def silver_stock_identity_map_latest_ts_code_present(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -292,8 +308,10 @@ def silver_stock_identity_map_latest_ts_code_present(
 def silver_stock_identity_map_latest_code_exists_in_stock_lifecycle(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    identity_path = silver_stock_identity_map_path(lake_root.root())
+    identity_path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     lifecycle_path = silver_stock_lifecycle_path(lake_root.root())
     for path in (identity_path, lifecycle_path):
         if not path.exists():
@@ -344,9 +362,12 @@ def silver_stock_identity_map_latest_code_exists_in_stock_lifecycle(
 def silver_stock_identity_map_known_identity_source(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     return _enum_check(
         lake_root=lake_root,
+        candidate_path=candidate_path,
         duckdb=duckdb,
         field_name="identity_source",
         allowed_values=tuple(sorted(STOCK_IDENTITY_ALLOWED_SOURCES)),
@@ -356,9 +377,12 @@ def silver_stock_identity_map_known_identity_source(
 def silver_stock_identity_map_known_confidence(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     return _enum_check(
         lake_root=lake_root,
+        candidate_path=candidate_path,
         duckdb=duckdb,
         field_name="confidence",
         allowed_values=tuple(sorted(STOCK_IDENTITY_ALLOWED_CONFIDENCE)),
@@ -368,8 +392,10 @@ def silver_stock_identity_map_known_confidence(
 def silver_stock_identity_map_date_ranges_valid(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -413,8 +439,10 @@ def silver_stock_identity_map_date_ranges_valid(
 def silver_stock_identity_map_conflicting_mapping_absent(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -515,8 +543,9 @@ def _enum_check(
     duckdb: DuckDBResource,
     field_name: str,
     allowed_values: tuple[str, ...],
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
-    path = silver_stock_identity_map_path(lake_root.root())
+    path = candidate_path or silver_stock_identity_map_path(lake_root.root())
     if not path.exists():
         return _missing_file_result(path)
     with connect_configured_duckdb() as connection:
@@ -569,29 +598,57 @@ def silver_stock_identity_map_contract_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_identity_map_contract_check(context, lake_root, duckdb)
+
+
+def _silver_stock_identity_map_contract_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.SCHEMA,
-        audit_metadata=published_comparison_metadata(context, "silver_stock_identity_map", silver_stock_identity_map_path(lake_root.root())),
+        audit_metadata=(
+            published_comparison_metadata(
+                context,
+                "silver_stock_identity_map",
+                silver_stock_identity_map_path(lake_root.root()),
+            )
+            if candidate_path is None
+            else None
+        ),
         rule_results=(
             (
                 "silver_stock_identity_map_file_exists",
-                silver_stock_identity_map_file_exists(lake_root),
+                silver_stock_identity_map_file_exists(
+                    lake_root, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_row_count_positive",
-                silver_stock_identity_map_row_count_positive(lake_root, duckdb),
+                silver_stock_identity_map_row_count_positive(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_schema_matches_contract",
-                silver_stock_identity_map_schema_matches_contract(lake_root, duckdb),
+                silver_stock_identity_map_schema_matches_contract(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_source_ts_code_present",
-                silver_stock_identity_map_source_ts_code_present(lake_root, duckdb),
+                silver_stock_identity_map_source_ts_code_present(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_latest_ts_code_present",
-                silver_stock_identity_map_latest_ts_code_present(lake_root, duckdb),
+                silver_stock_identity_map_latest_ts_code_present(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
@@ -602,16 +659,29 @@ def silver_stock_identity_map_key_integrity_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_identity_map_key_integrity_check(lake_root, duckdb)
+
+
+def _silver_stock_identity_map_key_integrity_check(
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.KEY_UNIQUENESS,
         rule_results=(
             (
                 "silver_stock_identity_map_source_ts_code_unique",
-                silver_stock_identity_map_source_ts_code_unique(lake_root, duckdb),
+                silver_stock_identity_map_source_ts_code_unique(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_conflicting_mapping_absent",
-                silver_stock_identity_map_conflicting_mapping_absent(lake_root, duckdb),
+                silver_stock_identity_map_conflicting_mapping_absent(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
@@ -626,13 +696,24 @@ def silver_stock_identity_map_reference_domain_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_identity_map_reference_domain_check(lake_root, duckdb)
+
+
+def _silver_stock_identity_map_reference_domain_check(
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.REFERENTIAL_INTEGRITY,
         rule_results=(
             (
                 "silver_stock_identity_map_latest_code_exists_in_stock_lifecycle",
                 silver_stock_identity_map_latest_code_exists_in_stock_lifecycle(
-                    lake_root, duckdb
+                    lake_root,
+                    duckdb,
+                    candidate_path=candidate_path,
                 ),
             ),
             (
@@ -643,15 +724,42 @@ def silver_stock_identity_map_reference_domain_check(
             ),
             (
                 "silver_stock_identity_map_known_identity_source",
-                silver_stock_identity_map_known_identity_source(lake_root, duckdb),
+                silver_stock_identity_map_known_identity_source(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_known_confidence",
-                silver_stock_identity_map_known_confidence(lake_root, duckdb),
+                silver_stock_identity_map_known_confidence(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_identity_map_date_ranges_valid",
-                silver_stock_identity_map_date_ranges_valid(lake_root, duckdb),
+                silver_stock_identity_map_date_ranges_valid(
+                    lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
+
+
+def validate_stock_identity_map_candidate(lake_root, duckdb, path: Path) -> None:
+    results = (
+        _silver_stock_identity_map_contract_check(
+            None, lake_root, duckdb, candidate_path=path
+        ),
+        _silver_stock_identity_map_key_integrity_check(
+            lake_root, duckdb, candidate_path=path
+        ),
+        _silver_stock_identity_map_reference_domain_check(
+            lake_root, duckdb, candidate_path=path
+        ),
+    )
+    for name, result in zip(
+        ("contract", "key_integrity", "reference_domain"), results, strict=True
+    ):
+        if not result.passed:
+            raise dg.Failure(
+                f"股票身份映射候选文件未通过 {name} 检查。", metadata=result.metadata
+            )

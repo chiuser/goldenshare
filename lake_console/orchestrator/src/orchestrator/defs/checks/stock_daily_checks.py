@@ -404,9 +404,11 @@ def silver_stock_daily_row_count_positive(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -432,9 +434,11 @@ def silver_stock_daily_unique_ts_code_trade_date(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -506,9 +510,11 @@ def silver_stock_daily_required_columns_non_null(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -577,9 +583,11 @@ def silver_stock_daily_partition_date_matches(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -618,9 +626,13 @@ def silver_stock_daily_stock_lifecycle_covered(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    daily_path = silver_stock_daily_path(lake_root.root(), partition_key)
+    daily_path = candidate_path or silver_stock_daily_path(
+        lake_root.root(), partition_key
+    )
     lifecycle_path = silver_stock_lifecycle_path(lake_root.root())
     for path in (daily_path, lifecycle_path):
         if not path.exists():
@@ -674,9 +686,13 @@ def silver_stock_daily_after_list_date_only(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    daily_path = silver_stock_daily_path(lake_root.root(), partition_key)
+    daily_path = candidate_path or silver_stock_daily_path(
+        lake_root.root(), partition_key
+    )
     lifecycle_path = silver_stock_lifecycle_path(lake_root.root())
     for path in (daily_path, lifecycle_path):
         if not path.exists():
@@ -726,9 +742,11 @@ def silver_stock_daily_bj_after_market_open_only(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -773,9 +791,11 @@ def silver_stock_daily_price_sanity(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    path = silver_stock_daily_path(lake_root.root(), partition_key)
+    path = candidate_path or silver_stock_daily_path(lake_root.root(), partition_key)
     if not path.exists():
         return _missing_file_result(path)
 
@@ -1136,9 +1156,13 @@ def silver_stock_daily_covers_expected_tradable_universe(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
 ) -> dg.AssetCheckResult:
     partition_key = context.partition_key
-    daily_path = silver_stock_daily_path(lake_root.root(), partition_key)
+    daily_path = candidate_path or silver_stock_daily_path(
+        lake_root.root(), partition_key
+    )
     lifecycle_path = silver_stock_lifecycle_path(lake_root.root())
     suspend_path = silver_stock_suspend_daily_path(lake_root.root(), partition_key)
     for path in (daily_path, lifecycle_path, suspend_path):
@@ -1242,12 +1266,24 @@ def silver_stock_daily_contract_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_daily_contract_check(context, lake_root, duckdb)
+
+
+def _silver_stock_daily_contract_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.SCHEMA,
         rule_results=(
             (
                 "silver_stock_daily_row_count_positive",
-                silver_stock_daily_row_count_positive(context, lake_root, duckdb),
+                silver_stock_daily_row_count_positive(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_daily_required_columns_non_null",
@@ -1255,11 +1291,14 @@ def silver_stock_daily_contract_check(
                     context,
                     lake_root,
                     duckdb,
+                    candidate_path=candidate_path,
                 ),
             ),
             (
                 "silver_stock_daily_partition_date_matches",
-                silver_stock_daily_partition_date_matches(context, lake_root, duckdb),
+                silver_stock_daily_partition_date_matches(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
@@ -1271,12 +1310,24 @@ def silver_stock_daily_key_integrity_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_daily_key_integrity_check(context, lake_root, duckdb)
+
+
+def _silver_stock_daily_key_integrity_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.KEY_UNIQUENESS,
         rule_results=(
             (
                 "silver_stock_daily_unique_ts_code_trade_date",
-                silver_stock_daily_unique_ts_code_trade_date(context, lake_root, duckdb),
+                silver_stock_daily_unique_ts_code_trade_date(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_daily_conflicting_duplicate_absent",
@@ -1296,6 +1347,16 @@ def silver_stock_daily_value_domain_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_daily_value_domain_check(context, lake_root, duckdb)
+
+
+def _silver_stock_daily_value_domain_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.VALUE_SANITY,
         rule_results=(
@@ -1305,11 +1366,14 @@ def silver_stock_daily_value_domain_check(
                     context,
                     lake_root,
                     duckdb,
+                    candidate_path=candidate_path,
                 ),
             ),
             (
                 "silver_stock_daily_price_sanity",
-                silver_stock_daily_price_sanity(context, lake_root, duckdb),
+                silver_stock_daily_price_sanity(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
@@ -1325,16 +1389,30 @@ def silver_stock_daily_lifecycle_coverage_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_daily_lifecycle_coverage_check(context, lake_root, duckdb)
+
+
+def _silver_stock_daily_lifecycle_coverage_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return _combined_check_result(
         check_scope=CheckScope.REFERENTIAL_INTEGRITY,
         rule_results=(
             (
                 "silver_stock_daily_stock_lifecycle_covered",
-                silver_stock_daily_stock_lifecycle_covered(context, lake_root, duckdb),
+                silver_stock_daily_stock_lifecycle_covered(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
             (
                 "silver_stock_daily_after_list_date_only",
-                silver_stock_daily_after_list_date_only(context, lake_root, duckdb),
+                silver_stock_daily_after_list_date_only(
+                    context, lake_root, duckdb, candidate_path=candidate_path
+                ),
             ),
         ),
     )
@@ -1350,8 +1428,56 @@ def silver_stock_daily_tradable_universe_check(
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.AssetCheckResult:
+    return _silver_stock_daily_tradable_universe_check(context, lake_root, duckdb)
+
+
+def _silver_stock_daily_tradable_universe_check(
+    context: dg.AssetCheckExecutionContext,
+    lake_root: LakeRootResource,
+    duckdb: DuckDBResource,
+    *,
+    candidate_path: Path | None = None,
+) -> dg.AssetCheckResult:
     return silver_stock_daily_covers_expected_tradable_universe(
         context,
         lake_root,
         duckdb,
+        candidate_path=candidate_path,
     )
+
+
+def validate_stock_daily_candidate(context, lake_root, duckdb, path: Path) -> None:
+    from orchestrator.defs.checks.stock_partition_checks import (
+        silver_stock_daily_stock_partition_key_allowed,
+    )
+    from orchestrator.defs.run_contracts.asset_column_schemas import (
+        SILVER_STOCK_DAILY_SCHEMA,
+    )
+
+    with connect_configured_duckdb() as connection:
+        schema = connection.execute(
+            describe_parquet_query(path, hive_partitioning=False)
+        ).fetchall()
+    if [(row[0], row[1]) for row in schema] != [
+        (column.name, column.type) for column in SILVER_STOCK_DAILY_SCHEMA
+    ]:
+        raise dg.Failure("股票日线 Silver 候选文件 schema 与现行合同不一致。")
+
+    for check in (
+        _silver_stock_daily_contract_check,
+        _silver_stock_daily_key_integrity_check,
+        _silver_stock_daily_value_domain_check,
+        _silver_stock_daily_lifecycle_coverage_check,
+        _silver_stock_daily_tradable_universe_check,
+    ):
+        result = check(context, lake_root, duckdb, candidate_path=path)
+        if not result.passed:
+            raise dg.Failure(
+                f"股票日线 Silver 候选文件未通过 {check.__name__.lstrip('_')}。",
+                metadata=result.metadata,
+            )
+    partition = silver_stock_daily_stock_partition_key_allowed(context)
+    if not partition.passed:
+        raise dg.Failure(
+            "股票日线 Silver 分区未通过登记检查。", metadata=partition.metadata
+        )

@@ -453,3 +453,11 @@ namechange 更新
 3. `namechange` inferred 映射第一版仍由人工确认后写入 seed；不从 `silver_namechange` 自动推断新增映射。
 4. 分钟线源代码覆盖审计的正式来源仍需在分钟线 silver 开发前确认；本轮不把分钟线覆盖集合写入 identity map check。
 5. `silver_stock_lifecycle` 按 full snapshot + blocking checks 判断 ready，`silver_namechange` 按 materialization 本地日期不早于 `cn_a_stock_trade_days` 最新目标交易日判断 freshness；如后续需要更精确运行日期 tag 或 freshness metadata，另起设计。
+
+## 16. 12 月 4 日重建与候选发布
+
+股票日线 Silver 验收后，用原 `stock_identity_map_update_job` 重建股票身份映射。映射是全量快照，按实际使用的股票生命周期、股票曾用名版本和当天物化验收。当前写入函数将临时候选放在正式文件旁，候选写入位置须迁移至独立的 `data_lake_staging`。在受控候选上核验原字段、键、引用和取值域，以快照为互斥和续跑单位，记录发布检查点，再同文件系统原子替换。此处补充第 6 节的临时文件位置与发布规则，独立的原三项检查仍核对正式物化。
+
+只重建股票身份映射这一份快照。与同日股票日线、分钟线登记和财富市场成交额的顺序、开销及验收见[本次恢复详细设计](dagster-stock-daily-migration-low-level-design.html#daily-silver-publication-recovery)。完成该设计的批准、实现和隔离验收后，才执行正式重建。
+
+2026 年 12 月 4 日，北京时间 23:29:43 正式重建成功。运行 `6c6e28c6-ef02-457d-a0fe-5f41bae8c09b` 的物化记录为 8611229。正式文件 6,179 行、103,358 字节，三项原检查通过，实际文件摘要与 staging 检查点一致，满足该日分钟线所需的映射新鲜度。

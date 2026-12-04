@@ -1,4 +1,3 @@
-import os
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,6 +23,7 @@ from orchestrator.defs.duckdb_sql import (
     describe_parquet_query,
     read_parquet,
 )
+from orchestrator.defs.io.stock_silver_publication import publish_stock_silver_file
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
     lake_path_template,
@@ -161,18 +161,12 @@ def build_stock_identity_map_rows(
     )
 
 
-def write_stock_identity_map_snapshot(
+def write_stock_identity_map_candidate(
     *,
-    duckdb: DuckDBResource,
     rows: Sequence[dict[str, Any]],
-    target_path: Path,
+    candidate_path: Path,
     comparison: dict | None = None,
 ) -> tuple[int, tuple[str, ...]]:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = target_path.with_name(f"{target_path.name}.tmp")
-    if temporary_path.exists():
-        temporary_path.unlink()
-
     fields = tuple(SILVER_STOCK_IDENTITY_MAP_REQUIRED_COLUMNS)
     with connect_configured_duckdb() as connection:
         column_defs = ", ".join(
@@ -197,30 +191,31 @@ def write_stock_identity_map_snapshot(
                 f"{select_sql} "
                 "FROM identity_rows "
                 "ORDER BY latest_ts_code, source_ts_code",
-                temporary_path,
+                candidate_path,
             )
         )
         row_count = int(
             connection.execute(
-                count_parquet_query(temporary_path, hive_partitioning=False)
+                count_parquet_query(candidate_path, hive_partitioning=False)
             ).fetchone()[0]
         )
         columns = tuple(
             row[0]
             for row in connection.execute(
-                describe_parquet_query(temporary_path, hive_partitioning=False)
+                describe_parquet_query(candidate_path, hive_partitioning=False)
             ).fetchall()
         )
 
         if comparison is not None:
             result = snapshot_comparison(
-                connection, f"SELECT {select_sql} FROM identity_rows",
-                temporary_path, ('source_ts_code', 'latest_ts_code', 'valid_from', 'valid_to'),
+                connection,
+                f"SELECT {select_sql} FROM identity_rows",
+                candidate_path,
+                ("source_ts_code", "latest_ts_code", "valid_from", "valid_to"),
             )
             if result:
                 comparison.update(result)
 
-    os.replace(temporary_path, target_path)
     return row_count, columns
 
 
@@ -378,6 +373,7 @@ def _read_namechange_codes(
     ),
 )
 def silver_stock_identity_map(
+    context: dg.AssetExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.MaterializeResult:
@@ -386,7 +382,9 @@ def silver_stock_identity_map(
     namechange_path = silver_namechange_path(lake_root.root())
     target_path = silver_stock_identity_map_path(lake_root.root())
     if not lifecycle_path.exists():
-        raise FileNotFoundError(f"Missing silver stock lifecycle file: {lifecycle_path}")
+        raise FileNotFoundError(
+            f"Missing silver stock lifecycle file: {lifecycle_path}"
+        )
     if not namechange_path.exists():
         raise FileNotFoundError(f"Missing silver namechange file: {namechange_path}")
 
@@ -395,34 +393,69 @@ def silver_stock_identity_map(
         "silver_stock_lifecycle": lifecycle_path,
         "silver_namechange": namechange_path,
     }
-    input_versions = {key: stat_version(path) for key, path in audit_input_paths.items()}
-    seed_rows = load_stock_identity_mapping_seed()
-    try:
-        build_result = build_stock_identity_map_rows(
-            lifecycle_rows=_read_stock_lifecycle_rows(duckdb, lifecycle_path),
-            seed_rows=seed_rows,
-            namechange_codes=_read_namechange_codes(duckdb, namechange_path),
-            created_at=datetime.now(STOCK_IDENTITY_MAP_TIMEZONE),
+    input_versions = {
+        key: stat_version(path) for key, path in audit_input_paths.items()
+    }
+
+    def build(candidate: Path) -> dict:
+        seed_rows = load_stock_identity_mapping_seed()
+        try:
+            build_result = build_stock_identity_map_rows(
+                lifecycle_rows=_read_stock_lifecycle_rows(duckdb, lifecycle_path),
+                seed_rows=seed_rows,
+                namechange_codes=_read_namechange_codes(duckdb, namechange_path),
+                created_at=datetime.now(STOCK_IDENTITY_MAP_TIMEZONE),
+            )
+        except RuntimeError as error:
+            LOGGER.stdout(
+                "stock_identity_map_validation_failed",
+                reason=str(error)[:240],
+                seed_row_count=len(seed_rows),
+            )
+            raise
+        comparison = {}
+        row_count, columns = write_stock_identity_map_candidate(
+            rows=build_result.rows,
+            candidate_path=candidate,
+            comparison=comparison,
         )
-    except RuntimeError as error:
-        LOGGER.stdout(
-            "stock_identity_map_validation_failed",
-            reason=str(error)[:240],
-            seed_row_count=len(seed_rows),
-        )
-        raise
-    comparison = {}
-    row_count, columns = write_stock_identity_map_snapshot(
-        duckdb=duckdb,
-        rows=build_result.rows,
-        target_path=target_path,
-        comparison=comparison,
+        return {
+            "row_count": row_count,
+            "columns": list(columns),
+            "comparison": comparison,
+            "stock_lifecycle_row_count": build_result.stock_lifecycle_row_count,
+            "seed_row_count": build_result.seed_row_count,
+            "source_distribution": list(build_result.source_distribution),
+            "confidence_distribution": list(build_result.confidence_distribution),
+        }
+
+    from orchestrator.defs.checks.stock_identity_map_checks import (
+        validate_stock_identity_map_candidate,
     )
+
+    output = publish_stock_silver_file(
+        lake_root=lake_root.root(),
+        asset="silver_stock_identity_map",
+        partition=None,
+        operation_id=context.run.root_run_id or context.run.run_id,
+        source_paths=(
+            lifecycle_path,
+            namechange_path,
+            STOCK_IDENTITY_MAPPINGS_SEED_PATH,
+        ),
+        build=build,
+        validate=lambda path: validate_stock_identity_map_candidate(
+            lake_root, duckdb, path
+        ),
+    )
+    row_count = output["row_count"]
+    columns = output["columns"]
+    comparison = output["comparison"]
     LOGGER.stdout(
         "stock_identity_map_completed",
         row_count=row_count,
-        stock_lifecycle_self_mapping_row_count=build_result.stock_lifecycle_row_count,
-        seed_row_count=build_result.seed_row_count,
+        stock_lifecycle_self_mapping_row_count=output["stock_lifecycle_row_count"],
+        seed_row_count=output["seed_row_count"],
     )
 
     target_version = stat_version(target_path)
@@ -449,18 +482,20 @@ def silver_stock_identity_map(
                 "result_status": "written",
                 "input_summary": "输入为 silver_stock_lifecycle、silver_namechange 和版本化 stock identity seed。",
                 "filter_summary": (
-                    f"历史生命周期自映射 {build_result.stock_lifecycle_row_count} 行，"
-                    f"seed 非自映射 {build_result.seed_row_count} 行。"
+                    f"历史生命周期自映射 {output['stock_lifecycle_row_count']} 行，"
+                    f"seed 非自映射 {output['seed_row_count']} 行。"
                 ),
                 "diagnostic_ref": "完整诊断看 stock_identity_map checks、seed 文件和 run stdout。",
                 "stock_lifecycle_file_path": str(lifecycle_path),
                 "namechange_file_path": str(namechange_path),
                 "seed_file_path": str(STOCK_IDENTITY_MAPPINGS_SEED_PATH),
                 "seed_version": STOCK_IDENTITY_MAPPINGS_SEED_VERSION,
-                "stock_lifecycle_self_mapping_row_count": build_result.stock_lifecycle_row_count,
-                "seed_row_count": build_result.seed_row_count,
-                "source_distribution": list(build_result.source_distribution),
-                "confidence_distribution": list(build_result.confidence_distribution),
+                "stock_lifecycle_self_mapping_row_count": output[
+                    "stock_lifecycle_row_count"
+                ],
+                "seed_row_count": output["seed_row_count"],
+                "source_distribution": output["source_distribution"],
+                "confidence_distribution": output["confidence_distribution"],
             },
         )
     )

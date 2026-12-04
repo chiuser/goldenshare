@@ -771,6 +771,42 @@ git status --short</code></pre>
       gate 不属于本历史迁移 LLD。
     </p>
   </section>
+  <section id="daily-silver-publication-recovery">
+    <h2>12 月 4 日股票日线 Silver 和股票身份映射恢复设计</h2>
+    <p>截至 2026 年 12 月 4 日 23:16，股票日线 Raw 已通过原检查且文件有 5,578 个唯一代码，股票日线 Silver 仍无文件，股票身份映射最近一次成功交付为 12 月 3 日。两个原任务在当日均有失败记录，未见在途运行。新进程已能加载股票日线 Silver 任务。</p>
+    <p>股票日线 Silver 的 <code>stock_daily.py::_replace_parquet_from_query</code> 与股票身份映射的 <code>stock_identity_map.py::write_stock_identity_map_snapshot</code> 在正式目标旁固定写入 <code>part-000.parquet.tmp</code> 并直接替换。原路径与仓库候选隔离要求冲突。正式 Lake 和 <code>data_lake_staging</code> 已核实位于同一文件系统。现有代码没有用于这两个资产的独立合规恢复入口。</p>
+    <h3>执行及读写范围</h3>
+    <ol>
+      <li>保留现有任务与检查入口。股票日线 Silver 只处理 <code>2026-12-04</code> 分区，复用原 Raw、股票生命周期、股票基础信息和停复牌文件及既有股池与价格筛选。股票身份映射在日线验收后以原不分区任务重建，使用已就绪的 12 月 4 日股票生命周期、股票曾用名及版本化种子。单次触发分别只负责一个目标文件。</li>
+      <li>将两项输出候选及其检查点放在 <code>data_lake_staging</code> 下，身份采用资产、运行标识及日线分区。提升前按各自既有 schema、日期、主键、覆盖和数值规则校验候选，并复核所用上游版本、目标当时版本及同文件系统。相同日线分区或同一身份映射快照只允许一个写者。提升通过同文件系统 <code>os.replace()</code> 实现。原 Dagster 检查继续绑定正式文件物化。</li>
+      <li>提升前记录逐文件意图和候选摘要，提升后读回并完成检查点。若候选校验失败，保留现场及原正式文件。恢复时只接受原运行证据和实际文件摘要一致的候选或已经提升的文件。目标或上游版本发生变化时停止原尝试并复核。提交回执不明确时先查任务与当日运行，避免重复启动。</li>
+    </ol>
+    <h3>开销与验收</h3>
+    <p>日线四份业务输入在本次只读核对中合计 823,141 压缩字节，股票身份映射的两份 Parquet 输入合计 348,137 压缩字节，另读现行小型种子。两项原任务均不请求源端，本次仅写两份经校验的候选及其检查点和两份正式目标。该输入体积不是扫描量或内存值。必要时重跑至多重建对应的单日文件或一个快照。逐文件读回、候选额外校验的实际开销和中断恢复时间先在隔离环境测量，再决定正式执行。</p>
+    <p>隔离验收覆盖正常输入、错误或重复键、候选不通过时保留原目标、源版本变更、并发防重、原子提升前后的中断和续跑。正式验收分别核对六项日线检查、三项身份映射检查与各自产出的绑定，读回日线有效日期和行数、身份映射的同日生成和唯一键。两项就绪后观察分钟线登记、五个频度与财富市场成交额 Gold、Prod 快照的实际交付。下游按原 sensor 的运行时间与检查门槛接续。</p>
+    <p>管理员已确认按该方案修改两个现有任务，隔离验收后按日线、身份映射、五频分钟线和财富市场成交额顺序恢复。两种文件共用仅限本次两个 Silver 资产的发布实现。使用原 Dagster 根运行标识续跑，并按正式目标互斥；在原日线和身份映射检查中复用既有规则，显式将候选路径传给只读规则，保留原生检查对正式文件的语义。发布后可用摘要和检查点核对原运行。</p>
+    <p><code>codegraph_explore</code> 与源码核对覆盖写入入口、原检查、分钟线分区登记、分钟线更新及财富市场成交额 gate。业务时间、输入版本、候选校验、staging 实现和正式恢复完成状态按上述验收确认。</p>
+    <p>正式执行前已通过 60 项隔离测试与默认 Ruff 校验，受保护日线套件另有 4 项子测试通过。测试覆盖正常候选、日线无效价格和身份映射重复、源版本变化、竞争写入及替换前后中断。现有工作区的独立新进程成功加载两个任务。执行目录为 <code>/Users/congming/github/goldenshare/lake_console/orchestrator</code>。正式执行命令为 <code>PGOPTIONS="-c default_transaction_read_only=on" DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /private/tmp/dg-stock-daily-recovery-20261204.4d4kz3pe/recover.py /private/tmp/dg-stock-daily-recovery-20261204.4d4kz3pe</code>。脚本的直接 Dagster 数据库连接只读，向 <code>127.0.0.1:3000/graphql</code> 仅依次提交上述两个原任务。Dagster 每次执行在新子进程加载代码，只读核对原任务计划和去重记录，无需刷新整个工作区。</p>
+    <h3>两项上游正式验收</h3>
+    <ul>
+      <li>股票日线 Silver 于北京时间 23:29:06 完成。运行 <code>3d865153-a276-4122-94bd-b6b5237642a5</code>，物化 8611154，正式文件 5,578 行、270,320 字节，6 项检查均绑定本次物化且通过。Dagster 原生运行耗时 11.16 秒。</li>
+      <li>股票身份映射于北京时间 23:29:43 完成。运行 <code>6c6e28c6-ef02-457d-a0fe-5f41bae8c09b</code>，物化 8611229，正式文件 6,179 行、103,358 字节，3 项检查均绑定本次物化且通过。Dagster 原生运行耗时 7.53 秒。实际读取的版本化种子文件为 26,384 字节。</li>
+    </ul>
+    <p>两份正式文件分别通过 schema、日期、唯一键、物化行数和已完成 staging 检查点的 SHA-256 核对。原 Raw 的文件身份与验收前一致。</p>
+    <h3>分钟线 Silver 与财富市场成交额验收</h3>
+    <p>原 sensor 登记当天分区并接续五频分钟线 Silver。运行 <code>60dc569d-dc8d-42b3-b73a-2a73ff7ac19e</code> 于北京时间 23:40:22 成功。五份文件的日期、频度和行数与本次物化一致，20 项原检查通过并绑定各自文件。</p>
+    <table>
+      <thead><tr><th>股票分钟线频度</th><th>Silver 读回行数</th></tr></thead>
+      <tbody>
+        <tr><td>1 分钟</td><td>1,344,298</td></tr>
+        <tr><td>5 分钟</td><td>273,322</td></tr>
+        <tr><td>15 分钟</td><td>94,826</td></tr>
+        <tr><td>30 分钟</td><td>50,202</td></tr>
+        <tr><td>60 分钟</td><td>27,890</td></tr>
+      </tbody>
+    </table>
+    <p>财富市场成交额由原 sensor 自动接续。运行 <code>0e2f9fee-db0f-49a9-a0c7-ae3be240f893</code> 于北京时间 23:44:13 成功。Gold 原检查通过，Gold 与 Prod PostgreSQL <code>core_serving.wealth_market_turnover_snapshot</code> 各读回 5 条 READY 记录。逐频度核对成交额、成交量、股票数、分钟线来源行数和最新行情时间均一致，五个频度均截至收盘 15:00。两段读回凭证分别保存于本任务目录的 <code>upstream-acceptance.json</code> 和 <code>downstream-acceptance.json</code>。</p>
+  </section>
 </main>
 <script type="module">
   import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";

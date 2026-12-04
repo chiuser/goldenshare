@@ -840,6 +840,13 @@
       <li>本轮不让下游 gold 资产主动补上游；上游准备和下游生产仍应分开。</li>
     </ul>
   </section>
+  <section id="daily-silver-publication-recovery">
+    <h2>12 月 4 日股票日线 Silver 恢复方案</h2>
+    <p>目标是复用当日已通过检查的 5,578 行股票日线 Raw，恢复当天的股票日线 Silver，再重建股票身份映射。恢复后由现有 sensor 登记分钟线分区，接续五个周期的股票分钟线 Silver 和财富市场成交额。</p>
+    <p>原股票日线 Silver 与股票身份映射任务都在正式文件旁生成临时候选。当前 Lake 路径规则要求把候选、检查点及运行中间文件写入独立的 <code>data_lake_staging</code>。已有任务加载与执行计划检查通过。写入路径修正并获准在正式工作区启用后，才运行原任务。</p>
+    <p>改造范围为这两个任务的候选写入、校验和原子发布。原产出逻辑、业务字段、目标路径、任务选择和下游触发条件沿用现行实现。验收、预算及中断处理见<a href="dagster-stock-daily-migration-low-level-design.html#daily-silver-publication-recovery">本次恢复的详细设计</a>。</p>
+    <p>2026 年 12 月 4 日已完成恢复。日线 Silver 和身份映射逐项验收后，由原 sensor 接续五个周期的分钟线 Silver 与财富市场成交额。生产快照和 Gold 已按五个周期读回对账。</p>
+  </section>
 </main>
 <script type="module">
   import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";

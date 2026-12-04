@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +22,7 @@ from orchestrator.defs.duckdb_sql import (
     silver_stock_daily_select,
     stock_daily_normalized_select,
 )
+from orchestrator.defs.io.stock_silver_publication import publish_stock_silver_file
 from orchestrator.defs.partitions import cn_a_stock_trade_days
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
@@ -375,16 +375,6 @@ def _silver_filter_counts(
     }
 
 
-def _replace_parquet_from_query(connection, select_sql: str, target_path: Path) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = target_path.with_name(f"{target_path.name}.tmp")
-    if temporary_path.exists():
-        temporary_path.unlink()
-
-    connection.execute(copy_query_to_parquet(select_sql, temporary_path))
-    os.replace(temporary_path, target_path)
-
-
 @dg.asset(
     name="raw_tushare_stock_daily",
     partitions_def=cn_a_stock_trade_days,
@@ -525,7 +515,9 @@ def raw_tushare_stock_daily(
         data_contract="standardized_stock_daily_quote",
         column_schema=SILVER_STOCK_DAILY_SCHEMA,
         path_template=lake_path_template(
-            silver_stock_daily_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+            silver_stock_daily_path(
+                PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY
+            )
         ),
         extra_metadata={
             "filter_policy": (
@@ -577,62 +569,92 @@ def silver_stock_daily(
 
     assert_silver_stock_basic_fresh_for_stock_daily(context.instance, partition_key)
 
-    with connect_configured_duckdb() as connection:
-        conflict_key_count = _conflict_key_count(connection, raw_path)
-        if conflict_key_count > 0:
-            log.stdout(
-                "silver_stock_daily_validation_failed",
-                partition_key=partition_key,
-                conflict_key_count=conflict_key_count,
+    def build(candidate: Path) -> dict:
+        with connect_configured_duckdb() as connection:
+            conflict_key_count = _conflict_key_count(connection, raw_path)
+            if conflict_key_count > 0:
+                log.stdout(
+                    "silver_stock_daily_validation_failed",
+                    partition_key=partition_key,
+                    conflict_key_count=conflict_key_count,
+                )
+                raise dg.Failure(
+                    description=(
+                        "Conflicting stock daily facts found for the same ts_code + trade_date."
+                    ),
+                    metadata=build_materialization_metadata(
+                        extra_metadata={
+                            **_human_materialization_metadata(
+                                summary="未写入股票日线 silver：raw 中存在同一股票同一交易日的冲突行情事实。",
+                                next_action="先修复 raw_tushare_stock_daily 的冲突 key，再重新触发 silver_stock_daily。",
+                                result_status="failed_validation",
+                                input_summary={
+                                    "source_asset": "raw_tushare_stock_daily",
+                                    "partition_key": partition_key,
+                                },
+                                diagnostic_ref="完整冲突样本看本次 Failure metadata；修复后等待下一次 silver run。",
+                            ),
+                            "raw_file_path": str(raw_path),
+                            "partition_key": partition_key,
+                            "conflict_key_count": conflict_key_count,
+                            "conflict_sample_keys": _conflict_sample_keys(
+                                connection, raw_path
+                            ),
+                            "conflict_sample_rows": _conflict_sample_rows(
+                                connection, raw_path
+                            ),
+                        }
+                    ),
+                )
+
+            duplicate_removed_count = _duplicate_removed_count(connection, raw_path)
+            duplicate_key_count = _duplicate_key_count(connection, raw_path)
+            duplicate_sample_rows = _duplicate_sample_rows(connection, raw_path)
+            filter_counts = _silver_filter_counts(
+                connection, raw_path, stock_lifecycle_path
             )
-            raise dg.Failure(
-                description=(
-                    "Conflicting stock daily facts found for the same ts_code + trade_date."
-                ),
-                metadata=build_materialization_metadata(
-                    extra_metadata={
-                        **_human_materialization_metadata(
-                            summary="未写入股票日线 silver：raw 中存在同一股票同一交易日的冲突行情事实。",
-                            next_action="先修复 raw_tushare_stock_daily 的冲突 key，再重新触发 silver_stock_daily。",
-                            result_status="failed_validation",
-                            input_summary={
-                                "source_asset": "raw_tushare_stock_daily",
-                                "partition_key": partition_key,
-                            },
-                            diagnostic_ref="完整冲突样本看本次 Failure metadata；修复后等待下一次 silver run。",
-                        ),
-                        "raw_file_path": str(raw_path),
-                        "partition_key": partition_key,
-                        "conflict_key_count": conflict_key_count,
-                        "conflict_sample_keys": _conflict_sample_keys(
-                            connection, raw_path
-                        ),
-                        "conflict_sample_rows": _conflict_sample_rows(
-                            connection, raw_path
-                        ),
-                    }
-                ),
+
+            connection.execute(
+                copy_query_to_parquet(
+                    silver_stock_daily_select(raw_path, stock_lifecycle_path), candidate
+                )
             )
+            return {
+                "columns": _column_names(
+                    connection, candidate, hive_partitioning=False
+                ),
+                "row_count": _row_count(connection, candidate, hive_partitioning=False),
+                "filter_counts": filter_counts,
+                "duplicate_removed_count": duplicate_removed_count,
+                "duplicate_key_count": duplicate_key_count,
+                "duplicate_sample_rows": duplicate_sample_rows,
+                "conflict_key_count": conflict_key_count,
+            }
 
-        duplicate_removed_count = _duplicate_removed_count(connection, raw_path)
-        duplicate_key_count = _duplicate_key_count(connection, raw_path)
-        duplicate_sample_rows = _duplicate_sample_rows(connection, raw_path)
-        filter_counts = _silver_filter_counts(connection, raw_path, stock_lifecycle_path)
+    from orchestrator.defs.checks.stock_daily_checks import (
+        validate_stock_daily_candidate,
+    )
 
-        _replace_parquet_from_query(
-            connection,
-            silver_stock_daily_select(raw_path, stock_lifecycle_path),
-            target_path,
-        )
-        columns = _column_names(connection, target_path, hive_partitioning=False)
-        row_count = _row_count(connection, target_path, hive_partitioning=False)
-
+    output = publish_stock_silver_file(
+        lake_root=lake_root.root(),
+        asset="silver_stock_daily",
+        partition=partition_key,
+        operation_id=context.run.root_run_id or context.run.run_id,
+        source_paths=(raw_path, stock_lifecycle_path, basic_path, suspend_path),
+        build=build,
+        validate=lambda path: validate_stock_daily_candidate(
+            context, lake_root, duckdb, path
+        ),
+    )
+    columns = output["columns"]
+    row_count = output["row_count"]
+    filter_counts = output["filter_counts"]
     log.stdout(
         "silver_stock_daily_completed",
         partition_key=partition_key,
         output_row_count=row_count,
         raw_normalized_row_count=filter_counts["raw_normalized_row_count"],
-        duplicate_removed_count=duplicate_removed_count,
+        duplicate_removed_count=output["duplicate_removed_count"],
     )
     return dg.MaterializeResult(
         metadata=build_materialization_metadata(
@@ -659,7 +681,7 @@ def silver_stock_daily(
                         "final_silver_row_count": filter_counts[
                             "final_silver_row_count"
                         ],
-                        "duplicate_removed_count": duplicate_removed_count,
+                        "duplicate_removed_count": output["duplicate_removed_count"],
                     },
                     diagnostic_ref="完整诊断看 silver stock daily checks、filter counts 和 run stdout。",
                 ),
@@ -670,10 +692,10 @@ def silver_stock_daily(
                 "audit_file_version": stat_version(target_path),
                 "partition_key": partition_key,
                 **filter_counts,
-                "duplicate_removed_count": duplicate_removed_count,
-                "duplicate_key_count": duplicate_key_count,
-                "duplicate_sample_rows": duplicate_sample_rows,
-                "conflict_key_count": conflict_key_count,
+                "duplicate_removed_count": output["duplicate_removed_count"],
+                "duplicate_key_count": output["duplicate_key_count"],
+                "duplicate_sample_rows": output["duplicate_sample_rows"],
+                "conflict_key_count": output["conflict_key_count"],
             },
         )
     )
