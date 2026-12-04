@@ -1,6 +1,6 @@
 # DG 新闻通讯低层设计 v1
 
-日期 2026-12-04。上位文档为[新闻通讯接入方案](dagster-major-news-onboarding-plan-v1.md)。代码已实现并通过隔离验收，正式小样本覆盖 2026-12-02 一个发布日，正式历史文件和 Dagster 历史事件均已交付至 2026-12-03。日更调度为 `STOPPED`。见第 9 至 12 节。
+日期 2026-12-04。上位文档为[新闻通讯接入方案](dagster-major-news-onboarding-plan-v1.md)。代码已实现并通过隔离验收，正式小样本覆盖 2026-12-02 一个发布日，正式历史文件和 Dagster 历史事件均已交付至 2026-12-03。半小时调度已启用，首次自动运行验收通过。见第 9 至 15 节。
 
 ## 1. 代码归属和资产入口
 
@@ -183,3 +183,9 @@
 2026-12-04 管理员批准开启 `silver_major_news_update_schedule`。在 `lake_console/orchestrator` 通过 `.venv/bin/dagster-graphql --remote http://127.0.0.1:3000` 向正式实例 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home` 发送 `startSchedule`，选择 `orchestrator/__repository__/silver_major_news_update_schedule`。启动前确认手动补跑已成功至 23:00、当天文件存在、调度进程健康且目标调度为 `STOPPED`。启用只写该调度状态，首跑由原日更作业处理。若首个 tick 跳过或运行失败，先读回该 tick、运行配置和已提交进度，再按现有续跑规则处理。需要恢复停用时使用同一调度的 `stopRunningSchedule`。
 
 预计首个正常目标为 23:30。若启用晚于 23:30，按调度实际生成的首个计划时间验收，首个作业仍须从 23:00 接续。每推进半小时使用九个来源窗口，满页拆窗和重试按第 5 节计。首跑验收核对调度创建的 run 配置、实际终态、checkpoint 到达该目标、12 月 4 日文件存在，以及本次运行的 `silver_major_news_file_exists_check` 通过并关联同日物化。通过运行记录、最后交付回执和文件指纹完成读回。
+
+### 首次自动运行结果
+
+- 2026-12-04 北京时间 23:29:25 启用成功，调度状态读回为 `RUNNING`。23:30 的首个 tick 成功提交正式运行 `073fad47-7314-4966-8452-24bf35974f89`。其 `expected_boundary` 为 23:00，`scheduled_boundary` 为 23:30。
+- 作业在 32.864 秒内完成，运行状态 `SUCCESS`。一个半小时段的九个来源回执均已封存，checkpoint 的 `through` 为 `2026-12-04T23:30:00+08:00`。
+- 12 月 4 日的正式文件读回与本次物化的指纹一致。交付回执为 1,488 条，比手动补跑后增加 7 条，文件大小为 2,884,246 字节。`silver_major_news_file_exists_check` 通过，并关联本次运行的当日物化 `8611273`。

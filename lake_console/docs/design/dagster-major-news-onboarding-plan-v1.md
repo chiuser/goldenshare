@@ -1,6 +1,6 @@
 # DG 新闻通讯接入方案 v1
 
-日期 2026-12-04。管理员已确认直接接入 Silver、三项独立实现、Prod 历史导入和日常文件检查。本方案只覆盖新闻通讯（`major_news`）。代码和隔离验收已完成，2026-01-01 至 2026-12-03 的正式历史文件和 Dagster 历史事件均已交付。日更调度为 `STOPPED`。 [隔离验收](dagster-major-news-onboarding-low-level-design-v1.md#9-实施与隔离验收结果) · [正式历史](dagster-major-news-onboarding-low-level-design-v1.md#11-正式历史补齐与事件预审) · [事件补录](dagster-major-news-onboarding-low-level-design-v1.md#12-正式历史事件补录)
+日期 2026-12-04。管理员已确认直接接入 Silver、三项独立实现、Prod 历史导入和日常文件检查。本方案只覆盖新闻通讯（`major_news`）。代码和隔离验收已完成，2026-01-01 至 2026-12-03 的正式历史文件和 Dagster 历史事件均已交付。半小时调度已启用，首次自动运行从 12 月 4 日 23:00 接续到 23:30。 [隔离验收](dagster-major-news-onboarding-low-level-design-v1.md#9-实施与隔离验收结果) · [正式历史](dagster-major-news-onboarding-low-level-design-v1.md#11-正式历史补齐与事件预审) · [事件补录](dagster-major-news-onboarding-low-level-design-v1.md#12-正式历史事件补录) · [首次自动运行](dagster-major-news-onboarding-low-level-design-v1.md#首次自动运行结果)
 
 ## 目标与边界
 
