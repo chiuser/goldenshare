@@ -1,0 +1,11 @@
+[Unit]
+Description=Goldenshare live news screening (shadow)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=goldenshare
+WorkingDirectory=/data/disk/goldenshare/news-intelligence/releases/shadow-current
+UMask=0077
+TimeoutStartSec=15min
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/python -B -m src.scripts.news_intelligence_live_shadow --output /data/disk/goldenshare/news-intelligence/shadow-live --database-env /etc/goldenshare/web.env screen --runtime /data/disk/goldenshare/news-intelligence/m1/m1-qwen35-news-direct-20261204/tooling/experiment.py

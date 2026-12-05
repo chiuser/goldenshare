@@ -33,6 +33,19 @@ CREATE TABLE IF NOT EXISTS attempt (
     message_key TEXT NOT NULL, number INTEGER NOT NULL, started TEXT NOT NULL, outcome TEXT,
     PRIMARY KEY (message_key, number)
 );
+CREATE TABLE IF NOT EXISTS live_anchor (
+    key INTEGER PRIMARY KEY CHECK (key = 1), start_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS live_input (
+    end_at TEXT PRIMARY KEY, checksum TEXT NOT NULL, content BLOB, observed TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS live_seen (
+    source_key TEXT PRIMARY KEY, published_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_live_seen_published ON live_seen(published_at);
+CREATE TABLE IF NOT EXISTS cctv_observation (
+    day TEXT PRIMARY KEY, row_count INTEGER NOT NULL
+);
 """
 
 
@@ -121,12 +134,50 @@ class ShadowLedger:
             db.execute("INSERT INTO cctv VALUES (?, ?) ON CONFLICT DO NOTHING",
                        (day.isoformat(), _json(sections)))
 
+    def live_start(self, default: datetime) -> datetime:
+        with self._write() as db:
+            db.execute("INSERT INTO live_anchor VALUES (1, ?) ON CONFLICT DO NOTHING", (_when(default),))
+            return datetime.fromisoformat(db.execute("SELECT start_at FROM live_anchor WHERE key = 1").fetchone()[0])
+
+    def seen_live(self, start: datetime, end: datetime) -> set[str]:
+        with closing(sqlite3.connect(self.path)) as db:
+            return {row[0] for row in db.execute(
+                "SELECT source_key FROM live_seen WHERE published_at >= ? AND published_at < ?",
+                (_when(start), _when(end)),
+            )}
+
+    def read_live_input(self, end: datetime):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT checksum, content, observed FROM live_input WHERE end_at = ?",
+                              (_when(end),)).fetchone()
+
+    def stage_live_input(self, end: datetime, digest: str, content: bytes, rows: list[dict], observed: dict):
+        with self._write() as db:
+            db.execute("INSERT INTO live_input VALUES (?, ?, ?, ?)", (_when(end), digest, content, _json(observed)))
+            db.executemany("INSERT INTO live_seen VALUES (?, ?)", (
+                (row["id"], _when(datetime.fromisoformat(row["published_at"]))) for row in rows
+            ))
+
+    def materialized_live_input(self, end: datetime):
+        with self._write() as db:
+            db.execute("UPDATE live_input SET content = NULL WHERE end_at = ?", (_when(end),))
+
+    def observe_cctv(self, day: date, count: int):
+        with self._write() as db:
+            db.execute("INSERT INTO cctv_observation VALUES (?, ?) ON CONFLICT(day) "
+                       "DO UPDATE SET row_count = excluded.row_count", (day.isoformat(), count))
+
     def _finalize_slot(self, db, slot: schedule.DigestSlot, through: datetime):
         group = "digest:" + slot.key
         if slot.name == "cctv":
             edition = db.execute("SELECT sections FROM cctv WHERE day = ?", (slot.due.date().isoformat(),)).fetchone()
             if edition is None:
-                db.execute("UPDATE digest SET detail = ? WHERE key = ?", ("待完整有序的原稿", slot.key))
+                observation = db.execute("SELECT row_count FROM cctv_observation WHERE day = ?",
+                                         (slot.due.date().isoformat(),)).fetchone()
+                detail = "待完整有序的原稿"
+                if observation is not None:
+                    detail += f"（来源可见 {observation[0]} 段）"
+                db.execute("UPDATE digest SET detail = ? WHERE key = ?", (detail, slot.key))
                 return
             parts = schedule.cctv_parts(slot.title, json.loads(edition[0]))
         else:

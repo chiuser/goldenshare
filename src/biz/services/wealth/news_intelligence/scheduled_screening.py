@@ -13,10 +13,10 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 QUARTER = timedelta(minutes=15)
 _SLOTS = (
     ("morning", "昨夜今晨重点新闻", time(8, 15), time(22), time(8)),
-    ("midday", "午间重点新闻播报", time(12, 5), time(8), time(12)),
-    ("evening", "晚间重点新闻播报", time(18, 35), time(12), time(18, 30)),
+    ("midday", "午间重点新闻播报", time(12, 10), time(8), time(12)),
+    ("evening", "晚间重点新闻播报", time(18, 40), time(12), time(18, 30)),
     ("cctv", "新闻联播要点", time(20), None, None),
-    ("night", "午夜重点新闻", time(22, 5), time(18, 30), time(22)),
+    ("night", "午夜重点新闻", time(22, 10), time(18, 30), time(22)),
 )
 _URGENCY = {"MUST_READ": 0, "IMPORTANT": 1, "REGULAR": 2}
 _MAX_WEBHOOK_BYTES = 20 * 1024

@@ -1,0 +1,10 @@
+[Unit]
+Description=Assemble the scheduled Goldenshare news digest (shadow)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=goldenshare
+WorkingDirectory=/data/disk/goldenshare/news-intelligence/releases/shadow-current
+UMask=0077
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/python -B -m src.scripts.news_intelligence_live_shadow --output /data/disk/goldenshare/news-intelligence/shadow-live --database-env /etc/goldenshare/web.env digest

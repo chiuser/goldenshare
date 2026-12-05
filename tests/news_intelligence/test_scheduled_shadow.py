@@ -28,10 +28,10 @@ def finish(ledger, through, records=()):
 
 
 def test_beijing_slots_and_quarters_are_inclusive_only_at_planned_end():
-    start, now = when("2026-12-04T21:59"), when("2026-12-05T22:05")
+    start, now = when("2026-12-04T21:59"), when("2026-12-05T22:10")
     slots = list(schedule.digest_slots(start, now))
     assert [slot.due.strftime("%H:%M") for slot in slots] == [
-        "22:05", "08:15", "12:05", "18:35", "20:00", "22:05",
+        "22:10", "08:15", "12:10", "18:40", "20:00", "22:10",
     ]
     assert slots[1].start == when("2026-12-04T22:00")
     assert [(s.start.hour, s.end.hour, s.end.minute) for s in slots[2:] if s.start] == [
@@ -52,9 +52,9 @@ def test_shadow_clock_dispatches_only_due_frozen_batches_and_keeps_fixed_time_wh
     allowed = {due, future}
     assert advance(ledger, start, when("2026-12-05T11:59"), allowed, False) is None
     assert advance(ledger, start, due, allowed, False) == due
-    assert advance(ledger, due, when("2026-12-05T12:05"), allowed, True) is None
+    assert advance(ledger, due, when("2026-12-05T12:10"), allowed, True) is None
     assert ledger.report()["digests"][0]["status"] == "WAITING"
-    assert advance(ledger, due, when("2026-12-05T12:05"), allowed, False) == due
+    assert advance(ledger, due, when("2026-12-05T12:10"), allowed, False) == due
     assert advance(ledger, due, future, allowed, False) == future
     finish(ledger, future)
     assert advance(ledger, future, future, allowed, False) is None
@@ -62,7 +62,7 @@ def test_shadow_clock_dispatches_only_due_frozen_batches_and_keeps_fixed_time_wh
 
 def test_fixed_slot_waits_for_tail_then_freezes_once_and_keeps_half_open_time(tmp_path):
     ledger = ShadowLedger(tmp_path / "state.sqlite")
-    start, due = when("2026-12-05T08:00"), when("2026-12-05T12:05")
+    start, due = when("2026-12-05T08:00"), when("2026-12-05T12:10")
     ledger.tick(start, due)
     ends = list(schedule.batch_ends(start, due))
     for end in ends[:-1]:
@@ -90,7 +90,7 @@ def test_fixed_slot_waits_for_tail_then_freezes_once_and_keeps_half_open_time(tm
 
 def test_all_four_empty_summaries_are_silent_and_cctv_waits_without_ordered_input(tmp_path):
     ledger = ShadowLedger(tmp_path / "state.sqlite")
-    first, last = when("2026-12-04T22:00"), when("2026-12-05T22:05")
+    first, last = when("2026-12-04T22:00"), when("2026-12-05T22:10")
     ledger.tick(first, last)
     for end in schedule.batch_ends(first, last):
         finish(ledger, end)
