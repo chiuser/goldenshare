@@ -2,6 +2,7 @@
 
 状态：代码已接入；生产启用与开市验收是下文带日期记录，本轮未查询今日开关或生产批次。
 最近代码审计：2026-09-10。
+2026-12-05 新范围待评审。拟将源请求收窄至固定 14 只主要 ETF，并新增三日行情留存。下文 §1–5 继续记载现行实现与历史证据。 [调整方案与 LLD](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)
 源事实：[0400 ETF 实时日线](/Users/congming/github/goldenshare/docs/sources/tushare/ETF专题/0400_ETF实时日线.md)。
 公共链路：[实时行情流维护说明](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md)。
 配置与生效：[配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)。
@@ -36,6 +37,8 @@
 - Ops 页面三组 Health/配置入口与轮询规则见[实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)，不重复维护 JSON 样例或旧池字段。
 - 回归入口：tests/test_realtime_etf_rt_daily.py、test_realtime_runtime_config.py、test_realtime_collector_service.py、tests/web/test_realtime_api.py、test_ops_realtime_config_api.py。若改到页面另跑对应前端测试；仅文档变更不自动安装或启动服务。
 - 维护必须保护：SZ 使用 1*.SZ 而非 15*.SZ；SH topic、显式 trade_time/买卖字段；零值/旧时间保留；分段异常不发布；配置版本与受控生效；源覆盖与 Basic 资格分离。历史约 2200 行不是运行容量上限或永久全集。
+
+<a id="etf-daily-open-market-validation"></a>
 
 ## 4. 历史开市真实验证记录（2026-06-03）
 
@@ -118,3 +121,11 @@ ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount,num,ask_price1,
 2. `segment_counts` 同时包含 `SH` 与 `SZ`。
 3. `source_snapshot_count/source_row_count` 与实时源批次一致；`eligible_etf_count/eligible_snapshot_count` 与同一次 Health 调用固定的 ETF Basic 当前可请求集合一致。
 4. 任一分段失败时不切 current pointer，只写 degraded health。
+
+## 6. 2026-12-05 日线范围调整
+
+目标是减少日线实时源返回数据。按 [主要ETF（国家队）名单](/Users/congming/github/goldenshare/config/wealth/major-etf-monitor-codes.json) 生成沪市 9 只、深市 5 只的显式代码段，范围在发出请求前确定。同一份名单同时用于 ETF 实时分钟。原有的沪深通配符只适用于现行版本和上文的历史实测。
+
+优先验证上海带 `HQ_FND_TICK` 的 9 只批量请求及深圳空 topic 的 5 只批量请求。若均成立，仍是每轮两次接口调用，减少的是返回行数、解析和 Redis 发布负载。HTTP 尝试次数及提速以实测为准。若上游只能逐只请求，先核对预算和替代路径，提交评审。
+
+现有日线当前批次继续承接原监控。另按交易日和代码覆盖保存一天内的最新日线快照，三日到期规则、失败隔离及验收条件见 [低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md#etf-realtime-retention-lld)。配置中心同步显示实际代码段，日线 Health 仍按现有 ETF Basic 口径返回两项资格统计。启用前核对名单外已有告警配置将受到的影响。

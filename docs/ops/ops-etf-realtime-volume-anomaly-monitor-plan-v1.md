@@ -2,8 +2,8 @@
 
 状态：重新基线阻塞；保留现行监控与归档实现，本重构当前不可开工
 创建日期：2026-08-22
-最近更新：2026-09-11（合并已撤销 LLD 的有效边界；未核验生产启停）
-上游事实档案：[ETF 实时分钟流接入方案 v1](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)
+最近更新：2026-12-05（补充上游行情范围与异动监控的实施边界；未核验生产启停）
+上游方案与 LLD：[主要ETF（国家队）实时行情](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)
 
 ## 1. 当前边界
 
@@ -21,13 +21,13 @@
 - [监控服务](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_monitor_service.py)当前从 RealtimeStateStore 构造分钟采样、聚合 1/5/15 窗口并读取已有统计基准；不是调用未来 final/valid reader。告警先 commit，再发送 Feishu 并回写投递状态。
 - [EtfRealtimeMinuteArchiveService](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_minute_archive_service.py)和 [CLI](/Users/congming/github/goldenshare/src/cli.py) 的 `ops-archive-etf-realtime-minute-stats` 仍存在。本轮不执行、不扩展、不删除；原“按专门 LLD 退场”的表述不能作为删除授权，因为该设计已撤销。未来清退必须重新审计消费者、数据用途并取得授权。
 
-本文原计划用尚未实现的 ETF 实时分钟流重做“成交额异动”的分钟事实与基准。由于实时分钟流的生产覆盖范围尚未重新基线，本文也不能继续给出可执行开发顺序或表迁移。P8 只校准文档，不修改监控代码。
+本文原计划用 ETF 实时分钟流重做成交额异动的分钟事实与基准。2026-12-05 先调整上游行情方案，固定 14 只并拟留存三日。识别算法、阈值、历史基准、告警持久化及通知机器人留待后续独立评审。日线采集范围生效前，须只读对账现有启用对象。名单外配置将失去新样本，处理方式由管理员确认。
 
 ## 2. 仍然有效的业务判断
 
 1. `rt_etf_k.amount` 是盘中累计成交额，只能提供高频采样信号，不能把相邻批次差额冒充完整真实分钟成交额。
 2. 真实分钟基准只能来自已发布为 final/valid 的实时分钟事实，或标准 `etf_mins` 历史表。
-3. `rt_etf_k` 源请求保持全市场；下游 monitor pool 只决定计算对象，不应反向改变 provider 请求范围。
+3. 现行 `rt_etf_k` 以通配符请求。按 2026-12-05 的新方案，日线与实时分钟请求均由既有 14 只名单决定，告警监控池仍负责规则及启用配置。
 4. 历史分钟表由独立数据集维护；监控不得补数、修改或写入该表。
 5. 告警事实必须先提交，Feishu 发送失败只能影响投递状态，不能回滚采集或告警事实。
 
