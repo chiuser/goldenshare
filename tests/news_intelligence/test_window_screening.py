@@ -1,11 +1,13 @@
+import pytest
+
 from src.biz.services.wealth.news_intelligence import window_screening as screen
 from src.biz.services.wealth.news_intelligence.screening_agent import ModelReplyTruncated
 
 
-def item(number, body, title="新闻"):
+def item(number, body, title="新闻", *, published_at="2026-12-02T17:15:00+08:00"):
     return screen.Article.from_row(number, {
         "id": str(number), "source": "测试稿", "title": title, "display": title,
-        "body": body, "published_at": "2026-12-02T17:15:00+08:00", "representative": True,
+        "body": body, "published_at": published_at, "representative": True,
     })
 
 
@@ -48,6 +50,57 @@ def test_new_rescue_is_important_and_retelling_is_not_breaking():
     event, = screen.verify_model_events(timely, [("PUBLIC_INCIDENT", 1)])
     assert (event["urgency"], event["phase"]) == ("IMPORTANT", "RESCUE_ONGOING")
     assert not screen.verify_model_events(historical, [("PUBLIC_INCIDENT", 1)])
+
+
+def tunnel_report(deaths=26):
+    # Rephrased from the official Dec 5 timeline: notice, fire, toll, then the investigation.
+    return (
+        "宁德市吉坑隧道应急处置指挥部发布沈海高速吉坑隧道事故通报。"
+        "12月5日0时，沈海高速宁鼎段吉坑隧道内一辆牵引车起火。"
+        f"截至14时，事故造成{deaths}人死亡、10人受伤。"
+        "受伤人员在医院治疗，事故原因正在调查。"
+    )
+
+
+def tunnel_item(body, number=15):
+    return item(number, body, "沈海高速隧道事故5人被公安机关控制", published_at="2026-12-05T18:48:33+08:00")
+
+
+@pytest.mark.parametrize("deaths", [10, 26])
+def test_official_road_casualty_confirmation_is_important_after_rescue(deaths):
+    article = tunnel_item(tunnel_report(deaths))
+    event, = screen.verify_model_events(article, [("PUBLIC_INCIDENT", 2)])
+    assert (event["urgency"], event["phase"]) == ("IMPORTANT", "CASUALTIES_CONFIRMED")
+    assert event["actor"] == "宁德市吉坑隧道应急处置指挥部"
+    assert event["refs"] == [1, 2, 3]
+    assert f"{deaths}人死亡、10人受伤" in event["evidence"]
+    assert "责任" not in event["evidence"]
+    assert screen.verify_model_events(article, [("PUBLIC_INCIDENT", 3)]) == [event]
+    assert not screen.verify_model_events(article, [("PUBLIC_INCIDENT", 4)])
+    direct, = screen.formal_events(article)
+    assert screen.pending_key(direct) == screen.pending_key(event)
+
+
+def test_road_toll_word_order_does_not_create_two_alerts_for_the_same_fact():
+    first, = screen.formal_events(tunnel_item(tunnel_report()))
+    second, = screen.formal_events(tunnel_item(tunnel_report().replace("26人死亡", "死亡26人"), number=16))
+    assert screen.pending_key(first) == screen.pending_key(second)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("吉坑隧道事故通报", "另一隧道事故通报"),
+    ("吉坑隧道应急处置指挥部发布", "吉坑隧道网民转述"),
+    ("事故造成26人死亡", "网传事故造成26人死亡"),
+    ("牵引车起火", "牵引车起火演练"),
+    ("事故造成26人死亡", "另一起事故造成26人死亡"),
+    ("12月5日0时", "12月1日0时"),
+    ("12月5日0时", "2025年12月5日0时"),
+    ("事故造成26人死亡", "事故造成9人死亡"),
+])
+def test_road_casualty_gate_keeps_official_attribution_date_and_event_link(old, new):
+    article = tunnel_item(tunnel_report().replace(old, new))
+    assert not screen.verify_model_events(article, [("PUBLIC_INCIDENT", 2)])
+    assert not screen.formal_events(article)
 
 
 def test_batch_refuses_cross_item_ref_and_retains_each_valid_retry():

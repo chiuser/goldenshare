@@ -19,6 +19,21 @@ POLICY_DOCUMENT = (
 BENCHMARK = r"富时(?:罗素|中国)|MSCI|明晟|标普道琼斯|中证指数|恒生指数公司"
 DEFENSE = r"国防部|国防军|国防研究发展局|导弹防御组织"
 ACCIDENT = r"沉没|倾覆|坠毁|地震|火灾|爆炸|决堤"
+ROAD_ACCIDENT = rf"{ACCIDENT}|起火|着火|相撞|碰撞|追尾|侧翻|翻车"
+ROAD_LOCATION = re.compile(
+    r"(?P<road>[\u4e00-\u9fff]{2,8}(?:高速|[国省]道))(?:公路)?"
+    r"(?:[\u4e00-\u9fff]{1,8}段)?(?P<tunnel>[\u4e00-\u9fff]{2,8}隧道)?"
+)
+CASUALTY_NOTICE = re.compile(
+    r"(?P<actor>[^，。；：\n]+?(?:应急处置指挥部|应急管理局|公安局|消防救援[总支]队))"
+    r"(?:发布[^。；]*通报|通报)"
+)
+ROAD_DEATHS = re.compile(
+    r"(?:造成|导致|致)[^。；]{0,35}?"
+    r"(?:(?P<count>[1-9]\d*)\s*人(?:死亡|遇难)|(?:死亡|遇难)\s*(?P<count_after>[1-9]\d*)\s*人)"
+)
+# Editorial trigger derived from article 3 of the production-safety accident regulation.
+MAJOR_ROAD_DEATH_TOLL = 10
 CASUALTIES = (r"(?:[1-9]\d*名|多名|多人|数十人)[^。]{0,20}(?:失踪|遇难|死亡|被困)"
               r"|(?:失踪|遇难|死亡|被困)的[1-9]\d*名[^，。]{1,12}|大范围(?:停运|中断)")
 PUBLIC_REPORT = r"通报|援引[^。]{0,45}(?:负责|组织|部门)|海事组织|据[^。]{0,22}(?:消防|警察|海事|港口|应急)"
@@ -60,7 +75,7 @@ INSTRUCTION = (
     "1政治决定 2外交协议 3战事停火或军事里程碑 4正式经贸磋商 5关税制裁管制 "
     "6正式政策 7央行利率 8重要宏观数据 9交易制度或指数调整 10交易实质中断 "
     "11企业完成或披露重大经营变化 12产业数据 13突发实质冲击 14跨领域基础服务受损 "
-    "15正在搜救的人员事故 16企业正式公布重要领导人身故。\n"
+    "15已确认重大伤亡或正在搜救的人员事故 16企业正式公布重要领导人身故。\n"
     "行情、回购、单基金临停、宣传、旧闻、预测通常用空数组。"
     "找真正的变化，引用写有该事实的S句号。"
 )
@@ -136,7 +151,7 @@ def formal_events(article: Article) -> list[dict]:
                 events[(kind, ref)] = event
     # These two sensitive types require attributed, traceable text even if the model omits them.
     independent = [(kind, ref) for ref, sentence in article.sections.items()
-                   for kind, pattern in (("PUBLIC_INCIDENT", ACCIDENT), ("LEADERSHIP_LOSS", DEATH))
+                   for kind, pattern in (("PUBLIC_INCIDENT", ROAD_ACCIDENT), ("LEADERSHIP_LOSS", DEATH))
                    if re.search(pattern, sentence)]
     for event in verify_model_events(article, independent):
         events[event["event_key"]] = event
@@ -275,6 +290,46 @@ def is_today(text: str, published_at: str) -> bool:
                for month, number in re.findall(r"(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*日", text))
 
 
+def confirmed_road_casualties(article: Article, ref: int) -> dict | None:
+    incident = article.sections[ref]
+    road = ROAD_LOCATION.search(incident)
+    if not road or not re.search(ROAD_ACCIDENT, incident) or not is_today(incident, article.published_at):
+        return None
+    date_year = re.search(r"(\d{4})年", incident)
+    if date_year and date_year[1] != article.published_at[:4]:
+        return None
+
+    location = road["tunnel"] or road["road"]
+    for notice_ref in (ref - 1, ref):
+        notice = article.sections.get(notice_ref, "")
+        authority = CASUALTY_NOTICE.search(notice)
+        if authority and location in notice[authority.end("actor"):]:
+            break
+    else:
+        return None
+
+    toll_ref = ref
+    toll = ROAD_DEATHS.search(incident)
+    if toll is None:
+        following = article.sections.get(ref + 1, "")
+        if re.match(r"(?:截至[^，。]+[，,]\s*)?(?:这起|该起|该|本次|上述)?事故(?:已|共|累计)?造成", following):
+            toll_ref = ref + 1
+            toll = ROAD_DEATHS.search(following)
+    if not toll:
+        return None
+    death_count = int(toll["count"] or toll["count_after"])
+    if death_count < MAJOR_ROAD_DEATH_TOLL:
+        return None
+
+    refs = sorted({notice_ref, ref, toll_ref})
+    evidence = "\n".join(article.sections[number] for number in refs)
+    if re.search(rf"{ANONYMOUS}|网传|未证实|未经证实|不实|可能|预计|否认|演习|模拟|演练|另一起|另一处", evidence):
+        return None
+    key = f"道路事故:{article.published_at[:10]}:{normalize(location)}:{death_count}"
+    return make_event("PUBLIC_INCIDENT", evidence, refs, "IMPORTANT", "CASUALTIES_CONFIRMED",
+                      authority["actor"], key, "属地主管机构正式通报已确认伤亡")
+
+
 def verify_model_events(article: Article, findings: list[tuple[str, int]]) -> list[dict]:
     events = {}
     for kind, ref in findings:
@@ -292,6 +347,14 @@ def verify_model_events(article: Article, findings: list[tuple[str, int]]) -> li
                                              actor, key, "报道引述当事公司正式公告")
             continue
         if kind == "PUBLIC_INCIDENT":
+            confirmed = confirmed_road_casualties(article, ref)
+            if confirmed is None and ref - 1 in article.sections:
+                preceding = confirmed_road_casualties(article, ref - 1)
+                if preceding and ref in preceding["refs"]:
+                    confirmed = preceding
+            if confirmed:
+                events[confirmed["event_key"]] = confirmed
+                continue
             nearby = {n: article.sections[n] for n in range(max(1, ref - 1), ref + 3) if n in article.sections}
             report = "\n".join(nearby.values())
             # Require an actual accident and an active casualty/rescue report within its own story.
