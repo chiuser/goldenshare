@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,9 @@ from sqlalchemy.pool import StaticPool
 
 from src.cli_parts.realtime_handlers import run_realtime_collector_serve
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
-from tests.realtime_runtime_config_helpers import seed_realtime_runtime_config
+from src.foundation.realtime.collector_service import RealtimeCollectorCycleResult, RealtimeCollectorFeedRun
+from src.foundation.realtime.config_catalog import ETF_RT_DAILY_FEED_KEY
+from tests.realtime_runtime_config_helpers import make_realtime_runtime_config, seed_realtime_runtime_config
 
 
 def test_realtime_collector_cli_uses_generic_command_only() -> None:
@@ -57,3 +60,40 @@ def test_realtime_collector_cli_loads_runtime_config_from_database(mocker) -> No
     passed_config = collector_cls.call_args.kwargs["config"]
     assert passed_config.stock_rt_daily.lease_ttl_seconds == 55
     collector.run_due_cycle.assert_called_once()
+
+
+def test_realtime_collector_cli_finishes_successful_etf_batch_without_alert_session(mocker) -> None:
+    config_session = mocker.Mock()
+    cycle_session = mocker.Mock()
+    session_local = mocker.Mock(side_effect=[nullcontext(config_session), nullcontext(cycle_session)])
+    config = make_realtime_runtime_config(etf={"enabled": True})
+    mocker.patch("src.cli_parts.realtime_handlers.get_realtime_runtime_config", return_value=config)
+    mocker.patch("src.cli_parts.realtime_handlers.build_realtime_state_store", return_value=mocker.Mock())
+
+    collector = mocker.Mock()
+    collector.run_due_cycle.return_value = RealtimeCollectorCycleResult(
+        feed_runs=(
+            RealtimeCollectorFeedRun(
+                feed_key=ETF_RT_DAILY_FEED_KEY,
+                status="ok",
+                collection_status="open",
+                batch_id="etf-batch",
+                fetched_rows=1,
+                snapshot_count=1,
+                delta_count=1,
+                invalid_count=0,
+            ),
+        ),
+        next_sleep_seconds=0.1,
+    )
+    mocker.patch("src.cli_parts.realtime_handlers.RealtimeCollectorService", return_value=collector)
+    messages: list[str] = []
+
+    run_realtime_collector_serve(session_local=session_local, max_cycles=1, echo_fn=messages.append)
+
+    collector.run_due_cycle.assert_called_once_with(cycle_session)
+    assert session_local.call_count == 2
+    assert messages == [
+        f"realtime-collector-serve: cycle=1 feed_key={ETF_RT_DAILY_FEED_KEY} status=ok "
+        "collection_status=open batch_id=etf-batch fetched=1 snapshots=1 deltas=1 invalid=0"
+    ]

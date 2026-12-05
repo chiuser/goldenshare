@@ -120,7 +120,7 @@
 | [模型](/Users/congming/github/goldenshare/src/foundation/models/meta/realtime_runtime_config.py)、[App 注册](/Users/congming/github/goldenshare/src/app/model_registry.py) | 配置表 ORM 与应用注册 |
 | [runtime config](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py)、[包出口](/Users/congming/github/goldenshare/src/foundation/realtime/__init__.py) | DB 加载、校验、构建、缓存与统一读取；显式 session 读取和无 session 缓存读取须区分 |
 | [seed](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py) | `goldenshare ops-seed-realtime-runtime-config` 默认 dry-run，`--apply` 才创建缺行；已有行跳过，不改已有版本、不写发布 revision |
-| [CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py)、[collector](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py) | 启动加载、三类 feed 调度与版本上报；ETF 成功批次后的监控调用另有业务链，不由配置中心直接执行 |
+| [CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py)、[collector](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py) | 启动加载、三类 feed 调度与版本上报。ETF 日线继续发布批次，旧批次后的异动判断与 ETF 通知已退出。 |
 | [股票日线](/Users/congming/github/goldenshare/src/foundation/realtime/stock_rt_daily.py)、[股票分钟](/Users/congming/github/goldenshare/src/foundation/realtime/stock_rt_min.py)、[ETF 日线](/Users/congming/github/goldenshare/src/foundation/realtime/etf_rt_daily.py) | provider/collector 使用统一配置及 catalog 锁定事实 |
 | [Tushare client](/Users/congming/github/goldenshare/src/foundation/clients/tushare_client.py)、[Redis 依赖](/Users/congming/github/goldenshare/src/app/dependencies/realtime.py) | 实时接口限速通过 resolver 获取；store 连接来自部署配置 |
 | [SnapshotReader](/Users/congming/github/goldenshare/src/foundation/realtime/snapshot_reader.py) | 封装快照读取；Biz 股票日线/分钟查询只做输入及响应映射，不自行拼 feed key 或计算 stale |

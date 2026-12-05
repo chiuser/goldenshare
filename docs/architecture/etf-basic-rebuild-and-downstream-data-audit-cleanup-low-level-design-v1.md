@@ -652,6 +652,8 @@ EtfRealtimeMonitorActiveEtfListResponse
 
 ### 8.4 监控配置与运行时
 
+2026-12-05 说明。本节的运行计算和产出告警描述属于 P6 历史。现行代码已退出旧判断与通知，保留监控配置、历史告警查询及手工分钟归档。 [退出方案与 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#retire-legacy-etf-alerting)
+
 `ops.etf_realtime_monitor_pool` 保留，它表示运营重点关注对象，不是同步激活池。
 
 目标行为：
@@ -1512,6 +1514,8 @@ R5 执行记录：
 
 ##### 7. ETF 实时链：等待开市自然批次
 
+2026-12-05 说明。第 4、5 项仅保留为旧判断链的历史验收条件。现行采集验证使用第 1–3 项，旧监控日志和产出告警已退出验收范围。
+
 1. 不手工请求 Tushare、不修改实时配置、monitor pool、规则或阈值；等待现有 realtime collector 在开市时产生一个正常 `etf_rt_daily` batch。
 2. 同一批次必须满足 collector `status=ok`、`batch_id` 非空、`fetched_rows>0`、`snapshot_count>0`、`invalid_count=0`；Health 的 `eligible_etf_count` 必须等于同一中国自然日 Basic snapshot 的 requestable count。
 3. 候选接口返回 200，total 与同日 Basic requestable count 一致；抽查项全部满足 `L + 有效 list_date + .SH/.SZ 后缀与 exchange 一致`。旧 `/active-etfs` 继续为 404。
@@ -1526,7 +1530,7 @@ R5 执行记录：
 2. `etf_sz_cons` 首次切换后自然 schedule TaskRun 通过全部计划、TaskRun 和物理对账条件。
 3. `etf_sh_cons` 的无代码全量只读计划与一个单代码 point TaskRun 分别通过自动展开、端到端执行和物理对账条件。
 4. `fund_daily` 一个交易日全市场 TaskRun 通过 raw/serving 两阶段和双向差集对账。
-5. ETF 实时链一个开市自然批次通过 Basic eligibility、候选、Health 和 monitor 日志门禁。
+5. ETF 实时链一个开市自然批次通过 Basic eligibility、候选、Health 和采集批次验证。旧监控日志按 §7 的 2026-12-05 说明处理。
 6. 所有相关 `resource_key` 最终开放 TaskRun 为 0；没有新增未解释 issue、重复任务、schedule 漂移或旧激活池引用。
 7. 将任务编号、日期、Basic 数量、unit、请求/保存/排除、物理差集、实时 batch 和日志证据回填本节；同步主方案和 `docs/README.md` 状态，再运行文档完整性检查。
 

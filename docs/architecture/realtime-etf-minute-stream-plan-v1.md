@@ -20,7 +20,7 @@
 | [配置目录](/Users/congming/github/goldenshare/src/foundation/realtime/config_catalog.py) → [实时配置](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py) → [ETF 实时日线](/Users/congming/github/goldenshare/src/foundation/realtime/etf_rt_daily.py) | `etf_rt_daily` 用沪深两个通配符查询 `rt_etf_k`，默认每 60 秒一次。请求段来自 catalog，运行时校验按请求段数计算预算。 | 从同一名单生成显式请求。配置中心显示实际发出的请求段。 |
 | [统一采集器](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py) → [Redis](/Users/congming/github/goldenshare/src/foundation/realtime/state_store.py) | 当前保存日线批次、最新批次指针及事件。默认最近 3 批，旧批次会主动清理。股票实时分钟已经接入，ETF 实时分钟尚无 provider、调度和读写实现。 | 日线继续发布现有批次，增加按交易日读写的行情序列。ETF 分钟由统一采集器按闭合时间调度。 |
 | [日线 Health](/Users/congming/github/goldenshare/src/ops/queries/realtime_feed_health_query_service.py) → [实时流监控页](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-monitor-page.tsx) | 页面写明保存源端完整批次。Health 的 `eligible_etf_count` 是读取时整个 ETF Basic 可请求集合的数量，`eligible_snapshot_count` 是该集合与当前批次的交集数量。 | 保留两字段语义。页面说明改为只采集名单内 ETF，Basic 比例继续明确标作全市场 Basic 命中。采集验收单独核对 14 只的实到与缺失。 |
-| [实时 CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py) → [日线后置监控](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_monitor_service.py) | 每个成功的日线批次会触发既有监控。监控按启用池与 ETF Basic 资格求交，从日线批次计算采样。 | 切换前只读比对启用池与 14 只名单。名单外若有已启用配置，记录哪些 ETF 会失去新样本，提交管理员确认。告警记录、池配置、阈值及飞书配置沿用原实现。 |
+| [实时 CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py) 与 [手工分钟归档](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_minute_archive_service.py) | 日线批次照常发布，独立归档入口可读取快照生成分钟统计。旧异动判断和通知已从采集后的代码路径退出。 | 核对范围收窄后手工归档可从新批次获取的对象。新的识别和告警链另行评审。 |
 
 **日线历史证据。** 2026-06-03 实测上海单只请求需带 `topic=HQ_FND_TICK`，深圳段用空 topic，显式字段须含 `trade_time`。当时沪深通配符合计返回 2,206 行。历史记录验证了单只和通配符，尚缺同市场 9 只、5 只显式批量请求的开市实证。 [日线验证记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-daily-open-market-validation)
 
@@ -50,14 +50,14 @@
 1. 使用北京时间和 SSE 交易日历。正常日连续竞价分钟终点为 `09:31–11:30` 与 `13:01–15:00`，`09:30` 只进入 1 分钟序列。更长周期分别在每个交易时段内对齐，首根 5 分钟为 `09:31–09:35`，午休没有新根。收盘后允许完成当日最后一个已到期的分钟窗口。
 2. 分钟记录以 `trade_date + ts_code + freq + 结束时间` 唯一识别，用源 `time` 定位结束时间，保留 OHLC、成交量和成交额，单位及类型先用实样核对。日线周期用 `D` 表示，每个交易日和代码只占一个位置，保存源 `trade_time` 及日线字段。源时间较晚的有效快照更新该条，源时间相同按批次接收顺序更新。上游若返回上一交易日的快照，原日线批次仍按现行合同处理，三日序列不把它写成今天的行情。
 3. Redis 单独建立按「交易日、ETF 代码、周期」定位的行情 Hash。分钟字段用结束时间，日线固定一个字段。使用现有 Redis 连接和事务，在同次写入设定该日固定到期时刻。内部读者按指定日期、代码、周期取有界序列并按时间排序，最新时间及根数由已存数据得出。读取已过期日期返回空结果，失败后重试同一根不增加条数。
-4. Redis 日线原批次先按现有流程发布。时间序列写入有独立错误记录，失败不回滚已发布批次或阻断既有监控调用。分钟响应校验交易日、频率、结束时间、代码和同响应唯一性。名单内逐只写入有效闭合 K 线，完整状态只在目标窗口全部应有记录到齐时发布。旧窗口行、缺行与重复键须能定位，不生成 0 值行情。状态上报失败不影响已经保存的行情。
+4. Redis 日线原批次先按现有流程发布。时间序列写入有独立错误记录，失败不回滚已发布批次。分钟响应校验交易日、频率、结束时间、代码和同响应唯一性。名单内逐只写入有效闭合 K 线，完整状态只在目标窗口全部应有记录到齐时发布。旧窗口行、缺行与重复键须能定位，不生成 0 值行情。状态上报失败不影响已经保存的行情。
 
 ### 4.3 调度、失败和重启
 
 1. 日线沿用原有轮询。任一交易所请求出错时继续遵守现有批次发布规则。若响应未覆盖全部 14 只，记录实际到达及缺失代码。盘中数据正常时以最新值更新当日一条日线，最后快照时间如实保留。
 2. 分钟只在对应周期到期时请求。共同到期按 `1MIN、5MIN、15MIN、30MIN、60MIN` 排队，一轮只领取一个到期分钟频率，保留日线和股票采集执行机会。使用现有 lease 和限速机制约束并发。调度重试在截止时间内排队，单次尝试只计一次真实 HTTP 请求，不叠加 transport 自动重试。
 3. 每次写前核对目标窗口与数据身份，迟到响应按源时间归属。重启从 Redis 已写记录恢复当前仍可获取的窗口，已完整的窗口不重新请求。源端只返最新一根，错过且源已前进的窗口记为缺口。从已发布的 ETF 历史分钟行情按同代码、频率和时间核对缺口。盘中或历史补拉另行确定接口、权限和请求预算。
-4. 生效前对照启用的告警对象与新范围。名单版本随发布核验，旧批次按原有清理流程过期。检查新代码启动、配置应用、首个日线批次和分钟序列的身份与范围，再执行收盘对账。
+4. 生效前对照手工归档启用的对象与新范围。名单版本随发布核验，旧批次按原有清理流程过期。检查新代码启动、配置应用、首个日线批次和分钟序列的身份与范围，再执行收盘对账。
 
 ### 4.4 容量、请求数与验收成本
 
@@ -85,13 +85,13 @@
 | 源端范围及配置 | 两个接口每次的出站请求代码都是名单子集，各自一个完成的采集窗口覆盖 14 只。注入名单外代码、通配符、重复代码、缺少交易所后缀与缺配置样本，确认不会扩大请求范围。配置页锁定的请求段、采集器实际使用的参数与日志一致。 |
 | 交易时间及数据身份 | 有界源样本覆盖 `09:30`、午休前后、共同闭合和 `15:00`。核对错日、错频、源端旧窗口、部分代码迟到和同响应重复键。正常分时及部分迟到可继续保存各自已闭合行情。 |
 | 留存和恢复 | 日线新快照覆盖旧值，分钟重复投递只占一根，写入后重启保持已存数据。验证跨午夜、跨周末、三日到期和接近过期时补写，过期日不会重新出现。Redis 故障后的重启仅续采源仍能取得的窗口，缺口可定位。 |
-| 消费者和失败隔离 | 延续日线批次触发原监控，测试名单内正常行情、缺行情和归档序列写失败的情况。核对日线 Health 及配置页面，Basic 命中分母仍来自 Basic。确认股票实时流调度、原告警计算及通知投递回归稳定。 |
+| 消费者和失败隔离 | 核对日线批次、手工分钟归档、Health 及配置页面，Basic 命中分母仍来自 Basic。测试名单内正常行情、缺行情和序列写入失败，确认股票实时流继续调度，既有历史告警仍可查。 |
 | 隔离与生产确认 | 使用隔离 Redis 先对账各周期条数、时间和 OHLC、成交量、成交额，并检查过期是否按北京时间生效。获准启用后验收一个完整交易日，以实际请求参数、记录数、源数据与既有采集延迟为证据。 |
 
-现有回归入口为 `tests/test_realtime_etf_rt_daily.py`、`tests/test_realtime_runtime_config.py`、`tests/test_realtime_collector_service.py`、`tests/test_realtime_state_store.py`、`tests/web/test_ops_realtime_config_api.py`、`tests/web/test_realtime_api.py` 和 `tests/web/test_etf_realtime_monitor_service.py`。定向覆盖配置与监控页面测试。新分钟合同和 Redis 过期行为增加针对性用例，金样本以源实际输出和独立时点推算为依据。
+现有回归入口为 `tests/test_realtime_etf_rt_daily.py`、`tests/test_realtime_runtime_config.py`、`tests/test_realtime_collector_service.py`、`tests/test_realtime_state_store.py`、`tests/web/test_ops_realtime_config_api.py`、`tests/web/test_realtime_api.py` 和 `tests/web/test_etf_realtime_minute_archive_service.py`。定向覆盖配置与监控页面测试。新分钟合同和 Redis 过期行为增加针对性用例，金样本以源实际输出和独立时点推算为依据。
 
 ## 5. 评审前的证据与边界
 
-本轮用 CodeGraph 沿日线 provider、运行配置、统一采集器、Redis 与 Ops 读侧核对实现，并检查了固定名单的现有加载位置。这次只更新文档，未发起新的 Tushare 请求、容量试写或运行采集器。待补证据为日线两个交易所显式多代码请求、分钟 14 只批量结果和完整时间边界、共享客户端下的请求和耗时预算、三日容量与现有告警池对账。
+本方案评审前已用 CodeGraph 沿日线 provider、运行配置、统一采集器、Redis 与 Ops 读侧核对实现，并检查了固定名单的现有加载位置。待补证据为日线两个交易所显式多代码请求、分钟 14 只批量结果和完整时间边界、共享客户端下的请求和耗时预算、三日容量与手工归档对象对账。
 
 2026-08 的源端实测与 2026-09 的旧池退场记录保留作历史依据。原全市场通配符、依赖旧 ETF 激活池的生产范围和容量估算在本阶段不使用。用户范围已明确，须完成源接口核验和低层设计评审后推进开发。

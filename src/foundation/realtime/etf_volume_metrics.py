@@ -11,7 +11,6 @@ from src.foundation.realtime.state_store import RealtimeStateStore
 
 
 CN_TIMEZONE = ZoneInfo("Asia/Shanghai")
-ETF_VOLUME_WINDOWS = (1, 5, 15)
 DATA_QUALITY_OK = "ok"
 DATA_QUALITY_MISSING = "missing"
 DATA_QUALITY_INVALID = "invalid"
@@ -29,17 +28,6 @@ class EtfMinuteMetric:
     amount_delta_yuan: Decimal | None
     cumulative_vol: Decimal | None
     vol_delta: Decimal | None
-    data_quality: str
-    missing_reason: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class EtfWindowMetric:
-    trade_date: date
-    bucket_end_time: time
-    window_minutes: int
-    ts_code: str
-    amount_yuan: Decimal | None
     data_quality: str
     missing_reason: str | None
 
@@ -83,83 +71,6 @@ def build_etf_minute_metrics_for_trade_date(
     if not complete_missing:
         return _collapse_trade_date_metrics(metrics, trade_date=trade_date)
     return _complete_trade_date_metrics(metrics, ts_codes=ts_codes, trade_date=trade_date)
-
-
-def aggregate_etf_window_metrics(
-    minute_metrics: Sequence[EtfMinuteMetric],
-    *,
-    window_minutes: int,
-) -> list[EtfWindowMetric]:
-    if window_minutes not in ETF_VOLUME_WINDOWS:
-        raise ValueError(f"unsupported ETF volume window: {window_minutes}")
-    if window_minutes == 1:
-        return [
-            EtfWindowMetric(
-                trade_date=item.trade_date,
-                bucket_end_time=item.minute_bucket,
-                window_minutes=1,
-                ts_code=item.ts_code,
-                amount_yuan=item.amount_delta_yuan,
-                data_quality=item.data_quality,
-                missing_reason=item.missing_reason,
-            )
-            for item in minute_metrics
-        ]
-
-    grouped: dict[tuple[date, str], list[EtfMinuteMetric]] = {}
-    for item in minute_metrics:
-        grouped.setdefault((item.trade_date, item.ts_code), []).append(item)
-
-    results: list[EtfWindowMetric] = []
-    for (trade_date, ts_code), items in sorted(grouped.items(), key=lambda value: (value[0][0], value[0][1])):
-        sorted_items = sorted(items, key=lambda item: item.minute_bucket)
-        by_bucket = {item.minute_bucket: item for item in sorted_items}
-        for item in sorted_items:
-            bucket = _window_bucket_end(item.minute_bucket, window_minutes)
-            if bucket is None:
-                continue
-            expected_buckets = _window_buckets(bucket, window_minutes)
-            window_items = [by_bucket.get(expected_bucket) for expected_bucket in expected_buckets]
-            if any(window_item is None for window_item in window_items):
-                results.append(
-                    EtfWindowMetric(
-                        trade_date=trade_date,
-                        bucket_end_time=bucket,
-                        window_minutes=window_minutes,
-                        ts_code=ts_code,
-                        amount_yuan=None,
-                        data_quality=DATA_QUALITY_MISSING,
-                        missing_reason="window_not_complete",
-                    )
-                )
-                continue
-            materialized_items = [window_item for window_item in window_items if window_item is not None]
-            bad_item = next((window_item for window_item in materialized_items if window_item.data_quality != DATA_QUALITY_OK), None)
-            if bad_item is not None:
-                results.append(
-                    EtfWindowMetric(
-                        trade_date=trade_date,
-                        bucket_end_time=bucket,
-                        window_minutes=window_minutes,
-                        ts_code=ts_code,
-                        amount_yuan=None,
-                        data_quality=bad_item.data_quality,
-                        missing_reason=bad_item.missing_reason,
-                    )
-                )
-                continue
-            results.append(
-                EtfWindowMetric(
-                    trade_date=trade_date,
-                    bucket_end_time=bucket,
-                    window_minutes=window_minutes,
-                    ts_code=ts_code,
-                    amount_yuan=sum((window_item.amount_delta_yuan or Decimal("0")) for window_item in materialized_items),
-                    data_quality=DATA_QUALITY_OK,
-                    missing_reason=None,
-                )
-            )
-    return results
 
 
 def _build_pairwise_metrics(
@@ -355,25 +266,6 @@ def _minute_bucket_end(value: datetime) -> time | None:
     if current in {time(11, 30), time(15, 0)}:
         return current
     return None
-
-
-def _window_bucket_end(bucket: time, window_minutes: int) -> time | None:
-    sessions = ((time(9, 31), time(11, 30)), (time(13, 1), time(15, 0)))
-    for start, end in sessions:
-        if not (start <= bucket <= end):
-            continue
-        start_minutes = start.hour * 60 + start.minute
-        current_minutes = bucket.hour * 60 + bucket.minute
-        offset = current_minutes - start_minutes + 1
-        if offset % window_minutes != 0:
-            return None
-        return bucket
-    return None
-
-
-def _window_buckets(bucket_end_time: time, window_minutes: int) -> list[time]:
-    end_dt = datetime.combine(date(2000, 1, 1), bucket_end_time)
-    return [(end_dt - timedelta(minutes=offset)).time() for offset in reversed(range(window_minutes))]
 
 
 def _parse_decimal(value: Any) -> Decimal | None:

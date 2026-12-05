@@ -11,7 +11,7 @@
 
 在交易日连续竞价时段按默认 60 秒间隔读取 rt_etf_k，保存源通配符结果，不用 ETF Basic 或旧池过滤采集范围。复用统一 collector 和 Redis 批次；不新增第二个服务、实时历史行情表、DatasetDefinition、TaskRun、freshness 或 date audit。当前没有 ETF 对外快照查询端点；WebSocket 也不在本轮范围。
 
-“行情不落库”不等于整条 CLI 无 DB 写入：成功 ETF feed 后，CLI 会在独立 Session 调用现行业务异动监控。监控规则/统计是另一职责，不能据本文件删除。
+2026-12-05 的仓库代码已退出 ETF 日线批次后的旧异动判断与 ETF 飞书通知。日线批次照常进入 Redis，独立的手工分钟统计归档与历史告警查询仍可用。 [退出方案与 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#retire-legacy-etf-alerting)
 
 ## 2. 实现与失败边界
 
@@ -128,4 +128,4 @@ ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount,num,ask_price1,
 
 优先验证上海带 `HQ_FND_TICK` 的 9 只批量请求及深圳空 topic 的 5 只批量请求。若均成立，仍是每轮两次接口调用，减少的是返回行数、解析和 Redis 发布负载。HTTP 尝试次数及提速以实测为准。若上游只能逐只请求，先核对预算和替代路径，提交评审。
 
-现有日线当前批次继续承接原监控。另按交易日和代码覆盖保存一天内的最新日线快照，三日到期规则、失败隔离及验收条件见 [低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md#etf-realtime-retention-lld)。配置中心同步显示实际代码段，日线 Health 仍按现有 ETF Basic 口径返回两项资格统计。启用前核对名单外已有告警配置将受到的影响。
+现有日线批次供实时行情和手工分钟归档使用。拟另按交易日和代码覆盖保存一天内的最新日线快照。配置中心同步显示实际代码段，日线 Health 仍按现有 ETF Basic 口径返回两项资格统计。三日到期规则、失败隔离及验收条件见 [低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md#etf-realtime-retention-lld)。

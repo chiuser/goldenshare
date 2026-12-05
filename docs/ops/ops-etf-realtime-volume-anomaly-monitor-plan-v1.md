@@ -1,27 +1,39 @@
 # ETF 实时成交额异动监控重构方案 v1
 
-状态：重新基线阻塞；保留现行监控与归档实现，本重构当前不可开工
+状态：旧实时判断与 ETF 专用通知已从仓库代码退出。新算法与新机器人待评审。
 创建日期：2026-08-22
-最近更新：2026-12-05（补充上游行情范围与异动监控的实施边界；未核验生产启停）
+最近更新：2026-12-05（旧自动告警链退出，未核验生产启停）
 上游方案与 LLD：[主要ETF（国家队）实时行情](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)
+
+<a id="retire-legacy-etf-alerting"></a>
+
+## 旧实时异动判断与通知退出方案及 LLD
+
+2026-12-05，管理员确认弃用旧 ETF 成交额异动算法及其飞书通知。本步骤只退出这条自动告警链。行情采集、监控池与规则管理、历史告警查询、分钟统计及手工归档继续提供原有功能。新的识别算法和机器人另行评审。
+
+退出前，实时采集 CLI 在 `etf_rt_daily` 批次成功后另开数据库会话。旧服务用已启用监控池与 ETF Basic 资格的交集读取 Redis 快照，对相邻批次累计成交额求差，聚合最新的 1、5、15 分钟窗口。历史基准取最近最多 5 个有统计记录日期的同一时段平均值，少于 3 个日期就跳过。规则按 ETF、分组、全局依次匹配，通过阈值和冷却判断后写入告警，符合发送条件时再调用 ETF 专用飞书服务并回写投递结果。
+
+| 位置 | 改动与保留边界 |
+| --- | --- |
+| [采集 CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py) | 删除 ETF 批次成功后专用的监控会话、调用及日志。通用采集循环、批次日志、等待、退出和服务命令保持原合同。 |
+| Ops 旧监控服务和 ETF 专用飞书发送服务 | 删除实时判断、告警新增、发送和投递状态回写。告警表、历史字段、查询服务与配置 API 保留。Ops 任务完成通知继续使用原有签名和发送服务。 |
+| [快照差额计算](/Users/congming/github/goldenshare/src/foundation/realtime/etf_volume_metrics.py) | 删除只被旧判断调用的 1、5、15 分钟聚合。保留 [手工归档服务](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_minute_archive_service.py) 调用的 `build_etf_minute_metrics_for_trade_date` 及其计算、缺失处理和存储行为。 |
+| [Settings](/Users/congming/github/goldenshare/src/foundation/config/settings.py) | 删除唯一消费方为 ETF 旧发送服务的两个空字符串默认字段 `ETF_REALTIME_ALERT_FEISHU_WEBHOOK_URL`、`ETF_REALTIME_ALERT_FEISHU_WEBHOOK_SECRET`。旧 env 文件按 `Settings.model_fields` 取值，退场键未被读取时不影响启动。任务通知的 webhook、签名和超时配置保留，现有环境文件由原部署流程管理。 |
+
+代码和数据边界由 CodeGraph `explore`、`callers`、`impact` 与应用入口、调用点和测试的精确搜索交叉核对。既有运行不迁移或清理四张监控表及 Redis 数据。每批将少一次旧监控数据库会话，新增告警查询、写入和飞书请求均为零。采集器失败或中断后仍按现有采集逻辑继续，历史告警投递状态照原记录读取，不补判或补发。隔离回归无需访问正式数据库、Redis、Tushare 或飞书。
+
+验收以一个成功的 ETF 日线批次验证通用 CLI 日志仍输出且仅打开配置及采集会话。定向运行实时采集和 Health、手工分钟归档、监控池和规则 API、带历史告警的查询及任务完成飞书通知测试。代码退出的验收不依赖生产新增告警或旧监控日志。
+
+本地验收共 88 项通过。新增回归在旧实现上捕获成功批次后额外打开的告警会话，退出后仅打开配置与采集会话。含旧 ETF 通知键的临时配置能正常加载，共用的任务通知设置可读。文档完整性、差异检查和 Ruff 均通过。
 
 ## 1. 当前边界
 
-仓库已经存在 ETF 实时监控池、规则、告警、分钟统计和基于 `etf_rt_daily` 批次的运行链。P6 已把候选、添加/重新启用门禁、ETF 级规则和运行时资格改为 ETF Basic 当前可请求口径：
+- ETF 实时日线采集照常发布行情批次，旧的批次后置判断与发送路径已移除。
+- `ops.etf_realtime_monitor_pool / etf_realtime_monitor_rule / etf_realtime_alert / etf_realtime_minute_stat` 四表继续承接配置、历史告警和分钟归档。候选路由 `/eligible-etfs`、新增和重新启用监控对象、设置 ETF 级规则的资格校验继续使用 ETF Basic。
+- 历史告警的记录、等级和投递状态可从现有接口与页面查询。监控池启用和规则配置是已保存的运营设置，等待新算法接入后再评审其使用方式。
+- [分钟归档服务](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_minute_archive_service.py)和 [CLI](/Users/congming/github/goldenshare/src/cli.py) 的 `ops-archive-etf-realtime-minute-stats` 继续读取快照、生成分钟统计并按原合同写入。早期文档提出的归档退场仍需另行审计和批准。
 
-```text
-运行对象 = enabled monitor pool ∩ 当前可请求 ETF
-```
-
-这些现行能力不因本重构阻塞或 P8 删除旧激活池而删除、清表或改 schema：
-
-- 四张表：`ops.etf_realtime_monitor_pool / etf_realtime_monitor_rule / etf_realtime_alert / etf_realtime_minute_stat`。
-- 服务：`EtfRealtimeMonitorPoolService / EtfRealtimeMonitorRuleService / EtfRealtimeMonitorService`；现有 API 和配置页不变，候选路由为 `/eligible-etfs`。
-- [collector 后处理](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py)在 ETF 日线 feed 返回 ok 且有 batch_id 后，用独立 session 调用监控。监控每批按当前中国日期读取 Basic 可请求资格；监控计算日期参数不改变这个资格日期。
-- [监控服务](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_monitor_service.py)当前从 RealtimeStateStore 构造分钟采样、聚合 1/5/15 窗口并读取已有统计基准；不是调用未来 final/valid reader。告警先 commit，再发送 Feishu 并回写投递状态。
-- [EtfRealtimeMinuteArchiveService](/Users/congming/github/goldenshare/src/ops/services/etf_realtime_minute_archive_service.py)和 [CLI](/Users/congming/github/goldenshare/src/cli.py) 的 `ops-archive-etf-realtime-minute-stats` 仍存在。本轮不执行、不扩展、不删除；原“按专门 LLD 退场”的表述不能作为删除授权，因为该设计已撤销。未来清退必须重新审计消费者、数据用途并取得授权。
-
-本文原计划用 ETF 实时分钟流重做成交额异动的分钟事实与基准。2026-12-05 先调整上游行情方案，固定 14 只并拟留存三日。识别算法、阈值、历史基准、告警持久化及通知机器人留待后续独立评审。日线采集范围生效前，须只读对账现有启用对象。名单外配置将失去新样本，处理方式由管理员确认。
+上游的固定 14 只及三日留存方案单独推进。识别算法、阈值、历史基准、告警持久化和通知机器人另行评审。
 
 ## 2. 仍然有效的业务判断
 
@@ -31,9 +43,9 @@
 4. 历史分钟表由独立数据集维护；监控不得补数、修改或写入该表。
 5. 告警事实必须先提交，Feishu 发送失败只能影响投递状态，不能回滚采集或告警事实。
 
-## 3. 待重新评审的量化假设
+## 3. 历史量化讨论
 
-原方案提出 `1/5/15` 分钟窗口：用窗口内 `rt_etf_k` 累计金额差形成盘中保守采样值，再与上一开市日同窗口真实 1 分钟金额曲线比较。该思路可保留为研究假设，但以下合同尚未批准：
+原方案曾讨论使用 `rt_etf_k` 的累计金额差形成 `1/5/15` 分钟采样值，再与上一开市日同窗口真实 1 分钟金额曲线比较。以下是当时尚未批准的设计问题，新算法的口径另行确定。
 
 ```text
 事件键、窗口边界、09:30 特例
