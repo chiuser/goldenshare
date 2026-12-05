@@ -155,3 +155,29 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home DAGSTER_TELEMETRY_ENABLED
 | 2024-07-27 | 缺口 | — | — | 0 条物化、0 条检查 |
 
 两个正式文件的指纹和修改时间在首轮及重跑后均与写入前一致。整个历史范围仍只有这 2 条物化和 2 条文件存在检查。半小时调度仍为 `STOPPED`，日更进度文件未创建。
+
+## 12. 正式历史事件补录
+
+用 60 份冻结月计划和第 10 节文件对账回执作为范围依据，自 2022-01-01 至 2026-12-03 共 1,798 个北京时间分区。2024-07-27 仍为缺口。对 1,797 份正式日文件逐日核对存在性、大小及交付回执，小样本文件另复核实际指纹和修改时间。写入只限 `silver_news` 物化及 `silver_news_file_exists_check` 通过事件，沿用第 11 节的 Dagster 上报和元数据契约。已有小样本事件及其回执保留。日文件、日更进度、调度及其他数据集均无写入。
+
+| 项目 | 本次执行及开销 |
+| --- | --- |
+| 计划和文件 | 一个资产、一个文件存在检查、60 个月、1,798 个日期，逐月最多 31 个日期。每月读取计划、日交付回执和文件状态，正文不重读，不访问 Prod 或 Tushare |
+| 事件读取 | 每月补前、物化结束后、检查结束后成组读取，每轮两条 SQL，60 个月最多 360 条。最终再按完整范围读取两类事件与关联，按日期核对集合、计数、状态和元数据。检查执行记录和 Dagster 原始检查事件自小样本最早事件编号起另外做集合对账 |
+| 写入上限 | 每月最多 31 条物化和 31 条检查。整段预计各新增 1,795 条，最多新写 1,795 份日事件回执，以及一份最终对账回执。每条写入为一次 Dagster 上报，正式 Parquet 写入数为零 |
+| 中断与续跑 | 持新闻速览批次锁，实际写入涉及的日期持历史与日文件锁。按月先读已有物化和检查，只写缺项。中断后用同一个冻结范围继续，数据库里已存在的事件和对应编号优先于回执。检查已有正确物化后续写检查。发现重复、错绑、孤立检查日志、文件与交付回执不一致或调度启动，停止后保留证据。误写处理需要单独确认，避免直接删除事件 |
+| 性能与验收 | 已有样本证明单个日期的关联及幂等性。本轮记录首月和整段实测耗时。逐月 PostgreSQL 查询沿用小样本预审的 8 秒语句上限，失败即中断。验收包含停跑后重新读账的开销，避免按 1,797 个日期分别查询数据库。文件存在检查仅核对相应文件是否存在 |
+
+在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 使用一次性编排脚本，目标 `DAGSTER_HOME` 为 `/Users/congming/.goldenshare/dagster_home`。编排脚本只读汇总数据库记录，事件写入使用与小样本相同的 `DagsterInstance.report_runless_asset_event`。先运行 `preflight` 输出已有、待补和缺口，再运行 `apply` 逐月补录。`audit` 独立读回每个日期的事件编号、通过状态、关联及文件日期集合。最终回执放在物理对账回执同目录的 `event-reconciliation.json`。
+
+```bash
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home DAGSTER_TELEMETRY_ENABLED=false .venv/bin/python -B /private/tmp/dg-news-events-full.vUiA29/events.py preflight
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home DAGSTER_TELEMETRY_ENABLED=false .venv/bin/python -B /private/tmp/dg-news-events-full.vUiA29/events.py apply
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home DAGSTER_TELEMETRY_ENABLED=false .venv/bin/python -B /private/tmp/dg-news-events-full.vUiA29/events.py audit
+```
+
+### 正式历史事件结果
+
+写入前用 1.060 秒完成正式预审，两个样本日各已有一条物化和一条通过检查，其他有文件日期均待补。60 个月共新增 1,795 条物化和 1,795 条通过检查，首月耗时 1.225 秒，整段补录耗时 66.313 秒。12 月只有 12 月 1 日新增事件，12 月 2 日和 3 日的原事件编号及回执均已复用。
+
+补录后独立只读对账耗时 1.323 秒。逐日核对 1,797 条物化和 1,797 条通过的文件存在检查及其存储编号关联。每个有文件日期两类事件各一条，无遗漏、重复、失败检查或错绑。2024-07-27 两类事件均为零，未建事件回执。正式文件与半小时调度无写入，调度仍为 `STOPPED`，日更进度未建立。每个日期的事件编号保存在 `/Volumes/datasource/data_lake_staging/news/history/2022-01-01-to-2026-12-03/event-reconciliation.json`。
