@@ -708,6 +708,14 @@
       仅同日有效记录触发一次持续按交易日去重的更新作业，完整分页及文件检查归于作业。
     </p>
     <p>
+      <code>raw_limit_list_d_update_job_sensor</code> 使用
+      <code>quote_data / raw_silver / asset_update</code>，默认 <code>STOPPED</code>。
+      北京时间 19:30 为当前设计候选。窗口内按资产批量核对最近 10 个预期交易日的物化和对应检查，
+      每轮最多提交最早缺口的一个作业。Tushare 请求只在作业中发送。整日零行保持待发布，
+      后续通过同日作业重执行恢复。实测发布时点和启用门禁见
+      <a href="dagster-limit-list-d-onboarding-low-level-design-v1.md">每日涨跌停名单 LLD</a>。
+    </p>
+    <p>
       ETF 日线与复权因子 P4 的四个生产 sensor 使用同一套低基数分类：
       <code>raw_fund_daily_update_job_sensor</code> 与 <code>raw_fund_adj_update_job_sensor</code>
       使用 <code>quote_data / raw / asset_update</code>；

@@ -318,11 +318,16 @@ from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_DATASET,
 )
 from orchestrator.defs.run_contracts.metadata import SourceSystem
-from orchestrator.defs.paths import raw_stk_limit_path, silver_stk_limit_path
+from orchestrator.defs.paths import (
+    raw_limit_list_d_path, raw_stk_limit_path, silver_limit_list_d_path, silver_stk_limit_path,
+)
 from orchestrator.defs.run_contracts.asset_column_schemas import (
+    RAW_TUSHARE_LIMIT_LIST_D_SCHEMA,
     RAW_TUSHARE_STK_LIMIT_SCHEMA,
+    SILVER_LIMIT_LIST_D_SCHEMA,
     SILVER_STK_LIMIT_SCHEMA,
 )
+from orchestrator.defs.run_contracts import limit_list_d
 from orchestrator.defs.run_contracts.stk_limit import (
     RAW_ASSET as STK_LIMIT_RAW,
     RAW_CHECK as STK_LIMIT_RAW_CHECK,
@@ -332,6 +337,7 @@ from orchestrator.defs.run_contracts.stk_limit import (
     SILVER_CONTRACT as STK_LIMIT_SILVER_CONTRACT,
 )
 from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_SOURCE_DOC
+from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_SOURCE_DOC
 from orchestrator.defs.run_contracts.major_news import (
     MAJOR_NEWS_ASSET,
     MAJOR_NEWS_CHECK,
@@ -514,6 +520,8 @@ class PartitionModel(str, Enum):
     )
     TRADE_DATE_PARTITION_RAW_STK_LIMIT = "trade_date_partition_raw_stk_limit"
     TRADE_DATE_PARTITION_SILVER_STK_LIMIT = "trade_date_partition_silver_stk_limit"
+    TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D = "trade_date_partition_raw_limit_list_d"
+    TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D = "trade_date_partition_silver_limit_list_d"
     TRADE_DATE_PARTITION_RAW_ADJ_FACTOR = "trade_date_partition_raw_adj_factor"
     TRADE_DATE_PARTITION_SILVER_ADJ_FACTOR = "trade_date_partition_silver_adj_factor"
     TRADE_DATE_PARTITION_GOLD_STOCK_DAILY_QFQ = (
@@ -1260,6 +1268,16 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModel.TRADE_DATE_PARTITION_RAW_STK_LIMIT,
         PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.RAW,
         "stk_limit", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.RAW,
+        "limit_list_d", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.SILVER,
+        "limit_list_d", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_SILVER_STK_LIMIT,
@@ -2766,6 +2784,37 @@ LAKE_ASSET_CATALOG = (
         blocking_check_names=SILVER_STOCK_DAILY_CHECKS,
         batch_grain="trade_date",
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+    ),
+    _entry(
+        asset_key=limit_list_d.RAW_ASSET, dataset_id="limit_list_d", layer=AssetLayer.RAW,
+        data_domain=DataDomain.QUOTE_DATA, group_name="quote", source_system=SourceSystem.TUSHARE,
+        data_contract=limit_list_d.RAW_CONTRACT, data_contract_source=DataContractSource.TUSHARE_RAW_CONTRACT,
+        column_schema=RAW_TUSHARE_LIMIT_LIST_D_SCHEMA,
+        path_template=lake_path_template(raw_limit_list_d_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D,
+        source_api="limit_list_d", source_doc=LIMIT_LIST_D_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.TUSHARE_API,),
+        default_daily_ingestion_source=IngestionSource.TUSHARE_API,
+        bootstrap_sources=(IngestionSource.PROD_DB_READONLY, IngestionSource.TUSHARE_API),
+        blocking_check_names=(limit_list_d.RAW_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
+        performance_contract=_perf(
+            batch_grain="trade_date", compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="Single trade date; 2500-row full-category offset pagination",
+            notes="源端 19 列，整日零行待发布，历史按月只读封存、按日交付。",
+        ),
+    ),
+    _derived_entry(
+        asset_key=limit_list_d.SILVER_ASSET, dataset_id="limit_list_d", layer=AssetLayer.SILVER,
+        data_domain=DataDomain.QUOTE_DATA, group_name="quote",
+        data_contract=limit_list_d.SILVER_CONTRACT, column_schema=SILVER_LIMIT_LIST_D_SCHEMA,
+        path_template=lake_path_template(silver_limit_list_d_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D,
+        blocking_check_names=(limit_list_d.SILVER_CHECK,), batch_grain="trade_date",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
+        bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
     ),
     _entry(
         asset_key=STK_LIMIT_RAW, dataset_id="stk_limit", layer=AssetLayer.RAW,

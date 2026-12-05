@@ -10,6 +10,7 @@ from .index_daily_basic import INDEX_DAILY_BASIC_CONTRACT
 from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
 from .index_weight import INDEX_WEIGHT_CONTRACT
+from .limit_list_d import LIMIT_LIST_D_CONTRACT
 from .major_news import MAJOR_NEWS_CONTRACT
 from .margin import MARGIN_CONTRACT
 from .margin_detail import MARGIN_DETAIL_CONTRACT, MARGIN_DETAIL_HISTORY_CONTRACT
@@ -22,6 +23,7 @@ from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
 
 CONTRACTS = (
     STK_LIMIT_CONTRACT,
+    LIMIT_LIST_D_CONTRACT,
     MAJOR_NEWS_CONTRACT,
     NEWS_CONTRACT,
     ETF_SHARE_SIZE_CONTRACT,

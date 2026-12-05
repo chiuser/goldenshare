@@ -1028,6 +1028,13 @@
           <td>按 <code>cn_a_stock_current_trade_days</code> 分区。整日分页、覆盖核验和逐文件原子提升由作业负责。</td>
         </tr>
         <tr>
+          <td><code>raw_limit_list_d_update_job</code></td>
+          <td><code>raw_tushare_limit_list_d</code>、<code>silver_limit_list_d</code> 与两层阻断检查。</td>
+          <td>同一股票交易日。Raw 保留 Tushare 全部 19 列，Silver 从同日 Raw 转换交易日类型。</td>
+          <td><code>raw_limit_list_d_update_job_sensor</code> 默认停止，19:30 为候选评估时间。</td>
+          <td>按 <code>cn_a_stock_trade_days</code> 分区。整日零行待发布，历史直写和事件登记使用独立入口。</td>
+        </tr>
+        <tr>
           <td><code>raw_adj_factor_update_job</code></td>
           <td><code>raw_tushare_adj_factor</code> + raw checks</td>
           <td>单个股票当前交易日复权因子 raw。</td>

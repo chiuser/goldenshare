@@ -17,6 +17,8 @@ from orchestrator.defs.run_contracts.idx_factor_pro import (
     IDX_FACTOR_PRO_SILVER_COLUMN_TYPES,
     IDX_FACTOR_PRO_SOURCE_COLUMNS,
 )
+from orchestrator.defs.run_contracts.limit_list_d import RAW_TYPES as LIMIT_LIST_D_RAW_TYPES
+from orchestrator.defs.run_contracts.limit_list_d import SILVER_TYPES as LIMIT_LIST_D_SILVER_TYPES
 from orchestrator.defs.run_contracts.major_index_mins_technical import (
     GOLD_MAJOR_INDEX_MINS_TECHNICAL_COLUMN_SPECS,
     GOLD_MAJOR_INDEX_MINS_TECHNICAL_STATE_COLUMN_SPECS,
@@ -30,6 +32,7 @@ from orchestrator.defs.run_contracts.stock_weekly import (
     weekly_column_specs,
 )
 from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_CONTRACT
+from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_CONTRACT
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_CONTRACT,
 )
@@ -1312,6 +1315,15 @@ SILVER_MONEYFLOW_IND_DC_SCHEMA = tuple(
     ColumnContract(column.name, "DATE", "标准化交易日，不得为空")
     if column.name == "trade_date" else column
     for column in RAW_TUSHARE_MONEYFLOW_IND_DC_SCHEMA
+)
+
+RAW_TUSHARE_LIMIT_LIST_D_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(LIMIT_LIST_D_CONTRACT.fields, LIMIT_LIST_D_RAW_TYPES, strict=True)
+)
+SILVER_LIMIT_LIST_D_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(LIMIT_LIST_D_CONTRACT.fields, LIMIT_LIST_D_SILVER_TYPES, strict=True)
 )
 
 RAW_TUSHARE_STK_LIMIT_SCHEMA = tuple(

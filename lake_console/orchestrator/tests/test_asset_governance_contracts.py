@@ -15,6 +15,10 @@ from orchestrator.defs.assets.adj_factor import (
     silver_adj_factor,
 )
 from orchestrator.defs.assets.anns_d import raw_tushare_anns_d
+from orchestrator.defs.assets.limit_list_d import (
+    raw_tushare_limit_list_d,
+    silver_limit_list_d,
+)
 from orchestrator.defs.assets.major_news import silver_major_news
 from orchestrator.defs.assets.news import silver_news
 from orchestrator.defs.assets.calendar import (
@@ -373,6 +377,8 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_adj_factor,
     raw_tushare_stk_limit,
     silver_stk_limit,
+    raw_tushare_limit_list_d,
+    silver_limit_list_d,
     silver_adj_factor,
     gold_stock_daily_qfq,
     gold_stock_daily_trend_channel_assets,
