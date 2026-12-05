@@ -367,6 +367,7 @@ docs/
 
 ## 9. 产品原始材料
 
+- [Goldenshare 新闻筛选与播报产品说明 v1](/Users/congming/github/goldenshare/docs/product/goldenshare-news-screening-and-digest-product-guide-v1.md)
 - [股票和指数详情页量化结构需求方案 v1（页面本机验收记录与后续数据接入入口）](/Users/congming/github/goldenshare/wealth/docs/system/detail-chart-quantitative-structure-requirements-v1.md)
 - [财势乾坤顶底识别产品文档 v1（唯一正式r4、仅本地；P5整体验收通过）](/Users/congming/github/goldenshare/docs/product/wealth-top-bottom-recognition-product-v1.md)
 - [财势乾坤顶底识别技术方案 v1（当前实现、合同与交付依据；P5已验收收尾）](/Users/congming/github/goldenshare/wealth/docs/pages/index-detail/index-detail-top-bottom-recognition-technical-design-v1.md)

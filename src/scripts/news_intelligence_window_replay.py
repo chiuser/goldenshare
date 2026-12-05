@@ -115,7 +115,7 @@ def inference(runtime, server, run_dir, deadline, calls):
     return call
 
 
-def pending_messages(article, events, pending, started, runtime, run_dir):
+def pending_messages(article, events, pending, started, runtime, run_dir, on_pending=None):
     for event in events:
         if event["urgency"] == "REGULAR":
             continue
@@ -128,9 +128,11 @@ def pending_messages(article, events, pending, started, runtime, run_dir):
             "source": article.source, "published_at": article.published_at, "event": event,
         }
         runtime.write_json(run_dir / "pending.json", pending)
+        if on_pending is not None:
+            on_pending(pending[key])
 
 
-def run_round(runtime, server, run_dir, snapshot, binding, started, model_ready):
+def run_round(runtime, server, run_dir, snapshot, binding, started, model_ready, *, on_pending=None):
     run_dir.mkdir(mode=0o700, exist_ok=True)
     manifest = run_dir / "manifest.json"
     if manifest.exists():
@@ -149,6 +151,9 @@ def run_round(runtime, server, run_dir, snapshot, binding, started, model_ready)
     calls = runtime.load_json(calls_file) if calls_file.exists() else []
     if not set(results) <= expected:
         raise ValueError("回放目录含其他范围的结果")
+    if on_pending is not None:
+        for recorded in pending.values():
+            on_pending(recorded)
     candidates, duplicates, seen_text = {}, {}, {}
     infer = inference(runtime, server, run_dir, deadline, calls)
     phase_started = time.monotonic()
@@ -167,12 +172,15 @@ def run_round(runtime, server, run_dir, snapshot, binding, started, model_ready)
                 duplicates[article.id] = seen_text[identity]
                 continue
             seen_text[identity] = article.id
-            if article.id in results:
-                pending_messages(article, results[article.id]["events"], pending, started, runtime, run_dir)
+            previous = results.get(article.id)
+            if previous and (on_pending is None or not previous["unresolved"]):
+                pending_messages(article, previous["events"], pending, started, runtime, run_dir, on_pending)
                 continue
+            if previous:
+                del results[article.id]
             events = screen.formal_events(article)
             route, reason = screen.candidates_for_review(article, events)
-            pending_messages(article, events, pending, started, runtime, run_dir)
+            pending_messages(article, events, pending, started, runtime, run_dir, on_pending)
             if route == "rule":
                 save(article, screen.result(events, route, reason))
             else:
@@ -198,7 +206,7 @@ def run_round(runtime, server, run_dir, snapshot, binding, started, model_ready)
                     from_model = [{**event, "origin": "qwen_and_evidence"}
                                   for event in screen.verify_model_events(article, findings[number])]
                     events = list({screen.pending_key(event): event for event in from_model + direct}.values())
-                    pending_messages(article, events, pending, started, runtime, run_dir)
+                    pending_messages(article, events, pending, started, runtime, run_dir, on_pending)
                     if not remaining[number]:
                         save(article, screen.result(events, "qwen", reason, number in issues))
                 runtime.write_json(state_file, results)
