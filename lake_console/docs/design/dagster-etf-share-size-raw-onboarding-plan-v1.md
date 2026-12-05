@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 接入方案 v1
 
-**第 3 阶段首轮历史回补和独立审计已完成。第 4 阶段首日正式发布通过，分区登记和日更 sensor 已启用，待核对首个自动日更及周六接续。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
+**第 3 阶段首轮历史回补和独立审计已完成。第 4 阶段已通过首日正式发布、首次自动日更和周六接续验收，分区登记和日更 sensor 均已启用。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
 
 实现口径见 [DG ETF 份额规模 Raw LLD](./dagster-etf-share-size-raw-low-level-design-v1.md)。
 

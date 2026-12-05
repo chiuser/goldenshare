@@ -294,3 +294,13 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 2026-12-02，主要ETF（国家队）净申赎监测完成开发与本机验收阶段。桌面页和 API 按 §10 验收，每日自动筛查随 `7319a76d4` 提交，开发及隔离运行通过 §12 的独立审计。
 
 阶段收尾时，ETF 份额规模的两条上游 sensor 处于停用状态，每日筛查 sensor 尚未加载到正式 DG。管理员随后明确，ETF 份额规模从次日 08:35 起取源并按现有校验发布。2026-12-02，DG 正式发布 12 月 1 日份额数据，两项检查通过，两条上游 sensor 已启用。筛查接续按 §11.3 另行验证，记录从上游发布到筛查完成的实际时间。 [ETF 份额规模 Raw 日更验收](../../../../lake_console/docs/design/dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial)
+
+### 13.1 正式筛查启用与验收
+
+2026-12-05，管理员确认按 §11.3 推进。先用 `major_etf_share_unit_screening_job` 人工筛查已发布的 2026-12-04，对比前一开市日 12-03。核对固定 14 只的覆盖、疑似数、无法比较数及运行日志。输入和单次读取、中断后重试与验收开销沿用 §11.4。输入为本机正式 DG 文件及交付记录，执行只新增本机 DG 作业记录和筛查日志。人工验收通过后启用 `major_etf_share_unit_screening_sensor`，核对首轮评估和成功事件游标。若人工运行失败，按 §11.3 核对证据后重跑该日。若自动接续失败，按同节停用待核。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。控制请求使用 `/usr/bin/curl --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @<请求文件> http://127.0.0.1:3000/graphql`，代码位置 `orchestrator`，仓库 `__repository__`。依次调用 `launchPipelineExecution` 和 `startSensor`。人工运行配置为 `{"ops":{"screen_major_etf_share_units":{"config":{"trade_date":"2026-12-04"}}}}`，由运行日志保留人工筛查证据。启用后，以 SSE 日历所示的下一开市日 12-07 为例，12-08 北京时间 08:35 起等待上游发布并验证自动关联的筛查运行。
+
+2026-12-05，ETF 份额规模 Raw 已通过首次自动日更和周六接续验收。当天人工筛查于北京时间 09:24:02 开始、09:24:05 成功结束，入队至结束约 9.00 秒，作业日志中的业务用时为 233.377 毫秒。用 12-03 和 12-04 文件内固定名单的 28 行独立复算，与日志的两份文件身份及结果一致。14 只均可比较，疑似 0 只，无法比较 0 只。 [DG 人工筛查](http://127.0.0.1:3000/runs/8c1d3df0-4e85-482b-9e89-f6b30bc40c02)
+
+人工验收通过后启用筛查 sensor，DG 状态为 `RUNNING`。首轮评估于 09:24:29 将成功事件游标初始化至记录 `8619161`，本次评估没有提交筛查作业。首个自动接续仍待 12-07 数据在 12-08 早间发布后验收。
