@@ -1,4 +1,4 @@
-"""Half-hour news catch-up, sealed source windows and publication checkpoints."""
+"""News updates and manual daily catch-up with recoverable file delivery."""
 
 from contextlib import ExitStack
 from datetime import date, timedelta
@@ -73,10 +73,7 @@ def _source_window(store, directory, source, start, stop, downloader, cancelled)
     return record
 
 
-def _deliver_window(store, current, boundary, downloader, cancelled):
-    through = update_boundary(current["through"])
-    start = window_start(through)
-    directory = store.work("update", through.isoformat(), boundary.isoformat())
+def _deliver_window(store, current, start, boundary, directory, downloader, cancelled):
     records = []
     for source in MAJOR_NEWS_SOURCES:
         _require_running(cancelled)
@@ -156,7 +153,13 @@ def _deliver_window(store, current, boundary, downloader, cancelled):
 
 
 def update_major_news(
-    store: MajorNewsStore, expected, through, downloader_factory, *, cancelled=None
+    store: MajorNewsStore,
+    expected,
+    through,
+    downloader_factory,
+    *,
+    batch_by_day=False,
+    cancelled=None,
 ):
     expected = update_boundary(expected)
     through = update_boundary(through)
@@ -169,6 +172,8 @@ def update_major_news(
         current_end = update_boundary(current["through"])
         intent_path = store.work("update", "intent.json")
         requested = {"from": expected.isoformat(), "to": through.isoformat()}
+        if batch_by_day:
+            requested["batch_by_day"] = True
         prior = read_record(intent_path)
         retry = prior == requested and expected <= current_end < through
         if current_end != expected and not retry:
@@ -179,9 +184,28 @@ def update_major_news(
         published = {}
         while current_end < through:
             _require_running(cancelled)
-            boundary = min(current_end + UPDATE_INTERVAL, through)
+            if batch_by_day:
+                boundary = min(
+                    midnight(current_end.date() + timedelta(days=1)), through
+                )
+                start = (
+                    window_start(expected) if current_end == expected else current_end
+                )
+                directory = store.work(
+                    "update",
+                    "by-day",
+                    expected.isoformat(),
+                    current_end.isoformat(),
+                    boundary.isoformat(),
+                )
+            else:
+                boundary = min(current_end + UPDATE_INTERVAL, through)
+                start = window_start(current_end)
+                directory = store.work(
+                    "update", current_end.isoformat(), boundary.isoformat()
+                )
             current, delivered = _deliver_window(
-                store, current, boundary, downloader, cancelled
+                store, current, start, boundary, directory, downloader, cancelled
             )
             published.update(delivered)
             current_end = boundary

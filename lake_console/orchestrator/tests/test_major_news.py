@@ -1,6 +1,7 @@
 """Approved long-form news contracts on isolated Lake and Dagster storage."""
 
 import json
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -343,10 +344,10 @@ def test_schedule_stopped_and_two_day_job_emits_linked_events(store, monkeypatch
     )
     assert request.tags[ASSET_PARTITION_RANGE_START_TAG] == DAY.isoformat()
     assert request.tags[ASSET_PARTITION_RANGE_END_TAG] == AFTER.isoformat()
-    assert (
-        request.run_config["ops"]["silver_major_news"]["config"]["expected_boundary"]
-        == sh(2).isoformat()
-    )
+    assert request.run_config["ops"]["silver_major_news"]["config"] == {
+        "expected_boundary": sh(2).isoformat(),
+        "scheduled_boundary": sh(2, 0, 30).isoformat(),
+    }
     job = defs(store).resolve_job_def("silver_major_news_update_job")
 
     def fetch(body, _):
@@ -373,6 +374,10 @@ def test_schedule_stopped_and_two_day_job_emits_linked_events(store, monkeypatch
             if event.event_type_value == "ASSET_CHECK_EVALUATION"
         ]
         assert len(requests) == 9
+        assert {
+            (body["params"]["start_date"], body["params"]["end_date"])
+            for _, body, _ in requests
+        } == {("2026-12-01 19:30:00", "2026-12-02 00:29:59")}
         assert [
             event.event_specific_data.materialization.partition
             for event in result.get_asset_materialization_events()
@@ -434,6 +439,198 @@ def test_delayed_update_resumes_from_last_committed_half_hour(store, monkeypatch
     assert len(calls) == 7  # Two sources were already sealed for the second window.
     assert update.checkpoint(store)["through"] == sh(2, 1).isoformat()
     assert [row[2] for row in rows(store, AFTER.isoformat())] == ["第一段", "第二段"]
+
+
+def test_daily_catchup_job_commits_full_days_and_resumes_the_tail(store, monkeypatch):
+    days = [f"2026-12-0{day}" for day in range(1, 5)]
+    baseline = HistorySource([(SOURCE, sh(1, 19, 30), "交接稿", "正文", None)])
+    history = MajorNewsHistory(store, plan_history(store, baseline, DAY, AFTER))
+    history.capture(days[0], baseline, slice_minutes=720)
+    history.build(days[0])
+    history.audit(days[0])
+    history.promote(days[0])
+    history.handoff()
+
+    windows = [
+        ("2026-12-01 19:30:00", "2026-12-02 23:59:59"),
+        ("2026-12-03 00:00:00", "2026-12-03 23:59:59"),
+        ("2026-12-04 00:00:00", "2026-12-04 00:29:59"),
+    ]
+    sources = [
+        "新华网",
+        "凤凰财经",
+        "同花顺",
+        "新浪财经",
+        "华尔街见闻",
+        "中证网",
+        "财新网",
+        "第一财经",
+        "财联社",
+    ]
+    first_article = [SOURCE, "2026-12-02 00:00:00", "零点稿", None, None]
+    articles = [
+        [SOURCE, "2026-12-01 19:29:59", "回看之前", None, None],
+        [SOURCE, "2026-12-01 19:30:00", "交接稿", "正文", None],
+        [SOURCE, "2026-12-01 23:59:59", "晚到稿", None, None],
+        first_article,
+        first_article,
+        [SOURCE, "2026-12-02 23:59:59", "整天末秒", None, None],
+        [SOURCE, "2026-12-04 00:00:00", "尾段首秒", None, None],
+        [SOURCE, "2026-12-04 00:29:59", "尾段末秒", None, None],
+        [SOURCE, "2026-12-04 00:30:00", "截止秒", None, None],
+    ]
+    fail_tail = True
+
+    def fetch(body, _):
+        params = body["params"]
+        left, right = params["start_date"], params["end_date"]
+        if fail_tail and params["src"] == "同花顺" and left == windows[-1][0]:
+            return reply([], fields=("src", "pub_time", "title", "url"))
+        return reply(
+            [
+                row
+                for row in articles
+                if row[0] == params["src"] and left <= row[1] <= right
+            ]
+        )
+
+    replace = io.atomic_replace
+    submissions = []
+
+    def count_replace(candidate, target):
+        replace(candidate, target)
+        submissions.append(target)
+
+    monkeypatch.setattr(io, "atomic_replace", count_replace)
+    job = defs(store).resolve_job_def("silver_major_news_update_job")
+    config = {
+        "expected_boundary": sh(2).isoformat(),
+        "scheduled_boundary": sh(4, 0, 30).isoformat(),
+        "batch_by_day": True,
+    }
+    tags = {
+        ASSET_PARTITION_RANGE_START_TAG: days[0],
+        ASSET_PARTITION_RANGE_END_TAG: days[-1],
+    }
+    run_config = {"ops": {"silver_major_news": {"config": config}}}
+
+    with (
+        localhost_source(fetch) as (url, requests),
+        dg.DagsterInstance.ephemeral() as instance,
+    ):
+        env(monkeypatch, url)
+        failed = job.execute_in_process(
+            instance=instance, tags=tags, run_config=run_config, raise_on_error=False
+        )
+        assert not failed.success
+        assert any(
+            "missing columns" in str(event.event_specific_data.error)
+            for event in failed.all_events
+            if event.is_step_failure
+        )
+        assert failed.get_asset_materialization_events() == []
+        assert update.checkpoint(store)["through"] == sh(4).isoformat()
+        assert not store.target(days[-1]).exists()
+        committed = [store.target(day) for day in days[:-1]]
+        committed_files = [
+            (path.stat().st_mtime_ns, fingerprint(path)) for path in committed
+        ]
+        assert update.update_major_news(
+            store,
+            sh(2).isoformat(),
+            sh(4, 0, 30).isoformat(),
+            lambda: pytest.fail("half-hour mode cannot resume a daily calculation"),
+        )["stale"]
+
+        fail_tail = False
+        resumed = job.execute_in_process(
+            instance=instance, tags=tags, run_config=run_config
+        )
+        recorded = instance.get_records_for_run(
+            resumed.run_id, of_type=dg.DagsterEventType.ASSET_MATERIALIZATION
+        ).records
+        materialization_ids = {
+            record.partition_key: record.storage_id for record in recorded
+        }
+
+    assert resumed.success
+    assert update.checkpoint(store)["through"] == sh(4, 0, 30).isoformat()
+    assert committed_files == [
+        (path.stat().st_mtime_ns, fingerprint(path)) for path in committed
+    ]
+    assert Counter(submissions) == Counter(store.target(day) for day in days)
+    request_params = [body["params"] for _, body, _ in requests]
+    assert [
+        (params["src"], params["start_date"], params["end_date"])
+        for params in request_params
+    ] == [(source, *window) for window in windows[:2] for source in sources] + [
+        (source, *windows[-1]) for source in sources[:3] + sources[2:]
+    ]
+    assert [row[2] for row in rows(store, days[0])] == ["交接稿", "晚到稿"]
+    assert [row[2] for row in rows(store, days[1])] == ["整天末秒", "零点稿"]
+    assert rows(store, days[2]) == []
+    assert [row[2] for row in rows(store, days[3])] == ["尾段末秒", "尾段首秒"]
+
+    materializations = resumed.get_asset_materialization_events()
+    assert [event.partition for event in materializations] == days
+    evaluations = [
+        event.event_specific_data
+        for event in resumed.all_events
+        if event.event_type_value == "ASSET_CHECK_EVALUATION"
+    ]
+    assert [(item.partition, item.passed) for item in evaluations] == [
+        (day, True) for day in days
+    ]
+    assert all(
+        item.check_name == MAJOR_NEWS_CHECK
+        and item.target_materialization_data.run_id == resumed.run_id
+        and item.target_materialization_data.storage_id
+        == materialization_ids[item.partition]
+        for item in evaluations
+    )
+
+
+def test_daily_catchup_recovers_replacement_before_checkpoint(store, monkeypatch):
+    update.initialize_update(store, DAY)
+    day = AFTER.isoformat()
+    target = store.target(day)
+    calls = []
+
+    def fetch(_downloader, source, start, stop, **_):
+        calls.append((source, start, stop))
+        frame = (
+            [(source, sh(2, 15), "已替换的稿件", "正文", None)]
+            if source == SOURCE
+            else []
+        )
+        return news_frame(frame)
+
+    monkeypatch.setattr(update, "download_window", fetch)
+    replace = io.atomic_replace
+
+    def interrupt_after_replace(candidate, target):
+        replace(candidate, target)
+        raise RuntimeError("interrupted before delivery record")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "atomic_replace", interrupt_after_replace)
+        with pytest.raises(RuntimeError, match="interrupted before delivery record"):
+            update.update_major_news(
+                store, sh(2).isoformat(), sh(3).isoformat(), object, batch_by_day=True
+            )
+    assert update.checkpoint(store)["through"] == sh(2).isoformat()
+    assert target.is_file()
+    before = (target.stat().st_mtime_ns, fingerprint(target))
+    assert len(calls) == 9
+    calls.clear()
+
+    result = update.update_major_news(
+        store, sh(2).isoformat(), sh(3).isoformat(), object, batch_by_day=True
+    )
+    assert calls == []
+    assert result["records"][day]["state"] == "committed"
+    assert (target.stat().st_mtime_ns, fingerprint(target)) == before
+    assert update.checkpoint(store)["through"] == sh(3).isoformat()
 
 
 def test_major_news_isolated_paths_cannot_overlap_formal_or_retired_paths(tmp_path):

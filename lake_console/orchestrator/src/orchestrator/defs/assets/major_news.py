@@ -62,6 +62,7 @@ major_news_days = dg.DailyPartitionsDefinition(
 class MajorNewsUpdateConfig(dg.Config):
     expected_boundary: str
     scheduled_boundary: str
+    batch_by_day: bool = False
 
 
 @dg.asset(
@@ -111,6 +112,7 @@ def silver_major_news(
         config.expected_boundary,
         config.scheduled_boundary,
         TushareDownloader.load,
+        batch_by_day=config.batch_by_day,
         cancelled=cancelled,
     )
     if outcome["stale"]:
