@@ -20,6 +20,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "szse_security_category_statistics": "深交所官网证券类别统计",
         "margin_detail": "融资融券交易明细",
         "anns_d": "上市公司公告",
+        "cctv_news": "新闻联播文字稿",
         "major_news": "新闻通讯",
         "news": "新闻快讯",
         "stk_limit": "每日涨跌停价格",

@@ -15,6 +15,7 @@ from orchestrator.defs.assets.adj_factor import (
     silver_adj_factor,
 )
 from orchestrator.defs.assets.anns_d import raw_tushare_anns_d
+from orchestrator.defs.assets.cctv_news import silver_cctv_news
 from orchestrator.defs.assets.limit_list_d import (
     raw_tushare_limit_list_d,
     silver_limit_list_d,
@@ -344,6 +345,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_moneyflow_mkt_dc,
     raw_tushare_stk_period_bar_adj_month,
     raw_tushare_anns_d,
+    silver_cctv_news,
     silver_major_news,
     silver_news,
     raw_tushare_top10_floatholders,

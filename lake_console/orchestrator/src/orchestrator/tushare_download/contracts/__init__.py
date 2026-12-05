@@ -3,6 +3,7 @@
 No existing dataset is migrated or declared verified by the component's tests.
 """
 
+from .cctv_news import CCTV_NEWS_CONTRACT
 from .daily_info import DAILY_INFO_CONTRACT, DAILY_INFO_HISTORY_CONTRACT
 from .dc_board_review import DC_INDEX_REVIEW_CONTRACT, DC_MEMBER_REVIEW_CONTRACT
 from .etf_share_size import ETF_SHARE_SIZE_CONTRACT
@@ -24,6 +25,7 @@ from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
 CONTRACTS = (
     STK_LIMIT_CONTRACT,
     LIMIT_LIST_D_CONTRACT,
+    CCTV_NEWS_CONTRACT,
     MAJOR_NEWS_CONTRACT,
     NEWS_CONTRACT,
     ETF_SHARE_SIZE_CONTRACT,

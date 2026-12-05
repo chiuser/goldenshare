@@ -365,6 +365,16 @@ def raw_stock_daily_path(root: Path, partition_key: str) -> Path:
     )
 
 
+def silver_cctv_news_path(root: Path, partition_key: str) -> Path:
+    from orchestrator.defs.run_contracts.cctv_news import broadcast_day
+
+    if partition_key != PATH_TEMPLATE_PARTITION_KEY:
+        broadcast_day(partition_key)
+    return lake_path(
+        root, SILVER, "news", "cctv_news", f"news_date={partition_key}", "part-000.parquet"
+    )
+
+
 def silver_major_news_path(root: Path, partition_key: str) -> Path:
     from orchestrator.defs.run_contracts.major_news import publication_day
 

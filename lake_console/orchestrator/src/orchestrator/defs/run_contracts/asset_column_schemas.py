@@ -1094,6 +1094,13 @@ CH_SHARE_FACT_MARKET_BREADTH_DAILY_SCHEMA = (
 )
 
 
+SILVER_CCTV_NEWS_SCHEMA = (
+    ColumnContract("date", "DATE", "新闻联播播出日期"),
+    ColumnContract("title", "VARCHAR", "段落标题"),
+    ColumnContract("content", "VARCHAR", "段落正文"),
+    ColumnContract("row_key_hash", "VARCHAR", "日期、标题和正文的 SHA-256"),
+)
+
 SILVER_MAJOR_NEWS_SCHEMA = (
     ColumnContract("src", "VARCHAR", "新闻通讯来源"),
     ColumnContract("pub_time", "TIMESTAMPTZ", "新闻通讯发布时间"),

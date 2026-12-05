@@ -77,6 +77,7 @@ from orchestrator.defs.paths import (
     gold_stock_return_distribution_path,
     gold_wealth_market_turnover_path,
     lake_path_template,
+    silver_cctv_news_path,
     silver_major_news_path,
     silver_news_path,
     raw_adj_factor_path,
@@ -174,6 +175,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     PROD_CORE_STOCK_DAILY_QFQ_NINETURN_SCHEMA,
     PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA,
     RAW_ANNS_D_SCHEMA,
+    SILVER_CCTV_NEWS_SCHEMA,
     SILVER_MAJOR_NEWS_SCHEMA,
     SILVER_NEWS_SCHEMA,
     RAW_DAILY_BASIC_SCHEMA,
@@ -317,6 +319,11 @@ from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_CONTRACT,
     STRUCTURE_DATASET,
 )
+from orchestrator.defs.run_contracts.cctv_news import (
+    CCTV_NEWS_ASSET,
+    CCTV_NEWS_CHECK,
+    CCTV_NEWS_CONTRACT_NAME,
+)
 from orchestrator.defs.run_contracts.metadata import SourceSystem
 from orchestrator.defs.paths import (
     raw_limit_list_d_path, raw_stk_limit_path, silver_limit_list_d_path, silver_stk_limit_path,
@@ -344,6 +351,10 @@ from orchestrator.defs.run_contracts.major_news import (
     MAJOR_NEWS_CONTRACT_NAME,
 )
 from orchestrator.defs.run_contracts.news import NEWS_ASSET, NEWS_CHECK, NEWS_CONTRACT_NAME
+from orchestrator.tushare_download.contracts.cctv_news import (
+    CCTV_NEWS_DATASET,
+    CCTV_NEWS_SOURCE_DOC,
+)
 from orchestrator.tushare_download.contracts.major_news import (
     MAJOR_NEWS_DATASET,
     MAJOR_NEWS_SOURCE_DOC,
@@ -483,6 +494,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_SILVER_MONEYFLOW_MKT_DC = "trade_date_partition_silver_moneyflow_mkt_dc"
     MONTH_PARTITION_RAW_STK_PERIOD_BAR_ADJ_MONTH = "month_partition_raw_stk_period_bar_adj_month"
     ANN_DATE_PARTITION_RAW_ANNS_D = "ann_date_partition_raw_anns_d"
+    NEWS_DATE_PARTITION_SILVER_CCTV_NEWS = "news_date_partition_silver_cctv_news"
     NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS = "news_date_partition_silver_major_news"
     NEWS_DATE_PARTITION_SILVER_NEWS = "news_date_partition_silver_news"
     NON_PARTITIONED_RAW_TOP10_FLOAT_HOLDERS_BY_REPORT_PERIOD = (
@@ -1058,6 +1070,11 @@ PARTITION_MODEL_DEFINITIONS = (
         "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(PartitionModel.ANN_DATE_PARTITION_RAW_ANNS_D, PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.RAW, "anns_d", "ann_date", PartitionPhysicalLayout.PARTITION_FILE, notes="自然日；空日合法；不依赖交易日或股票池"),
+    _model(
+        PartitionModel.NEWS_DATE_PARTITION_SILVER_CCTV_NEWS,
+        PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.SILVER,
+        CCTV_NEWS_DATASET, "news_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
     _model(
         PartitionModel.NEWS_DATE_PARTITION_SILVER_MAJOR_NEWS,
         PartitionModelFamily.NATURAL_DATE_PARTITION, AssetLayer.SILVER,
@@ -2201,6 +2218,28 @@ LAKE_ASSET_CATALOG = (
         event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="Same-day green Raw with matching physical hash; only normalize trade_date to DATE; no source requests.",
+    ),
+    _entry(
+        asset_key=CCTV_NEWS_ASSET, dataset_id=CCTV_NEWS_DATASET,
+        layer=AssetLayer.SILVER, data_domain=DataDomain.NEWS, group_name="news",
+        source_system=SourceSystem.TUSHARE, data_contract=CCTV_NEWS_CONTRACT_NAME,
+        data_contract_source=DataContractSource.DERIVED_CONTRACT,
+        column_schema=SILVER_CCTV_NEWS_SCHEMA,
+        path_template=lake_path_template(silver_cctv_news_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.NEWS_DATE_PARTITION_SILVER_CCTV_NEWS,
+        source_api=CCTV_NEWS_DATASET, source_doc=CCTV_NEWS_SOURCE_DOC,
+        ingestion_sources=(IngestionSource.TUSHARE_API,),
+        default_daily_ingestion_source=IngestionSource.TUSHARE_API,
+        bootstrap_sources=(IngestionSource.PROD_DB_READONLY, IngestionSource.TUSHARE_API),
+        blocking_check_names=(CCTV_NEWS_CHECK,),
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        event_policy=EventPolicy.SUPPORTS_RUNLESS_EVENT_BACKFILL,
+        performance_contract=_perf(
+            batch_grain="one broadcast day; historical capture up to 30 days",
+            compute_engine=ComputeEngine.DUCKDB_SQL,
+            source_request_policy="TushareDownloader date unit, limit/offset 100",
+            notes="北京时间每日22:35取当天稿件；候选按日原子提升；零行缺口保留。",
+        ),
     ),
     _entry(
         asset_key=MAJOR_NEWS_ASSET, dataset_id=MAJOR_NEWS_DATASET,
