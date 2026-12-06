@@ -61,11 +61,19 @@ function registerTool(name, description, inputSchema, executable = dgPython, scr
 const fields = z.array(z.string().min(1));
 const positiveInt = z.number().int().positive();
 const datasetId = z.string().regex(/^[a-z0-9_]+$/);
-const filter = z.strictObject({
-  field: z.string(),
-  op: z.enum(["eq", "lt", "lte", "gt", "gte", "is_null"]),
-  value: z.union([z.string(), z.boolean(), z.number()]).optional(),
-});
+const filterValue = z.union([z.string(), z.boolean(), z.number()]);
+const filter = z.discriminatedUnion("op", [
+  z.strictObject({
+    field: z.string(),
+    op: z.enum(["eq", "lt", "lte", "gt", "gte", "is_null"]),
+    value: filterValue.optional(),
+  }),
+  z.strictObject({
+    field: z.string(),
+    op: z.literal("in"),
+    value: z.array(filterValue).min(1).describe("匹配列表中的任一值，例如多个 ts_code"),
+  }),
+]);
 const aggregation = z.strictObject({
   op: z.enum(["count", "sum", "avg", "min", "max"]),
   field: z.string().optional(),
@@ -89,7 +97,7 @@ registerTool("query_dataset", "只读指定 DG 数据集的一个业务分区或
   dataset_id: datasetId,
   scope,
   fields,
-  filters: z.array(filter).optional(),
+  filters: z.array(filter).optional().describe("各条件同时成立。同一字段匹配多个值时，传一项 op=in，value 为列表。"),
   aggregations: z.array(aggregation).optional(),
   order_by: z.array(order).optional(),
   limit: positiveInt,

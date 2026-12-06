@@ -208,6 +208,20 @@ def json_value(value):
     raise TypeError(f"无法编码类型 {type(value).__name__}")
 
 
+def conflicting_equalities(column_type: str, values: list) -> bool:
+    if all(value == values[0] and type(value) is type(values[0]) for value in values[1:]):
+        return False
+    if column_type == "VARCHAR":
+        # Keep existing numeric comparisons on text columns. Only compare literal strings here.
+        return len({value for value in values if isinstance(value, str)}) > 1
+    # Compare using the declared field type so equivalent numeric and date literal forms still work.
+    casts = ", ".join(f"TRY_CAST(? AS {column_type})" for _ in values)
+    with duckdb.connect(":memory:", config={"threads": "1"}) as connection:
+        converted = connection.execute(f"SELECT {casts}", values).fetchone()
+    comparable = [value for value in converted if value is not None]
+    return any(value != comparable[0] for value in comparable[1:])
+
+
 def query_dataset(entry: Dataset, *, root: Path = Path(DEFAULT_LAKE_ROOT), **request) -> dict:
     scope = request["scope"]
     asset = dataset_variant(entry, scope.get("frequency"))
@@ -232,16 +246,29 @@ def query_dataset(entry: Dataset, *, root: Path = Path(DEFAULT_LAKE_ROOT), **req
         raise ValueError("查询此快照需要按详情所列的对象键精确筛选")
 
     projections = [column_sql(field, schema) for field in fields]
+    equalities = {}
     for item in filters:
-        field = column_sql(item["field"], schema)
+        column = item["field"]
+        field = column_sql(column, schema)
         op, value = item["op"], item.get("value")
         if op == "is_null":
             predicates.append(f"{field} IS NULL")
+        elif op == "in":
+            if not isinstance(value, list) or not value or not all(type(item) in (str, bool, int, float) for item in value):
+                raise ValueError("in 的 value 必须是非空列表，元素为字符串、数字或布尔值")
+            placeholders = ", ".join("?" for _ in value)
+            predicates.append(f"{field} IN ({placeholders})")
+            values.extend(value)
         elif value is not None:
             predicates.append(f"{field} {OPERATORS[op]} ?")
             values.append(value)
+            if op == "eq":
+                equalities.setdefault(column, []).append(value)
         else:
             raise ValueError("请提供筛选值，查询空值用 is_null")
+    for column, matches in equalities.items():
+        if len(matches) > 1 and conflicting_equalities(schema[column].type, matches):
+            raise ValueError(f"字段 {column} 的多个 eq 值互斥。要匹配其中任一值，请改用一项 op=in，value 传值列表。")
     output_names = list(fields)
     for item in aggregates:
         operation = AGGREGATIONS[item["op"]]

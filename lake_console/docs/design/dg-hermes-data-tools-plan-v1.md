@@ -52,6 +52,12 @@ DG 保留东方财富板块行情 `dc_daily.vol` 的源值。Tushare 官方字�
 
 将单位写入 `datasets.toml`，由 `describe_dataset` 和生成的字段说明共用，并更新查询示例和 SmartResearch 的复盘 Skill。正常流程复用已有的两日板块行情，只增加每个交易日一条市场汇总，不为占比另查日线。汇总缺失、覆盖不到收盘或任务要求的证券范围不同，才按所需范围补算或注明缺口。证据可用时直接复用，中断可重跑同一单分区请求。验收运行生成文档、Python、stdio 和 SmartResearch 本地契约测试，并以已核对的两日氦气概念结果复算。正式 Skill 的发布沿用原审批流程。
 
+### 按多个代码读取同一分区
+
+`query_dataset.filters` 各项同时成立。2026-12-04 的领跌复盘曾对 `dc_index.ts_code` 同时提交六个不同的 `eq`，因此空查后又查了一次。给同一字段新增 `op=in`，用非空标量列表 `value` 做一次筛选。仍由现有 MCP 参数定义校验形状、现有 Python Worker 绑定参数并读取一个已授权分区。不同字段的条件仍可同时使用。快照原有精确对象键要求、排序和 `limit` 继续适用。
+
+同一字段的多个 `eq` 能确认互斥时，读取文件前指出字段和 `in` 写法。文本字段按字符串判断，其他字段按列类型判断，保留等价日期、数值等写法。正常请求仍只读一个分区，参数仅随传入列表增长。冲突无需读取分区，修正后的请求或重试仍只读取对应的一个分区。验收用临时 Parquet 验证多代码命中、组合筛选、互斥等值、等值兼容与无匹配，经过 stdio 核对模型可见的参数和值形状。正式只读核验限定 2026-12-03、2026-12-04 的三个概念以及两条收盘市场汇总。
+
 ### 2.1 核对口径
 
 2026-12-02 已重新枚举现行 `LAKE_ASSET_CATALOG`，其中 188 个带正式湖路径的 Raw、Silver、Gold 资产对应 74 个 `dataset_id`。一个业务数据集可能有多个层、频率或原始与标准版本。17:28（北京时间）只读复核了正式 Dagster 的 sensor、schedule、目标作业和资产关联。初版 49 项是已确认方向下的对外候选，其中 47 个关联运行中的自动更新链，另有交易日历和按需维护的东方财富行业层级。具体可查的层、对象、日期和质量状态，在各项开放前核验。 [DG 资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py) · [DG 与 Prod 历史对照表](../../../docs/datasets/dg-prod-dataset-inventory-2026-11-18.md) · [交易日历更新作业](../../orchestrator/src/orchestrator/defs/jobs/calendar_update.py) · [东方财富行业层级维护说明](dagster-dc-industry-hierarchy-low-level-design.md)

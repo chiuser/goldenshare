@@ -90,6 +90,25 @@ def test_one_partition_grouped_query_and_rejections(tmp_path):
         filters=[{"field": "category", "op": "eq", "value": "x' OR true --"}],
     )
     assert empty["status"] == "no_match"
+    batch_args = {"scope": scope, "fields": ["ts_code"], "limit": 5}
+    codes = {"field": "ts_code", "op": "in", "value": ["BK0001.DC", "BK0002.DC", "x' OR true --"]}
+    batch = query_dataset(
+        entry, root=tmp_path, **batch_args, filters=[codes, {"field": "category", "op": "eq", "value": "行业板块"}],
+        order_by=[{"field": "ts_code"}],
+    )
+    assert batch["rows"] == [{"ts_code": "BK0001.DC"}, {"ts_code": "BK0002.DC"}]
+    assert not batch["truncated"]
+    equivalent = query_dataset(
+        entry, root=tmp_path, **batch_args, filters=[
+            {"field": "trade_date", "op": "eq", "value": "2026-12-01"},
+            {"field": "trade_date", "op": "eq", "value": "2026-12-1"},
+            {"field": "pct_change", "op": "eq", "value": 1.5},
+            {"field": "pct_change", "op": "eq", "value": "1.50"},
+        ],
+    )
+    assert equivalent["rows"] == [{"ts_code": "BK0001.DC"}]
+    with pytest.raises(ValueError, match="非空列表"):
+        query_dataset(entry, root=tmp_path, **batch_args, filters=[codes | {"value": []}])
     assert query_dataset(
         entry, root=tmp_path, **(args | {"scope": {"partition_key": "2026-12-02"}}),
     )["status"] == "missing_partition"
@@ -97,6 +116,21 @@ def test_one_partition_grouped_query_and_rejections(tmp_path):
         query_dataset(entry, root=tmp_path, **(args | {"fields": ["arbitrary SQL"]}))
     with pytest.raises(ValueError, match="YYYY-MM-DD"):
         query_dataset(entry, root=tmp_path, **(args | {"scope": {"partition_key": "../next"}}))
+
+
+def test_conflicting_board_codes_are_rejected_before_reading_partition(tmp_path, monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("互斥板块代码不应打开日行情分区")
+
+    monkeypatch.setattr(duckdb, "connect", unexpected_connection)
+    # The conflicting codes from the 2026-12-04 review had all been sent as eq conditions.
+    codes = ["BK0949.DC", "BK0981.DC", "BK1012.DC", "BK0690.DC", "BK1082.DC", "BK1754.DC"]
+    with pytest.raises(ValueError, match="ts_code.*互斥.*op=in"):
+        query_dataset(
+            DATASETS["dc_index"], root=tmp_path, scope={"partition_key": "2026-12-04"},
+            fields=["ts_code"], limit=20,
+            filters=[{"field": "ts_code", "op": "eq", "value": code} for code in codes],
+        )
 
 
 def test_silver_limit_datasets_keep_price_precision_and_event_filter(tmp_path, monkeypatch):

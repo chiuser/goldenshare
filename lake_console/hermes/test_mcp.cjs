@@ -61,6 +61,18 @@ test("read-only data tools and validation over stdio", async () => {
     assert.equal((await call("query_dataset", {
       ...args, dataset_id: "daily", scope: { partition_key: "2026-12-03" }, offset: 0,
     })).isError, true);
+    const boardRequest = { dataset_id: "dc_index", scope: { partition_key: "2099-01-01" }, fields: ["ts_code"], limit: 2 };
+    const batch = { field: "ts_code", op: "in", value: ["BK0949.DC", "BK0981.DC"] };
+    const read = await call("query_dataset", { ...boardRequest, filters: [batch] });
+    assert.equal(read.structuredContent.status, "missing_partition");
+    assert.equal((await call("query_dataset", {
+      ...boardRequest, filters: [{ ...batch, value: [] }],
+    })).isError, true);
+    const conflict = await call("query_dataset", {
+      ...boardRequest, filters: batch.value.map(value => ({ field: "ts_code", op: "eq", value })),
+    });
+    assert.equal(conflict.isError, true);
+    assert.match(JSON.parse(conflict.content[0].text).error, /ts_code.*互斥.*op=in/);
   });
 });
 
