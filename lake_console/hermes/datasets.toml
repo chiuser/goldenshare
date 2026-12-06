@@ -10,6 +10,8 @@ suspend_d = { assets = ["silver_stock_suspend_daily"], source = "DG 标准化", 
 
 ["股票行情与复权"]
 daily = { assets = ["silver_stock_daily"], source = "Tushare", grain = "股票 × 交易日", aliases = ["股票日线", "A股日线", "个股日线", "未复权日线", "股票收盘价"], keys = ["trade_date", "ts_code"], note = "未复权。价格和 change_amount 单位为元，pct_chg 单位为百分比，vol 单位为手，amount 单位为千元。与 dc_member 用同日、股票代码关联，后者的 con_code 对应本表 ts_code。停牌及适用股票范围另查停复牌和生命周期事实。" }
+stk_limit = { published = false, assets = ["silver_stk_limit"], source = "Tushare", grain = "股票 × 交易日", aliases = ["涨停价", "跌停价", "涨跌停价", "涨跌停价格"], keys = ["trade_date", "ts_code"], note = "覆盖股票。价格单位为元。用 trade_date 和 ts_code 关联未复权日线 daily。当日适用涨跌幅限制且有有效收盘价与限价时，收盘价和该方向限价用十进制精确比较。源端保留空值和极值，判断当日是否适用涨跌幅限制应另核适用规则。" }
+limit_list_d = { published = false, assets = ["silver_limit_list_d"], source = "Tushare", grain = "股票 × 交易日 × 事件类型", aliases = ["涨停名单", "跌停名单", "涨跌停名单", "涨停股名单", "跌停股名单", "炸板", "连板"], keys = ["trade_date", "ts_code", "limit"], note = "用 filters 对事件字段 limit 做 eq 筛选，U 为涨停、D 为跌停、Z 为炸板。查询返回字段 limit 与请求的顶层最大返回行数 limit 各有含义。来源不统计 ST 股票，可用于交叉核对和查询封板明细。" }
 daily_basic = { assets = ["raw_tushare_daily_basic"], source = "Tushare", grain = "股票 × 交易日的每日指标", aliases = ["股票估值", "市盈率", "市净率", "个股换手率", "个股市值"], note = "估值、换手和市值口径见字段。和 daily 按股票代码及交易日连接。" }
 adj_factor = { assets = ["silver_adj_factor"], source = "Tushare", grain = "股票 × 交易日的复权因子", aliases = ["股票复权因子", "分红复权", "除权因子"], note = "查询返回复权因子。需前复权价格或技术指标时通过算子工具，交代采用的基准日。" }
 stock_weekly = { assets = ["silver_stock_weekly"], source = "DG 标准化", grain = "股票 × 自然周的行情", aliases = ["股票周线", "个股周K", "周线行情"], note = "周分区锚点与 end_date 实际行情截止日期分别解释。取前复权周线时走算子。" }

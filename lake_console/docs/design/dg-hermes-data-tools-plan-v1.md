@@ -24,6 +24,16 @@ DG 负责生产和维护数据。MCP 是本机独立的只读消费者，读取�
 
 复验确认文档与 50 项目录一致，DG Python 契约测试 13 项通过。以 STDIO 启动正式 MCP 脚本，搜索命中 `sz_daily_info`，详情声明源日期为 VARCHAR，12 月 3 日的查询返回 14 行计数，额外传入 `offset` 在参数校验阶段被拒绝。
 
+### 每日涨跌停价格和名单接入
+
+两项历史资产已验收至 2026-12-04。两项日更 sensor 各自验收，哪项通过就开放哪项。将 `stk_limit`、`limit_list_d` 登记在 `datasets.toml` 的「股票行情与复权」，资产分别为 `silver_stk_limit`、`silver_limit_list_d`。登记项使用 `published = false` 表示待开放。`load_datasets` 只返回已开放项，搜索、详情、查询和文档生成沿用该清单。原有目录项默认开放。开放某项时移除该项的 `published = false`，生成字段说明和索引，并在同一次变更中通过校验；要撤下时恢复该标记，同步移除对应的生成页并更新索引。
+
+两项按 `scope.partition_key` 查单个 ISO 交易日，Silver 的 `trade_date` 返回 ISO 日期。每日涨跌停价格以 `trade_date`、`ts_code` 为键。每日涨跌停名单再加事件字段 `limit`，筛选值为 `U`、`D`、`Z`。保留 DECIMAL 的字符串编码。服务继续使用现有查询工具和参数形状，读取单一正式分区，目录和文档生成无需读 Lake 或访问 Dagster 实例。生产 sensor、作业、Profile 配置和已安装 Skill 由各自的运行或发布流程管理。
+
+验收包括未开放时关键词和精确 ID 均不可用、只开放一项时另一项仍不可用、已开放项的搜索、详情、字段说明及严格参数校验。回归通过临时目录切换目录标记，真实只读抽查使用 2026-12-02 的两个 Silver 分区和当日未复权日线，按证券代码投影必要字段。每个查询最多读一个对应分区。同日抽样已有 5,659 条每日涨跌停价格记录和 114 条每日涨跌停名单记录。中断时可重跑相同隔离测试和读回，无需恢复正式数据。
+
+本地验收通过。公开目录仍为 50 项。隔离目录开启两项后，52 项目录和字段文档通过生成校验。通过 stdio MCP 读取 2026-12-02 的四个样本，`920092.BJ` 收盘价和涨停价均为 39.94 元且名单有 `U`，`000892.SZ` 收盘 3.59 元低于 3.61 元涨停价，`688845.SH` 是已核实的无涨跌幅限制样本，`002055.SZ` 收盘价和涨停价均为 5.08 元且名单无 `U`。隔离测试覆盖两项各自独立开放。正式目录保留待开放标记，生产日更验收按两个资产的接入方案执行。
+
 ### 2.1 核对口径
 
 2026-12-02 已重新枚举现行 `LAKE_ASSET_CATALOG`，其中 188 个带正式湖路径的 Raw、Silver、Gold 资产对应 74 个 `dataset_id`。一个业务数据集可能有多个层、频率或原始与标准版本。17:28（北京时间）只读复核了正式 Dagster 的 sensor、schedule、目标作业和资产关联。初版 49 项是已确认方向下的对外候选，其中 47 个关联运行中的自动更新链，另有交易日历和按需维护的东方财富行业层级。具体可查的层、对象、日期和质量状态，在各项开放前核验。 [DG 资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py) · [DG 与 Prod 历史对照表](../../../docs/datasets/dg-prod-dataset-inventory-2026-11-18.md) · [交易日历更新作业](../../orchestrator/src/orchestrator/defs/jobs/calendar_update.py) · [东方财富行业层级维护说明](dagster-dc-industry-hierarchy-low-level-design.md)

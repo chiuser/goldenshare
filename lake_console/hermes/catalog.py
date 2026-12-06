@@ -38,6 +38,8 @@ def load_datasets() -> dict[str, Dataset]:
     datasets = {}
     for category, entries in categories.items():
         for dataset_id, entry in entries.items():
+            if not entry.get("published", True):
+                continue
             if dataset_id in datasets:
                 raise ValueError(f"重复的数据集 ID：{dataset_id}")
             assets = tuple(get_lake_asset_catalog_entry(key) for key in entry["assets"])

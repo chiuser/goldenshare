@@ -1,9 +1,12 @@
 import re
+from datetime import date
+from pathlib import Path
 
 import duckdb
 import pytest
+import catalog
 from catalog import load_datasets
-from data_tools import query_dataset, search_datasets
+from data_tools import json_value, query_dataset, search_datasets, select_partition
 from render_dataset_docs import render_documents
 
 DATASETS = load_datasets()
@@ -38,8 +41,6 @@ def test_generated_documents():
 
 
 def test_sz_daily_info_reads_trade_date_from_parquet_not_from_directory(tmp_path):
-    from data_tools import select_partition
-
     entry = DATASETS["sz_daily_info"]
     scope = {"partition_key": "2026-12-03"}
     path, _, _ = select_partition(entry, entry.assets[0], tmp_path, scope)
@@ -62,8 +63,6 @@ def test_sz_daily_info_reads_trade_date_from_parquet_not_from_directory(tmp_path
 
 
 def test_one_partition_grouped_query_and_rejections(tmp_path):
-    from data_tools import select_partition
-
     entry = DATASETS["dc_daily"]
     scope = {"partition_key": "2026-12-01"}
     path, _, _ = select_partition(entry, entry.assets[0], tmp_path, scope)
@@ -98,3 +97,38 @@ def test_one_partition_grouped_query_and_rejections(tmp_path):
         query_dataset(entry, root=tmp_path, **(args | {"fields": ["arbitrary SQL"]}))
     with pytest.raises(ValueError, match="YYYY-MM-DD"):
         query_dataset(entry, root=tmp_path, **(args | {"scope": {"partition_key": "../next"}}))
+
+
+def test_silver_limit_datasets_keep_price_precision_and_event_filter(tmp_path, monkeypatch):
+    config = (Path(__file__).parent / "datasets.toml").read_text(encoding="utf-8")
+    published = re.sub(r"^(stk_limit|limit_list_d) = \{ published = false, ", r"\1 = { ", config, flags=re.MULTILINE)
+    (tmp_path / "datasets.toml").write_text(published, encoding="utf-8")
+    monkeypatch.setattr(catalog, "DIRECTORY", tmp_path)
+    datasets = load_datasets()
+    scope = {"partition_key": "2026-12-02"}
+    # Silver contracts define DATE partitions, decimal prices and a separate event code.
+    # The limit of 39.9400 and U event for 920092.BJ come from the audited 2026-12-02 partitions.
+    fixtures = {
+        "stk_limit": "SELECT DATE '2026-12-02' trade_date, '920092.BJ' ts_code, 39.9400::DECIMAL(18,4) up_limit",
+        "limit_list_d": """SELECT DATE '2026-12-02' trade_date, * FROM
+            (VALUES ('920092.BJ', 'U'), ('OTHER.SZ', 'Z')) AS events(ts_code, "limit")""",
+    }
+    with duckdb.connect() as connection:
+        for dataset_id, sql in fixtures.items():
+            entry = datasets[dataset_id]
+            path, _, _ = select_partition(entry, entry.assets[0], tmp_path, scope)
+            path.parent.mkdir(parents=True)
+            connection.sql(sql).write_parquet(str(path))
+
+    prices = query_dataset(datasets["stk_limit"], root=tmp_path, scope=scope, fields=["up_limit"], limit=1)
+    assert prices["status"] == "ok"
+    assert prices["data_date_range"] == [date(2026, 12, 2)] * 2
+    assert json_value(prices["rows"][0]["up_limit"]) == "39.9400"
+
+    events = query_dataset(
+        datasets["limit_list_d"], root=tmp_path, scope=scope, fields=["ts_code", "limit"], limit=1,
+        filters=[{"field": "limit", "op": "eq", "value": "U"}],
+    )
+    assert events["status"] == "ok"
+    assert events["rows"] == [{"ts_code": "920092.BJ", "limit": "U"}]
+    assert not events["truncated"]

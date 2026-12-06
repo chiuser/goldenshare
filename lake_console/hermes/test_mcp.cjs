@@ -7,16 +7,20 @@ const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio
 
 const dataTools = ["search_datasets", "describe_dataset", "query_dataset"];
 
-async function withClient(commit, run) {
+async function withClient(commit, run, directory = __dirname) {
   const env = {};
   for (const name of ["NODE_PATH", "DG_HERMES_DG_PYTHON", "DG_HERMES_INDICATOR_PYTHON"]) {
     if (process.env[name]) env[name] = process.env[name];
+  }
+  if (directory !== __dirname) {
+    env.DG_HERMES_DG_PYTHON ??= path.resolve(__dirname, "../orchestrator/.venv/bin/python");
+    env.NODE_PATH = [path.join(__dirname, "node_modules"), env.NODE_PATH].filter(Boolean).join(path.delimiter);
   }
   if (commit) env.DG_HERMES_INDICATOR_COMMIT = commit;
   const client = new Client({ name: "dg-mcp-test", version: "1.0.0" });
   try {
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [path.join(__dirname, "server.cjs")], env,
+      command: process.execPath, args: [path.join(directory, "server.cjs")], env,
     }));
     await run(client);
   } finally {
@@ -54,6 +58,58 @@ test("read-only data tools and validation over stdio", async () => {
       ...args, dataset_id: "daily", scope: { partition_key: "2026-12-03" }, offset: 0,
     })).isError, true);
   });
+});
+
+test("limit datasets can be opened independently over stdio", async () => {
+  const directory = fs.mkdtempSync("/private/tmp/dg-hermes-limit-");
+  try {
+    for (const name of ["server.cjs", "package.json", "catalog.py", "data_tools.py"]) {
+      fs.copyFileSync(path.join(__dirname, name), path.join(directory, name));
+    }
+    const catalog = fs.readFileSync(path.join(__dirname, "datasets.toml"), "utf8");
+    const contracts = {
+      stk_limit: { terms: ["每日涨跌停价格", "涨停价", "跌停价"], fields: { up_limit: "DECIMAL(18,4)", down_limit: "DECIMAL(18,4)" }, keys: ["trade_date", "ts_code"] },
+      limit_list_d: { terms: ["每日涨跌停名单", "涨停名单", "跌停名单", "炸板", "连板"], fields: { limit: "VARCHAR" }, keys: ["trade_date", "ts_code", "limit"] },
+    };
+
+    for (const published of [[], ["stk_limit"], ["limit_list_d"], ["stk_limit", "limit_list_d"]]) {
+      const configured = catalog.replace(
+        /^(stk_limit|limit_list_d) = \{ (?:published = (?:true|false), )?/gm,
+        (_, id) => `${id} = { published = ${published.includes(id)}, `,
+      );
+      fs.writeFileSync(path.join(directory, "datasets.toml"), configured);
+      await withClient(null, async (client) => {
+        const call = (name, args) => client.callTool({ name, arguments: args });
+        for (const [id, contract] of Object.entries(contracts)) {
+          const isPublished = published.includes(id);
+          for (const query of [id, ...contract.terms]) {
+            const search = await call("search_datasets", { query });
+            assert.deepEqual(search.structuredContent.datasets.map((row) => row.dataset_id), isPublished ? [id] : []);
+          }
+          const detail = await call("describe_dataset", { dataset_id: id });
+          if (isPublished) {
+            const data = detail.structuredContent;
+            assert.deepEqual(data.keys, contract.keys);
+            assert.deepEqual(data.scope, ["partition_key (YYYY-MM-DD)"]);
+            assert.equal(data.assets[0].asset, `silver_${id}`);
+            for (const [field, type] of Object.entries({ trade_date: "DATE", ...contract.fields })) {
+              assert.equal(data.assets[0].fields.find((item) => item.name === field).type, type);
+            }
+          } else {
+            const read = await call("query_dataset", {
+              dataset_id: id, scope: { partition_key: "2026-12-02" }, fields: ["trade_date"], limit: 1,
+            });
+            for (const result of [detail, read]) {
+              assert.equal(result.isError, true);
+              assert.equal(JSON.parse(result.content[0].text).error, `数据集未开放：${id}`);
+            }
+          }
+        }
+      }, directory);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 const commit = process.env.DG_HERMES_INDICATOR_COMMIT;
