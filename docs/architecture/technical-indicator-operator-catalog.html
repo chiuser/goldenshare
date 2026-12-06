@@ -75,10 +75,10 @@
 <body>
 <main>
   <header>
-    <p class="meta">更新于 <time datetime="2026-12-03">2026-12-03</time></p>
+    <p class="meta">更新于 <time datetime="2026-12-06">2026-12-06</time></p>
     <h1>技术指标算子库算子清单</h1>
     <p class="intro">每个指标单独选型。先明确它要衡量什么，再比较公式对跳变的响应、平滑程度、初始值、预热成本和跨批一致性。Tushare 股票技术面因子提供候选公式和对照样本，公式取舍以本库的用途及验收证据为准。</p>
-    <p class="intro">当前收录通用算子库 <strong>64 个已注册算子（31 个公开、33 个内部）</strong>，以及股票技术面因子中尚未覆盖的 <strong>3 组指标</strong>。指标组按公式计数，合并复权方式、周期和同一指标的多条线。</p>
+    <p class="intro">当前收录通用算子库 <strong>64 个已注册算子（31 个公开、33 个内部）</strong>。股票技术面因子还剩 <strong>1 条待补输出和 3 组暂缓指标</strong>，详见<a href="#pending-operators">待增加的算子</a>。</p>
   </header>
   <nav aria-label="文档目录">
     <ul>
@@ -86,7 +86,8 @@
       <li><a href="#current">现有算子</a></li>
       <li><a href="#first">首批算子</a></li>
       <li><a href="#atr-selection">ATR 选型</a></li>
-      <li><a href="#backlog">第二至八批与候选指标</a></li>
+      <li><a href="#backlog">第二至八批</a></li>
+      <li><a href="#pending-operators">待增加的算子</a></li>
       <li><a href="#sources">依据</a></li>
     </ul>
   </nav>
@@ -255,8 +256,8 @@
   </section>
 
   <section id="backlog" aria-labelledby="backlog-title">
-    <h2 id="backlog-title">第二至八批与候选指标</h2>
-    <p>已注册条目标注公开或内部及算法版本。待选型条目保留候选公式。参数用 <code>N</code>、<code>M</code> 表示。</p>
+    <h2 id="backlog-title">第二至八批</h2>
+    <p>已注册条目标注公开或内部及算法版本。参数用 <code>N</code>、<code>M</code> 表示。</p>
     <div class="table-scroll" role="region" aria-labelledby="backlog-title" tabindex="0">
       <table>
         <thead><tr><th scope="col">算子</th><th scope="col">技术指标</th><th scope="col">公式与选型</th><th scope="col">上下游算子</th><th scope="col">预热窗口</th></tr></thead>
@@ -312,7 +313,7 @@
           <tr id="dmi">
             <th scope="row"><code>dmi</code><small>公开 · 1.0.0</small></th><td>DMI 动向指标</td>
             <td>比较相邻高低点得到 <code>+DM/−DM</code>，输出 <code>±DI=100×Wilderₙ(±DM)/ATRₙ</code>。<code>DX=100×|+DI−−DI|/(+DI+−DI)</code>，ADX 为 DX 的 M 周期 Wilder 平滑。默认 N/M 为 14/14。完整种子后分母为零取 0。<a href="https://ta-lib.org/functions/adx.html">公式参考</a></td>
-            <td>上游为 <a href="#directional-index">DI 与 DX</a>及 DX 的 <a href="#wilder-series">Wilder 平滑</a>。下游为趋势方向和强度。</td>
+            <td>上游为 <a href="#directional-index">DI 与 DX</a>及 DX 的 <a href="#wilder-series">Wilder 平滑</a>。用于观察趋势方向和强度。DMI 的 <a href="#adxr">ADXR 输出</a>待补。</td>
             <td>默认自身需 270 根，合并 ATR(14) 最终需 272 根。首个 ADX 至少需要 <code>N+M−1</code> 根前置。</td>
           </tr>
           <tr id="close-lag">
@@ -392,12 +393,6 @@
             <td>对收盘价连续做三次 12 期 EMA，再取一期百分比变化。伴随线为 20 期简单平均。适用于股票日线不复权和前复权。</td>
             <td>上游为 <a href="#trix-value">TRIX 主线</a>和 <a href="#series-sma">派生序列简单平均</a>。</td>
             <td>按 EMA 周期推导三层收敛长度，再加伴随周期。默认 <code>246+20=266</code> 根。<a href="technical-indicator-sixth-expansion-low-level-design-v1.md#22-预热推导">预热推导</a></td>
-          </tr>
-          <tr id="mass">
-            <th scope="row"><code>mass</code><small>暂缓</small></th><td>MASS 梅斯线</td>
-            <td>候选为 <code>SUMₙ(E₁/E₂)</code>，其中 <code>E₁=EMA(H−L)</code>、<code>E₂=EMA(E₁)</code>。另选伴随线平滑，并验证区间长期为零时的处理。<a href="https://www.tradingview.com/support/solutions/43000589169-mass-index/">指标参考</a></td>
-            <td>上游为高低价差、<a href="#ema">EMA</a> 和滚动求和。下游为波动幅度观察。</td>
-            <td>两层递推预热加 <code>N−1</code> 根窗口，伴随线另计。</td>
           </tr>
           <tr id="psy-up-day">
             <th scope="row"><code>psy_up_day</code><small>内部 · 1.0.0</small></th><td>收涨标记</td>
@@ -483,12 +478,6 @@
             <td>上游为 <a href="#emv-value">EMV 主线</a>和<a href="#series-sma">派生序列简单平均</a>。</td>
             <td>两线合算 <code>N+M−1</code> 根，默认 22 根。窗口均有效时最早第 15、23 根出值。</td>
           </tr>
-          <tr id="obv">
-            <th scope="row"><code>obv</code><small>暂缓</small></th><td>OBV 能量潮</td>
-            <td><code>前 OBV+收盘变化的符号×V</code>。候选从 0 起算或从首根成交量起算。样本中 Tushare 从 0 起算，累计变动的单位为百万股。库的输入成交量以股计，输出单位另行选定。<a href="https://ta-lib.org/functions/obv.html">公式参考</a></td>
-            <td>上游为收盘变化方向和成交量。下游为量价指标图表。</td>
-            <td>若要求绝对累计值，需要约定起点或已有可靠累计值。滑动窗口版本需单独定义。</td>
-          </tr>
           <tr id="brar-movement">
             <th scope="row"><code>brar_movement</code><small>内部 · 1.0.0</small></th><td>相对开盘和前收的上下幅度</td>
             <td>AR 两列为 <code>H−O</code> 和 <code>O−L</code>。BR 两列为 <code>max(H−前 C,0)</code> 和 <code>max(前 C−L,0)</code>，缺前收时 BR 两列均为空。</td>
@@ -512,12 +501,6 @@
             <td><code>100×SUMₙ(max(H−前 TP,0))/SUMₙ(max(前 TP−L,0))</code>。默认 20，向下合计为零时为空。</td>
             <td>上游为 <a href="#cr-movement">上下幅度</a>及 <a href="#rolling-sum">滚动求和</a>。下游为指标图表。</td>
             <td><code>N</code> 根，默认 20 根。</td>
-          </tr>
-          <tr id="dpo">
-            <th scope="row"><code>dpo</code></th><td>DPO 区间震荡线</td>
-            <td>已对照的候选是 <code>当前 C−前 M 根位置的 SMAₙ(C)</code>，源样本 <code>N=20, M=10</code>。还需比较居中显示的用途，分别写明计算可得日期和图上位置。<a href="https://www.tradingview.com/support/solutions/43000502246-detrended-price-oscillator-dpo/">公式参考</a></td>
-            <td>上游为 <a href="#ma">MA</a>、历史位置引用和伴随线均值。下游为周期分析。</td>
-            <td>当前根候选为 <code>N+M−1</code> 根。伴随线若取 R 根简单平均，再加 <code>R−1</code> 根。</td>
           </tr>
           <tr id="asi-swing">
             <th scope="row"><code>asi_swing</code><small>内部 · 1.0.0</small></th><td>单根摆动值</td>
@@ -571,6 +554,41 @@
     <p><strong>第六批 TRIX 已注册并通过验收。</strong> 复用三层 EMA、派生序列前值及简单平均。公式、前置量和验收见<a href="technical-indicator-sixth-expansion-plan-v1.md">第六批方案</a>和<a href="technical-indicator-sixth-expansion-low-level-design-v1.md">LLD</a>。</p>
     <p><strong>第七批 EMV 与滚动 ASI 已注册并通过验收。</strong> 两项复用滚动求和和派生序列简单平均。合查共用一份行情，默认前置 35 根。公式与验收见<a href="technical-indicator-seventh-expansion-plan-v1.md">第七批方案</a>和<a href="technical-indicator-seventh-expansion-low-level-design-v1.md#7-阶段二独立审计与总回归">LLD</a>。</p>
     <p><strong>第八批连涨连跌、新高新低与 XSII 已注册并通过验收。</strong> 两组计数只使用返回页行情。三项合查共用一份行情，前置 750 根。公式和验收见<a href="technical-indicator-eighth-expansion-plan-v1.md">第八批方案</a>和<a href="technical-indicator-eighth-expansion-low-level-design-v1.md#9-阶段三独立审计与总回归">LLD</a>。</p>
+  </section>
+
+  <section id="pending-operators" aria-labelledby="pending-operators-title">
+    <h2 id="pending-operators-title">待增加的算子</h2>
+    <div class="table-scroll" role="region" aria-labelledby="pending-operators-title" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">条目与状态</th><th scope="col">技术指标</th><th scope="col">候选公式与依据</th><th scope="col">上下游算子</th><th scope="col">预热与待确认事项</th></tr></thead>
+        <tbody>
+          <tr id="adxr">
+            <th scope="row"><code>ADXR</code><small>待补输出</small></th><td>DMI 的趋势强度平滑线</td>
+            <td>候选为 <code>(当前 ADX + 6 根前的 ADX) / 2</code>。贵州茅台、工商银行的不复权和前复权样本共 312 个对照点，按 Tushare 提供的 ADX 复算 ADXR，最大差约 0.000005 指标点。<a href="https://tushare.pro/document/2?doc_id=328">Tushare 字段表</a></td>
+            <td>建议复用 <a href="#dmi">现有 DMI 的 ADX</a>，再做历史引用和平均。<a href="technical-indicator-second-expansion-plan-v1.md#1-目标与交付范围">第二批交付范围</a></td>
+            <td>按现有 ADX 的预热加选定的回看间隔推导，验收首值、切批和跨页。回看间隔待选型。</td>
+          </tr>
+          <tr id="dpo">
+            <th scope="row"><code>dpo</code><small>暂缓</small></th><td>DPO 区间震荡线</td>
+            <td>已对照的候选是 <code>当前 C−前 M 根位置的 SMAₙ(C)</code>，源样本 <code>N=20, M=10</code>。还需比较居中显示的用途，分别写明计算可得日期和图上位置。<a href="https://www.tradingview.com/support/solutions/43000502246-detrended-price-oscillator-dpo/">公式参考</a></td>
+            <td>上游为 <a href="#ma">MA</a>、历史位置引用和伴随线均值。下游为周期分析。</td>
+            <td>当前根候选为 <code>N+M−1</code> 根。伴随线若取 R 根简单平均，再加 <code>R−1</code> 根。<a href="technical-indicator-fifth-expansion-plan-v1.md">第五批暂缓记录</a></td>
+          </tr>
+          <tr id="mass">
+            <th scope="row"><code>mass</code><small>暂缓</small></th><td>MASS 梅斯线</td>
+            <td>候选为 <code>SUMₙ(E₁/E₂)</code>，其中 <code>E₁=EMA(H−L)</code>、<code>E₂=EMA(E₁)</code>。另选伴随线平滑，并验证区间长期为零时的处理。<a href="https://www.tradingview.com/support/solutions/43000589169-mass-index/">指标参考</a></td>
+            <td>上游为高低价差、<a href="#ema">EMA</a> 和滚动求和。下游为波动幅度观察。</td>
+            <td>两层递推预热加 <code>N−1</code> 根窗口，伴随线另计。<a href="technical-indicator-sixth-expansion-low-level-design-v1.md#6-mass-暂缓记录">预热反例与暂缓记录</a></td>
+          </tr>
+          <tr id="obv">
+            <th scope="row"><code>obv</code><small>暂缓</small></th><td>OBV 能量潮</td>
+            <td><code>前 OBV+收盘变化的符号×V</code>。候选从 0 起算或从首根成交量起算。样本中 Tushare 从 0 起算，累计变动的单位为百万股。库的输入成交量以股计，输出单位另行选定。<a href="https://ta-lib.org/functions/obv.html">公式参考</a></td>
+            <td>上游为收盘变化方向和成交量。下游为量价指标图表。</td>
+            <td>若要求绝对累计值，需要约定起点或已有可靠累计值。滑动窗口版本需单独定义。<a href="technical-indicator-seventh-expansion-plan-v1.md#5-obv-能量潮">第七批暂缓记录</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 
   <section id="sources">
