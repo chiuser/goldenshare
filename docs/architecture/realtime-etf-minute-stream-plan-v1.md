@@ -1,6 +1,6 @@
 # 主要 ETF（国家队）实时分钟行情方案与 LLD v1
 
-2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。Prod 已部署 `cc157c2ec`，管理员确认 `etf_rt_min` 已初始化并关闭。该版本的三项隔离 Redis 集成用例均通过。开市源端验证、时序参数和正式启用仍待对应阶段推进。
+2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。Prod 工作目录已部署 `cc157c2ec`，该版本的三项隔离 Redis 集成用例均通过。收尾核对发现生产采集器缺少 `etf_rt_min` 配置，配置生效验收待补齐后复核。开市源端验证、时序参数和正式启用仍待对应阶段推进。
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -162,6 +162,8 @@ Prod 主机核对部署 `cc157c2ec` 后，通过独立 Redis 7.0.15 临时实例
 - `test_redis_three_day_retention_and_bounded_series` 验证三日绝对到期、过期窗口拒绝写入、周期隔离和有序序列读取。
 - `test_redis_reclaims_expired_lease_and_preserves_unknown_attempt` 验证有效领取阻止重复领取，过期后允许接手，拒绝旧令牌提交，保留结果未知的原尝试和接手后的有效行情。
 
-临时实例和测试目录均已清理。ETF 分钟采集保持关闭，尚待开市取样验证源端字段、就绪时序和到齐参数。
+临时实例和测试目录均已清理。ETF 分钟源站采集未启用，尚待开市取样验证源端字段、就绪时序和到齐参数。
+
+2026-12-06 16:50（北京时间）收尾核对，在 Prod 对 `foundation.realtime_runtime_config` 仅按主键读取 `etf_rt_min` 的启用标记和版本，返回零行。Redis 采集器应用记录缺少该对象，统一实时采集器的启动日志持续报 `realtime runtime config missing: etf_rt_min` 并自动重启。阶段 1 的隔离 Redis 验收已通过。配置生效验收待按第 3 节补齐默认关闭的第 4 条配置，再核对采集器稳定运行以及发布版本和已应用版本一致。本次核对只读。
 
 现有回归覆盖[采集器](/Users/congming/github/goldenshare/tests/test_realtime_collector_service.py)、[配置加载](/Users/congming/github/goldenshare/tests/test_realtime_runtime_config.py)、[状态存储](/Users/congming/github/goldenshare/tests/test_realtime_state_store.py)和[配置 API](/Users/congming/github/goldenshare/tests/web/test_ops_realtime_config_api.py)。新增用例应独立断言 ETF 源身份、出站次数、时间边界、到期和恢复。夹具标明官方或历史实测依据。
