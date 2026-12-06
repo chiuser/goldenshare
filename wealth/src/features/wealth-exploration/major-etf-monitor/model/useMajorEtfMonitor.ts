@@ -4,13 +4,19 @@ import { fetchMajorEtfMonitor, type MajorEtfMonitorResponse } from "../api/major
 
 const REQUEST_TIMEOUT_MS = 5000;
 
-export type MajorEtfMonitorState =
+type MajorEtfRequestState<T> =
   | { status: "loading" | "error" | "timeout"; data: null }
-  | { status: "loaded"; data: MajorEtfMonitorResponse };
+  | { status: "loaded"; data: T };
+
+export type MajorEtfMonitorState = MajorEtfRequestState<MajorEtfMonitorResponse>;
 
 export function useMajorEtfMonitor() {
+  return useMajorEtfRequest(fetchMajorEtfMonitor);
+}
+
+export function useMajorEtfRequest<T>(fetchData: (signal: AbortSignal) => Promise<T>) {
   const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<MajorEtfMonitorState>({ status: "loading", data: null });
+  const [state, setState] = useState<MajorEtfRequestState<T>>({ status: "loading", data: null });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -25,7 +31,7 @@ export function useMajorEtfMonitor() {
     async function load() {
       if (signal.aborted) return;
       try {
-        const data = await fetchMajorEtfMonitor(signal);
+        const data = await fetchData(signal);
         if (signal.aborted) return;
         if (performance.now() >= deadline) {
           timeout();
@@ -50,7 +56,7 @@ export function useMajorEtfMonitor() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [attempt]);
+  }, [attempt, fetchData]);
 
   function retry() {
     setState({ status: "loading", data: null });

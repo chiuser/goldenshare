@@ -1,0 +1,281 @@
+.etf-minute-volume-panel {
+  margin-top: var(--cs-space-12);
+}
+
+.etf-minute-volume-panel [data-series="0"] { --cs-etf-minute-series: #f2a65d; }
+.etf-minute-volume-panel [data-series="1"] { --cs-etf-minute-series: var(--cs-color-purple); }
+.etf-minute-volume-panel [data-series="2"] { --cs-etf-minute-series: #d183b8; }
+.etf-minute-volume-panel [data-series="3"] { --cs-etf-minute-series: #6bc6b4; }
+.etf-minute-volume-panel [data-series="4"] { --cs-etf-minute-series: var(--cs-color-info); }
+
+.etf-minute-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--cs-space-16);
+  flex-wrap: wrap;
+  margin: 0 var(--cs-space-8) var(--cs-space-16);
+}
+
+.etf-minute-heading p,
+.etf-minute-footer {
+  margin: 0;
+  font-size: 12px;
+  color: var(--cs-color-text-secondary);
+}
+
+.etf-minute-legend {
+  display: flex;
+  gap: var(--cs-space-8);
+  flex-wrap: wrap;
+}
+
+.etf-minute-legend button {
+  border: 1px solid var(--cs-color-border-default);
+  border-radius: 6px;
+  background: var(--cs-color-bg-panel-soft);
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: var(--cs-space-8);
+  padding: var(--cs-space-8) var(--cs-space-12);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.etf-minute-legend button:hover,
+.etf-minute-legend button[aria-pressed="true"] {
+  background: var(--cs-color-bg-panel-hover);
+  color: var(--cs-color-text-primary);
+}
+
+.etf-minute-swatch {
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--cs-etf-minute-series);
+}
+
+.etf-minute-pending { color: var(--cs-color-text-secondary); }
+
+.etf-minute-plot {
+  position: relative;
+  isolation: isolate;
+  margin-inline: var(--cs-space-8);
+}
+
+.etf-minute-plot:focus-visible,
+.etf-minute-legend button:focus-visible {
+  outline: 1px solid var(--cs-color-brand);
+  outline-offset: 3px;
+}
+
+.etf-minute-plot svg {
+  display: block;
+  width: 100%;
+  height: 424px;
+}
+
+.etf-minute-plot svg :is(line, text, path, circle) { pointer-events: none; }
+.etf-minute-grid { stroke: var(--cs-color-chart-grid-primary); }
+.etf-minute-axis-line { stroke: var(--cs-color-chart-axis-line); }
+
+.etf-minute-axis-label,
+.etf-minute-axis-title,
+.etf-minute-baseline-label {
+  fill: var(--cs-color-chart-axis-label);
+  font-size: 11px;
+}
+
+.etf-minute-axis-title { fill: var(--cs-color-text-secondary); }
+
+.etf-minute-plot svg path {
+  fill: none;
+  stroke: var(--cs-etf-minute-series);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.etf-minute-plot svg path.dim { opacity: 0.46; }
+.etf-minute-plot svg path.highlight { stroke-width: 2px; }
+
+.etf-minute-baseline {
+  stroke: var(--cs-color-chart-zero-line);
+  stroke-dasharray: 5 5;
+}
+
+.etf-minute-crosshair { stroke: color-mix(in srgb, var(--cs-etf-minute-series) 55%, transparent); }
+
+.etf-minute-marker {
+  stroke: var(--cs-etf-minute-series);
+  stroke-width: 2;
+  fill: var(--cs-color-bg-panel);
+}
+
+.etf-minute-hit-area { fill: transparent; cursor: crosshair; }
+
+.etf-minute-no-baseline {
+  position: absolute;
+  inset: 46% 0 auto;
+  text-align: center;
+  color: var(--cs-color-text-secondary);
+  pointer-events: none;
+}
+
+.etf-minute-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--cs-space-16);
+  flex-wrap: wrap;
+  margin-inline: var(--cs-space-8);
+  padding: var(--cs-space-16) 0 var(--cs-space-20);
+  border-top: 1px solid var(--cs-color-border-subtle);
+}
+
+.etf-minute-tooltip {
+  position: absolute;
+  z-index: 1;
+  width: 396px;
+  max-width: 100%;
+}
+
+/* Keep the gap next to a selected point within the tooltip's pointer area. */
+.etf-minute-tooltip::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+}
+
+.etf-minute-tooltip[data-side="right"]::before { right: 100%; }
+.etf-minute-tooltip[data-side="left"]::before { left: 100%; }
+
+.etf-minute-tooltip-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--cs-color-border-default);
+  border-radius: var(--cs-radius-card);
+  padding: var(--cs-space-16) var(--cs-space-20);
+  background: var(--cs-color-bg-panel-soft);
+  box-shadow: var(--cs-shadow-panel);
+  scrollbar-width: thin;
+}
+
+.etf-minute-tooltip-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--cs-space-10);
+  font-size: 13px;
+}
+
+.etf-minute-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cs-etf-minute-series);
+}
+
+.etf-minute-time-zone {
+  margin-left: auto;
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+}
+
+.etf-minute-readouts {
+  display: grid;
+  grid-template-columns: 1fr 1.18fr;
+  gap: var(--cs-space-12);
+  margin: var(--cs-space-16) 0 var(--cs-space-12);
+}
+
+.etf-minute-readouts dt {
+  color: var(--cs-color-text-secondary);
+  font-size: 12px;
+}
+
+.etf-minute-readouts dd {
+  margin: 4px 0 0;
+  font-size: 27px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.etf-minute-readouts small {
+  font-size: 12px;
+  color: var(--cs-color-text-secondary);
+  white-space: nowrap;
+}
+
+.etf-minute-multiple { color: var(--cs-etf-minute-series); }
+
+.etf-minute-details,
+.etf-minute-no-details {
+  border-top: 1px solid var(--cs-color-border-subtle);
+  padding-top: var(--cs-space-10);
+}
+
+.etf-minute-details-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--cs-space-8);
+  font-size: 12px;
+}
+
+.etf-minute-details-heading span,
+.etf-minute-no-details { color: var(--cs-color-text-secondary); }
+
+.etf-minute-no-details {
+  margin: 0;
+  font-size: 13px;
+}
+
+.etf-minute-details table {
+  table-layout: fixed;
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.etf-minute-details td {
+  padding: var(--cs-space-8) 0;
+  vertical-align: top;
+  line-height: 1.35;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.etf-minute-details td:first-child {
+  width: 28%;
+  padding-right: var(--cs-space-8);
+  font-size: 12px;
+  color: var(--cs-color-text-secondary);
+}
+
+.etf-minute-details td:last-child {
+  width: 24%;
+  text-align: right;
+}
+
+.etf-minute-rolling {
+  display: block;
+  width: fit-content;
+  padding: 2px 6px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: #1e2b3e;
+  color: #bad3ee;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.etf-minute-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

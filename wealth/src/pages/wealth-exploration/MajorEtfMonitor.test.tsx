@@ -6,6 +6,7 @@ import { EtfActivityPage } from "./EtfActivityPage";
 
 const MARKET_API = "/api/v1/wealth/market/etf-activity";
 const MAJOR_API = "/api/v1/wealth/market/major-etf-monitor";
+const MINUTE_API = `${MAJOR_API}/minute-volume`;
 const TREND = "主要ETF（国家队）成交额趋势";
 const QUOTES = "主要ETF（国家队）行情";
 const HEADERS = ["ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "净申购额（估算，亿元）"];
@@ -74,6 +75,7 @@ function deferred<T>() {
 function useFetchFixture(majorRequest: (init: RequestInit) => Promise<Response>) {
   const fetchMock = vi.fn((url: string, init: RequestInit) => {
     if (url === MAJOR_API) return majorRequest(init);
+    if (url === MINUTE_API) return Promise.resolve(json({ status: "empty", targetTradeDate: null, instruments: [], days: [] }));
     expect(url).toBe(MARKET_API);
     return Promise.resolve(json(MARKET));
   });
@@ -170,7 +172,7 @@ it("renders six fields and switches both monitor charts without moving the table
   expect(panel(QUOTES).getByRole("region", { name: "主要ETF 行情表体" })).toBe(body);
   expect(body.scrollTop).toBe(112);
   expect(panel("ETF 日成交额趋势").getByRole("button", { name: "1 个月" })).toHaveAttribute("aria-pressed", "true");
-  expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([MARKET_API, MAJOR_API]);
+  expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([MARKET_API, MAJOR_API, MINUTE_API]);
 });
 
 it("preserves zero and null dates without treating an incomplete total as zero", async () => {
@@ -289,7 +291,7 @@ it("can browse an all-missing share series with no turnover dates and distinguis
   expect(panel(QUOTES).getByText("3.959", { selector: "tbody tr:first-child td" })).toBeInTheDocument();
   expect(chart()).toBeInTheDocument();
   expect(panel(QUOTES).getByText("份额数据日")).toHaveTextContent("—");
-  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  fireEvent.click(panel(TREND).getByRole("button", { name: "重试" }));
   await panel(TREND).findByRole("group", { name: /主要ETF 净申购额趋势图/ });
   expect(range("3 个月")).toBeEnabled();
   expect(netChart().querySelectorAll(".major-etf-subscription-bar")).toHaveLength(0);
@@ -317,7 +319,7 @@ it("keeps the six headings through loading, HTTP failure, retry and empty respon
   assertHeaders();
   const originalChart = panel("ETF 日成交额趋势").getByRole("group");
   fireEvent.keyDown(originalChart, { key: "ArrowLeft" });
-  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "重试" }));
   expect(screen.getByText("正在读取主要ETF行情…")).toBeInTheDocument();
   retried.resolve(json(EMPTY));
   await panel(QUOTES).findByText("暂无可用的主要ETF行情");
@@ -328,8 +330,8 @@ it("keeps the six headings through loading, HTTP failure, retry and empty respon
   expect(range("3 个月")).toBeDisabled();
   expect(within(originalChart).getByRole("status")).toHaveTextContent("1800.00 亿");
   const paths = fetchMock.mock.calls.map(([url]) => url);
-  expect(paths.slice(0, 2).sort()).toEqual([MARKET_API, MAJOR_API]);
-  expect(paths.slice(2)).toEqual([MAJOR_API]);
+  expect(paths.slice(0, 3).sort()).toEqual([MARKET_API, MAJOR_API, MINUTE_API]);
+  expect(paths.slice(3)).toEqual([MAJOR_API]);
 });
 
 it("times out JSON reading, ignores a late response after retry and aborts a pending visit on unmount", async () => {

@@ -100,6 +100,8 @@ docs/
 - [财势探查｜ETF 动态低层设计 v1（第 3 阶段验收见 §12）](./pages/wealth-exploration/etf-activity-low-level-design-v1.md)
 - [财势探查｜主要ETF（国家队）监测技术实施方案 v1（第 3 阶段已验收收尾）](./pages/wealth-exploration/major-etf-monitor-implementation-design-v1.md)
 - [财势探查｜主要ETF（国家队）监测低层设计 v1（第 3 阶段验收见 §9）](./pages/wealth-exploration/major-etf-monitor-low-level-design-v1.md)
+- [财势探查｜主要ETF成交额异动监测产品设计 v1（交互已确认）](./pages/wealth-exploration/major-etf-minute-volume-product-design-v1.md)
+- [财势探查｜主要ETF成交额异动监测低层设计 v1（已接入本机 ETF 动态页）](./pages/wealth-exploration/major-etf-minute-volume-low-level-design-v1.md)
 - [财势探查｜主要ETF（国家队）净申赎监测方案 v1（页面已验收，筛查待正式 DG 接续验证）](./pages/wealth-exploration/major-etf-monitor-net-subscription-product-plan-v1.md)
 - [财势探查｜主要ETF（国家队）净申赎监测 LLD v1（页面验收见 §10，筛查开发审计见 §12）](./pages/wealth-exploration/major-etf-monitor-net-subscription-low-level-design-v1.md)
 - [沪深两融概览与走势开发方案 v1（本地交付已验收）](./pages/wealth-exploration/market-margin-implementation-design-v1.md)

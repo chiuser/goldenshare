@@ -23,6 +23,7 @@ def _response_headers(request: Request) -> dict[str, str]:
         "/api/v1/wealth/market/index-detail/debug/daily-waves",
         "/api/v1/wealth/market/etf-activity",
         "/api/v1/wealth/market/major-etf-monitor",
+        "/api/v1/wealth/market/major-etf-monitor/minute-volume",
         "/api/v1/wealth/market/market-margin",
     }:
         return {"Cache-Control": "no-store"}

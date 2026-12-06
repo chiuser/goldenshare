@@ -4,6 +4,7 @@ import { useEtfActivity } from "../../features/wealth-exploration/etf-activity/m
 import { EtfActivityChart } from "../../features/wealth-exploration/etf-activity/ui/EtfActivityChart";
 import { EtfActivityRanking } from "../../features/wealth-exploration/etf-activity/ui/EtfActivityRanking";
 import { MajorEtfMonitor } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMonitor";
+import { MajorEtfMinuteVolumePanel } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMinuteVolumePanel";
 import { Panel } from "../../shared/ui/Panel";
 import { RangeSwitch } from "../../shared/ui/RangeSwitch";
 import { WealthExplorationShell } from "./layout/WealthExplorationShell";
@@ -40,6 +41,7 @@ export function EtfActivityPage() {
             <EtfActivityRanking data={data} pending={pending} failed={error !== null} onRetry={retry} />
           </div>
           <MajorEtfMonitor />
+          <MajorEtfMinuteVolumePanel />
         </>
       )}
     </WealthExplorationShell>
