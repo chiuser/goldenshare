@@ -1,6 +1,6 @@
 # 主要 ETF（国家队）实时分钟行情方案与 LLD v1
 
-2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。ETF 分钟采集默认关闭，开市实测及发布验收仍待推进。
+2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。Prod 已部署 `cc157c2ec`，管理员确认 `etf_rt_min` 已初始化并关闭。该版本的三项隔离 Redis 集成用例均通过。开市源端验证、时序参数和正式启用仍待对应阶段推进。
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -154,6 +154,14 @@ Prod 主机部署 `27d330519` 后，使用独立 Redis 7.0.15 临时实例，通
 
 测试完成后临时 Redis 实例退出，测试目录已清理。采集时延、请求领取过期后接手以及正式配置发布分别按对应阶段验收。
 
-后续离线开发使用隔离配置库、模拟 Tushare 响应和模拟时钟，覆盖配置回显与发布、五周期的固定请求范围、旧线与部分到齐、休市关闭及收盘后最后一根。领取和提交的实际 Lua 脚本已用本地 LuaJIT 及 Redis 命令替身走通重复提交、明确到期和过期接手。新增领取和恢复的隔离 Redis 实例验收待运行。
+后续离线开发使用隔离配置库、模拟 Tushare 响应和模拟时钟，覆盖配置回显与发布、五周期的固定请求范围、旧线与部分到齐、休市关闭及收盘后最后一根。领取和提交的实际 Lua 脚本已用本地 LuaJIT 及 Redis 命令替身走通重复提交、明确到期和过期接手。
+
+Prod 主机核对部署 `cc157c2ec` 后，通过独立 Redis 7.0.15 临时实例和 Unix socket 运行 3 项集成用例，全部通过，耗时 3.58 秒。
+
+- `test_redis_window_partial_replay_complete_and_recovery` 验证旧线证据、分批到齐、重复提交及重新创建存储对象后的读回。
+- `test_redis_three_day_retention_and_bounded_series` 验证三日绝对到期、过期窗口拒绝写入、周期隔离和有序序列读取。
+- `test_redis_reclaims_expired_lease_and_preserves_unknown_attempt` 验证有效领取阻止重复领取，过期后允许接手，拒绝旧令牌提交，保留结果未知的原尝试和接手后的有效行情。
+
+临时实例和测试目录均已清理。ETF 分钟采集保持关闭，尚待开市取样验证源端字段、就绪时序和到齐参数。
 
 现有回归覆盖[采集器](/Users/congming/github/goldenshare/tests/test_realtime_collector_service.py)、[配置加载](/Users/congming/github/goldenshare/tests/test_realtime_runtime_config.py)、[状态存储](/Users/congming/github/goldenshare/tests/test_realtime_state_store.py)和[配置 API](/Users/congming/github/goldenshare/tests/web/test_ops_realtime_config_api.py)。新增用例应独立断言 ETF 源身份、出站次数、时间边界、到期和恢复。夹具标明官方或历史实测依据。
