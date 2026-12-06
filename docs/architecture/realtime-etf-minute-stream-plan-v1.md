@@ -1,6 +1,6 @@
 # 主要 ETF（国家队）实时分钟行情方案与 LLD v1
 
-2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已实现固定名单、K 线结束时间和 Redis 行情读写的离线部分。历史源站实测提供离线依据，配置中心接入、隔离 Redis 实例验收、固定 14 只的真实响应和调度参数仍待后续推进。
+2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已实现固定名单、K 线结束时间和 Redis 行情读写，两项隔离 Redis 集成测试通过。配置中心、采集调度接入和固定 14 只的开市实测仍待推进。
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -140,6 +140,13 @@ ETF 复用客户端的有界调用、通用频控和出站前回调。出站回�
 
 本轮离线读写验收限定一个交易日和固定名单，覆盖 Redis 中断后的读回、同一尝试重放、更早窗口过期、窗口与行情同时可读、截止缺口与旧源时刻。每次窗口读取至多 14 根，每次写入处理至多 14 根。存储恢复只读目标窗口，日内最终对账按前段推导的序列数和行数检查。
 
-2026-12-06 离线复核运行实际 Lua 写入脚本，以测试替身提供 Redis 命令和时钟。完整日写入并按 70 个序列读回 4,438 根，覆盖旧根、部分到齐、补齐、缺口、提交回执丢失后读回、重复提交及绝对到期。真 Redis 集成用例已编写，待使用隔离实例运行。上线时延仍以开市数据衡量。
+2026-12-06 离线复核运行实际 Lua 写入脚本，以测试替身提供 Redis 命令和时钟。完整日写入并按 70 个序列读回 4,438 根，覆盖旧根、部分到齐、补齐、缺口、提交回执丢失后读回、重复提交及绝对到期。
+
+Prod 主机部署 `27d330519` 后，使用独立 Redis 7.0.15 临时实例，通过 Unix socket 运行[两项集成用例](/Users/congming/github/goldenshare/tests/test_realtime_etf_rt_min.py)，合计 2 项通过，耗时 1.19 秒。
+
+- `test_redis_window_partial_replay_complete_and_recovery` 核对旧根只进入缺失证据、分批到齐、重新创建存储对象后读回和相同尝试不重复提交。用零成交额和高精度小数验证金额读回。后续回包值不同的代码记入冲突证据，保留首次已发布值和发布时间。
+- `test_redis_three_day_retention_and_bounded_series` 核对缺口结窗后拒绝追加、周期隔离、当日范围有序读回、日期过期后拒绝写入。用 Redis `EXPIRETIME` 核对窗口和行情键的到期时刻均为交易日加三个自然日的北京时间零点。
+
+测试完成后临时 Redis 实例退出，测试目录已清理。采集时延、请求领取过期后接手以及正式配置发布分别按对应阶段验收。
 
 现有回归覆盖[采集器](/Users/congming/github/goldenshare/tests/test_realtime_collector_service.py)、[配置加载](/Users/congming/github/goldenshare/tests/test_realtime_runtime_config.py)、[状态存储](/Users/congming/github/goldenshare/tests/test_realtime_state_store.py)和[配置 API](/Users/congming/github/goldenshare/tests/web/test_ops_realtime_config_api.py)。新增用例应独立断言 ETF 源身份、出站次数、时间边界、到期和恢复。夹具标明官方或历史实测依据。
