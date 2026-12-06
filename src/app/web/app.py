@@ -17,6 +17,7 @@ from src.foundation.config.announcement_archive import announcements_enabled
 from src.foundation.config.data_audit import data_audit_enabled
 from src.foundation.config.etf_activity import etf_activity_enabled
 from src.foundation.config.market_margin import market_margin_enabled
+from src.foundation.config.weekly_review import weekly_review_enabled
 from src.app.web.lifespan import web_lifespan
 from src.app.web.middleware import AccessLogMiddleware, RequestIdMiddleware
 from src.app.web.settings import FRONTEND_DIST_DIR, STATIC_DIR, WEALTH_DIST_DIR, get_web_settings
@@ -129,6 +130,8 @@ def wealth_app_subpath(subpath: str):  # type: ignore[no-untyped-def]
         return PlainTextResponse("当前部署不提供 ETF 动态模块", status_code=404)
     if subpath.rstrip("/") == "exploration/market-margin" and not market_margin_enabled(settings):
         return PlainTextResponse("当前部署不提供沪深两融走势", status_code=404)
+    if subpath.rstrip("/") == "exploration/weekly-review" and not weekly_review_enabled(settings):
+        return PlainTextResponse("当前部署不提供每周复盘", status_code=404)
     return _wealth_app_response()
 
 

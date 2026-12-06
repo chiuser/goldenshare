@@ -50,20 +50,25 @@ describe("WealthExplorationLandingPage", () => {
     expect(urls.some((url) => url.includes("sector-analysis"))).toBe(false);
     expect(urls.some((url) => url.includes("etf-activity"))).toBe(false);
     expect(urls.some((url) => url.includes("market-margin"))).toBe(false);
+    expect(urls.some((url) => url.includes("weekly-review"))).toBe(false);
     expect(screen.getByText("财势探查", { selector: ".current" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /成交额洞察/ })).not.toHaveClass("selected");
     expect(screen.getByRole("button", { name: /板块分析/ })).not.toHaveClass("selected");
     const shortcuts = within(screen.getByRole("region", { name: /页面内快捷入口/ }));
-    expect(shortcuts.getAllByRole("button")).toHaveLength(local ? 4 : 2);
+    expect(shortcuts.getAllByRole("button")).toHaveLength(local ? 5 : 2);
     if (local) {
       expect(shortcuts.getAllByRole("button")[2]).toHaveTextContent("ETF 动态");
       expect(shortcuts.getAllByRole("button")[3]).toHaveTextContent("两融走势");
+      expect(shortcuts.getAllByRole("button")[4]).toHaveTextContent("每周复盘");
       fireEvent.click(shortcuts.getByRole("button", { name: /两融走势/ }));
       expect(window.location.pathname).toBe("/wealth/exploration/market-margin");
       expect(window.location.search).toBe("");
+      fireEvent.click(shortcuts.getByRole("button", { name: /每周复盘/ }));
+      expect(window.location.pathname).toBe("/wealth/exploration/weekly-review");
     } else {
       expect(shortcuts.queryByRole("button", { name: /ETF 动态/ })).not.toBeInTheDocument();
       expect(shortcuts.queryByRole("button", { name: /两融走势/ })).not.toBeInTheDocument();
+      expect(shortcuts.queryByRole("button", { name: /每周复盘/ })).not.toBeInTheDocument();
     }
   });
 

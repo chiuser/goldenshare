@@ -1,0 +1,163 @@
+.panel.weekly-index-trend {
+  width: 60%;
+  padding: 13px 17px 25px;
+}
+
+.weekly-index-trend > .section-header {
+  min-height: 28px;
+  margin-bottom: 14px;
+}
+
+.weekly-index-trend > .section-header > .section-title {
+  font-size: 20px;
+  line-height: 28px;
+}
+
+.weekly-index-trend__week {
+  color: var(--cs-color-text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.weekly-index-trend__grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--cs-space-12);
+}
+
+.weekly-index-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  height: 114px;
+  padding: var(--cs-space-10);
+  border: 0;
+  border-radius: var(--cs-radius-card);
+  background: var(--cs-color-surface-card);
+  box-shadow: inset 0 0 0 1px var(--cs-color-border-subtle);
+  color: var(--cs-color-text-primary);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.weekly-index-card:hover {
+  background: var(--cs-color-surface-card-hover);
+  box-shadow: inset 0 0 0 1px var(--cs-color-border-strong);
+}
+
+.weekly-index-card:focus-visible {
+  outline: 2px solid var(--cs-color-brand);
+  outline-offset: 2px;
+}
+
+.weekly-index-card__header,
+.weekly-index-card__quote,
+.weekly-index-card__details {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.weekly-index-card__header {
+  height: 18px;
+  line-height: 18px;
+}
+
+.weekly-index-card__name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.weekly-index-card__code {
+  color: var(--cs-color-text-secondary);
+  font-size: 9px;
+}
+
+.weekly-index-card__quote {
+  height: 26px;
+  margin-top: 1px;
+}
+
+.weekly-index-card__point {
+  font-size: 17px;
+  line-height: 24px;
+}
+
+.weekly-index-card__summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 10px;
+  line-height: 13px;
+}
+
+.weekly-index-card__pending {
+  color: var(--cs-color-warning);
+}
+
+.weekly-index-card__details {
+  margin-top: 6px;
+}
+
+.weekly-index-card__range {
+  display: flex;
+  flex-direction: column;
+  color: var(--cs-color-text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.weekly-index-card__range > span {
+  display: flex;
+  align-items: center;
+  height: 14px;
+}
+
+.weekly-index-card__empty {
+  color: var(--cs-color-text-secondary);
+  font-size: 9px;
+}
+
+.weekly-candle-plot {
+  position: relative;
+  width: 34px;
+  height: 40px;
+}
+
+.weekly-candle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 13%;
+  transform: translateX(-50%);
+}
+
+.weekly-candle__wick,
+.weekly-candle__body {
+  position: absolute;
+  left: 50%;
+  background: currentColor;
+  transform: translateX(-50%);
+}
+
+.weekly-candle__wick { width: 1px; }
+.weekly-candle__body { width: 100%; border-radius: 1px; }
+.weekly-candle__body--flat { height: 1px; transform: translate(-50%, -50%); }
+
+.weekly-index-trend__skeleton {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--cs-space-12);
+}
+
+.weekly-index-trend__feedback {
+  display: flex;
+  min-height: 77px;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--cs-space-12);
+  color: var(--cs-color-text-secondary);
+}

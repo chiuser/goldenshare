@@ -17,6 +17,7 @@ import { MarketMarginPage } from "../../pages/wealth-exploration/MarketMarginPag
 import { SectorAnalysisPage } from "../../pages/wealth-exploration/SectorAnalysisPage";
 import { TurnoverInsightPage } from "../../pages/wealth-exploration/TurnoverInsightPage";
 import { WealthExplorationLandingPage } from "../../pages/wealth-exploration/WealthExplorationLandingPage";
+import { WeeklyReviewPage } from "../../pages/wealth-exploration/WeeklyReviewPage";
 import {
   addWealthRouteListener,
   buildSectorAnalysisDailyInsightPath,
@@ -82,6 +83,7 @@ export function WealthRouter() {
   if (explorationRoute.kind === "turnover-insight") return <TurnoverInsightPage search={location.search} />;
   if (explorationRoute.kind === "etf-activity") return <EtfActivityPage />;
   if (explorationRoute.kind === "market-margin") return <MarketMarginPage search={location.search} />;
+  if (explorationRoute.kind === "weekly-review") return <WeeklyReviewPage />;
   if (explorationRoute.kind === "sector-analysis-redirect") {
     return <ExplorationRedirect search={location.search} />;
   }

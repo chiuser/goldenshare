@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -52,6 +54,7 @@ from src.foundation.config.local_minute_capability import (
     resolve_local_minute_capability,
 )
 from src.foundation.config.settings import Settings, get_settings
+from src.foundation.config.weekly_review import weekly_review_enabled
 from src.ops.api.router import router as ops_router
 
 
@@ -253,6 +256,31 @@ def _include_local_market_margin(target_router: APIRouter, settings: Settings) -
 
 
 _include_local_market_margin(router, _settings)
+
+
+def _include_local_weekly_review(
+    target_router: APIRouter, settings: Settings, *, clock: Callable[[], datetime] = partial(datetime.now, UTC),
+) -> None:
+    if not weekly_review_enabled(settings):
+        return
+
+    from src.biz.api.wealth.market import weekly_review
+    from src.foundation.clients.local_lake.index_weekly_review_reader import IndexWeeklyReviewReader
+
+    configured_root = settings.goldenshare_lake_root.strip()
+    try:
+        root = Path(configured_root).expanduser().resolve() if configured_root else None
+        if root != FORMAL_LAKE_ROOT.resolve():
+            root = None
+    except (OSError, ValueError, RuntimeError):
+        root = None
+    target_router.include_router(weekly_review.build_router(
+        reader=IndexWeeklyReviewReader(root), auth_dependency=require_quote_access, error_factory=WebAppError,
+        clock=clock,
+    ))
+
+
+_include_local_weekly_review(router, _settings)
 
 
 include_data_center(router)

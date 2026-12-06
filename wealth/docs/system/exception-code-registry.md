@@ -472,3 +472,13 @@ HTTP异常仍复用已登记XXMF_*，没有新增HTTP异常码。200响应的rea
 | code | module | severity | userVisible | debugOnly | meaning | trigger | frontendAction | owner | phase | status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `WEALTH_MARKET_MARGIN_SOURCE_UNAVAILABLE` | `marketMargin` | error | false | false | HTTP 503，本地两融行情事实来源暂不可读取 | 正式 DG 根无效、读取失败、必需物理列不可用或后端读取超时 | 显示「两融数据暂不可读取，请重试」，由用户发起重试 | biz-api | Phase-1 | active |
+
+<a id="weekly-review-local-api"></a>
+
+## 每周复盘本地 API（2026-12-06）
+
+适用于 `GET /api/v1/wealth/market/weekly-review/major-index-trend`，与[首期 LLD](../pages/wealth-exploration/weekly-review-low-level-design-v1.md)一并评审。日线未发布、周线正常晚到和单卡缺数由成功响应中的业务状态表达。
+
+| code | module | severity | userVisible | debugOnly | meaning | trigger | frontendAction | owner | phase | status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `WEALTH_WEEKLY_REVIEW_SOURCE_UNAVAILABLE` | `weeklyReview` | error | false | false | HTTP 503，本机 DG 主要指数周走势暂不可读取 | 正式根无效、名单配置失效、日历或目标文件读取异常、源合同破坏或读取超时 | 显示「主要指数周走势暂不可读取」与「重试」 | biz-api | Phase-1 | active |
