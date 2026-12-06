@@ -8,6 +8,7 @@ from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeCo
 from src.foundation.realtime import build_realtime_runtime_config_from_json, load_realtime_runtime_config
 from src.foundation.realtime.runtime_config_seed_service import (
     DEFAULT_ETF_RT_DAILY_RUNTIME_CONFIG,
+    DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG,
     DEFAULT_STOCK_RT_DAILY_RUNTIME_CONFIG,
     DEFAULT_STOCK_RT_MIN_RUNTIME_CONFIG,
 )
@@ -24,6 +25,7 @@ def seed_realtime_runtime_config(
     daily: dict | None = None,
     minute: dict | None = None,
     etf: dict | None = None,
+    etf_min: dict | None = None,
 ) -> None:
     daily_config = _merged_config(DEFAULT_DAILY_RUNTIME_CONFIG, daily)
     minute_config = _merged_config(DEFAULT_MIN_RUNTIME_CONFIG, minute)
@@ -55,6 +57,13 @@ def seed_realtime_runtime_config(
             requires_collector_restart=True,
         )
     )
+    session.merge(
+        RealtimeRuntimeConfigRecord(
+            object_key="etf_rt_min", object_kind="collector_feed",
+            runtime_config_json=_merged_config(DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG, etf_min),
+            version=1, requires_collector_restart=True,
+        )
+    )
     session.commit()
 
 
@@ -74,17 +83,21 @@ def make_realtime_runtime_config(
     daily: dict | None = None,
     minute: dict | None = None,
     etf: dict | None = None,
+    etf_min: dict | None = None,
     daily_version: int = 0,
     minute_version: int = 0,
     etf_version: int = 0,
+    etf_min_version: int = 0,
 ):
     return build_realtime_runtime_config_from_json(
         daily_config=_merged_config(DEFAULT_DAILY_RUNTIME_CONFIG, daily),
         minute_config=_merged_config(DEFAULT_MIN_RUNTIME_CONFIG, minute),
         etf_config=_merged_config(DEFAULT_ETF_RUNTIME_CONFIG, etf),
+        etf_min_config=_merged_config(DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG, etf_min),
         daily_version=daily_version,
         minute_version=minute_version,
         etf_version=etf_version,
+        etf_min_version=etf_min_version,
     )
 
 

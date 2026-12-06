@@ -12,6 +12,7 @@ from src.foundation.realtime.runtime_config import (
     RealtimeFeedStorageConfig,
     RealtimeEtfRtDailyConfig,
     RealtimeEtfRtDailyRequestSegment,
+    RealtimeEtfRtMinConfig,
     RealtimeRuntimeConfig,
     RealtimeStockRtDailyConfig,
     RealtimeStockRtMinConfig,
@@ -46,6 +47,7 @@ def _runtime_config() -> RealtimeRuntimeConfig:
     )
     return RealtimeRuntimeConfig(
         redis_url="redis://example/0",
+        etf_rt_min=RealtimeEtfRtMinConfig(version=0, enabled=False),
         stock_rt_daily=RealtimeStockRtDailyConfig(
             version=0,
             feed_key="tushare_stock_rt_k",
@@ -110,9 +112,9 @@ def test_realtime_runtime_config_seed_dry_run_does_not_write() -> None:
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=True, runtime_config=_runtime_config())
 
     assert report.dry_run is True
-    assert report.created_count == 3
+    assert report.created_count == 4
     assert report.skipped_count == 0
-    assert [item.object_key for item in report.items] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily"]
+    assert [item.object_key for item in report.items] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min"]
     assert _row_count(session) == 0
 
 
@@ -121,7 +123,7 @@ def test_realtime_runtime_config_seed_apply_creates_required_rows() -> None:
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False, runtime_config=_runtime_config())
 
-    assert report.created_count == 3
+    assert report.created_count == 4
     assert report.skipped_count == 0
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")
@@ -135,7 +137,7 @@ def test_realtime_runtime_config_seed_apply_creates_required_rows() -> None:
     assert daily.version == 1
     assert minute.requires_collector_restart is True
     assert etf.requires_collector_restart is True
-    assert _row_count(session) == 3
+    assert _row_count(session) == 4
 
 
 def test_realtime_runtime_config_seed_default_template_creates_required_rows() -> None:
@@ -143,7 +145,7 @@ def test_realtime_runtime_config_seed_default_template_creates_required_rows() -
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False)
 
-    assert report.created_count == 3
+    assert report.created_count == 4
     assert report.skipped_count == 0
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")
@@ -196,6 +198,33 @@ def test_realtime_runtime_config_seed_does_not_persist_locked_fields() -> None:
     assert etf.runtime_config_json["source_timeout_seconds"] == 20
 
 
+def test_etf_min_initialization_only_adds_the_disabled_fourth_row() -> None:
+    session = _session()
+    service = RealtimeRuntimeConfigSeedService()
+    service.run(session, dry_run=False)
+    session.delete(session.get(RealtimeRuntimeConfigRecord, "etf_rt_min"))
+    daily = session.get(RealtimeRuntimeConfigRecord, "etf_rt_daily")
+    daily.version = 7
+    session.commit()
+
+    assert service.run(session).created_count == 1
+    assert _row_count(session) == 3
+    assert service.run(session, dry_run=False).created_count == 1
+    assert service.run(session, dry_run=False).created_count == 0
+    assert _row_count(session) == 4
+    assert daily.version == 7
+    minute = session.get(RealtimeRuntimeConfigRecord, "etf_rt_min")
+    assert minute.runtime_config_json == {
+        "enabled": False,
+        "first_request_delay_seconds": None,
+        "retry_offsets_seconds": None,
+        "window_deadline_seconds": None,
+        "source_timeout_seconds": None,
+        "lease_ttl_seconds": None,
+        "max_response_bytes": None,
+    }
+
+
 def test_realtime_runtime_config_seed_skips_existing_rows_without_overwrite() -> None:
     session = _session()
     session.add(
@@ -211,7 +240,7 @@ def test_realtime_runtime_config_seed_skips_existing_rows_without_overwrite() ->
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False, runtime_config=_runtime_config())
 
-    assert report.created_count == 2
+    assert report.created_count == 3
     assert report.skipped_count == 1
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")

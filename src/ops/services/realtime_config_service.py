@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from src.app.exceptions import WebAppError
 from src.app.models.app_user import AppUser
+from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
 from src.foundation.realtime import (
     STOCK_RT_MIN_ALLOWED_FREQS,
@@ -24,6 +25,8 @@ from src.foundation.realtime.config_apply_state import REALTIME_CONFIG_APPLY_STA
 from src.foundation.realtime.config_catalog import (
     ETF_RT_DAILY_CATALOG,
     ETF_RT_DAILY_OBJECT_KEY,
+    ETF_RT_MIN_CATALOG,
+    ETF_RT_MIN_OBJECT_KEY,
     STOCK_RT_DAILY_CATALOG,
     STOCK_RT_DAILY_OBJECT_KEY,
     STOCK_RT_MIN_CATALOG,
@@ -31,6 +34,7 @@ from src.foundation.realtime.config_catalog import (
     STOCK_RT_MIN_OBJECT_KEY,
     RealtimeConfigCatalogEntry,
 )
+from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS, ETF_RT_MIN_RETENTION_DAYS
 from src.ops.models.ops.config_revision import ConfigRevision
 from src.ops.schemas.realtime_config import (
     RealtimeConfigDiffItem,
@@ -125,6 +129,15 @@ _ETF_EDITABLE_FIELDS = (
     _EditableFieldSpec("source_timeout_seconds", "源请求超时秒数", "number_input", _INTEGER_FIELD),
 )
 
+_ETF_MIN_EDITABLE_FIELDS = (
+    _EditableFieldSpec("enabled", "是否启用", "switch", _BOOLEAN_FIELD),
+    _EditableFieldSpec("first_request_delay_seconds", "首次请求等待秒数", "number_input", _INTEGER_FIELD),
+    _EditableFieldSpec("retry_offsets_seconds", "补取偏移秒数", "number_list", "integer_array"),
+    _EditableFieldSpec("window_deadline_seconds", "窗口截止秒数", "number_input", _INTEGER_FIELD),
+    _EditableFieldSpec("source_timeout_seconds", "源请求超时秒数", "number_input", _INTEGER_FIELD),
+    _EditableFieldSpec("lease_ttl_seconds", "领取有效秒数", "number_input", _INTEGER_FIELD),
+    _EditableFieldSpec("max_response_bytes", "响应大小上限（字节）", "number_input", _INTEGER_FIELD),
+)
 
 _OBJECT_SPECS: dict[str, _RealtimeConfigObjectSpec] = {
     STOCK_RT_DAILY_OBJECT_KEY: _RealtimeConfigObjectSpec(
@@ -141,6 +154,11 @@ _OBJECT_SPECS: dict[str, _RealtimeConfigObjectSpec] = {
         catalog=ETF_RT_DAILY_CATALOG,
         editable_fields=_ETF_EDITABLE_FIELDS,
         locked_fields=("source_api_name", "exchange", "collection_sessions", "ts_code_pattern", "feed_key", "request_segments"),
+    ),
+    ETF_RT_MIN_OBJECT_KEY: _RealtimeConfigObjectSpec(
+        catalog=ETF_RT_MIN_CATALOG,
+        editable_fields=_ETF_MIN_EDITABLE_FIELDS,
+        locked_fields=("source_api_name", "exchange", "collection_sessions", "ts_codes", "periods", "retention_days", "feed_key_pattern"),
     ),
 }
 
@@ -357,9 +375,11 @@ def _build_valid_runtime_config(records: dict[str, RealtimeRuntimeConfigRecord])
             daily_config=records[STOCK_RT_DAILY_OBJECT_KEY].runtime_config_json,
             minute_config=records[STOCK_RT_MIN_OBJECT_KEY].runtime_config_json,
             etf_config=records[ETF_RT_DAILY_OBJECT_KEY].runtime_config_json,
+            etf_min_config=records[ETF_RT_MIN_OBJECT_KEY].runtime_config_json,
             daily_version=records[STOCK_RT_DAILY_OBJECT_KEY].version,
             minute_version=records[STOCK_RT_MIN_OBJECT_KEY].version,
             etf_version=records[ETF_RT_DAILY_OBJECT_KEY].version,
+            etf_min_version=records[ETF_RT_MIN_OBJECT_KEY].version,
         )
     except RealtimeRuntimeConfigError as exc:
         raise WebAppError(status_code=422, code="validation_error", message=str(exc)) from exc
@@ -383,21 +403,15 @@ def _validate_candidate(
         return _CandidateValidationResult(normalized_config={}, errors=errors, diff=[])
 
     candidate = {field.key: runtime_config[field.key] for field in spec.editable_fields if field.key in runtime_config}
-    daily_config = dict(records[STOCK_RT_DAILY_OBJECT_KEY].runtime_config_json)
-    minute_config = dict(records[STOCK_RT_MIN_OBJECT_KEY].runtime_config_json)
-    etf_config = dict(records[ETF_RT_DAILY_OBJECT_KEY].runtime_config_json)
-    if object_key == STOCK_RT_DAILY_OBJECT_KEY:
-        daily_config = candidate
-    elif object_key == STOCK_RT_MIN_OBJECT_KEY:
-        minute_config = candidate
-    else:
-        etf_config = candidate
+    configs = {key: record.runtime_config_json for key, record in records.items()}
+    configs[object_key] = candidate
 
     try:
         runtime = build_realtime_runtime_config_from_json(
-            daily_config=daily_config,
-            minute_config=minute_config,
-            etf_config=etf_config,
+            daily_config=configs[STOCK_RT_DAILY_OBJECT_KEY],
+            minute_config=configs[STOCK_RT_MIN_OBJECT_KEY],
+            etf_config=configs[ETF_RT_DAILY_OBJECT_KEY],
+            etf_min_config=configs[ETF_RT_MIN_OBJECT_KEY],
         )
     except RealtimeRuntimeConfigError as exc:
         return _CandidateValidationResult(
@@ -583,6 +597,9 @@ def _effective_config_for_object(
     spec: _RealtimeConfigObjectSpec,
     runtime: Any,
 ) -> dict[str, Any]:
+    if spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
+        return runtime.etf_rt_min.editable_config()
+
     if spec.catalog.object_key == STOCK_RT_DAILY_OBJECT_KEY:
         config = runtime.stock_rt_daily
         return {
@@ -636,6 +653,13 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
         "collection_sessions": catalog.collection_sessions,
         "ts_code_pattern": catalog.ts_code_pattern,
     }
+    if catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
+        payload.pop("ts_code_pattern")
+        payload.update(
+            ts_codes=list(load_major_etf_watchlist()),
+            periods=list(ETF_RT_MIN_PERIODS),
+            retention_days=ETF_RT_MIN_RETENTION_DAYS,
+        )
     if catalog.feed_key:
         payload["feed_key"] = catalog.feed_key
     if catalog.feed_key_prefix:
@@ -657,6 +681,9 @@ def _locked_field_label(key: str) -> str:
         "feed_key": "Redis Feed Key",
         "feed_key_pattern": "Redis Feed Key 规则",
         "request_segments": "源站请求段",
+        "ts_codes": "ETF 名单",
+        "periods": "分钟周期",
+        "retention_days": "行情保留自然日",
     }.get(key, key)
 
 
@@ -665,6 +692,8 @@ def _impact_for_spec(spec: _RealtimeConfigObjectSpec) -> RealtimeConfigImpact:
         affected_feeds = [STOCK_RT_DAILY_CATALOG.feed_key or ""]
     elif spec.catalog.object_key == STOCK_RT_MIN_OBJECT_KEY:
         affected_feeds = [f"{STOCK_RT_MIN_FEED_KEY_PREFIX}_{freq.lower()}" for freq in STOCK_RT_MIN_ALLOWED_FREQS]
+    elif spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
+        affected_feeds = [f"{ETF_RT_MIN_CATALOG.feed_key_prefix}_{freq}" for freq in ETF_RT_MIN_PERIODS]
     else:
         affected_feeds = [ETF_RT_DAILY_CATALOG.feed_key or ""]
     return RealtimeConfigImpact(

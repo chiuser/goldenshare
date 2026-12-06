@@ -3,6 +3,7 @@ export type RealtimeConfigValue =
   | number
   | boolean
   | string[]
+  | number[]
   | null
   | Record<string, unknown>;
 
@@ -15,7 +16,7 @@ export interface RealtimeConfigField {
   key: string;
   label: string;
   editable: boolean;
-  control: "switch" | "number_input" | "checkbox_group" | "locked_text" | string;
+  control: "switch" | "number_input" | "number_list" | "checkbox_group" | "locked_text" | string;
   value_type: string;
   options: RealtimeConfigFieldOption[];
 }

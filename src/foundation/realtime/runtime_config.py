@@ -13,6 +13,8 @@ from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeCo
 from src.foundation.realtime.config_catalog import (
     ETF_RT_DAILY_CATALOG,
     ETF_RT_DAILY_OBJECT_KEY,
+    ETF_RT_MIN_CATALOG,
+    ETF_RT_MIN_OBJECT_KEY,
     STOCK_RT_DAILY_CATALOG,
     STOCK_RT_DAILY_OBJECT_KEY,
     STOCK_RT_MIN_CATALOG,
@@ -27,6 +29,13 @@ from src.foundation.realtime.constants import (
 
 
 STOCK_RT_MIN_ALLOWED_FREQS = ("1MIN", "5MIN", "15MIN", "30MIN", "60MIN")
+ETF_RT_MIN_NUMERIC_FIELDS = (
+    "first_request_delay_seconds",
+    "window_deadline_seconds",
+    "source_timeout_seconds",
+    "lease_ttl_seconds",
+    "max_response_bytes",
+)
 
 
 class RealtimeRuntimeConfigError(ValueError):
@@ -107,11 +116,33 @@ class RealtimeEtfRtDailyConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RealtimeEtfRtMinConfig:
+    version: int
+    enabled: bool
+    first_request_delay_seconds: int | None = None
+    retry_offsets_seconds: tuple[int, ...] | None = None
+    window_deadline_seconds: int | None = None
+    source_timeout_seconds: int | None = None
+    lease_ttl_seconds: int | None = None
+    max_response_bytes: int | None = None
+
+    def editable_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            **{key: getattr(self, key) for key in ETF_RT_MIN_NUMERIC_FIELDS},
+            "retry_offsets_seconds": (
+                list(self.retry_offsets_seconds) if self.retry_offsets_seconds is not None else None
+            ),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class RealtimeRuntimeConfig:
     redis_url: str
     stock_rt_daily: RealtimeStockRtDailyConfig
     stock_rt_min: RealtimeStockRtMinConfig
     etf_rt_daily: RealtimeEtfRtDailyConfig
+    etf_rt_min: RealtimeEtfRtMinConfig
 
 
 def get_realtime_runtime_config(
@@ -133,13 +164,16 @@ def load_realtime_runtime_config(
     daily_record = _get_required_record(session, STOCK_RT_DAILY_OBJECT_KEY, expected_kind=STOCK_RT_DAILY_CATALOG.object_kind)
     minute_record = _get_required_record(session, STOCK_RT_MIN_OBJECT_KEY, expected_kind=STOCK_RT_MIN_CATALOG.object_kind)
     etf_record = _get_required_record(session, ETF_RT_DAILY_OBJECT_KEY, expected_kind=ETF_RT_DAILY_CATALOG.object_kind)
+    etf_min_record = _get_required_record(session, ETF_RT_MIN_OBJECT_KEY, expected_kind=ETF_RT_MIN_CATALOG.object_kind)
     return build_realtime_runtime_config_from_json(
         daily_config=daily_record.runtime_config_json,
         minute_config=minute_record.runtime_config_json,
         etf_config=etf_record.runtime_config_json,
+        etf_min_config=etf_min_record.runtime_config_json,
         daily_version=daily_record.version,
         minute_version=minute_record.version,
         etf_version=etf_record.version,
+        etf_min_version=etf_min_record.version,
         settings=settings,
     )
 
@@ -180,9 +214,11 @@ def build_realtime_runtime_config_from_json(
     daily_config: Mapping[str, Any],
     minute_config: Mapping[str, Any],
     etf_config: Mapping[str, Any],
+    etf_min_config: Mapping[str, Any],
     daily_version: int = 0,
     minute_version: int = 0,
     etf_version: int = 0,
+    etf_min_version: int = 0,
     settings: Settings | None = None,
 ) -> RealtimeRuntimeConfig:
     source_settings = settings or get_settings()
@@ -194,6 +230,46 @@ def build_realtime_runtime_config_from_json(
         stock_rt_daily=stock_rt_daily,
         stock_rt_min=stock_rt_min,
         etf_rt_daily=etf_rt_daily,
+        etf_rt_min=_build_etf_rt_min_config(etf_min_config, version=etf_min_version),
+    )
+
+
+def _build_etf_rt_min_config(raw: Mapping[str, Any], *, version: int) -> RealtimeEtfRtMinConfig:
+    enabled = raw.get("enabled")
+    if not isinstance(enabled, bool):
+        raise RealtimeRuntimeConfigError("etf_rt_min.enabled 必须是布尔值")
+    numbers = {key: raw.get(key) for key in ETF_RT_MIN_NUMERIC_FIELDS}
+    for key, value in numbers.items():
+        minimum = 0 if key == "first_request_delay_seconds" else 1
+        if value is None and not enabled:
+            continue
+        if type(value) is not int or value < minimum:
+            raise RealtimeRuntimeConfigError(f"etf_rt_min.{key} 必须是大于等于 {minimum} 的整数")
+
+    offsets = raw.get("retry_offsets_seconds")
+    if enabled or offsets is not None:
+        if not isinstance(offsets, list) or any(type(value) is not int or value <= 0 for value in offsets):
+            raise RealtimeRuntimeConfigError("etf_rt_min.retry_offsets_seconds 必须是正整数数组")
+        if any(left >= right for left, right in zip(offsets, offsets[1:])):
+            raise RealtimeRuntimeConfigError("etf_rt_min.retry_offsets_seconds 必须严格递增")
+
+    first = numbers["first_request_delay_seconds"]
+    deadline = numbers["window_deadline_seconds"]
+    timeout = numbers["source_timeout_seconds"]
+    lease = numbers["lease_ttl_seconds"]
+    if first is not None and deadline is not None and first + (timeout or 0) >= deadline:
+        raise RealtimeRuntimeConfigError("ETF 分钟首次请求须能在窗口截止前完成")
+    if offsets and (
+        (first is not None and offsets[0] <= first) or (deadline is not None and offsets[-1] >= deadline)
+    ):
+        raise RealtimeRuntimeConfigError("ETF 分钟补取偏移须晚于首次请求且早于窗口截止")
+    if timeout is not None and lease is not None and timeout >= lease:
+        raise RealtimeRuntimeConfigError("ETF 分钟源请求超时须小于领取有效期")
+    return RealtimeEtfRtMinConfig(
+        version=version,
+        enabled=enabled,
+        retry_offsets_seconds=tuple(offsets) if offsets is not None else None,
+        **numbers,
     )
 
 

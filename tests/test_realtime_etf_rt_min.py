@@ -15,8 +15,8 @@ from redis import Redis
 from redis.exceptions import ConnectionError
 
 from src.foundation.config import major_etf_watchlist
-from src.foundation.realtime.etf_rt_min import EtfMinuteBar, etf_minute_end_times
-from src.foundation.realtime.etf_rt_min_store import EtfMinuteAttempt, EtfMinuteSourceObservation, EtfMinuteStore
+from src.foundation.realtime.etf_rt_min import EtfMinuteBar, EtfMinuteSourceObservation, etf_minute_end_times
+from src.foundation.realtime.etf_rt_min_store import EtfMinuteAttempt, EtfMinuteStore
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
 
@@ -104,17 +104,18 @@ def test_store_writes_only_valid_identity_and_absolute_expiry() -> None:
 
     assert store.write_etf_minute_window(SAMPLE_DATE, "1min", end, [row], attempt=attempt(end, 1))
     _, key_count, *args = client.eval.call_args.args
-    assert key_count == 15
+    assert key_count == 16
     assert args[0] == "rt:etf:min:windows:2026-12-04:1min"
     assert args[1] == "rt:etf:min:bars:2026-12-04:1min:510300.SH"
-    minute, expiry, closure, supplied_attempt, bars, close = args[15:]
+    assert args[15] == "rt:etf:min:lease:2026-12-04:1min:10:30"
+    minute, expiry, closure, supplied_attempt, bars, close, token, deadline, reason = args[16:]
     assert minute == "10:30"
     assert expiry == int(datetime(2026, 12, 6, 16, tzinfo=timezone.utc).timestamp())
     assert closure == int(datetime(2026, 12, 4, 2, 30, tzinfo=timezone.utc).timestamp())
     assert json.loads(supplied_attempt)["target_row_count"] == 1
     assert json.loads(bars)[0]["values"]["amount_yuan"] == "82176543.0123456789"
     assert json.loads(bars)[1:] == [None] * 13
-    assert close == 0
+    assert (close, token, deadline, reason) == (0, "", "", "")
 
 
 def test_redis_errors_are_not_reported_as_missing_bars() -> None:
@@ -233,3 +234,43 @@ def test_redis_three_day_retention_and_bounded_series(redis_client) -> None:
     assert not store.write_etf_minute_window(expired_date, "1min", expired_end, [], close_window=True)
     assert store.read_etf_minute_window(expired_date, "1min", expired_end).state == "expired"
     assert not redis_client.exists(f"rt:etf:min:windows:{expired_date}:1min")
+
+
+def test_redis_reclaims_expired_lease_and_preserves_unknown_attempt(redis_client) -> None:
+    seconds, _ = redis_client.time()
+    now = datetime.fromtimestamp(seconds, CN_TIMEZONE)
+    trade_date = now.date() - timedelta(days=1)
+    end = at(trade_date, 10, 30)
+    deadline = now + timedelta(seconds=30)
+    store = EtfMinuteStore(redis_client)
+    target = (trade_date, "1min", end)
+    first = EtfMinuteAttempt(1, now, None, "unknown", 0)
+    assert store.start_window_attempt(
+        end, "1min", token="first", slot_at=now, deadline_at=deadline, timeout=2, lease_ttl=10, attempt=first
+    )
+    assert not store.start_window_attempt(
+        end, "1min", token="second", slot_at=now, deadline_at=deadline, timeout=2, lease_ttl=10,
+        attempt=replace(first, attempt_id=2),
+    )
+    assert store.read_day_progress(trade_date, {"1min": (end,)})["1min", end].last_attempt_id == 1
+    assert not store.write_etf_minute_window(*target, (), close_window=True, deadline_at=deadline)
+
+    # Simulate lease expiry using Redis itself; the persisted unknown attempt remains.
+    assert redis_client.expireat(f"rt:etf:min:lease:{trade_date}:1min:10:30", seconds)
+    resumed = EtfMinuteStore(redis_client)
+    assert resumed.start_window_attempt(
+        end, "1min", token="second", slot_at=now, deadline_at=deadline, timeout=2, lease_ttl=10,
+        attempt=replace(first, attempt_id=2),
+    )
+    result = replace(first, returned_at=now, outcome="response", source_row_count=1)
+    assert not store.write_etf_minute_window(
+        *target, [bar(end, WATCHLIST[0], "9")], attempt=result, lease_token="first", deadline_at=deadline
+    )
+    assert resumed.write_etf_minute_window(
+        *target, [bar(end, WATCHLIST[0], "3.0001")], attempt=replace(result, attempt_id=2),
+        lease_token="second", deadline_at=deadline,
+    )
+    window = resumed.read_etf_minute_window(*target)
+    assert window.bars[0].amount_yuan == Decimal("3.0001")
+    assert [item.outcome for item in window.attempts] == ["unknown", "response"]
+    assert not redis_client.exists(f"rt:etf:min:lease:{trade_date}:1min:10:30")

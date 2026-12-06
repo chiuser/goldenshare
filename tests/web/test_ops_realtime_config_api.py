@@ -50,7 +50,7 @@ def test_realtime_config_list_and_detail_return_field_metadata(app_client, user_
     list_response = app_client.get("/api/v1/ops/realtime/config/objects", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()
-    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily"]
+    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min"]
     assert list_payload["items"][0]["apply_state"]["status"] == "unknown"
     assert list_payload["items"][0]["apply_state"]["restart_pending"] is None
 
@@ -78,6 +78,41 @@ def test_realtime_config_list_and_detail_return_field_metadata(app_client, user_
     ]
     assert etf_fields["request_segments"]["editable"] is False
     assert etf_fields["source_timeout_seconds"]["editable"] is True
+
+
+def test_etf_min_offsets_and_initial_disabled_configuration(app_client, user_factory, db_session) -> None:
+    headers = _login_headers(app_client, user_factory)
+    path = "/api/v1/ops/realtime/config/objects/etf_rt_min"
+    detail = _get_detail(app_client, headers, "etf_rt_min")
+    draft = detail["effective_config"]
+    assert draft["enabled"] is False and draft["retry_offsets_seconds"] is None
+    assert len(detail["locked_config"]["ts_codes"]) == 14
+    assert detail["locked_config"]["periods"] == ["1min", "5min", "15min", "30min", "60min"]
+    assert next(field for field in detail["fields"] if field["key"] == "retry_offsets_seconds")["control"] == "number_list"
+    for change in (
+        {"enabled": True}, {"retry_offsets_seconds": ["5"]}, {"retry_offsets_seconds": [True]},
+        {"retry_offsets_seconds": [5, 4]}, {"retry_offsets_seconds": [5, 5]}, {"ts_codes": []},
+    ):
+        validation = app_client.post(f"{path}/validate", headers=headers, json={"runtime_config": {**draft, **change}})
+        assert validation.status_code == 200 and not validation.json()["valid"]
+    valid_enabled = {
+        "enabled": True, "first_request_delay_seconds": 2, "retry_offsets_seconds": [5, 9],
+        "source_timeout_seconds": 3, "lease_ttl_seconds": 6, "window_deadline_seconds": 20,
+        "max_response_bytes": 4000,
+    }
+    validation = app_client.post(f"{path}/validate", headers=headers, json={"runtime_config": valid_enabled})
+    assert validation.json()["valid"]
+
+    response = app_client.put(
+        path, headers=headers,
+        json={"version": detail["version"], "runtime_config": {**draft, "retry_offsets_seconds": []}},
+    )
+    assert response.status_code == 200 and response.json()["effective_config"]["retry_offsets_seconds"] == []
+    record = db_session.get(RealtimeRuntimeConfigRecord, "etf_rt_min")
+    assert record.runtime_config_json["retry_offsets_seconds"] == [] and record.version == 2
+    revisions = app_client.get(f"{path}/revisions", headers=headers).json()
+    assert revisions["total"] == 1
+    assert db_session.get(RealtimeRuntimeConfigRecord, "etf_rt_daily").version == 1
 
 
 def test_realtime_config_apply_state_reports_applied_and_pending(app_client, user_factory) -> None:

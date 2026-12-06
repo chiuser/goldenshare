@@ -4,9 +4,12 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from src.foundation.realtime.redis_keys import RealtimeRedisKeys
+
+if TYPE_CHECKING:
+    from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
 
 
 class RealtimeStateStoreUnavailable(RuntimeError):
@@ -85,6 +88,11 @@ class RealtimeStateStore(Protocol):
 class RedisRealtimeStateStore:
     def __init__(self, client: Any) -> None:
         self._client = client
+
+    def etf_minute_store(self) -> EtfMinuteStore:
+        from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
+
+        return EtfMinuteStore(self._client)
 
     @classmethod
     def from_url(cls, redis_url: str) -> "RedisRealtimeStateStore":

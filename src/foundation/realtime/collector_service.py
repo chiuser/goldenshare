@@ -16,7 +16,9 @@ from src.foundation.realtime.config_apply_state import (
 )
 from src.foundation.realtime.runtime_config import RealtimeRuntimeConfig, get_realtime_runtime_config
 from src.foundation.realtime.etf_rt_daily import EtfRtDailyCollector, EtfRtDailyCycleResult
-from src.foundation.realtime.state_store import RealtimeStateStore, RealtimeStateStoreUnavailable
+from src.foundation.realtime.etf_rt_min_collector import EtfRtMinCollector, EtfRtMinCycleResult
+from src.foundation.realtime.constants import ETF_RT_MIN_FEED_KEY_PREFIX
+from src.foundation.realtime.state_store import RedisRealtimeStateStore, RealtimeStateStore, RealtimeStateStoreUnavailable
 from src.foundation.realtime.stock_rt_daily import StockRtDailyCollector, StockRtDailyCycleResult
 from src.foundation.realtime.stock_rt_min import StockRtMinCollector, StockRtMinCycleResult
 
@@ -53,6 +55,7 @@ class RealtimeCollectorService:
         daily_collector: StockRtDailyCollector | None = None,
         stock_rt_min_collector: StockRtMinCollector | None = None,
         etf_rt_daily_collector: EtfRtDailyCollector | None = None,
+        etf_rt_min_collector: EtfRtMinCollector | None = None,
         monotonic_provider: Callable[[], float] | None = None,
         collector_id: str | None = None,
     ) -> None:
@@ -75,6 +78,11 @@ class RealtimeCollectorService:
             config=self._config.etf_rt_daily,
             collector_id=self._collector_id,
         )
+        self._etf_rt_min_collector = etf_rt_min_collector
+        if self._config.etf_rt_min.enabled and etf_rt_min_collector is None and isinstance(store, RedisRealtimeStateStore):
+            self._etf_rt_min_collector = EtfRtMinCollector(
+                config=self._config.etf_rt_min, store=store.etf_minute_store(), health_store=store,
+            )
         self._monotonic_provider = monotonic_provider or time.monotonic
         self._next_due_at: dict[str, float] = {}
 
@@ -108,6 +116,20 @@ class RealtimeCollectorService:
             except Exception as exc:
                 feed_runs.append(_failed_feed_run(feed_key=etf_feed_key, message=str(exc)))
             self._mark_scheduled(etf_feed_key, interval_seconds=self._config.etf_rt_daily.poll_interval_seconds, now=now)
+
+        if self._config.etf_rt_min.enabled and self._is_due(ETF_RT_MIN_FEED_KEY_PREFIX, now=self._monotonic_provider()):
+            self._next_due_at.pop(ETF_RT_MIN_FEED_KEY_PREFIX, None)
+            try:
+                if self._etf_rt_min_collector is None:
+                    raise RealtimeStateStoreUnavailable("ETF 分钟 Redis 存储不可用")
+                result = self._etf_rt_min_collector.run_cycle(session)
+                if result.freq is not None:
+                    feed_runs.append(_from_etf_min_result(result))
+                if result.next_due_at is not None:
+                    seconds = (result.next_due_at - self._etf_rt_min_collector.now()).total_seconds()
+                    self._next_due_at[ETF_RT_MIN_FEED_KEY_PREFIX] = self._monotonic_provider() + max(0, seconds)
+            except Exception as exc:
+                feed_runs.append(_failed_feed_run(feed_key=ETF_RT_MIN_FEED_KEY_PREFIX, message=str(exc)))
 
         return RealtimeCollectorCycleResult(
             feed_runs=tuple(feed_runs),
@@ -182,6 +204,21 @@ def _from_etf_result(feed_key: str, result: EtfRtDailyCycleResult) -> RealtimeCo
         delta_count=result.delta_count,
         invalid_count=result.invalid_count,
         message=result.message,
+    )
+
+
+def _from_etf_min_result(result: EtfRtMinCycleResult) -> RealtimeCollectorFeedRun:
+    return RealtimeCollectorFeedRun(
+        feed_key=f"{ETF_RT_MIN_FEED_KEY_PREFIX}_{result.freq}",
+        freq=result.freq,
+        status="degraded" if result.state == "gap" else "ok",
+        collection_status=result.state or "unknown",
+        batch_id=result.minute_end.isoformat() if result.minute_end else None,
+        fetched_rows=result.fetched_rows,
+        snapshot_count=result.stored_rows,
+        delta_count=0,
+        invalid_count=result.invalid_rows,
+        message=result.reason,
     )
 
 

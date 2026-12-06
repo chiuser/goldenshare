@@ -1,6 +1,6 @@
 # 主要 ETF（国家队）实时分钟行情方案与 LLD v1
 
-2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已实现固定名单、K 线结束时间和 Redis 行情读写，两项隔离 Redis 集成测试通过。配置中心、采集调度接入和固定 14 只的开市实测仍待推进。
+2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。ETF 分钟采集默认关闭，开市实测及发布验收仍待推进。
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -13,7 +13,7 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 | 当前代码依据 | 复审结果 |
 | --- | --- |
 | [统一采集器](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py)、[股票实时分钟](/Users/congming/github/goldenshare/src/foundation/realtime/stock_rt_min.py)、[交易日历](/Users/congming/github/goldenshare/src/foundation/realtime/market_clock.py) | 股票实时分钟按配置间隔轮询，保留源端 `time`，对时间只检查是否有值，整批发布并用内容差异生成变化记录。即使源仍返回上一窗口，也可能发布一批新快照。ETF 分钟按目标窗口校验每只源时间，并对尚未到齐的窗口补取。 |
-| [运行配置](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py)、[初始化](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)、[配置中心](/Users/congming/github/goldenshare/src/ops/services/realtime_config_service.py) | 当前三条配置均必需，缺行影响采集器和配置中心。初始化入口可只补缺行。 |
+| [运行配置](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py)、[初始化](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)、[配置中心](/Users/congming/github/goldenshare/src/ops/services/realtime_config_service.py) | 新版读取四条必需配置，初始化入口只补缺行。发布前应按第 3 节先补第 4 条默认关闭的配置。 |
 | [Tushare 客户端](/Users/congming/github/goldenshare/src/foundation/clients/tushare_client.py)、[有界调用](/Users/congming/github/goldenshare/src/foundation/clients/bounded_tushare_call.py) | 普通调用有连接和读取重试。已有有界调用禁止内部重试和重定向，但会启动子进程、按字节限制读取，通用路径会把小数转成二进制浮点。ETF 路径需独立响应合同并实测组装、限流、进程和 HTTP 耗时。 |
 | [Redis 状态存储](/Users/congming/github/goldenshare/src/foundation/realtime/state_store.py) | 现有快照按批次写入、相对 TTL 和最近批数清理。可复用连接。现有 lease 释放分两步，新行情提交和释放须原子核对所有权。 |
 
@@ -24,7 +24,8 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 | 文件或消费者 | 拟实施职责 |
 | --- | --- |
 | `src/foundation/config/major_etf_watchlist.py` | 从现有 JSON 读取并验证名单，保留配置顺序。采集和 Wealth 历史日线查询共用同一读取函数。 |
-| `src/foundation/realtime/etf_rt_min.py` | 生成收盘窗口、实现请求 provider、行归一和 `EtfRtMinCollector`。provider 返回源行，collector 负责窗口选择和提交。 |
+| `src/foundation/realtime/etf_rt_min.py` | 生成 K 线时间网格，组装请求并按目标窗口归一化返回行。 |
+| `src/foundation/realtime/etf_rt_min_collector.py` | `EtfRtMinCollector` 按交易日和 Redis 进度选择窗口，领取后请求，提交本次数据和缺失证据并更新 Health。 |
 | `src/foundation/realtime/etf_rt_min_store.py` | 使用统一连接装配，集中定义独立行情键、窗口状态、原子写入、到期和有界读取。 |
 | [统一采集器](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py)、[CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py) | 依原顺序处理现有流，随后最多处理一个到期 ETF 分钟窗口，ETF 下一到期时点计入循环休眠。 |
 | [配置目录](/Users/congming/github/goldenshare/src/foundation/realtime/config_catalog.py)、[运行配置](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py)、[初始化](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)、[版本回报](/Users/congming/github/goldenshare/src/foundation/realtime/config_apply_state.py) | 增加第 4 个配置对象和版本，使用现有发布校验、修订、启动加载及生效回报。 |
@@ -46,7 +47,7 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 
 配置中心未来为 `retry_offsets_seconds` 返回 `number_list` 控件元数据，前端把配置值类型补为可包含 `number[]`。每个输入对应一个补取秒数，可添加或删除。发布和校验原样提交按录入顺序排列的 JSON 整数数组，由服务端检查整数、严格递增以及首次请求和截止之间的范围，拒绝字符串数组、布尔值、重复值和倒序。设置待测时为 `null`，可随关闭草稿发布。`[]` 表示只尝试首次请求，启用时须选定数组及其余运行参数。清空所有输入与设为待测有独立操作，保存、回显、差异和修订保留 `null` 与 `[]` 的区别。时间单值沿用现有整数输入。原对象字段、默认值、加载错误和发布 API 路径沿用现行合同。配置记录使用现有 JSON，无新表或 Alembic 迁移。
 
-未来接入时，旧版 Web 和采集器运行期间，先用新版产物执行现有 `ops-seed-realtime-runtime-config` 的预览，确认只待添加 `etf_rt_min`，再按获准范围执行 `--apply`。初始第 4 行为 `collector_feed`，`enabled=false`，待测参数存 `null`。读回四行确认只新增这一行、旧三行内容和修订未动，再切换新版 Web 和采集器并核对 Redis 应用版本。初始化仅补缺行，重跑零新增。初始化失败时继续留在旧版。关闭对象在完整入参校验前先允许待测空值，采集器读到默认关闭配置时发零个 ETF 分钟请求。切回旧代码前先确认新对象关闭，留存修订和行情。正式启用单独发布并核对应用版本。本轮仅补齐这部分设计。
+发布新版前，旧版 Web 和采集器运行期间，先用新版产物执行现有 `ops-seed-realtime-runtime-config` 的预览，确认只待添加 `etf_rt_min`，再按获准范围执行 `--apply`。初始第 4 行为 `collector_feed`，`enabled=false`，待测参数存 `null`。读回四行确认只新增这一行、旧三行内容和修订未动，再切换新版 Web 和采集器并核对 Redis 应用版本。初始化仅补缺行，重跑零新增。初始化失败时继续留在旧版。配置中心当前三条仍沿用原校验，第 4 条用显式对象身份绑定编辑、校验和发布，读取或发布缺行时沿用现行错误。关闭时空值可保存，已填项依旧按类型和相互位置校验。启用时要求填写所有参数，单次超时须小于领取有效期，首次请求须能在窗口截止前完成。采集器读到默认关闭配置时发零个 ETF 分钟请求。切回旧代码前先确认新对象关闭，留存修订和行情。正式启用单独发布并核对应用版本。本轮仅在隔离环境验证初始化和发布。
 
 ## 4. 窗口、请求和响应
 
@@ -59,6 +60,8 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 每个窗口计算下一尝试时刻和截止时刻。同刻可执行的共同闭合窗口按 1、5、15、30、60 分钟排序，其他等待任务按下一尝试时刻排队。先执行旧流已到期工作，然后重新取时钟。ETF 每轮最多领取一个窗口的一次尝试，重试回到队列，等待时交还循环。发起前要求剩余时间足以容纳调用及写入。下一次唤醒取旧流和 ETF 下一到期时刻的较早值。离线测试分别注入北京时间和单调时钟。错过且源已前进的窗口只记缺口，历史修复走现有独立流程。
 
 `next_due_window(now, window_states)` 返回当前可尝试的目标和下一检查时间。首次时间为窗口结束时刻加待测的等待秒数。若回包中的目标窗口未齐备，按下一配置偏移在同一窗口补取。全部 14 只到齐就结束该窗口，时间不足、尝试次数用尽或所有未到代码的源时间均已前进时，保存现有证据并写 `gap`。HTTP 错误单独记录，允许重试的网络错误或超时走同一个窗口的下一尝试时点。配置、权限或表头合同错误终止本窗并上报。Redis 断连后按已经读回的提交结果恢复。
+
+每个偏移对应一个从 1 开始的尝试序号。已错过多个偏移时，只取当前最近的可执行偏移，早期未发送的偏移跳过，重启按持久化的最高序号继续。窗口剩余时间无法容纳完整的单次超时时结窗。限流等待后、领取前再次检查时间；网络传输超时及暂时性连接或服务错误按剩余偏移补取。固定名单和五周期用离线响应夹具模拟，测试时点只在测试中配置。实际首次等待、补取、超时、截止、领取期及字节上限由开市实测决定。
 
 例如，目标是 10:30 的 1 分钟线。假如源站在 10:30:05 才准备好，10:30:02 请求只收到 10:29 时，10:30 保持 `not_ready`。在该窗口的下一次尝试中，假设 10:30:06 拿到 9 只的 10:30 和 5 只的 10:29，只提交前 9 只并返回 `partial`。余下 5 只到齐后转为 `complete`。首期监控按自己的截止时间或到齐时刻统一结算一次，部分行情可先读回用于时序测量。例子用于测试判断和推进，首次等待及补取偏移由开市实测确定。
 
@@ -73,6 +76,8 @@ fields   = ts_code,freq,time,open,close,high,low,vol,amount
 [官方说明](https://tushare.pro/document/2?doc_id=416)确认多代码、五周期、成交量为股、成交额为元。正式请求无 topic、日期、分页和通配符。`freq` 响应字段来自[历史实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)，官方返回字段表未列，开市按固定名单复核后冻结。拟校验响应频率。若实测有频率不回传该字段，先核实按请求频率辨识的条件，再更新设计。
 
 ETF 复用客户端的有界调用、通用频控和出站前回调。出站回调核对本窗口截止与尝试身份。响应合同采用精确数字解析并校验表头和行宽，单次调用禁止重定向和内部重试。调度器根据回传 K 线时间决定是否补取。记录请求开始、返回、各只源时间和已有效提交的时间，以测定分钟线的实际就绪过程。
+
+ETF 有界调用合同只绑定上表接口、两个入参和九个请求字段。返回表头须包含且仅包含九个字段，允许源站调整列顺序，按字段名映射。零行空表可用于继续等待。缺字段、重复字段、空响应结构和行宽错误终止本窗。逐行只允许固定名单中的代码进入行情和按代码缺失证据，名单外的行只计异常。单只重复返回整只作无效，其他合法行照常提交。源时间用仓库历史样本的北京时间日期和时分秒格式。价格及成交量接受有限数或空值，成交额为有限非负十进制数。
 
 归一类型 `EtfMinuteBar(trade_date, ts_code, freq, minute_end, open, close, high, low, vol, amount_yuan, received_at)`。按经验证的源格式解析 `time`，输出带北京时间时区的结束时间。源大写周期统一为内部 `1min/5min/15min/30min/60min`。Redis 数值用十进制字符串，读取转 Decimal。有效零成交额保留，缺失、非有限和负成交额记录为异常。价格和量的可空、零值类型按正式样本确认，资料未齐时离线夹具使用已有证据和独立反例。
 
@@ -106,11 +111,11 @@ ETF 复用客户端的有界调用、通用频控和出站前回调。出站回�
 | `gap` | 截止、预算用尽或源已前进后仍缺，保留有效根并记录原因。 |
 | `expired` | 内部读接口依固定到期时点派生，返回空。 |
 
-`start_window_attempt(window, token, now)` 在出站回调中原子检查令牌、窗口截止、交易日到期和本窗口剩余尝试，并记录本窗的尝试序号。重启依该窗口已完成的尝试计划恢复。出站回调后、请求结果落回前退出的尝试记为结果未知，仍以窗口里的有效根和下一尝试时间判断是否继续补取。
+`start_window_attempt(minute_end, freq, ...)` 在出站回调中原子检查领取状态、窗口截止、交易日到期和当前尝试序号。重启依窗口记录中已领取的最高尝试序号恢复。出站回调后、请求结果落回前退出的尝试保持结果未知，仍以窗口里的有效根和下一尝试时间判断是否继续补取。
 
-`commit_window_attempt(window, token, attempt_id, rows, outcome)` 在一个 Redis 原子操作中比较令牌、窗口状态和到期点，写入当次有效根与窗口状态，为涉及的行情和窗口键设定同一绝对过期时间。使用条件脚本实现比较与写入。读取窗口时在同一 Redis 事务中取该时点的窗口 field 和全部预期行情 field。重放保留已发布行的首次发布时间。过期令牌或已经到期的日期拒绝写入，释放用原子比对删除，避免旧令牌影响接手者。Health 写失败不回滚行情。
+`write_etf_minute_window(..., attempt=..., lease_token=..., deadline_at=...)` 在一个 Redis 原子操作中比较令牌、窗口状态和到期点，写入当次有效根与窗口状态，为涉及的行情和窗口键设定同一绝对过期时间。使用条件脚本实现比较与写入。读取窗口时在同一 Redis 事务中取该时点的窗口 field 和全部预期行情 field。重放保留已发布行的首次发布时间。过期令牌或已经到期的日期拒绝写入，释放用原子比对删除，避免旧令牌影响接手者。Health 写失败不回滚行情。
 
-启动后按交易日、时钟和精确窗口记录找恢复范围。完全到齐及终止缺口的窗口跳过，仍能获取的窗口按持久化尝试序号继续。断连恢复先读回同一窗口，再决定是否写入或补采。错过且源已前进的期间按可推导的窗口标缺口。禁止用进程内尝试数或最新批次指针推断恢复结果。
+启动后按交易日、时钟和精确窗口记录找恢复范围。使用一次 Redis 管道按五个周期读当天网格的窗口状态，最多 317 项，排序只在当天进行。已齐和缺口终态跳过，优先处理仍可请求的窗口，再逐次登记错过的窗口，每轮至多一次源请求或一次截止结窗。等待领取过期时，以租约到期和窗截止两者的较早时点复查。Redis 领取脚本在设置令牌时同时为该序号写入结果未知的尝试，提交脚本核对令牌及截止并替换同序号记录，保存行情后释放对应令牌。旧进程的结果及释放均不能覆盖新进程。断连恢复先读回同一窗口，再决定是否写入或补采。逾期窗口原子记缺口，保留已到数据及未知尝试。已确认只返回更新窗口的缺失代码，后续按记录保留来源和原因。禁止用进程内尝试数或最新批次指针推断恢复结果。
 
 运行日志用 `tushare_etf_rt_min_{freq}` 标识频率，附交易日、结束时刻、尝试编号、出站与返回、已存及缺失数、终止原因、Redis 提交和当前应用配置版本。沿用现有 Health 键空间按频率写最近尝试、最近可读窗口和错误摘要。监控计算使用精确的窗口读取接口。
 
@@ -148,5 +153,7 @@ Prod 主机部署 `27d330519` 后，使用独立 Redis 7.0.15 临时实例，通
 - `test_redis_three_day_retention_and_bounded_series` 核对缺口结窗后拒绝追加、周期隔离、当日范围有序读回、日期过期后拒绝写入。用 Redis `EXPIRETIME` 核对窗口和行情键的到期时刻均为交易日加三个自然日的北京时间零点。
 
 测试完成后临时 Redis 实例退出，测试目录已清理。采集时延、请求领取过期后接手以及正式配置发布分别按对应阶段验收。
+
+后续离线开发使用隔离配置库、模拟 Tushare 响应和模拟时钟，覆盖配置回显与发布、五周期的固定请求范围、旧线与部分到齐、休市关闭及收盘后最后一根。领取和提交的实际 Lua 脚本已用本地 LuaJIT 及 Redis 命令替身走通重复提交、明确到期和过期接手。新增领取和恢复的隔离 Redis 实例验收待运行。
 
 现有回归覆盖[采集器](/Users/congming/github/goldenshare/tests/test_realtime_collector_service.py)、[配置加载](/Users/congming/github/goldenshare/tests/test_realtime_runtime_config.py)、[状态存储](/Users/congming/github/goldenshare/tests/test_realtime_state_store.py)和[配置 API](/Users/congming/github/goldenshare/tests/web/test_ops_realtime_config_api.py)。新增用例应独立断言 ETF 源身份、出站次数、时间边界、到期和恢复。夹具标明官方或历史实测依据。

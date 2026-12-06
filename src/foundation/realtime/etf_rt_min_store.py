@@ -11,12 +11,41 @@ from redis import Redis
 from redis.exceptions import RedisError
 
 from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
-from src.foundation.realtime.etf_rt_min import EtfMinuteBar, etf_minute_end_times
+from src.foundation.realtime.constants import ETF_RT_MIN_RETENTION_DAYS
+from src.foundation.realtime.etf_rt_min import EtfMinuteBar, EtfMinuteSourceObservation, etf_minute_end_times
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
 
 
 _VALUE_FIELDS = ("open", "close", "high", "low", "vol", "amount_yuan")
+
+_START_ATTEMPT = """
+local minute, token = ARGV[1], ARGV[2]
+local expiry, due, deadline = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local timeout, ttl, attempt_id = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
+local now = redis.call('TIME')
+local now_epoch = tonumber(now[1]) + tonumber(now[2]) / 1000000
+if now_epoch < due or now_epoch >= expiry or now_epoch + timeout >= deadline then return 0 end
+if redis.call('GET', KEYS[2]) then return 0 end
+local raw_window = redis.call('HGET', KEYS[1], minute)
+local window = raw_window and cjson.decode(raw_window) or {state = 'not_ready', attempts = {}}
+if window.state == 'complete' or window.state == 'gap' then return 0 end
+local last = window.attempts[#window.attempts]
+if last and attempt_id <= last.attempt_id then return 0 end
+
+local stamp = now[1] .. '.' .. string.format('%06d', tonumber(now[2]))
+local attempt = cjson.decode(ARGV[9])
+attempt.recorded_at = stamp
+attempt.conflict_codes = {}
+table.insert(window.attempts, attempt)
+window.lease_until = string.format('%.0f', tonumber(now[1]) + ttl) .. '.' .. string.format('%06d', tonumber(now[2]))
+window.window_updated_at = stamp
+local encoded = cjson.encode(window)
+redis.call('SET', KEYS[2], token, 'EX', ttl)
+redis.call('HSET', KEYS[1], minute, encoded)
+redis.call('EXPIREAT', KEYS[1], expiry)
+return 1
+"""
 
 # Prepare every value before changing Redis. Both the first publication and
 # attempt evidence use the Redis clock inside the same operation.
@@ -24,6 +53,7 @@ _WRITE_WINDOW = """
 local minute = ARGV[1]
 local expiry = tonumber(ARGV[2])
 local now = redis.call('TIME')
+local now_epoch = tonumber(now[1]) + tonumber(now[2]) / 1000000
 if tonumber(now[1]) >= expiry or tonumber(now[1]) < tonumber(ARGV[3]) then
     return 0
 end
@@ -33,7 +63,18 @@ if window.state == 'complete' or window.state == 'gap' then return 0 end
 
 local attempt = cjson.decode(ARGV[4])
 local last_attempt = window.attempts[#window.attempts]
-if attempt ~= cjson.null and last_attempt and attempt.attempt_id <= last_attempt.attempt_id then
+local deadline = tonumber(ARGV[8])
+local lease_key = KEYS[#KEYS]
+local owner = redis.call('GET', lease_key)
+local completing = ARGV[7] ~= ''
+if completing then
+    if owner ~= ARGV[7] or now_epoch >= deadline or not last_attempt
+        or last_attempt.outcome ~= 'unknown' or last_attempt.attempt_id ~= attempt.attempt_id then
+        return 0
+    end
+elseif deadline then
+    if owner and now_epoch < deadline then return 0 end
+elseif window.lease_until or (attempt ~= cjson.null and last_attempt and attempt.attempt_id <= last_attempt.attempt_id) then
     return 0
 end
 
@@ -42,7 +83,7 @@ local input = cjson.decode(ARGV[5])
 local writes = {}
 local conflicts = {}
 local covered = 0
-for index = 2, #KEYS do
+for index = 2, #KEYS - 1 do
     local candidate = input[index - 1]
     local existing = redis.call('HGET', KEYS[index], minute)
     if existing then
@@ -66,13 +107,19 @@ end
 if attempt ~= cjson.null then
     attempt.recorded_at = published_at
     attempt.conflict_codes = conflicts
-    table.insert(window.attempts, attempt)
+    if completing then
+        window.attempts[#window.attempts] = attempt
+    else
+        table.insert(window.attempts, attempt)
+    end
 end
 window.window_updated_at = published_at
-if covered == #KEYS - 1 then
+window.lease_until = nil
+if covered == #KEYS - 2 then
     window.state = 'complete'
 elseif ARGV[6] == '1' then
     window.state = 'gap'
+    window.gap_reason = ARGV[9]
 elseif covered > 0 then
     window.state = 'partial'
 else
@@ -85,14 +132,9 @@ for _, write in ipairs(writes) do
 end
 redis.call('HSET', KEYS[1], minute, encoded_window)
 redis.call('EXPIREAT', KEYS[1], expiry)
+if owner then redis.call('DEL', lease_key) end
 return 1
 """
-
-
-@dataclass(frozen=True, slots=True)
-class EtfMinuteSourceObservation:
-    source_minute_end: datetime | None
-    reason: Literal["previous_bar", "newer_bar", "invalid_row"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +148,7 @@ class EtfMinuteAttempt:
     target_row_count: int = 0
     recorded_at: datetime | None = None
     conflict_codes: tuple[str, ...] = ()
+    error_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,12 +169,58 @@ class EtfMinuteWindowSnapshot:
     state: Literal["not_ready", "partial", "complete", "gap", "expired"]
     attempts: tuple[EtfMinuteAttempt, ...]
     window_updated_at: datetime | None
+    gap_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EtfMinuteWindowProgress:
+    state: str = "not_ready"
+    last_attempt_id: int = 0
+    lease_until: datetime | None = None
 
 
 class EtfMinuteStore:
     def __init__(self, client: Redis) -> None:
         self._client = client
         self._codes = load_major_etf_watchlist()
+
+    def read_day_progress(
+        self, trade_date: date, grid: dict[str, tuple[datetime, ...]],
+    ) -> dict[tuple[str, datetime], EtfMinuteWindowProgress]:
+        try:
+            with self._client.pipeline(transaction=False) as pipe:
+                for freq, ends in grid.items():
+                    pipe.hmget(_window_key(trade_date, freq), [end.strftime("%H:%M") for end in ends])
+                results = pipe.execute()
+        except RedisError as exc:
+            raise RealtimeStateStoreUnavailable("无法读取 ETF 分钟采集进度") from exc
+        progress = {}
+        for (freq, ends), values in zip(grid.items(), results, strict=True):
+            for end, raw in zip(ends, values, strict=True):
+                if raw:
+                    info = json.loads(raw)
+                    attempts = info["attempts"]
+                    progress[freq, end] = EtfMinuteWindowProgress(
+                        state=info["state"],
+                        last_attempt_id=attempts[-1]["attempt_id"] if attempts else 0,
+                        lease_until=_redis_datetime(info["lease_until"]) if info.get("lease_until") else None,
+                    )
+        return progress
+
+    def start_window_attempt(
+        self, minute_end: datetime, freq: str, *, token: str, slot_at: datetime,
+        deadline_at: datetime, timeout: int, lease_ttl: int, attempt: EtfMinuteAttempt,
+    ) -> bool:
+        trade_date = minute_end.date()
+        try:
+            return bool(self._client.eval(
+                _START_ATTEMPT, 2, _window_key(trade_date, freq), _lease_key(minute_end, freq),
+                minute_end.strftime("%H:%M"), token, _expiry_at(trade_date),
+                int(slot_at.timestamp()), int(deadline_at.timestamp()), timeout, lease_ttl,
+                attempt.attempt_id, _encode_attempt(attempt, 0),
+            ))
+        except RedisError as exc:
+            raise RealtimeStateStoreUnavailable("无法领取 ETF 分钟窗口") from exc
 
     def write_etf_minute_window(
         self,
@@ -142,11 +231,16 @@ class EtfMinuteStore:
         *,
         attempt: EtfMinuteAttempt | None = None,
         close_window: bool = False,
+        lease_token: str | None = None,
+        deadline_at: datetime | None = None,
+        gap_reason: str | None = None,
     ) -> bool:
         """Commit a normalized attempt, or close the window with its existing coverage."""
         minute_end = _window_end(trade_date, freq, minute_end)
         if attempt is None and (bars or not close_window):
             raise ValueError("写入行情必须提供请求尝试，无尝试时只能关闭窗口")
+        if lease_token is not None and (attempt is None or deadline_at is None):
+            raise ValueError("采集结果提交须提供尝试和截止时间")
 
         rows = {}
         for bar in bars:
@@ -163,7 +257,7 @@ class EtfMinuteStore:
         if attempt is not None and (attempt.attempt_id < 1 or set(attempt.observations) - set(self._codes)):
             raise ValueError("ETF 分钟请求的尝试序号或观察代码无效")
         attempt_json = _encode_attempt(attempt, len(rows)) if attempt is not None else "null"
-        keys = self._window_keys(trade_date, freq)
+        keys = (*self._window_keys(trade_date, freq), _lease_key(minute_end, freq))
         try:
             written = self._client.eval(
                 _WRITE_WINDOW,
@@ -175,6 +269,9 @@ class EtfMinuteStore:
                 attempt_json,
                 json.dumps([rows.get(code) for code in self._codes]),
                 int(close_window),
+                lease_token or "",
+                int(deadline_at.timestamp()) if deadline_at is not None else "",
+                gap_reason or "",
             )
         except RedisError as exc:
             raise RealtimeStateStoreUnavailable("无法写入 ETF 分钟行情") from exc
@@ -210,6 +307,7 @@ class EtfMinuteStore:
             state=window.get("state", "not_ready"),
             attempts=attempts,
             window_updated_at=_redis_datetime(window["window_updated_at"]) if window else None,
+            gap_reason=window.get("gap_reason") or None,
         )
 
     def read_etf_minute_series(
@@ -234,13 +332,21 @@ class EtfMinuteStore:
 
     def _window_keys(self, trade_date: date, freq: str) -> tuple[str, ...]:
         return (
-            f"rt:etf:min:windows:{trade_date}:{freq}",
+            _window_key(trade_date, freq),
             *(_bar_key(trade_date, freq, code) for code in self._codes),
         )
 
 
 def _bar_key(trade_date: date, freq: str, ts_code: str) -> str:
     return f"rt:etf:min:bars:{trade_date}:{freq}:{ts_code}"
+
+
+def _window_key(trade_date: date, freq: str) -> str:
+    return f"rt:etf:min:windows:{trade_date}:{freq}"
+
+
+def _lease_key(minute_end: datetime, freq: str) -> str:
+    return f"rt:etf:min:lease:{minute_end.date()}:{freq}:{minute_end:%H:%M}"
 
 
 def _local_time(value: datetime) -> datetime:
@@ -257,7 +363,7 @@ def _window_end(trade_date: date, freq: str, minute_end: datetime) -> datetime:
 
 
 def _expiry_at(trade_date: date) -> int:
-    return int(datetime.combine(trade_date + timedelta(days=3), time.min, CN_TIMEZONE).timestamp())
+    return int(datetime.combine(trade_date + timedelta(days=ETF_RT_MIN_RETENTION_DAYS), time.min, CN_TIMEZONE).timestamp())
 
 
 def _redis_datetime(timestamp: str) -> datetime:
@@ -307,6 +413,7 @@ def _encode_attempt(attempt: EtfMinuteAttempt, target_row_count: int) -> str:
         "started_at": _local_time(attempt.started_at).isoformat(),
         "returned_at": _local_time(attempt.returned_at).isoformat() if attempt.returned_at else None,
         "outcome": attempt.outcome,
+        "error_code": attempt.error_code,
         "source_row_count": attempt.source_row_count,
         "target_row_count": target_row_count,
         "observations": {
@@ -336,6 +443,7 @@ def _decode_attempt(item: dict) -> EtfMinuteAttempt:
         },
         recorded_at=_redis_datetime(item["recorded_at"]),
         conflict_codes=tuple(item["conflict_codes"]),
+        error_code=item.get("error_code"),
     )
 
 

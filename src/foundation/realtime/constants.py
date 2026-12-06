@@ -11,3 +11,10 @@ ETF_RT_DAILY_FEED_KEY = "tushare_etf_rt_k"
 ETF_RT_DAILY_DISPLAY_NAME = "ETF 实时日线"
 ETF_RT_DAILY_SOURCE = "tushare"
 ETF_RT_DAILY_SOURCE_API_NAME = "rt_etf_k"
+
+ETF_RT_MIN_SOURCE_API_NAME = "rt_etf_min"
+ETF_RT_MIN_FEED_KEY_PREFIX = "tushare_etf_rt_min"
+ETF_RT_MIN_PERIODS = ("1min", "5min", "15min", "30min", "60min")
+ETF_RT_MIN_RETENTION_DAYS = 3
+ETF_RT_MIN_RESPONSE_CONTRACT = "rt_etf_min/v1"
+ETF_RT_MIN_FIELDS = ("ts_code", "freq", "time", "open", "close", "high", "low", "vol", "amount")

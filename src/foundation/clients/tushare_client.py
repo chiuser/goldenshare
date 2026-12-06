@@ -67,6 +67,7 @@ _API_RATE_LIMITS = {
     "idx_mins": 100,
     "etf_mins": 500,
     "stk_mins": 500,
+    "rt_etf_min": 300,
 }
 
 _rate_limiters: dict[str, _RateLimiter] = {}
@@ -122,7 +123,24 @@ class TushareHttpClient:
         from src.foundation.clients.bounded_tushare_call import (
             call_bounded, BoundedTushareError, request_diagnostics, source_failure_message,
         )
-        if response_contract == 'index_period_raw/v1':
+        from src.foundation.realtime.constants import (
+            ETF_RT_MIN_FIELDS, ETF_RT_MIN_PERIODS, ETF_RT_MIN_RESPONSE_CONTRACT, ETF_RT_MIN_SOURCE_API_NAME,
+        )
+
+        if api_name == ETF_RT_MIN_SOURCE_API_NAME or response_contract == ETF_RT_MIN_RESPONSE_CONTRACT:
+            from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+
+            fields = tuple(fields)
+            if (
+                api_name != ETF_RT_MIN_SOURCE_API_NAME
+                or response_contract != ETF_RT_MIN_RESPONSE_CONTRACT
+                or fields != ETF_RT_MIN_FIELDS
+                or set(params) != {"ts_code", "freq"}
+                or params["freq"] not in {freq.upper() for freq in ETF_RT_MIN_PERIODS}
+                or params["ts_code"] != ",".join(load_major_etf_watchlist())
+            ):
+                raise BoundedTushareError("rt_etf_min.delivery_contract_mismatch", "ETF 分钟请求合同不符")
+        elif response_contract == 'index_period_raw/v1':
             if api_name not in {'index_weekly', 'index_monthly'}:
                 raise ValueError('指数周期线响应合同只能用于指数周线和月线接口')
         elif response_contract == 'daily_basic/v1':

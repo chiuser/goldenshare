@@ -22,6 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 
+import { RealtimeConfigNumberList } from "./realtime-config-number-list";
 import { apiRequest } from "../shared/api/client";
 import { ApiError } from "../shared/api/errors";
 import type {
@@ -660,6 +661,12 @@ function ConfigFieldInput({
     );
   }
 
+  if (field.control === "number_list") {
+    const value = draftConfig[field.key];
+    const offsets = Array.isArray(value) ? value.filter((item): item is number => typeof item === "number") : null;
+    return <RealtimeConfigNumberList label={field.label} values={offsets} onChange={onChange} />;
+  }
+
   return (
     <Stack gap={4}>
       <Text fw={600} size="sm">{field.label}</Text>
@@ -964,6 +971,7 @@ function formatControlLabel(control: string): string {
   const labels: Record<string, string> = {
     switch: "开关",
     number_input: "数字输入",
+    number_list: "整数列表",
     checkbox_group: "多选",
     locked_text: "锁定文本",
   };

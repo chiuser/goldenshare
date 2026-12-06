@@ -13,6 +13,16 @@ from src.foundation.schemas import TushareEnvelope
 from src.foundation.datasets.stock_weekly_adj_contracts import WeeklyAdjContractError, validate_weekly_response
 
 
+_RESPONSE_PREFIXES = {
+    'stock_period_adj/v1': 'stock_period_adj',
+    'stock_period_adj_readiness/v1': 'stock_period_adj',
+    'stock_weekly_adj/v1': 'weekly_adj',
+    'index_period_raw/v1': 'index_period_raw',
+    'daily_basic/v1': 'daily_basic',
+    'rt_etf_min/v1': 'rt_etf_min',
+}
+
+
 def safe_diagnostics(details):
     """Project finite diagnostic facts; never stringify arbitrary exception/payload objects."""
     details = details if isinstance(details, dict) else {}
@@ -97,7 +107,7 @@ class BoundedTushareError(RuntimeError):
 
 
 def _attempt(send, base_url, payload, maximum, timeout, response_contract=None):
-    prefix = {'stock_period_adj/v1': 'stock_period_adj', 'stock_period_adj_readiness/v1': 'stock_period_adj', 'stock_weekly_adj/v1': 'weekly_adj', 'index_period_raw/v1': 'index_period_raw', 'daily_basic/v1': 'daily_basic'}.get(response_contract, 'anns_d')
+    prefix = _RESPONSE_PREFIXES.get(response_contract, 'anns_d')
     started, stage, status = time.monotonic(), 'request', None
     try:
         with requests.Session() as session:
@@ -126,6 +136,8 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None):
                     stage = 'validate'
                     envelope = TushareEnvelope.model_validate(original)
                 except (ValueError, TypeError):
+                    if prefix == 'rt_etf_min':
+                        raise BoundedTushareError('rt_etf_min.source_payload_invalid', 'ETF 分钟响应 JSON 或结构无效') from None
                     if response_contract in {'stock_period_adj/v1','stock_period_adj_readiness/v1'}:
                         raise BoundedTushareError('stock_period_adj.source_schema_invalid', '股票复权周/月线源JSON或结构错误') from None
                     if response_contract == 'stock_weekly_adj/v1':
@@ -154,6 +166,14 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None):
                             raise BoundedTushareError(exc.code, str(exc)) from None
                         send.send(('rows', rows))
                         return
+                    if prefix == 'rt_etf_min':
+                        from src.foundation.realtime.constants import ETF_RT_MIN_FIELDS
+
+                        if envelope.data is None or (
+                            len(envelope.data.fields) != len(ETF_RT_MIN_FIELDS)
+                            or set(envelope.data.fields) != set(ETF_RT_MIN_FIELDS)
+                        ):
+                            raise BoundedTushareError('rt_etf_min.source_payload_invalid', 'ETF 分钟响应表头不符')
                     rows = []
                     if envelope.data is not None:
                         fields = envelope.data.fields
@@ -174,7 +194,7 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None):
 
 def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_contract=None,
                  child_pid_changed=None):
-    if response_contract not in (None, 'stock_weekly_adj/v1', 'stock_period_adj/v1', 'stock_period_adj_readiness/v1', 'index_period_raw/v1', 'daily_basic/v1'):
+    if response_contract is not None and response_contract not in _RESPONSE_PREFIXES:
         raise BoundedTushareError('weekly_adj.delivery_contract_mismatch', '未知有界响应合同')
     if response_contract == 'daily_basic/v1':
         from src.foundation.datasets.definitions.market_equity import DAILY_BASIC_SOURCE_FIELDS
@@ -182,7 +202,7 @@ def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_c
         if payload.get('api_name') != 'daily_basic' or payload.get('fields') not in (
                 ','.join(DAILY_BASIC_SOURCE_FIELDS), ','.join(DAILY_BASIC_LIMIT_STATUS_DOWNLOAD_FIELDS)):
             raise BoundedTushareError('daily_basic.delivery_contract_mismatch', '每日指标只支持完整19字段或收盘涨跌状态补录三字段')
-    prefix = {'stock_period_adj/v1': 'stock_period_adj', 'stock_period_adj_readiness/v1': 'stock_period_adj', 'stock_weekly_adj/v1': 'weekly_adj', 'index_period_raw/v1': 'index_period_raw', 'daily_basic/v1': 'daily_basic'}.get(response_contract, 'anns_d')
+    prefix = _RESPONSE_PREFIXES.get(response_contract, 'anns_d')
     ctx = multiprocessing.get_context('spawn')
     receive, send = ctx.Pipe(duplex=False)
     worker = ctx.Process(target=_attempt, args=(send,base_url,payload,maximum,timeout,response_contract), daemon=True)

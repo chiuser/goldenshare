@@ -6,6 +6,8 @@ from src.foundation.realtime.constants import (
     ETF_RT_DAILY_DISPLAY_NAME,
     ETF_RT_DAILY_FEED_KEY,
     ETF_RT_DAILY_SOURCE_API_NAME,
+    ETF_RT_MIN_FEED_KEY_PREFIX,
+    ETF_RT_MIN_SOURCE_API_NAME,
     STOCK_RT_DAILY_DISPLAY_NAME,
     STOCK_RT_DAILY_FEED_KEY,
     STOCK_RT_DAILY_SOURCE_API_NAME,
@@ -17,6 +19,7 @@ from src.foundation.realtime.constants import (
 STOCK_RT_DAILY_OBJECT_KEY = "stock_rt_daily"
 STOCK_RT_MIN_OBJECT_KEY = "stock_rt_min"
 ETF_RT_DAILY_OBJECT_KEY = "etf_rt_daily"
+ETF_RT_MIN_OBJECT_KEY = "etf_rt_min"
 STOCK_RT_COLLECTION_SESSIONS = "09:30-11:30,13:00-15:00"
 STOCK_RT_EXCHANGE = "SSE"
 STOCK_RT_TS_CODE_PATTERN = "3*.SZ,6*.SH,0*.SZ,9*.BJ"
@@ -76,4 +79,15 @@ ETF_RT_DAILY_CATALOG = RealtimeConfigCatalogEntry(
     ts_code_pattern="5*.SH,1*.SZ",
     feed_key=ETF_RT_DAILY_FEED_KEY,
     request_segments=ETF_RT_REQUEST_SEGMENTS,
+)
+
+ETF_RT_MIN_CATALOG = RealtimeConfigCatalogEntry(
+    object_key=ETF_RT_MIN_OBJECT_KEY,
+    object_kind="collector_feed",
+    display_name="ETF 实时分钟",
+    source_api_name=ETF_RT_MIN_SOURCE_API_NAME,
+    exchange=ETF_RT_EXCHANGE,
+    collection_sessions=STOCK_RT_COLLECTION_SESSIONS,
+    ts_code_pattern="",
+    feed_key_prefix=ETF_RT_MIN_FEED_KEY_PREFIX,
 )
