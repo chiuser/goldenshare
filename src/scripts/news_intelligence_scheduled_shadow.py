@@ -38,13 +38,16 @@ def run_frozen(args, ledger, started):
     articles = replay.load_articles(args.snapshot, args.snapshot_sha256)
     if not ledger.begin_batch(end, args.snapshot_sha256):
         return {"status": "REUSED", "batch": end.isoformat()}
+    use_scores = getattr(args, "importance_scoring", False)
+    scoring_paths = replay.scoring_paths() if use_scores else ()
     binding = {
         "snapshot_sha256": args.snapshot_sha256, "model_sha256": runtime.MODEL_SHA,
+        **({"score_version": replay.importance_scoring.VERSION} if use_scores else {}),
         "code": {path.name: runtime.sha(path) for path in (
             Path(__file__), Path(scheduled_shadow.__file__), Path(scheduled_screening.__file__),
             Path(replay.__file__), Path(replay.screen.__file__), Path(replay.interest_screening.__file__),
             Path(replay.screening_agent.__file__), Path(replay.qwen_server.__file__),
-            args.runtime, args.runtime.with_name("run-llama.sh"),
+            args.runtime, args.runtime.with_name("run-llama.sh"), *scoring_paths,
         )},
     }
     run_dir = args.output / end.strftime("%Y%m%d-%H%M")
@@ -67,11 +70,11 @@ def run_frozen(args, ledger, started):
     try:
         with replay.monitor(runtime, server) as memory:
             runtime.verify_model(runtime.MODEL)
-            with server:
+            with server, replay.evidence_reader(use_scores) as reader:
                 model = server if args.timeout_after is None else InjectedTimeout(server, args.timeout_after)
                 ready = time.time()
                 summary = replay.run_round(runtime, model, run_dir, args.snapshot, binding, started, ready,
-                                           on_pending=ledger.record_instant)
+                                           on_pending=ledger.record_instant, news_reader=reader)
     finally:
         after = runtime.host_status()
         runtime.verify_port()
@@ -108,6 +111,7 @@ def main():
     run.add_argument("--snapshot-sha256", required=True)
     run.add_argument("--runtime", type=Path, required=True)
     run.add_argument("--timeout-after", type=int, help="inject timeout after this many model calls")
+    run.add_argument("--importance-scoring", action="store_true", help="use the reviewed 10-point scoring policy")
     commands.add_parser("report", help="read scheduled slots, shadow outbox and attempt history")
     args = parser.parse_args()
     if args.command == "run" and args.timeout_after is not None and args.timeout_after <= 0:

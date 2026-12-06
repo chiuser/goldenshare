@@ -90,6 +90,8 @@ class Article:
     display: str
     representative: bool
     sections: dict[int, str]
+    original_url: str | None = None
+    title_only: bool = False
 
     @classmethod
     def from_row(cls, number: int, row: dict) -> Article:
@@ -97,8 +99,11 @@ class Article:
         heading = re.match(r"^【([^】]+)】\s*", body)
         if heading and normalize(heading[1]) in {normalize(title), normalize(row["display"])}:
             body = body[heading.end():].strip()
+        title_only = bool(title) and (not body or normalize(body).strip("|：:。！？") ==
+                                      normalize(title).strip("|：:。！？"))
         return cls(number, row["id"], row["published_at"], row["source"] or "",
-                   row["display"], row["representative"], evidence_sections("", body))
+                   row["display"], row["representative"], evidence_sections("", body),
+                   row.get("original_url"), title_only)
 
     @property
     def byline(self) -> str:
@@ -254,30 +259,31 @@ def validated(response, members):
     return checked
 
 
-def extract_batches(members, infer):
+def extract_batches(members, infer, *, instruction=INSTRUCTION, encode=grammar, decode=validated):
     """Yield completed chunks, including explicit failures at the smallest input."""
     payload = "\n".join(
         f"#{number}\n" + "\n".join(f"S{ref} {line}" for ref, line in sections.items())
         for number, sections in members.items()
     )
     try:
-        response = infer(INSTRUCTION, payload, grammar(members), len(members))
+        response = infer(instruction, payload, encode(members), len(members))
         if response is not None:
-            yield validated(response, members), [], members
+            yield decode(response, members), [], members
             return
     except EvidenceError:
         pass
     items = list(members.items())
+    config = {"instruction": instruction, "encode": encode, "decode": decode}
     if len(items) > 1:
         middle = len(items) // 2
-        yield from extract_batches(dict(items[:middle]), infer)
-        yield from extract_batches(dict(items[middle:]), infer)
+        yield from extract_batches(dict(items[:middle]), infer, **config)
+        yield from extract_batches(dict(items[middle:]), infer, **config)
     elif len(items[0][1]) > 1:
         number, sections = items[0]
         pairs = list(sections.items())
         middle = len(pairs) // 2
-        yield from extract_batches({number: dict(pairs[:middle])}, infer)
-        yield from extract_batches({number: dict(pairs[middle:])}, infer)
+        yield from extract_batches({number: dict(pairs[:middle])}, infer, **config)
+        yield from extract_batches({number: dict(pairs[middle:])}, infer, **config)
     else:
         yield {}, [(items[0][0], list(items[0][1]))], members
 
@@ -383,4 +389,5 @@ def verify_model_events(article: Article, findings: list[tuple[str, int]]) -> li
 
 def pending_key(event):
     evidence = re.sub(r"^.{0,16}(?:\d{1,2}月\d{1,2}日电[：，\s]*|讯[：，\s]*)", "", event["evidence"])
-    return event["kind"], event["phase"], event["event_key"] or normalize(evidence)
+    kind = "scored" if "score_version" in event else event["kind"]
+    return kind, event["phase"], event["event_key"] or normalize(evidence)

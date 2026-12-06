@@ -26,7 +26,8 @@ def read_new_articles(connection, start, end, seen: set[str]):
             if f"{source_type}:{key}" not in seen:
                 unseen.append(key)
         keys = iter(unseen)
-        body_query = text(f"SELECT row_key_hash, src, {published} AS published_at, title, content FROM {table} "
+        link = "url" if source_type == "major_news" else "NULL AS url"
+        body_query = text(f"SELECT row_key_hash, src, {published} AS published_at, title, content, {link} FROM {table} "
                           f"WHERE row_key_hash IN :keys AND {published} >= :start AND {published} < :end"
                           ).bindparams(bindparam("keys", expanding=True)).columns(published_at=DateTime(timezone=True))
         while chunk := list(islice(keys, _PAGE_SIZE)):
@@ -35,7 +36,8 @@ def read_new_articles(connection, start, end, seen: set[str]):
                 display = title.strip() or body.strip().split("\n", 1)[0]
                 records.append({"id": f"{source_type}:{row['row_key_hash']}", "source": row["src"],
                                 "source_type": source_type, "published_at": row["published_at"].isoformat(),
-                                "title": title, "display": display, "body": body, "representative": True})
+                                "title": title, "display": display, "body": body, "representative": True,
+                                "original_url": row["url"]})
     records.sort(key=lambda row: (row["published_at"], row["id"]))
     return records, observed
 

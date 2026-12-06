@@ -22,18 +22,21 @@ def test_live_query_projects_both_sources_and_rescans_a_late_identity():
             db.exec_driver_sql(f"CREATE TABLE core_serving_light.{table} "
                                f"(row_key_hash TEXT, {ts} TIMESTAMP, src TEXT, title TEXT, content TEXT)")
         db.exec_driver_sql("CREATE TABLE core_serving_light.cctv_news (date DATE)")
+        db.exec_driver_sql("ALTER TABLE core_serving_light.major_news ADD COLUMN url TEXT")
         db.exec_driver_sql("INSERT INTO core_serving_light.cctv_news VALUES ('2026-12-06')")
         db.execute(text("INSERT INTO core_serving_light.news VALUES "
                         "('n1', :in_window, '新浪', '快讯', '已确认正文'), "
                         "('n2', :boundary, '新浪', '下个时段', '正文')"),
                    {"in_window": when("2026-12-06T00:01"), "boundary": when("2026-12-06T00:15")})
         db.execute(text("INSERT INTO core_serving_light.major_news VALUES "
-                        "('n1', :in_window, '新华社', '通讯', '通讯正文')"),
+                        "('n1', :in_window, '新华社', '通讯', '通讯正文', 'https://www.news.cn/story.html')"),
                    {"in_window": when("2026-12-06T00:02")})
         start, end = when("2026-12-06T00:00"), when("2026-12-06T00:15")
         first, counts = read_new_articles(db, start, end, set())
         assert [row["id"] for row in first] == ["news:n1", "major_news:n1"]
         assert first[0]["body"] == "已确认正文"
+        assert first[0]["original_url"] is None
+        assert first[1]["original_url"] == "https://www.news.cn/story.html"
         assert counts == {"news": 1, "major_news": 1}
         db.execute(text("INSERT INTO core_serving_light.news VALUES "
                         "('late', :early, '央媒', '迟到稿', '仍归原时段')"),
