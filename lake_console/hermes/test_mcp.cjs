@@ -44,6 +44,10 @@ test("read-only data tools and validation over stdio", async () => {
     );
     const description = await call("describe_dataset", { dataset_id: "dc_daily" });
     assert.deepEqual(description.structuredContent.keys, ["trade_date", "ts_code", "category"]);
+    assert.match(description.structuredContent.note, /实测单位为手/);
+    const turnover = (await call("describe_dataset", { dataset_id: "wealth_market_turnover" })).structuredContent;
+    assert.match(turnover.note, /total_vol 单位为股/);
+    assert.equal(turnover.assets[0].fields.find((field) => field.name === "freq").type, "SMALLINT");
     const detail = (await call("describe_dataset", { dataset_id: "sz_daily_info" })).structuredContent;
     assert.deepEqual(detail.keys, ["trade_date", "ts_code"]);
     assert.deepEqual(detail.scope, ["partition_key (YYYY-MM-DD)"]);
