@@ -837,3 +837,7 @@ N4、N5、N6 不得合并成一次不可中断的大操作。每阶段必须有�
 6. 日常窗口为 raw 21:15、silver 21:20，最近 10 日 first-not-ready，单 tick 1 个 run。
 7. Bootstrap 必须从 prod-raw-db 重新拉取完整区间；日常只允许 Tushare API。历史遗留 staging 文件不得直接作为 bootstrap 完成事实。
 8. 历史遗留 staging 清理不包含在本专项自动执行中，最终验收后另行审批。
+
+## 19. 2026-12-05 停用日常更新
+
+财势乾坤股票详情用股票日 K 计算九转。停用 Tushare 股票日线神奇九转 Raw、Silver 的自动更新，两项从 2026-12-05 业务日起移出日报。保留既有文件、分区登记和历史日报。 [停用步骤与验收](dagster-stk-nineturn-dataset-onboarding-low-level-design.md#2026-12-05-停用股票日线神奇九转自动更新)

@@ -49,6 +49,9 @@ AUDIT_PAUSE_PERIODS: dict[str, tuple[date, date | None]] = dict.fromkeys(
         *(f"gold_stk_mins_qfq_nineturn_{frequency}m" for frequency in (30, 60, 90, 120)),
     },
     (date(2026, 12, 2), None),
+) | dict.fromkeys(
+    ("raw_tushare_stk_nineturn", "silver_stock_nineturn_daily"),
+    (date(2026, 12, 5), None),
 )
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 INDEX_WEIGHT_AUDIT_START_MONTH = "2026-12"

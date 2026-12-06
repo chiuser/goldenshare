@@ -1647,3 +1647,11 @@ N0-N8 的 Lake 与 Dagster 状态迁移事项已经按阶段完成。N8 的代�
 
 N8 已完成专属分区迁移与自动化恢复。后续运行风险按现有 sensor/readiness/check 语义处理；
 任何历史补写、共享分区改动、Lake 改写或 event 重写都不属于 N8 日常运行范围，必须另起专项。
+
+## 2026-12-05 停用股票日线神奇九转自动更新
+
+在 `lake_console/orchestrator` 使用项目 `.venv/bin/python3 -B -` 向正式 DG `http://127.0.0.1:3000/graphql` 提交 GraphQL。目标为 `/Users/congming/.goldenshare/dagster_home` 对应的 `orchestrator/__repository__`。12 月 5 日 16:27 的只读预检确认两个更新 sensor 均为 RUNNING，两条对应 job 均无在途运行。先用 `sensorOrError(sensorSelector: $selector)` 精确取 `silver_stock_nineturn_daily_update_job_sensor` 和 `raw_stk_nineturn_update_job_sensor` 的 ID，再按 Silver、Raw 顺序分别调用 `stopSensor(id: $id) { __typename ... on StopSensorMutationResult { instigationState { name status } } }`，按原选择器读回两个 STOPPED。状态写入最多两条，无运行取消、业务文件写入、产出记录写入或外部取数。
+
+有步骤失败时先读回两个状态，仅对仍在运行的目标重试。需要恢复时，经业务确认后通过相同选择器重新启动，并同时登记首个恢复审计的业务日。日报自 12 月 5 日业务日起移出这两个资产键。 [日报设计与验收](dagster-daily-data-audit-low-level-design-v1.md#2026-12-05-股票日线神奇九转的日报范围)
+
+2026-12-05 已在正式 DG 停用两路自动更新。GraphQL 与实例记录均读回两个 STOPPED，分区登记 sensor 仍为 RUNNING。没有在途运行需要处理。

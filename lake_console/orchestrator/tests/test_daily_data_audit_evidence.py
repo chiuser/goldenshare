@@ -40,6 +40,7 @@ from orchestrator.defs.paths import (
     gold_stock_daily_qfq_path,
     silver_stk_mins_path,
     silver_stock_daily_path,
+    silver_trade_calendar_path,
 )
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.sensors.dc_board_sensor import _automatic_board_standard
@@ -195,15 +196,28 @@ def test_audit_scope_pauses_exact_keys_on_the_effective_date(monkeypatch):
     assert set(_targets(before)) == all_keys
     assert set(_targets(start)) == all_keys - paused - deferred
 
+    nine_turn = {"raw_tushare_stk_nineturn", "silver_stock_nineturn_daily"}
+    assert set(_targets(date(2026, 12, 4))) == all_keys - paused - deferred
+    assert set(_targets(date(2026, 12, 5))) == all_keys - paused - deferred - nine_turn
+    assert set(_targets(date(2026, 12, 7))) == all_keys - paused - deferred - nine_turn
+
     restored = "gold_stock_daily_qfq"
     monkeypatch.setitem(registry.AUDIT_PAUSE_PERIODS, restored, (start, resume))
     assert restored not in _targets(start)
     assert set(_targets(resume)) == all_keys - (paused - {restored}) - deferred
 
 
-def test_audit_scope_filters_evidence_and_prior_rows_in_incremental_report(tmp_path, monkeypatch):
-    day = date(2026, 12, 2)
-    paused = "gold_stock_daily_qfq"
+@pytest.mark.parametrize(
+    "day, paused",
+    [
+        (date(2026, 12, 2), ("gold_stock_daily_qfq",)),
+        (date(2026, 12, 7), ("raw_tushare_stk_nineturn", "silver_stock_nineturn_daily")),
+    ],
+    ids=["dec-2", "tushare-stock-nine-turn"],
+)
+def test_audit_scope_filters_evidence_and_prior_rows_in_incremental_report(
+    day, paused, tmp_path, monkeypatch
+):
     monkeypatch.setattr(jobs, "read_calendar", lambda *_: {day: True})
     monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
     reads = []
@@ -230,17 +244,17 @@ def test_audit_scope_filters_evidence_and_prior_rows_in_incremental_report(tmp_p
             original_scope.setattr(registry, "AUDIT_PAUSE_PERIODS", {})
             assert run_summary(instance).success
             previous = read_summary(instance, day)
-        assert any(row["scope"]["asset_key"] == paused for row in previous["rows"])
+        assert set(paused) <= {row["scope"]["asset_key"] for row in previous["rows"]}
 
         reads.clear()
-        assert run_summary(instance, paused, "raw_tushare_top10_floatholders", "silver_stock_top10_floatholders").success
+        assert run_summary(instance, *paused, "raw_tushare_top10_floatholders", "silver_stock_top10_floatholders").success
         assert all(not keys for keys in reads)
         summary = read_summary(instance, day)
         assert summary["rows"] == [row for row in previous["rows"] if row["scope"]["asset_key"] in active]
         assert sum(summary["summary"].values()) == len(active)
 
         reads.clear()
-        assert run_summary(instance, "silver_stock_daily", paused).success
+        assert run_summary(instance, "silver_stock_daily", *paused).success
         assert "silver_stock_daily" in reads[0]
         assert all(keys <= active for keys in reads)
 
@@ -1015,19 +1029,76 @@ def test_native_evidence_retains_failed_check_and_does_not_infer_gap(tmp_path):
         assert row["completeness"]["evidence"][-1]["passed"] is False
 
 
-def test_midnight_schedule_uses_previous_natural_day():
+def test_midnight_schedule_only_submits_a_trading_day(tmp_path, monkeypatch):
+    path = silver_trade_calendar_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        connection.execute(
+            """COPY (
+                SELECT * FROM (VALUES
+                    ('SSE', DATE '2026-10-01', false),
+                    ('SSE', DATE '2026-12-04', true),
+                    ('SSE', DATE '2026-12-05', false),
+                    ('SSE', DATE '2026-12-06', false),
+                    ('SSE', DATE '2026-12-07', true)
+                ) AS calendar(exchange, trade_date, is_open)
+            ) TO ? (FORMAT PARQUET)""",
+            [str(path)],
+        )
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    monkeypatch.setattr(registry, "connect_configured_duckdb", duckdb.connect)
     assert jobs.daily_data_audit_summary_schedule.cron_schedule == "0 0 * * *"
     assert jobs.daily_data_audit_summary_schedule.execution_timezone == "Asia/Shanghai"
-    evaluation = jobs.daily_data_audit_summary_schedule.evaluate_tick(
-        dg.build_schedule_context(
-            scheduled_execution_time=datetime(2026, 11, 21, tzinfo=SHANGHAI),
+
+    def evaluate(year, month, day):
+        return jobs.daily_data_audit_summary_schedule.evaluate_tick(
+            dg.build_schedule_context(
+                scheduled_execution_time=datetime(year, month, day, tzinfo=SHANGHAI),
+            )
         )
-    )
-    assert evaluation.run_requests[0].tags["audit/business_date"] == PARTITION
+
+    for tick_day, business_date in [(5, "2026-12-04"), (8, "2026-12-07")]:
+        [request] = evaluate(2026, 12, tick_day).run_requests
+        assert request.tags["audit/business_date"] == business_date
+    for month, tick_day, business_date in [
+        (10, 2, "2026-10-01"),
+        (12, 6, "2026-12-05"),
+        (12, 7, "2026-12-06"),
+    ]:
+        evaluation = evaluate(2026, month, tick_day)
+        assert not evaluation.run_requests
+        assert evaluation.skip_message == f"{business_date} 休市，无需生成日报"
+    evaluation = evaluate(2026, 12, 9)
+    assert not evaluation.run_requests
+    assert "没有 2026-12-08" in evaluation.skip_message
+    path.unlink()
+    evaluation = evaluate(2026, 12, 5)
+    assert not evaluation.run_requests
+    assert "交易日历暂不可读取" in evaluation.skip_message
     assert (
         jobs.daily_data_audit_summary_schedule.default_status
         == dg.DefaultScheduleStatus.STOPPED
     )
+
+
+def test_manual_summary_does_not_publish_for_a_closed_day(tmp_path, monkeypatch):
+    day = date(2026, 12, 5)
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: {day: False})
+
+    def no_evidence(*_):
+        pytest.fail("休市日不应读取交付证据")
+
+    monkeypatch.setattr(jobs, "load_evidence", no_evidence)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        result = jobs.daily_data_audit_summary_job.execute_in_process(
+            instance=instance,
+            run_config=dg.RunConfig(
+                ops={"generate_data_audit_summary": jobs.SummaryConfig(business_date=day.isoformat())}
+            ),
+            raise_on_error=False,
+        )
+        assert not result.success
+        assert read_summary(instance, day) is None
 
 
 def test_summary_refresh_sensor_uses_a_ten_minute_minimum_interval():
@@ -1188,7 +1259,6 @@ def test_shenzhen_retains_approved_historical_gap_until_delivery(tmp_path):
 
 def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_path, monkeypatch):
     day = date(2026, 12, 4)
-    monday = date(2026, 12, 7)
     calendar = {day + timedelta(days=i): i in (0, 3) for i in range(4)}
     monkeypatch.setattr(jobs, "read_calendar", lambda *_: calendar)
     monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
@@ -1244,7 +1314,7 @@ def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_pa
         assert not tick(clock)
         [etf_refresh] = tick(sunday_cutoff)
         assert keys(etf_refresh) == [etf]
-        assert queried == [date(2026, 11, 30), sunday_cutoff.date() - timedelta(days=1), day]
+        assert queried == [day]
         assert tick(sunday_cutoff + timedelta(minutes=10))[0].run_key == etf_refresh.run_key
         report = report_at(sunday_cutoff)
         assert states(report) == {etf: "overdue", **dict.fromkeys(margins, "not_due")}
@@ -1269,17 +1339,19 @@ def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_pa
         assert not tick(margin_cutoff - timedelta(minutes=1))
         [margin_refresh] = tick(margin_cutoff)
         assert keys(margin_refresh) == margins
-        assert queried == [date(2026, 11, 30), monday - timedelta(days=1), day]
+        assert queried == [day]
         assert states(report_at(margin_cutoff)) == {etf: "updated", **dict.fromkeys(margins, "overdue")}
 
 
+@pytest.mark.parametrize("days_after_trade", [1, 2], ids=["next-day", "after-closed-day"])
 def test_refresh_sensor_picks_up_new_evidence_for_an_existing_day(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, days_after_trade
 ):
     now = datetime.now(SHANGHAI)
-    day = now.date() - timedelta(days=1)
+    day = now.date() - timedelta(days=days_after_trade)
     formatted = day.isoformat()
-    monkeypatch.setattr(jobs, "read_calendar", lambda root, day: {day: True})
+    calendar = {now.date() - timedelta(days=i): i == days_after_trade for i in range(1, days_after_trade + 1)}
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: calendar)
     with dg.DagsterInstance.local_temp(
         str(tmp_path), overrides={"telemetry": {"enabled": False}}
     ) as instance:
@@ -1401,7 +1473,8 @@ def test_index_weight_requires_each_month_partition_and_its_own_checks(tmp_path,
 def test_index_weight_refresh_closes_after_in_flight_run_finishes(tmp_path, monkeypatch):
     day = date(2026, 11, 30)
     effective = date(2026, 12, 7)
-    monkeypatch.setattr(jobs, "read_calendar", lambda *_: {day: True})
+    calendar = {day: True, date(2026, 12, 4): True, date(2026, 12, 6): False}
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: calendar)
     monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
     monkeypatch.setattr(registry, "INDEX_WEIGHT_AUDIT_START_MONTH", "2026-11")
     clock = datetime(2026, 12, 1, 0, 10, tzinfo=SHANGHAI)
@@ -1557,12 +1630,15 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
         )
         assert request.tags["audit/business_date"] == partition
 
-        def no_calendar_read(*args):
-            raise AssertionError("board-only refresh must use DG records only")
+        load_evidence_original = jobs.load_evidence
+
+        def board_evidence_only(instance, targets, day, observed_at):
+            assert {target.asset_key for target in targets} <= BOARD_CHECKS.keys()
+            return load_evidence_original(instance, targets, day, observed_at)
 
         def audit_board_only(request):
             with monkeypatch.context() as patch:
-                patch.setattr(jobs, "read_calendar", no_calendar_read)
+                patch.setattr(jobs, "load_evidence", board_evidence_only)
                 return audit(instance, request.run_config)
 
         updated = audit_board_only(request)

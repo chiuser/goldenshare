@@ -148,6 +148,12 @@ def generate_data_audit_summary(
     if config.use_board_history and day < BASELINE_DAY:
         raise dg.Failure("东方财富板块分类历史接续从 2026-11-19 开始")
     observed_at = datetime.now(SHANGHAI)
+    try:
+        calendar = read_calendar(Path(DEFAULT_LAKE_ROOT), day)
+    except (OSError, duckdb.Error) as error:
+        raise dg.Failure(f"交易日历暂不可读取: {error}") from error
+    if reason := _closed_or_unknown_day(day, calendar):
+        raise dg.Failure(reason)
     context.instance.add_run_tags(context.run_id, {BUSINESS_DATE_TAG: day.isoformat()})
     previous = read_summary(context.instance, day) if config.changed_asset_keys or config.use_board_history else None
     if (config.board_confirmation_run_id or config.board_recheck_run_id) and previous:
@@ -156,11 +162,6 @@ def generate_data_audit_summary(
         )
         context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(result)})
         return
-    try:
-        calendar = read_calendar(Path(DEFAULT_LAKE_ROOT), day)
-    except (OSError, duckdb.Error) as error:
-        context.log.warning(f"交易日历暂不可读取: {error}")
-        calendar = {}
     targets = targets_for_day(day, calendar)
     active_keys = {target.asset_key for target in targets}
     changed = active_keys.intersection(config.changed_asset_keys) if previous else set()
@@ -375,6 +376,14 @@ def _request(
     )
 
 
+def _closed_or_unknown_day(day: date, calendar: dict[date, bool]) -> str | None:
+    if day not in calendar:
+        return f"交易日历没有 {day}，无法确认是否开市"
+    if not calendar[day]:
+        return f"{day} 休市，无需生成日报"
+    return None
+
+
 @dg.schedule(
     job=daily_data_audit_summary_job,
     cron_schedule="0 0 * * *",
@@ -383,9 +392,15 @@ def _request(
 )
 def daily_data_audit_summary_schedule(
     context: dg.ScheduleEvaluationContext,
-) -> dg.RunRequest:
+) -> dg.RunRequest | dg.SkipReason:
     local_date = context.scheduled_execution_time.astimezone(SHANGHAI).date()
     day = local_date - timedelta(days=1)
+    try:
+        calendar = read_calendar(Path(DEFAULT_LAKE_ROOT), day)
+    except (OSError, duckdb.Error) as error:
+        return dg.SkipReason(f"交易日历暂不可读取: {error}")
+    if reason := _closed_or_unknown_day(day, calendar):
+        return dg.SkipReason(reason)
     return _request(day, day.isoformat())
 
 
@@ -581,32 +596,33 @@ def daily_data_audit_summary_refresh_sensor(context: dg.SensorEvaluationContext)
     extra = {}
     try:
         calendar = read_calendar(Path(DEFAULT_LAKE_ROOT), today)
-    except (OSError, duckdb.Error):
-        calendar = {}
-    if calendar.get(today):
-        previous = max((day for day, is_open in calendar.items() if is_open and day < today), default=None)
-        if previous is not None and previous != yesterday:
-            extra[previous] = set(MARGIN_DAILY_ASSETS)
+    except (OSError, duckdb.Error) as error:
+        return dg.SensorResult(cursor=cursor, skip_reason=f"交易日历暂不可读取: {error}")
+    if yesterday not in calendar:
+        return dg.SensorResult(cursor=cursor, skip_reason=f"交易日历没有 {yesterday}，无法定位前一交易日")
+    previous = max((day for day, is_open in calendar.items() if is_open and day < today), default=None)
     etf_day = today - timedelta(days=2)
-    if calendar.get(etf_day):
+    if calendar.get(etf_day) and etf_day != previous:
         extra.setdefault(etf_day, set()).add(ETF_SHARE_SIZE)
     month_end = today.replace(day=1) - timedelta(days=1)
     state = json.loads(cursor)
     monthly_report = None
-    if state.get("index_weight_closed_month") != month_end.isoformat():
+    if calendar.get(month_end) and state.get("index_weight_closed_month") != month_end.isoformat():
         monthly_report = read_summary(context.instance, month_end)
         month_row = next((row for row in monthly_report["rows"] if row["scope"]["asset_key"] == INDEX_WEIGHT_ASSET), None) if monthly_report else None
         cutoff = index_weight_audit_deadline(month_end)
         if observed_at < cutoff or month_row and (
             datetime.fromisoformat(month_row["observed_at"]) < cutoff or _weight_waiting_partitions(month_row)
         ):
-            if monthly_report and month_end != yesterday:
+            if monthly_report and month_end != previous:
                 extra.setdefault(month_end, set()).add(INDEX_WEIGHT_ASSET)
         else:
             state["index_weight_closed_month"] = month_end.isoformat()
             cursor = json.dumps(state)
+    scopes = {previous: None} if previous is not None else {}
+    scopes.update(extra)
     requests = [
-        request for day, keys in [(yesterday, None), *extra.items()]
+        request for day, keys in scopes.items()
         if (request := _report_refresh_request(
             context, day, observed_at, keys, summary=monthly_report if day == month_end else None,
         )) is not None

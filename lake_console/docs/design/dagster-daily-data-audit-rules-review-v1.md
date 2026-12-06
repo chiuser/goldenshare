@@ -470,6 +470,12 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 
 花括号只表示本次明确列出的频度。实现按这些具体键登记，未来新增频度按自身规则评审。
 
+<a id="audit-paused-tushare-stock-nineturn"></a>
+
+#### 2026-12-05 股票日线神奇九转 Raw、Silver 停审
+
+从 2026-12-05 业务日起，`raw_tushare_stk_nineturn` 和 `silver_stock_nineturn_daily` 移出日报取证、明细和汇总。财势乾坤股票详情用股票日 K 计算九转，正式 DG 中 Silver 也没有下游资产。12 月 4 日及更早日报沿用各自业务日的规则。股票日线前复权九转 Gold 沿用 12 月 2 日已有的停审规则。
+
 <a id="audit-new-assets"></a>
 
 ### 6.2 纳入的 7 项新增资产
