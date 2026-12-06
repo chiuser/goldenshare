@@ -9,9 +9,9 @@
 
 ## 1. 已确认范围
 
-在交易日连续竞价时段按默认 60 秒间隔读取 rt_etf_k，保存源通配符结果，不用 ETF Basic 或旧池过滤采集范围。复用统一 collector 和 Redis 批次；不新增第二个服务、实时历史行情表、DatasetDefinition、TaskRun、freshness 或 date audit。当前没有 ETF 对外快照查询端点；WebSocket 也不在本轮范围。
+启用时，在交易日连续竞价时段按默认 60 秒间隔读取 `rt_etf_k`，保存源通配符结果。复用统一采集器和 Redis 批次。实际启停见[生产暂停记录](#etf-rt-daily-pause)。
 
-2026-12-05 的仓库代码已退出 ETF 日线批次后的旧异动判断与 ETF 飞书通知。日线批次照常进入 Redis，独立的手工分钟统计归档与历史告警查询仍可用。 [退出方案与 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#retire-legacy-etf-alerting)
+2026-12-05 的仓库代码已退出 ETF 日线批次后的旧异动判断与 ETF 飞书通知。独立的手工分钟统计归档与历史告警查询仍可用。 [退出方案与 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#retire-legacy-etf-alerting)
 
 ## 2. 实现与失败边界
 
@@ -122,7 +122,21 @@ ts_code,name,trade_time,pre_close,open,high,low,close,vol,amount,num,ask_price1,
 3. `source_snapshot_count/source_row_count` 与实时源批次一致；`eligible_etf_count/eligible_snapshot_count` 与同一次 Health 调用固定的 ETF Basic 当前可请求集合一致。
 4. 任一分段失败时不切 current pointer，只写 degraded health。
 
-## 6. 2026-12-05 日线范围调整
+<a id="etf-rt-daily-pause"></a>
+
+## 6. 生产暂停与恢复
+
+2026-12-06 确认暂停 `rt_etf_k`。新版使用 14 只 ETF 的闭合分钟线，历史基准来自历史分钟数据。生产变更只发布 `etf_rt_daily.enabled=false`，按[配置中心生效流程](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md#4-从发布到生效)受控重启统一采集器。原沪深请求段、频率、Redis 批次到期规则及股票流配置沿用发布前的值。Ops 日线 Health 应显示关闭，手工归档只能读取仍有效的旧批次，Wealth 历史日线查询独立运行。
+
+发布前校验差异只有 `enabled`，记录原版本、最近批次和股票流配置版本。一次正常执行包含一次校验、一次发布、一次采集器重启，以及发布配置、应用版本、服务状态和批次的读回。若中断，先读回配置与应用版本，已发布且待应用时只补重启，已应用时只补验收。若需恢复，重新校验并发布 `enabled=true`，执行相同的重启和读回。恢复后在开市时核对日线重新发布批次。暂停后的交易时段核对没有新增 ETF 日线批次。
+
+**生产已暂停。** 2026-12-06 11:32:33（北京时间）经生产运维账号调用现有配置发布服务，`etf_rt_daily` 从 v3 发布到 v4，修订记录 `203`，唯一配置差异为 `enabled: true → false`。修订由生产运维账号执行，未关联应用用户。11:32:56，新采集进程回报已应用 v4。股票实时日线 v2、股票实时分钟 v1 均为关闭，版本读回与发布前一致。Ops Health 返回 `enabled=false`、`collection_status=disabled`，实时轮询已关闭。重启前后 Redis 最新日线批次均为 `20261204T150006.199234+0800`。本次在休市日验收配置与调度状态，后续以开市批次日志核对停采。
+
+同日只读核对 `ops.etf_realtime_minute_stat`，当前为 0 行，表数据为 0 字节，索引及总占用均为 32 KiB，PostgreSQL 现有统计的插入、更新、删除计数均为 0。手工归档读取仍有效的日线快照，Ops 摘要仍查询最近归档日期。生产部署仍包含旧日线异动调用，停采后无新日线批次触发它。
+
+### 2026-12-05 日线范围调整提议（历史）
+
+以下提议未实施，2026-12-06 的决定是独立暂停实时日线，14 只名单和三日留存用于[实时分钟](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)。
 
 目标是减少日线实时源返回数据。按 [主要ETF（国家队）名单](/Users/congming/github/goldenshare/config/wealth/major-etf-monitor-codes.json) 生成沪市 9 只、深市 5 只的显式代码段，范围在发出请求前确定。同一份名单同时用于 ETF 实时分钟。原有的沪深通配符只适用于现行版本和上文的历史实测。
 
