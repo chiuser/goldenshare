@@ -1,6 +1,6 @@
 # DG 每日涨跌停价格接入方案 v1
 
-2026-12-04，首批历史起点、股票范围和早盘更新已确认。早盘更新采用源端探测通过后启动作业的方式。
+2026-12-06，开发已完成，正式历史文件和 Dagster 事件均已验收。Raw、Silver 各覆盖 2024-01-02 至 2026-12-04 的 708 个开市日、3,900,121 条股票记录。首日日更待 12 月 7 日早盘实测。
 
 ## 1. 目标与范围
 
@@ -40,13 +40,13 @@ Tushare doc_id 183 的查询参数为 `trade_date`、`ts_code`、`start_date`、
 
 ## 3. 历史初始化与交接
 
-拟新增 `raw_tushare_stk_limit` 与 `silver_stk_limit` 两个资产，两层复用早盘股票交易日分区 `cn_a_stock_current_trade_days`。Raw 路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`，两层正式路径由 DG 路径表统一登记。
+已接入 `raw_tushare_stk_limit` 与 `silver_stk_limit` 两个资产，两层复用早盘股票交易日分区 `cn_a_stock_current_trade_days`。Raw 路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`，两层正式路径由 DG 路径表统一登记。
 
 截至 2026-12-04 的有界调研，Prod `raw_tushare.stk_limit` 可查日期从 2024-01-02 到 2026-12-03，业务列只有 `trade_date`、`ts_code`、`pre_close`、`up_limit`、`down_limit`。2026-05-15 Prod 有 7,599 行，当前 Tushare 有 5,596 行，2,003 行差额均落在沪深基金相关代码段，直连同日 `offset=5800` 无后续记录。2026-12-02 两侧各 5,659 行，行数相同仍需核验逐键与价格。同日 `510300.SH` 可通过独立的 ETF 每日涨跌停价格接口 `etf_limit` 查询。
 
 1. **冻结范围。** 两张表首批历史统一从 **2024-01-02** 开始。如需补 2024 年以前的历史，再一起确定范围。执行前按交易日历生成应有日期，核实 Prod 和 Tushare 的股票覆盖，并冻结最后一个历史交易日。
-2. **补齐并对账。** Prod 只读投影限定为上述五个业务列。按日期与证券键核对 Tushare 原始记录，补齐 `exchange`、`asset_type`，使用与日更相同的股票范围。Tushare 可一次完整取齐的日期直接使用源端七列，并用 Prod 对账。仅在证券类别、键和值对得上时使用 Prod 的五列。对仅存在于某一侧的记录、共有字段差异和源端真实空值分别取证。基金记录、类别待核项及其他差异的依据留在执行记录。
-3. **逐日交付。** Raw 资产为 `raw_tushare_stk_limit`，路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。Silver 资产为 `silver_stk_limit`，建议路径为 `silver/stock/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。正式路径以 `/Volumes/datasource/data_lake` 为根。候选放在 `/Volumes/datasource/data_lake_staging` 的执行专属目录，用 DuckDB 校验物理字段、分区日期、唯一键、行数和范围后，同文件系统逐文件原子替换。文件各自记录完成状态，恢复时比对目标文件与 checkpoint。Raw 已提升、Silver 未完成时只续后者。
+2. **补齐并对账。** Prod 只读投影限定为上述五个业务列。按日期与证券键核对 Tushare 原始记录，补齐 `exchange`、`asset_type`，使用与日更相同的股票范围。Tushare 可一次完整取齐的日期直接使用源端七列，并用 Prod 对账。仅在证券类别、键和值对得上时使用 Prod 的五列。补录 2026-07-13 至 2026-12-04 时，共有股票的证券键及涨停价、跌停价一致，且差异仅为 Prod 昨收价为空、Tushare 昨收价有值，经管理员确认直接保留 Tushare 原值并单独计数。其他异常停止本批。对仅存在于某一侧的记录、共有字段差异和源端真实空值分别取证。基金记录、类别待核项及其他差异的依据留在执行记录。
+3. **逐日交付。** Raw 资产为 `raw_tushare_stk_limit`，路径为 `raw/tushare/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。Silver 资产为 `silver_stk_limit`，路径为 `silver/stock/stk_limit/trade_date=YYYY-MM-DD/part-000.parquet`。正式路径以 `/Volumes/datasource/data_lake` 为根。候选放在 `/Volumes/datasource/data_lake_staging` 的执行专属目录，用 DuckDB 校验物理字段、分区日期、唯一键、行数和范围后，同文件系统逐文件原子替换。文件各自记录完成状态，恢复时比对目标文件与 checkpoint。Raw 已提升、Silver 未完成时只续后者。
 4. **补登记 Dagster 事件。** 先验收文件，将冻结交易日与早盘分区的已注册日期对账。早盘注册器只处理近期缺口，更早的历史缺键先单独审计，与共享该分区的股票复权因子核对后再按批准范围补注册。随后补登记物化和对应检查事实。事件阶段中断只重放缺失事件。日更从历史截止日后的首个开市日接手。
 
 [Prod 字段和分页配置](../../../src/foundation/datasets/definitions/market_equity.py) · [Tushare ETF 每日涨跌停价格](https://tushare.pro/document/2?doc_id=491) · [DG 历史补录规范](dagster-data-pipeline-performance-governance.md)
@@ -81,3 +81,5 @@ Prod 数字是前次有界调研样本。正式基线由本机规定的 Prod 只
 ## 6. 分阶段验收
 
 开工前实测指定日单条探测、合法空响应、正式分页和文件字段保真，再用隔离环境验证先空后有、重复 tick 只提交一次、部分数据无法落湖。上线验收再记录早盘分区注册、第一条有效响应和当天数据完整的时间，验证账号配额及实际调用开销。上线目标是开市日北京时间 09:00 至 10:00 前完成两层发布。正式历史补录前另冻结历史截止日和执行预算。
+
+开发收尾时，正式 Raw、Silver 各有 708 条物化、708 条通过的合同检查，均与同日同资产的物化正确绑定。日更已完成早盘交接预检，目标 sensor 当前为 `STOPPED`。北京时间 2026-12-07 08:55 的一次性验收已安排，09:00 后由当天的源探测和分区状态决定是否启用，首日日更实测记入 LLD。[首个交易日启用及观测](dagster-stk-limit-onboarding-low-level-design-v1.md#13-首个交易日启用及观测)
