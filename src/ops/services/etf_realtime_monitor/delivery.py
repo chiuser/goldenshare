@@ -1,4 +1,4 @@
-"""Deliver one frozen ETF trial card using its persisted Redis claim."""
+"""Deliver one frozen ETF card using its persisted Redis claim."""
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -11,12 +11,12 @@ from .feishu import DeliveryReceipt, build_webhook_body, post_webhook
 from .state_store import MonitorStateStore
 
 
-async def deliver_next_trial_card(
+async def deliver_next_card(
     store: MonitorStateStore, transport: httpx.AsyncBaseTransport, *, webhook: str, secret: str,
     clock: Callable[[], datetime], timeout_seconds: float, lease_seconds: float,
 ) -> str:
-    if store.target != "trial":
-        raise ValueError("ETF 试发只能领取 trial 目标的卡片")
+    if store.target != "live":
+        raise ValueError("ETF 正式发送只能领取 live 目标的卡片")
 
     now = clock()
     claim_until = now + timedelta(seconds=lease_seconds)

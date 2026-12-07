@@ -1,4 +1,4 @@
-"""Drive one trading day against live Redis snapshots without external delivery."""
+"""Run live ETF decisions and Feishu delivery for one trading day."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from .state_store import MonitorStateStore
 
 
 @dataclass(frozen=True)
-class ShadowTiming:
+class LiveTiming:
     wait: timedelta
     source_window: timedelta
     poll: timedelta
@@ -21,15 +21,16 @@ class ShadowTiming:
 
     def __post_init__(self) -> None:
         if min(self.wait, self.source_window, self.poll) <= timedelta() or self.lease <= self.poll:
-            raise ValueError("旁路等待、源采集截止和轮询间隔须为正，消费者领取期须长于轮询间隔")
+            raise ValueError("监控等待、源采集截止和轮询间隔须为正，消费者领取期须长于轮询间隔")
 
 
-def run_shadow_day(
+def run_live_day(
     store: MonitorStateStore,
     read_window: WindowReader,
     *,
     load_baseline: Callable[[], Baseline],
-    timing: ShadowTiming,
+    timing: LiveTiming,
+    deliver_due: Callable[[], str],
     clock: Callable[[], datetime],
     pause: Callable[[float], bool],
     stopped: Callable[[], bool],
@@ -39,10 +40,10 @@ def run_shadow_day(
     day = store.day
     next_day = _end_time(day + timedelta(days=1), 0)
     if clock().date() != day:
-        raise ValueError("真实行情旁路仅处理北京时间当日")
+        raise ValueError("ETF 正式监控仅处理北京时间当日")
     token = uuid4().hex
-    now = clock()
-    if not store.acquire(token, now, now + timing.lease):
+    started_at = clock()
+    if not store.acquire(token, started_at, started_at + timing.lease):
         return "already_running"
     try:
         baseline = None if store.has_checkpoint() else load_baseline()
@@ -79,8 +80,8 @@ def run_shadow_day(
             return snapshot
 
         runner = MonitorRunner(
-            store, observe, clock=clock, wait=timing.wait, delivery_age=timing.wait + timing.poll,
-            baseline=baseline, simulate_delivery=True,
+            store, observe, clock=clock, wait=timing.wait, delivery_age=timedelta(minutes=1),
+            baseline=baseline, first_delivery_end=started_at,
         )
         report("ready", ready_at=clock().isoformat(), resumed=baseline is None)
         due_late = {minute: _end_time(day, minute) + timing.source_window
@@ -92,6 +93,16 @@ def run_shadow_day(
                 return "day_ended"
             if not store.acquire(token, now, now + timing.lease):
                 return "lease_lost"
+            delivery_due = store.next_delivery_due()
+            if delivery_due is not None and delivery_due <= now:
+                if stopped():
+                    break
+                outcome = deliver_due()
+                if outcome != "no_due_card":
+                    report("delivery", status=outcome, finished_at=clock().isoformat())
+                now = clock()
+                if stopped():
+                    break
             for minute, when in tuple(due_late.items()):
                 if when > now:
                     continue
@@ -128,6 +139,11 @@ def run_shadow_day(
                     end = now + timing.poll
                 wake_up = min(wake_up, end) if wake_up is not None else end
 
+            delivery_due = store.next_delivery_due()
+            if delivery_due is not None:
+                if delivery_due <= now:
+                    delivery_due = now + timing.poll
+                wake_up = delivery_due if wake_up is None else min(wake_up, delivery_due)
             if wake_up is None:
                 return "completed"
             if pause(max(0, (min(wake_up, next_day) - clock()).total_seconds())):

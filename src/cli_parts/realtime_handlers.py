@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import time
-from contextlib import ExitStack
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta
 from typing import Callable
 
 from sqlalchemy.orm import Session
@@ -43,23 +42,18 @@ def run_realtime_collector_serve(
         time.sleep(cycle_result.next_sleep_seconds)
 
 
-def run_etf_minute_monitor_shadow(
-    *,
-    session_local: Callable[[], Session],
-    day: date,
-    history_timeout_seconds: int,
-    wait_seconds: int,
-    source_window_seconds: int,
-    poll_seconds: float,
-    redis_timeout_seconds: float,
-    lease_seconds: int,
-    echo_fn: Callable[[str], None],
+def run_etf_minute_monitor_live(
+    *, session_local: Callable[[], Session], echo_fn: Callable[[str], None],
 ) -> str:
+    import asyncio
     import json
     import signal
     from threading import Event
 
+    import httpx
     from redis import Redis
+    from redis.exceptions import RedisError
+    from sqlalchemy.exc import SQLAlchemyError
 
     from src.foundation.config.settings import get_settings
     from src.foundation.realtime.etf_minute_history_pg import (
@@ -68,30 +62,25 @@ def run_etf_minute_monitor_shadow(
     from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
     from src.foundation.realtime.market_clock import CN_TIMEZONE
     from src.ops.services.etf_realtime_monitor.baseline import MINUTES, MonitorSpec, build_baseline
-    from src.ops.services.etf_realtime_monitor.shadow import ShadowTiming, run_shadow_day
+    from src.ops.services.etf_realtime_monitor.delivery import deliver_next_card
+    from src.ops.services.etf_realtime_monitor.feishu import validate_webhook
+    from src.ops.services.etf_realtime_monitor.live import LiveTiming, run_live_day
     from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
 
-    if day != datetime.now(CN_TIMEZONE).date():
-        raise ValueError("真实行情旁路仅处理北京时间当日")
-    if redis_timeout_seconds <= 0:
-        raise ValueError("Redis 连接与读取超时须为正")
-    timing = ShadowTiming(timedelta(seconds=wait_seconds), timedelta(seconds=source_window_seconds),
-                          timedelta(seconds=poll_seconds), timedelta(seconds=lease_seconds))
+    def clock():
+        return datetime.now(CN_TIMEZONE)
+
+    now = clock()
+    if now.time() < datetime_time(9, 25):
+        return "outside_session"
+    day = now.date()
     settings = get_settings()
-    state_url = settings.etf_shadow_redis_url.strip()
-    if not state_url:
-        raise ValueError("旁路需要配置 GOLDENSHARE_ETF_SHADOW_REDIS_URL")
-
-    with session_local() as session:
-        configure_etf_history_read(session, history_timeout_seconds)
-        if not is_etf_history_trade_day(session, day):
-            return "market_closed"
-
-    spec = MonitorSpec.load()
+    timing = LiveTiming(timedelta(seconds=27), timedelta(seconds=27),
+                        timedelta(seconds=1), timedelta(seconds=15))
 
     def load_baseline():
         with session_local() as session:
-            configure_etf_history_read(session, history_timeout_seconds)
+            configure_etf_history_read(session, 6)
             history = read_pg_etf_monitor_history(session, day, spec.codes, MINUTES)
         return build_baseline(history, spec)
 
@@ -102,71 +91,46 @@ def run_etf_minute_monitor_shadow(
         stop.set()
 
     try:
-        for signum in previous_handlers:
-            signal.signal(signum, request_stop)
-        options = {"decode_responses": True, "socket_timeout": redis_timeout_seconds,
-                   "socket_connect_timeout": redis_timeout_seconds}
-        with Redis.from_url(settings.redis_url, **options) as source, Redis.from_url(state_url, **options) as state:
-            store = MonitorStateStore(state, prefix="rt:etf:monitor:shadow", target="shadow", day=day, spec=spec)
-            return run_shadow_day(
-                store, EtfMinuteStore(source).read_etf_minute_window, load_baseline=load_baseline, timing=timing,
-                clock=lambda: datetime.now(CN_TIMEZONE), pause=stop.wait, stopped=stop.is_set,
+        options = {"decode_responses": True, "socket_timeout": 2, "socket_connect_timeout": 2}
+        try:
+            redis_client = Redis.from_url(settings.redis_url, **options)
+        except ValueError:
+            raise ValueError("ETF 正式监控 Redis 地址无效") from None
+        with redis_client as client:
+            spec = MonitorSpec.load()
+            store = MonitorStateStore(client, prefix="rt:etf:monitor:live", target="live", day=day, spec=spec)
+            if now.time() >= datetime_time(15) and not store.has_checkpoint():
+                return "outside_session"
+            with session_local() as session:
+                configure_etf_history_read(session, 6)
+                if not is_etf_history_trade_day(session, day):
+                    return "market_closed"
+            webhook = settings.etf_live_webhook_url.strip()
+            secret = settings.etf_live_webhook_secret.strip()
+            if not webhook or not secret:
+                raise ValueError("ETF 正式监控需要配置飞书机器人地址和签名密钥")
+            validate_webhook(webhook)
+            for signum in previous_handlers:
+                signal.signal(signum, request_stop)
+
+            async def send():
+                async with httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0) as transport:
+                    return await deliver_next_card(
+                        store, transport, webhook=webhook, secret=secret, clock=clock,
+                        timeout_seconds=5, lease_seconds=8,
+                    )
+
+            return run_live_day(
+                store, EtfMinuteStore(client).read_etf_minute_window, load_baseline=load_baseline, timing=timing,
+                clock=clock, pause=stop.wait, stopped=stop.is_set, deliver_due=lambda: asyncio.run(send()),
                 emit=lambda event: echo_fn(json.dumps(event, ensure_ascii=False, separators=(",", ":"))),
             )
+    except (RedisError, SQLAlchemyError) as exc:
+        echo_fn(f"ops-etf-minute-monitor: unavailable={type(exc).__name__}")
+        return "unavailable"
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
-
-
-def run_etf_minute_monitor_send_trial(
-    *, day: date, timeout_seconds: int, redis_timeout_seconds: int, lease_seconds: int,
-) -> str:
-    import asyncio
-
-    import httpx
-    from redis import Redis
-    from redis.exceptions import RedisError
-
-    from src.foundation.config.settings import get_settings
-    from src.foundation.realtime.market_clock import CN_TIMEZONE
-    from src.ops.services.etf_realtime_monitor.baseline import MonitorSpec
-    from src.ops.services.etf_realtime_monitor.delivery import deliver_next_trial_card
-    from src.ops.services.etf_realtime_monitor.feishu import validate_webhook
-    from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
-
-    if day != datetime.now(CN_TIMEZONE).date():
-        raise ValueError("ETF 试发只处理北京时间当日的待发卡片")
-    if lease_seconds <= timeout_seconds + redis_timeout_seconds:
-        raise ValueError("ETF 试发领取期须长于 HTTP 总超时与 Redis 超时之和")
-    settings = get_settings()
-    state_url = settings.etf_trial_redis_url.strip()
-    webhook = settings.etf_trial_webhook_url.strip()
-    secret = settings.etf_trial_webhook_secret.strip()
-    if not all((state_url, webhook, secret)):
-        raise ValueError("ETF 试发需要专用 Redis、飞书机器人地址和签名密钥")
-    validate_webhook(webhook)
-
-    async def send(store: MonitorStateStore) -> str:
-        async with httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0) as transport:
-            return await deliver_next_trial_card(
-                store, transport, webhook=webhook, secret=secret, clock=lambda: datetime.now(CN_TIMEZONE),
-                timeout_seconds=timeout_seconds, lease_seconds=lease_seconds,
-            )
-
-    try:
-        client = Redis.from_url(
-            state_url, decode_responses=True, socket_timeout=redis_timeout_seconds,
-            socket_connect_timeout=redis_timeout_seconds,
-        )
-    except ValueError:
-        raise ValueError("ETF 试发 Redis 地址无效") from None
-    try:
-        with client:
-            store = MonitorStateStore(client, prefix="rt:etf:monitor:trial", target="trial", day=day,
-                                      spec=MonitorSpec.load())
-            return asyncio.run(send(store))
-    except RedisError:
-        return "redis_unavailable"
 
 
 def run_etf_minute_monitor_archive(
@@ -174,10 +138,7 @@ def run_etf_minute_monitor_archive(
 ) -> dict:
     from redis import Redis
     from redis.exceptions import RedisError
-    from sqlalchemy import create_engine
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.exc import ArgumentError, SQLAlchemyError
-    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.exc import SQLAlchemyError
 
     from src.foundation.config.settings import get_settings
     from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
@@ -195,45 +156,21 @@ def run_etf_minute_monitor_archive(
     identity = {"trade_date": day.isoformat(), "mode": mode}
     if scheduled and mode == "disabled":
         return identity | ArchiveResult("disabled").report()
-    if mode not in {"shadow", "live"}:
-        raise ValueError("ETF 收盘归档模式须为 shadow 或 live，定时任务也可配置为 disabled")
-
-    monitor_url = (settings.etf_shadow_redis_url if mode == "shadow" else settings.etf_live_redis_url).strip()
-    if not monitor_url:
-        raise ValueError("ETF 收盘归档尚未配置所选模式的 Redis 地址")
-
-    archive_engine = None
-    if mode == "shadow":
-        target = settings.etf_shadow_archive_database_url.strip()
-        if not target:
-            raise ValueError("ETF 旁路归档需要独立 PostgreSQL 地址")
-        try:
-            archive_url = make_url(target)
-            primary_url = make_url(settings.database_url)
-            if (archive_url.get_backend_name() != "postgresql" or not archive_url.database
-                    or not primary_url.database or archive_url.database == primary_url.database):
-                raise ValueError("ETF 旁路归档必须使用与业务库名称不同的 PostgreSQL 数据库")
-            archive_engine = create_engine(archive_url)
-        except ArgumentError:
-            raise ValueError("ETF 旁路归档数据库地址无效") from None
+    if mode != "live":
+        raise ValueError("ETF 收盘归档模式须为 live，定时任务也可配置为 disabled")
 
     try:
         options = {"decode_responses": True, "socket_connect_timeout": 2, "socket_timeout": 2}
-        with ExitStack() as stack:
-            try:
-                quotes = stack.enter_context(Redis.from_url(settings.redis_url, **options))
-                state = stack.enter_context(Redis.from_url(monitor_url, **options))
-            except ValueError:
-                raise ValueError("ETF 收盘归档 Redis 地址无效") from None
+        try:
+            redis_client = Redis.from_url(settings.redis_url, **options)
+        except ValueError:
+            raise ValueError("ETF 收盘归档 Redis 地址无效") from None
+        with redis_client as client:
             outcome = archive_trade_date(
-                day, session_factory=sessionmaker(archive_engine) if archive_engine is not None else session_local,
-                calendar_session_factory=session_local, quotes=EtfMinuteStore(quotes),
-                monitor=MonitorStateStore(state, prefix=f"rt:etf:monitor:{mode}", target=mode,
+                day, session_factory=session_local, quotes=EtfMinuteStore(client),
+                monitor=MonitorStateStore(client, prefix="rt:etf:monitor:live", target="live",
                                           day=day, spec=MonitorSpec.load()), now=now,
             )
         return identity | outcome.report()
     except (RedisError, SQLAlchemyError, RealtimeStateStoreUnavailable) as exc:
         return identity | ArchiveResult("failed", reason=type(exc).__name__).report()
-    finally:
-        if archive_engine is not None:
-            archive_engine.dispose()
