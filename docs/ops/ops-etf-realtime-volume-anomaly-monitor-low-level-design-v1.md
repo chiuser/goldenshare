@@ -1,6 +1,6 @@
 # 主要 ETF 1 分钟成交额异动监控低层设计 v1
 
-2026-12-07 阶段 2 离线历史读取、基准、判断及回放已实现并对账，见第 6 节。ETF 分钟源站采集保持关闭。后续首期使用自定义 Webhook，在 14 只到齐或到达判断截止时间后统一判断并最多发一张卡，截止缺失随收盘归档落盘。
+2026-12-07 阶段 2 离线历史读取、基准、判断及回放已实现并对账，见第 6 节。阶段 3 已离线验证卡片、签名和回执分类，见第 5 节。ETF 分钟源站采集保持关闭。后续首期使用自定义 Webhook，在 14 只到齐或到达判断截止时间后统一判断并最多发一张卡，截止缺失随收盘归档落盘。
 
 [业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [上游行情 LLD](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md) · [消息卡原型](https://www.figma.com/design/oQk7no6QvBg4cNQKvyoAm0/Goldenshare-mobile?node-id=4-33)
 
@@ -16,7 +16,7 @@
 | 同目录 `decisions.py` | 纯计算函数 `advance_events(previous, evaluation)` 推进事件并产生候选，`select_message(candidates, sent_history)` 返回分钟消息或只记明细的原因。回放和盘中共用。 |
 | `src/scripts/etf_minute_monitor_replay.py`、同一 Ops 服务目录的 `replay.py` | 阶段 2 本地回放入口及逐分钟模拟，装配 DG Silver 历史读取、纯计算和本地报告，执行合同见 §6.1。 |
 | 同一 Ops 服务目录的 `runner.py`、`state_store.py` | 后续盘中接线、分批到齐、原子保存和恢复，调用同一套判断。进程托管见第 7 节。 |
-| 同目录 `card.py`、`feishu.py` | `render_card(message)` 纯渲染，`send_card(request)` 适配首期飞书自定义 Webhook。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定。现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)继续服务任务完成通知。 |
+| 同目录 `card.py`、`feishu.py` | `render_card` 根据分钟决定渲染卡片，`build_webhook_body` 签名和编码，`classify_webhook_receipt` 分类回执，实际发送由后续 `send_card` 负责。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定并复用现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)的签名函数。 |
 | 同目录 `archive.py`、`src/ops/models/ops/` 下的对应模型与 Alembic 迁移 | `archive_trade_date(trade_date)` 在收盘后按交易日写入独立的 PostgreSQL 归档表。保存可对账的行情、判断、告警和投递证据。表与索引位于 HDD，位置和执行合同见[收盘归档](#etf-monitor-eod-archive)。 |
 
 代码复审沿统一采集、Redis、历史模型、Ops 历史查询及飞书现有调用方进行。旧监控池、规则表、历史告警查询和手工归档按原合同运行，监控状态使用独立键空间。阶段 2、3 可共用确定性回放输入，监控进程不调用 Tushare。
@@ -136,15 +136,23 @@
 
 ### 5.1 卡片结构
 
-`render_card(message)` 接受已经确定的消息层级和触发原因，输出卡片 JSON 2.0。使用 `header.title`「国家队ETF实时监控」、`header.subtitle` 北京时间 K 线分钟、`header.text_tag_list` 展示当分钟触发。首报用「单只首报」「总量首报」，指数用「指数异动」，总量升级和追加分别用「首次总量升级」「总量显著再放量」。如果普通单只候选保留发出，标签用「单只异动」。回放标清回放身份。
+`card.py` 的 `render_card(message, evaluation, *, previous_totals=(), replay=False)` 读取 `select_message` 选定的消息及同分钟的冻结判断，输出卡片 JSON 2.0。用 `header.title`「国家队ETF实时监控」、`header.subtitle` 北京时间交易日和 K 线分钟、`header.text_tag_list` 展示当分钟触发。总量消息用总量候选的原因「总量首报」「首次总量升级」或「总量显著再放量」。指数消息统一用「指数异动」。单只消息包含首报候选时用「单只首报」，其余用「单只异动」。回放身份标在副标题。
 
-`body.elements` 首屏先放成交额、多成交额或倍数，再按指数分组呈现触发 ETF。只有组金额触发时标记主要贡献 ETF。`collapsible_panel` 默认收起，展开显示基准、窗口、各只证据及再次放量的前 3 分钟比较。首期使用原生展开收起，分时画板作为后续参考。关键数字候选使用分栏把小一号的 `×` 与数字并排，窄屏和字体放大时如断行可回到清晰的文字倍数。卡片按单一目标发送，设 `config.update_multi=true`。[飞书组件](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/component-json-v2-overview?lang=en-US) · [标题标签](https://open.feishu.cn/document/feishu-cards/configure-multi-language-content?lang=zh-CN)
+`body.elements` 首屏显示成交额、多成交额或倍数。总量卡使用 14 只的同分钟合计。单只和指数卡从已入选的 ETF 证据中展示较基准多成交额最大的一项，并标出 ETF 代码和 1 或 3 分钟窗口。同一只同时触发两个窗口时，首屏选 1 分钟，展开保留两个窗口。正文按已选消息的指数组、ETF 名单和同步信号展示，只有组金额触发且该组无单只时，显示已选的主要贡献 ETF。相同 ETF 与窗口的证据只展示一次。
+
+`collapsible_panel` 的「明细」默认收起，展示基准、窗口及各只或各组证据。总量显著再放量需要传入同一盘中交易时段此前连续三分钟的总量指标，展示判断使用的倍数和多成交额中位数。卡片金额用元换算为万元或亿元，金额和倍数显示两位小数，判断继续使用原值。首屏倍数使用自适应分栏把小一号的 `×` 与数字并排，实际窄屏和字体放大效果由试发确认。首期使用原生展开，不提供分时链接。卡片按单一目标发送，设 `config.update_multi=true`。[飞书组件](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/component-json-v2-overview?lang=en-US) · [标题标签](https://open.feishu.cn/document/feishu-cards/configure-multi-language-content?lang=zh-CN)
 
 ### 5.2 首期自定义 Webhook
 
 首期在获准的 `trial` 和 `live` 使用带签名的自定义机器人，各自绑定唯一目标群和独立记录。每分钟先结算再发卡。回放和 shadow 只记录结果。目标身份、地址和签名凭据使用私有配置，凭据不进入 Redis、归档、修订、源码或日志。
 
-`send_card(request)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)，复用签名算法。HTTP POST 请求带 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`，最终编码大小按自定义 Webhook 官方 20K 上限校验。HTTP 成功且业务 `code=0` 时记录平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
+`feishu.py` 的 `build_webhook_body(card, *, timestamp, secret)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)。HTTP POST 请求体带字符串 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`。先编码整个 UTF-8 请求体，再按官方 20 KB 校验，按 20,000 字节执行，超限即报错。凭据由后续发送调用方提供。
+
+`classify_webhook_receipt(http_status, body)` 接受模拟或真实的 HTTP 状态和响应字节。HTTP 2xx 且业务整数 `code=0` 判为已确认成功。HTTP 2xx 且返回平台明确的卡片校验、签名、IP 限制或关键词错误时记已知失败，限流结果单独标记为允许后续策略考虑再试。其余回执记为结果未知。分类结果只保留状态、可识别的业务代码及是否可考虑重试。后续 `send_card(request)` 负责出站、按 §5.3 持久化结果，并在成功时记录平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
+
+本轮离线范围为上述卡片和签名、回执分类两个文件。无生产设置、状态写入和网络调用。每张卡仅扫描当分钟候选、至多 14 只 ETF 的两个窗口、6 个指数组和显著再次放量所需的 3 根历史总量。失败重跑重新生成当张卡，验收时用独立预期核对样本标签、合并和证据，对完整请求体按字节读回，模拟成功、明确拒绝和无回执。待发记录、重复领取、未知结果人工核对与实际飞书客户端渲染在接入发送阶段验收。
+
+2026-12-07 使用 §6.1 已生成的九天回放结果渲染原六日 115 张及复核三日 60 张卡。用固定测试密钥编码后，最大的完整请求体是 11-27 13:07 的 5,450 字节。该卡列出了前 3 分钟比较值，11-26 14:53 保持单只首报，12-04 11:01 为首次总量升级，11:09 两只中证1000 ETF 合在同一卡且没有标为同步。[卡片及回执测试](/Users/congming/github/goldenshare/tests/test_etf_realtime_monitor_card.py)
 
 应用机器人可作为后续方案，届时再评审强单只提前发和原卡升级。该方式有独立的应用身份、`message_id` 和 `uuid` 合同。首期 Webhook 实现及验收只走本节发送路径。[飞书应用卡片更新](https://open.feishu.cn/document/feishu-cards/update-feishu-card)
 
