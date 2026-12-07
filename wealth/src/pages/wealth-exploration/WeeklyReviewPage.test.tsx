@@ -103,6 +103,20 @@ it("renders a valid zero amplitude as a percentage", async () => {
   expect(within(card).getByText("振幅：")).toHaveTextContent("振幅：0.00%");
 });
 
+it("keeps the confirmed long quote text intact in the same group", async () => {
+  // Long quotation in the approved Shenzhen Component Index Figma sample.
+  const longQuote = { ...READY, tsCode: "399001.SZ", name: "深证成指", point: 10814.02, weekChange: 557.63, weekChangePct: 5.44 };
+  vi.stubGlobal("fetch", vi.fn(async () => json({ ...payload(longQuote), rows: [longQuote] })));
+  render(<WeeklyReviewPage />);
+  const card = await screen.findByRole("button", { name: /深证成指 399001.SZ/ });
+  const point = within(card).getByText("10814.02");
+  const percent = within(card).getByText("+5.44%");
+  expect(point).toHaveAttribute("data-compact", "true");
+  expect(percent.parentElement).toHaveAttribute("data-compact", "true");
+  expect(percent.nextElementSibling).toHaveTextContent("+557.63");
+  expect(within(card).getByRole("img")).toBeInTheDocument();
+});
+
 it("keeps the selected week on a successful empty response", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => json(payload({ ...EMPTY, tsCode: "000001.SH", name: "上证指数" }))));
   render(<WeeklyReviewPage />);

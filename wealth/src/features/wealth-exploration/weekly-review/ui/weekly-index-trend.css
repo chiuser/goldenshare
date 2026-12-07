@@ -1,5 +1,5 @@
 .panel.weekly-index-trend {
-  width: 60%;
+  width: 50%;
   padding: 13px 17px 25px;
 }
 
@@ -22,15 +22,15 @@
 .weekly-index-trend__grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--cs-space-12);
+  gap: var(--cs-space-8);
 }
 
 .weekly-index-card {
   appearance: none;
-  display: flex;
-  flex-direction: column;
-  height: 114px;
-  padding: var(--cs-space-10);
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  padding: var(--cs-space-10) var(--cs-space-8);
   border: 0;
   border-radius: var(--cs-radius-card);
   background: var(--cs-color-surface-card);
@@ -52,16 +52,13 @@
   outline-offset: 2px;
 }
 
-.weekly-index-card__header,
-.weekly-index-card__quote,
-.weekly-index-card__details {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .weekly-index-card__header {
-  height: 18px;
+  grid-area: header;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: calc(var(--cs-space-8) / 2);
+  margin-block-end: 2px;
   line-height: 18px;
 }
 
@@ -75,33 +72,57 @@
   font-size: 9px;
 }
 
-.weekly-index-card__quote {
-  height: 26px;
-  margin-top: 1px;
+.weekly-index-card__content {
+  display: grid;
+  width: fit-content;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-areas: "header header" "point summary" "range chart";
+  column-gap: calc(var(--cs-space-8) / 2);
+  align-items: center;
 }
 
 .weekly-index-card__point {
+  grid-area: point;
+  justify-self: start;
+  align-self: end;
   font-size: 17px;
   line-height: 24px;
 }
 
+.weekly-index-card__point[data-compact] {
+  font-size: 16px;
+}
+
 .weekly-index-card__summary {
+  grid-area: summary;
+  justify-self: end;
+  align-self: end;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  align-items: baseline;
+  gap: calc(var(--cs-space-8) / 2);
+  padding-bottom: 2px;
   font-size: 10px;
   line-height: 13px;
+}
+
+.weekly-index-card__summary[data-compact],
+.weekly-index-card__pending {
+  font-size: 9px;
 }
 
 .weekly-index-card__pending {
   color: var(--cs-color-warning);
 }
 
-.weekly-index-card__details {
-  margin-top: 6px;
+.weekly-index-card__range,
+.weekly-index-card__chart {
+  margin-block-start: var(--cs-space-8);
 }
 
 .weekly-index-card__range {
+  grid-area: range;
+  justify-self: start;
   display: flex;
   flex-direction: column;
   color: var(--cs-color-text-secondary);
@@ -112,7 +133,11 @@
 .weekly-index-card__range > span {
   display: flex;
   align-items: center;
-  height: 14px;
+}
+
+.weekly-index-card__chart {
+  grid-area: chart;
+  justify-self: center;
 }
 
 .weekly-index-card__empty {
@@ -121,9 +146,10 @@
 }
 
 .weekly-candle-plot {
+  display: block;
   position: relative;
-  width: 34px;
-  height: 40px;
+  block-size: 40px;
+  aspect-ratio: 17 / 20;
 }
 
 .weekly-candle {

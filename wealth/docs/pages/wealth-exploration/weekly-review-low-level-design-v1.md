@@ -15,7 +15,7 @@
 | 查询与业务规则 | `src/biz/queries/wealth/market/weekly_review/major_index_trend_query.py` 的 `query_major_index_trend`；`src/biz/services/wealth/market/weekly_review/major_index_trend.py` | 查询编排和组装。业务规则负责展示周选择、逐卡周线匹配、日线极值与方向。 |
 | DG 只读访问 | `src/foundation/clients/local_lake/index_weekly_review_reader.py` 的 `IndexWeeklyReviewReader` | 复用 `LakeTradeCalendarReader`，批量投影 10 码名称、指定开市日日线、一个自然周周线，返回供 Biz 使用的原始字段。现有 `IndexDailyLakeReader.latest_daily_quote` 是单码末日查询，这里的批量投影覆盖整周读取。 [现有单码读取](../../../../src/foundation/clients/local_lake/index_daily_reader.py#L98) · [日历读取](../../../../src/foundation/clients/local_lake/reference_data_reader.py#L131) |
 | 页面入口与壳 | `wealth/src/features/wealth-exploration/navigation/explorationNavigation.ts`、`wealth/src/app/routes/routerState.ts`、`WealthRouter.tsx`；新增 `wealth/src/pages/wealth-exploration/WeeklyReviewPage.tsx` | 增加平级快捷卡片与精确路由，子页选中「每周复盘」。复用 `WealthExplorationShell` 和 `Panel`，对本页传 `showMarketContext={false}`，使用既有 `buildIndexDetailPath` 跳转。 [现有壳](../../../src/pages/wealth-exploration/layout/WealthExplorationShell.tsx) |
-| 前端模块 | `wealth/src/features/wealth-exploration/weekly-review/` 下的 `api/weeklyReviewApi.ts`、`model/useWeeklyIndexTrend.ts`、`ui/WeeklyIndexTrendPanel.tsx`、`ui/WeeklyIndexCard.tsx` 和 `ui/WeeklyIndexCandles.tsx` | `wealthFetch` 请求模块接口，组件消费日期和数值，60% 宽度的面板按两行五列展示卡片。`WeeklyIndexCandles` 将价格和交易日映射到绘图区。 |
+| 前端模块 | `wealth/src/features/wealth-exploration/weekly-review/` 下的 `api/weeklyReviewApi.ts`、`model/useWeeklyIndexTrend.ts`、`ui/WeeklyIndexTrendPanel.tsx`、`ui/WeeklyIndexCard.tsx` 和 `ui/WeeklyIndexCandles.tsx` | `wealthFetch` 请求模块接口，组件消费日期和数值，50% 宽度的面板按两行五列展示卡片。`WeeklyIndexCandles` 将价格和交易日映射到绘图区。 |
 
 ### 1.1 入口与配置
 
@@ -95,16 +95,16 @@
 
 | Figma 画板 | 浏览器要对齐的内容 |
 | --- | --- |
-| [入口](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-161) · [完整交易周](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-247) | 快捷区平级入口、进入后选中、面包屑返回。卡高 114 px，点位与两行周涨跌并列，左下三行统计，右下画 K 线。点击卡片沿用指数详情跳转。 |
-| [沿用上一交易周](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-592) | 使用正常周的标题、日期和行情卡片。 |
-| [首根日线已到](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-938) · [同日周线已到](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-1128) | 同日周线待更新时显示日线收盘及待更新文案。更新后左侧点位、涨跌额、涨幅一起随周线填入。同一日线集的图形不因左侧更新而变化。 |
+| [入口](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-161) · [完整交易周](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-247) | 快捷区平级入口、进入后选中、面包屑返回、点击指数卡片跳转详情。卡片布局以最新十卡确认稿为准。 |
+| [沿用上一交易周 · 十卡确认稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-592) | 2026-12-07 确认。两行五列，报价同排、左右边距相等。右下 K 线对着右上两个涨跌数值居中，同时与左下三行统计垂直居中。 |
+| [首根日线已到](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-938) · [同日周线已到](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-1128) | 周线待更新时右栏显示提示。更新后点位、涨跌幅和涨跌额取周线，右栏随文字量改变绘图区在卡内的位置，同一日线集在绘图区内的形状和交易日位置相同。 |
 | [界面反馈](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-1350) | 初次骨架、可读空结果、不可读及可重试。 |
 
 `useWeeklyIndexTrend` 在进页或重试时用 `wealthFetch` 取一次模块响应。取消前一次请求后才开始重试，卸载取消，用本次请求身份防止旧响应覆盖新响应。进入显示骨架，有日线时渲染 10 卡，全体无日线显示模块空态，有明确日期时保留日期。读取失败或客户端超时显示「主要指数周走势暂不可读取」和「重试」。客户端 5 秒计时覆盖请求到 JSON 解析完成。共享行情认证依现行行为处理；其授权刷新导致的重放在性能记录中单列。
 
-按最新评审，`weekly-index-trend.css` 将整个面板（标题、日期、十卡）设为页面内容区的 60%，保持两行五列。1600 px 桌面内容区宽 1564 px，面板宽 938.40 px，卡宽 `(938.40 − 2 × 18 − 4 × 12) ÷ 5 = 170.88 px`。顶部名称和代码沿用，点位与周涨幅、涨跌点数分左右；上区与下区间距 6 px。下区最高、最低、振幅各一行，与右下小图垂直居中。
+按最新反馈，`weekly-index-trend.css` 将面板（标题、日期、十卡）设为页面内容区的 50%，卡间用 8 px，保持两行五列。1600 px 桌面内容区宽 1564 px，面板宽 782 px，卡宽 `(782 − 2 × 18 − 4 × 8) ÷ 5 = 142.8 px`。卡片用等量内边距，名称、报价、统计和图形共用居中的内容区。卡高随内容得到 `10 + 18 + 2 + 24 + 8 + 3 × 14 + 10 = 114 px`。
 
-按照画板，绘图区为 34 × 40 px，卡内右距 10 px，左边为 `170.88 − 10 − 34 = 126.88 px`，Y 边界为 62 px 和 102 px；统计与图形中心均为 82 px。K 线无可见坐标刻度，实体宽取绘图区的 13%（即 4.42 px）。公式如下。
+`WeeklyIndexCard` 将名称、报价、统计与图形放进按内容定宽的两列网格，整个网格在卡片内居中。期望可用空间随卡宽变化，超过内容所需的宽度作为等量外侧留白。列间、涨跌幅与点数间使用 8 px token 的一半。半页卡片使用项目现有紧凑行情数字字体和已确认的长数字字号，保留所有位数。K 线相对右列和下行居中。绘图区 40 px 高，宽高比 17∶20，绘图区宽 34 px，实体占宽 13%（即 4.42 px）。交易日与四价仍以绘图区边界为基准。沿用 §5 的正式只读、请求、失败及重试预算，浏览器在两种桌面宽度以正式响应逐卡验证；若验证失败，仅回退本轮排版。公式如下。
 
 - `y(price) = top + height × (weekHigh − price) / (weekHigh − weekLow)`。影线取 `y(high)` 至 `y(low)`，实体取 `y(max(open, close))` 至 `y(min(open, close))`。两端直接使用小数坐标，实体高度只来自开收差。开收相等时用水平线表示，其中心落在开收价。该卡最高与最低相等时，价格坐标取绘图区中点。
 - 若 `tradingDates` 的日期下标为 `i`（从 0 开始）、总数为 `n`，对应蜡烛中心为 `left + width × (i + 0.5) / n`。各卡共用交易日顺序。某个开市日没有日线时该位置留空，休市日没有位置。无日线卡片使用「暂无日线」。
@@ -136,8 +136,8 @@
 | 2.12 通用清单映射 | 适用。本表和下表逐条给出落实点与测试，已随本 LLD 确认。 |
 | 2.13 例外白名单与语义断言 | 适用。见下方说明。价格坐标与无最小实体高度用 K1–K4 断言。 |
 | 2.14 显式图表参数优先 | 适用。`weekHigh/weekLow` 输入直接确定 Y 轴端点，`tradingDates` 决定日期位置。用例 K1、K3、K4。 |
-| 2.15 并列图对齐和标签避让 | 适用。每张卡只画自己指数，Y 轴按自己的价格区间。各卡绘图区和日期位置对齐，右侧保留刻度宽度。用例 K3、R2。 |
-| 2.16 卡片文案可读性 | 适用。确认稿的顶部名称代码、左侧数值及右侧刻度按既定列宽和数字字体展示，按最长样本验收。用例 R2。 |
+| 2.15 并列图对齐和标签避让 | 适用。每张卡按自己的价格区间定 Y 轴，同日使用绘图区内的同一位置。图整体随本卡涨跌列居中，与统计无重叠。用例 K3、R2。 |
+| 2.16 卡片文案可读性 | 适用。顶部名称代码完整显示，点位和两项涨跌等边距同排，按最长样本验收。用例 R2。 |
 | 2.17 真实 API 和真实展示 | 适用。以 R1、R2 和 §5 的对应命令及浏览器步骤对账真实 DG。 |
 | 2.18 跨模块原则 | 适用。见下一表。 |
 
@@ -218,3 +218,22 @@ Chromium 在 1600 px 与 1840 px 两种桌面宽度直读正式 DG。面板仍�
 | 成本与环境 | 1600 px 评审的正式首进含点击和解析 333 ms，响应 8451 字节，请求号 `d86d4f9b-4b5b-4733-acd2-12c24c0d1ffc`。正式完整周仍读五个日线分区及各一份日历、名称、周线。隔离 Prod 配置下页面和模块接口均返回 404。浏览器验收使用本机会话隔离。 |
 
 Wealth 类型检查、195 个文件共 1794 项测试、常规和本机 DG 两种构建通过。周复盘、相邻 ETF 与两融接口及依赖护栏合计 74 项通过。
+
+### 卡片内容间距复验
+
+Chromium 在 1600 px、1840 px 两种视口直读本机 DG 完整周。点位与涨跌列间距均为 8 CSS px。1840 px 下，统计文字到 K 线区的间距由约 80–89 CSS px 收到 24–34 CSS px。两种视口均以接口原始四价逐根比对 50 根 K 线的交易日位置及实体、影线端点，坐标最大偏差为 0.0279 CSS px。另用同批真实点位模拟周线待更新，两种视口的十张卡均在一行内完整显示状态。Wealth 类型检查、1794 项前端测试、常规及本机 DG 构建通过。
+
+### 2026-12-07 · 相对布局桌面验收
+
+| 验收项 | 浏览器和接口结果 |
+| --- | --- |
+| R2 · 本机实时请求 | 1600 px、1840 px 桌面均展示 2026-11-30 至 12-06，面板占内容区 60%，十张卡两行五列。点位和两项涨跌同排，左右内边距各 8 CSS px，K 线与涨跌组水平居中、与下方三行统计垂直居中。两次首进各一次模块 GET，响应 8451 字节，从打开页面到 JSON 解析分别为 725 ms、128 ms。1600 px 请求号为 `bdaae76c-b65a-42f9-af97-ed24e58b7fe3`。无页面错误或请求失败。指数跳转、面包屑返回和相邻两融、ETF 入口均核对。 |
+| R2、K1–K4 · Figma 同周回放 | 隔离 Web 用北京时间 2026-11-30 19:59:59 从正式 DG 文件读取 11-23 至 11-29。深证成指 `10814.02 / +5.44% / +557.63`、创业板指 `2443.96 / +10.48% / +231.84` 同排完整显示，所有报价的最小间隙约 3.83 CSS px。两种实时视口及 Figma 同周各量测 50 根，交易日中心及四价端点最大偏差约 0.0284 CSS px，均以当卡绘图区为原点。 |
+| D2、W1 · 首日周线晚到回放 | 同一隔离 Web 固定在 2026-11-30 20:00。正式日线读取到 10 根首日日线，同日场景对应 10 张卡显示「周涨跌待更新」。提示完整，图与提示水平居中，与左下统计垂直居中。各回放只改变隔离进程的时钟，浏览器鉴权依赖仅在临时进程隔离。 |
+| E4 · 环境与回归 | `npm run typecheck`、`npm run test -- --maxWorkers 3`（195 文件、1795 项）、常规及 `local-dg` 构建通过。`tests/web/test_wealth_weekly_review_api.py` 27 项通过，其中隔离 Prod 配置的页面和接口均返回 404。本轮变更限现有卡片、样式、验收和原设计文档。 |
+
+### 2026-12-07 · 半宽面板与卡内间距复验
+
+本机 Chromium 直读 DG 接口。1600 px、1840 px 视口的面板分别为 782、902 CSS px，均为内容区的 50%。十张卡两行五列，卡宽分别约 142.80、166.80 CSS px。用同一正式响应逐卡量测，两种视口中点位到涨跌组的间距均为 12.16–15.53 CSS px，三行统计到 K 线绘图区的间距均为 14.44–16.80 CSS px。报价无重叠、左右留白相等，K 线与两组内容的中心对齐。两种视口各核对 50 根 K 线的交易日位置及四价端点，最大误差为 0.0279 CSS px。首进各一次模块 GET，耗时 525 ms、127 ms。
+
+把隔离时钟固定到 2026-11-30 19:59:59 和 20:00，用正式 DG 文件复验。前一次核对 11-23 至 11-29 的长报价全部同排，后一次十张卡均显示「周涨跌待更新」及首根日线。类型检查、195 个前端测试文件共 1795 项、常规及本机 DG 构建通过。
