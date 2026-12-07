@@ -63,7 +63,7 @@ class MonitorRunner:
     def __init__(
         self, store: MonitorStateStore, read_window: WindowReader, *, clock: Callable[[], datetime],
         wait: timedelta, delivery_age: timedelta, baseline: Baseline | None = None,
-        first_delivery_end: datetime | None = None, replay: bool = False,
+        first_delivery_end: datetime | None = None, replay: bool = False, simulate_delivery: bool = False,
     ) -> None:
         if not timedelta() < wait < delivery_age:
             raise ValueError("合并等待须为正数，且短于消息有效期")
@@ -74,6 +74,7 @@ class MonitorRunner:
         self._delivery_age = delivery_age
         self._first_delivery_end = first_delivery_end
         self._replay = replay
+        self._simulate_delivery = simulate_delivery
         self._baseline_id, self._baseline = store.open_baseline(baseline)
 
     def run_once(self, token: str) -> str:
@@ -141,23 +142,28 @@ class MonitorRunner:
         }
         delivery = None
         may_enqueue = self._first_delivery_end is not None and end >= self._first_delivery_end
-        if message is not None and may_enqueue and now < send_before:
+        simulated = message if self._simulate_delivery else None
+        if message is not None and (simulated is not None or (may_enqueue and now < send_before)):
             delivery = {
-                "target": self.store.target, "send_before": send_before.isoformat(), "status": "pending",
+                "target": self.store.target, "send_before": send_before.isoformat(),
+                "status": "simulated_accepted" if simulated is not None else "pending",
                 "message": record["selected"], "attempts": [],
                 "card": render_card(message, evaluation, previous_totals=state.events.recent_total, replay=self._replay),
             }
-        record["notification"] = "pending" if delivery is not None else (
+            if simulated is not None:
+                delivery["attempts"].append({"status": "simulated_accepted", "recorded_at": now.isoformat()})
+        record["notification"] = delivery["status"] if delivery is not None else (
             "expired" if message is not None and may_enqueue else "record_only"
         )
         recent = {slot: values for slot, values in state.recent.items() if slot == minute - 1}
         recent[minute] = amounts
         committed = self.store.commit_minute(
             state, token, self._clock(), self._baseline_id, minute, events, recent, record, delivery,
+            simulated=simulated,
         )
         return "committed" if committed else "conflict"
 
-    def reconcile_late(self, minute: int) -> bool:
+    def reconcile_late(self, minute: int, *, final_check: bool = False) -> bool:
         record = self.store.read_minute(minute)
         if not record or record["missing_codes"] == []:
             return False
@@ -165,4 +171,6 @@ class MonitorRunner:
         snapshot = self._read_window(day, "1min", _end_time(day, minute))
         deadline = datetime.fromisoformat(record["deadline_at"])
         missing = (set(self.store.spec.codes) if record["missing_codes"] is None else set(record["missing_codes"]))
-        return self.store.record_late(minute, _late_arrivals(snapshot, deadline, missing))
+        return self.store.record_late(
+            minute, _late_arrivals(snapshot, deadline, missing), checked_at=self._clock() if final_check else None,
+        )

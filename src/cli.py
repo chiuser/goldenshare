@@ -47,6 +47,7 @@ from src.cli_parts.maintenance_handlers import (
     run_wealth_build_turnover_snapshot as _run_wealth_build_turnover_snapshot_impl,
 )
 from src.cli_parts.realtime_handlers import (
+    run_etf_minute_monitor_shadow as _run_etf_minute_monitor_shadow_impl,
     run_realtime_collector_serve as _run_realtime_collector_serve_impl,
 )
 from src.cli_parts.stock_st_missing_date_repair_handlers import (
@@ -764,6 +765,39 @@ def realtime_collector_serve(
         max_cycles=max_cycles,
         echo_fn=typer.echo,
     )
+
+
+@app.command("ops-etf-minute-monitor")
+def ops_etf_minute_monitor(
+    trade_date: str = typer.Option(..., help="北京时间交易日，格式 YYYY-MM-DD。"),
+    mode: str = typer.Option("shadow", help="仅支持 shadow 旁路。"),
+    wait_seconds: int = typer.Option(..., min=1, help="K 线结束后的监控合并等待秒数。"),
+    source_window_seconds: int = typer.Option(..., min=1, help="采集配置中的窗口截止偏移秒数。"),
+    poll_seconds: float = typer.Option(..., help="窗口读回间隔秒数。"),
+    redis_timeout_seconds: float = typer.Option(..., help="Redis 连接和读取超时秒数。"),
+    lease_seconds: int = typer.Option(..., min=1, help="旁路消费者领取有效期秒数。"),
+    history_timeout_seconds: int = typer.Option(..., min=1, help="盘前历史查询单条语句超时秒数。"),
+) -> None:
+    if mode != "shadow":
+        raise typer.BadParameter("当前入口仅支持 shadow", param_hint="--mode")
+    try:
+        day = date.fromisoformat(trade_date)
+        if day.isoformat() != trade_date:
+            raise ValueError("expected YYYY-MM-DD")
+    except ValueError:
+        raise typer.BadParameter("交易日格式须为 YYYY-MM-DD", param_hint="--trade-date") from None
+    try:
+        outcome = _run_etf_minute_monitor_shadow_impl(
+            session_local=SessionLocal, day=day, history_timeout_seconds=history_timeout_seconds,
+            wait_seconds=wait_seconds, source_window_seconds=source_window_seconds,
+            poll_seconds=poll_seconds, redis_timeout_seconds=redis_timeout_seconds,
+            lease_seconds=lease_seconds, echo_fn=typer.echo,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"ops-etf-minute-monitor: {outcome}")
+    if outcome in {"already_running", "lease_lost"}:
+        raise typer.Exit(1)
 
 
 @app.command("ops-reconcile-task-runs")

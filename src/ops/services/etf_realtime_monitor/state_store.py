@@ -13,7 +13,7 @@ from src.foundation.realtime.etf_minute_history import HISTORY_DAYS
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 
 from .baseline import MINUTES, RULES_VERSION, Baseline, MonitorSpec
-from .decisions import EventState, SentHistory, Signature
+from .decisions import EventState, Message, SentHistory, Signature
 from .feishu import DeliveryReceipt
 from .state_codec import (
     dumps, pack_baseline, pack_events, pack_sent, unpack_baseline, unpack_events,
@@ -63,6 +63,9 @@ class MonitorStateStore:
             pipe.expireat(key, self._expires)
         pipe.execute()
 
+    def has_checkpoint(self) -> bool:
+        return bool(self._client.exists(self._baseline, self._state))
+
     def open_baseline(self, baseline: Baseline | None = None) -> tuple[str, Baseline]:
         candidate = pack_baseline(baseline) if baseline is not None else None
         with self._client.pipeline() as pipe:
@@ -111,6 +114,18 @@ class MonitorStateStore:
         except WatchError:
             return False
 
+    def release(self, token: str) -> None:
+        try:
+            with self._client.pipeline() as pipe:
+                pipe.watch(self._lease)
+                current = pipe.get(self._lease)
+                if current and json.loads(current)[0] == token:
+                    pipe.multi()
+                    pipe.delete(self._lease)
+                    pipe.execute()
+        except WatchError:
+            return
+
     def read_state(self) -> DayState:
         revision, cursor, events, sent, recent = self._client.hmget(
             self._state, ("revision", "cursor", "events", "sent", "recent"),
@@ -136,7 +151,7 @@ class MonitorStateStore:
     def commit_minute(
         self, expected: DayState, token: str, now: datetime, baseline_id: str,
         minute: int, events: EventState, recent: dict[int, dict[str, Decimal]],
-        record: dict, delivery: dict | None,
+        record: dict, delivery: dict | None, *, simulated: Message | None = None,
     ) -> bool:
         if expected.next_minute != minute:
             raise ValueError("监控分钟必须紧接已结算游标")
@@ -156,17 +171,21 @@ class MonitorStateStore:
                         or version not in (baseline_id, baseline_id.encode())):
                     return False
                 pipe.multi()
-                pipe.hset(self._state, mapping={
+                state = {
                     "revision": expected.revision + 1,
                     "cursor": minute,
                     "events": pack_events(events),
                     "recent": dumps({slot: {code: str(amount) for code, amount in amounts.items()}
                                      for slot, amounts in recent.items()}),
-                })
+                }
+                if simulated is not None:
+                    state["sent"] = pack_sent(expected.sent.confirmed(simulated))
+                pipe.hset(self._state, mapping=state)
                 pipe.hset(self._minutes, field, dumps(record))
                 if delivery is not None:
                     pipe.hset(self._messages, field, dumps(delivery))
-                    pipe.zadd(self._pending, {field: now.timestamp()})
+                    if simulated is None:
+                        pipe.zadd(self._pending, {field: now.timestamp()})
                 self._execute(pipe, self._state, self._minutes, self._messages, self._pending)
                 return True
         except WatchError:
@@ -184,8 +203,15 @@ class MonitorStateStore:
         raw = self._client.hget(self._messages, str(minute))
         return json.loads(raw) if raw is not None else None
 
-    def record_late(self, minute: int, arrivals: dict[str, str]) -> bool:
-        if not arrivals:
+    def read_late_candidates(self) -> tuple[int, ...]:
+        records = self._client.hmget(self._minutes, tuple(map(str, MINUTES)))
+        return tuple(
+            record["minute"] for raw in records if raw
+            if (record := json.loads(raw))["missing_codes"] != [] and record.get("late_checked_at") is None
+        )
+
+    def record_late(self, minute: int, arrivals: dict[str, str], *, checked_at: datetime | None = None) -> bool:
+        if not arrivals and checked_at is None:
             return False
         try:
             with self._client.pipeline() as pipe:
@@ -196,9 +222,12 @@ class MonitorStateStore:
                 record = json.loads(raw)
                 late = record["late"]
                 added = {code: stamp for code, stamp in arrivals.items() if code not in late}
-                if not added:
+                first_final_check = checked_at is not None and record.get("late_checked_at") is None
+                if not added and not first_final_check:
                     return False
                 late.update(added)
+                if first_final_check:
+                    record["late_checked_at"] = checked_at.isoformat()
                 pipe.multi()
                 pipe.hset(self._minutes, str(minute), dumps(record))
                 self._execute(pipe, self._minutes)
