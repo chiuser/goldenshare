@@ -237,9 +237,19 @@
 
 2026-12-07 已在本机隔离 PostgreSQL 和两处 Redis 逻辑库验证真实 CLI 启动、停止和续跑，确认读取和状态写入各用指定地址。74 项回归通过。另用原六天的数据运行旁路循环，逐项对账 1,422 个分钟判断、115 张模拟卡片和滚动 30 分钟峰值 8 条，待发索引为空。[旁路集成用例](/Users/congming/github/goldenshare/tests/test_etf_minute_monitor_shadow.py)
 
+首次完整交易日旁路沿用本机 CLI 验证过的 1 秒读回间隔、2 秒 Redis 连接和读取超时、15 秒消费者领取期、6 秒历史查询单语句超时。按[上游试跑初值](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)配置采集窗口截止与监控合并等待均为 27 秒，14 只齐备立即结算。部署前配置旁路的独立 Redis 状态地址，确认开关、应用版本和运行身份。采集启用须等授权切换，飞书外发仍关闭。首个完整交易日用下列参数运行旁路。
+
+```sh
+goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
+  --wait-seconds 27 --source-window-seconds 27 --poll-seconds 1 \
+  --redis-timeout-seconds 2 --lease-seconds 15 --history-timeout-seconds 6
+```
+
 ### 7.2 启用与回退
 
 运行模式和外发开关随已确认的部署配置加载。启动默认 shadow。生产外发开关默认为关闭。live 需要明确启用时点、可信基准版本、留存期、唯一授权目标会话、签名 Webhook 私有配置和已测运行参数，缺一项时退出外发并报告原因。试发用 trial 模式、独立命名空间和授权测试会话。发布前核对部署目录、服务账户、读库权限、Redis 权限和日志。正式 unit 及部署范围待托管方式确认，以现有服务发布流程为依据。
+
+本次旁路发布候选以实查的生产提交 `cc157c2ecc` 为基线，只引入 ETF 判断、旁路入口、历史读取、必要的 ETF DG 读取依赖、关联测试和文档。发布前按实际变更文件验证新闻和 Wealth 主链未进入候选。停用参数已发布，部署时先读回 `etf_rt_min` 和 `etf_rt_daily` 的开关及版本。旁路使用独立运行入口和隔离状态配置，采集启用及统一采集器重启按独立操作验证。需要回滚时先暂停旁路，再回到已经核对的发布版本，保留原行情和旁路状态证据。
 
 上线按行情读接口验收 → shadow 完成完整交易日对账 → 自定义 Webhook 试发及 HDD 归档验收 → 指定交易时点切换 live。切换只处理启用后开始的监控窗口，历史从 shadow 对账。暂停外发先停止领取，已在途结果留存核对，继续记录 shadow。回滚关闭本次开关或撤回代码版本，保留已落盘证据、配置和投递记录，现行行情由上游继续管理。
 
