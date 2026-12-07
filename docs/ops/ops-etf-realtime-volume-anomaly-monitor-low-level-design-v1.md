@@ -361,4 +361,6 @@ goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
 
 2026-12-07 北京时间 14:02，Prod 候选 `bbb389d1e` 完成 Alembic `20261207_000194`。四张空表各有 1 个表堆、1 个主键索引、1 个 TOAST 表和 1 个 TOAST 索引，16 个对象均在 `gs_raw_cold_hdd`，实际挂载为 `/data/disk` 的 `/dev/vdb`。ETF 定时器已启用，下一次触发是当日 15:01，独立执行读回 `status=disabled`、退出码 0。两个健康接口为 200，Web、通用 worker、scheduler、实时采集器和新闻通知服务的进程与状态均与发布前核对一致。ETF 分钟和日线配置仍为关闭的 v2/v4。候选隔离回归 81 项通过。
 
+14:08 发布诊断补丁 `f6a4367c2`。最终候选在全新隔离 Redis 和 PostgreSQL 上重新通过 81 项回归，验证收盘前、监控未结算、60 分钟末根未闭合和来源过期的结果。生产复审确认只切换代码，Alembic 仍为 `20261207_000194`，16 个对象仍在 HDD，运行角色对四表均可读、插入和更新。两个安装单元与候选内容一致，归档配置继续停用，四表没有数据。现有服务 PID 和健康检查保持正常。阶段 1 的入口、调度、DDL 与部署验收通过，整日实盘归档仍属阶段 2。
+
 主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 历史分钟合约](/Users/congming/github/goldenshare/tests/test_etf_mins_dataset.py)、[历史监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)、[手工归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)和[任务飞书通知](/Users/congming/github/goldenshare/tests/test_feishu_task_notification_service.py)。新增专项用例的预期来自独立历史证据、算得清的样本和实盘验证。生产迁移和上线按各自前置条件推进。
