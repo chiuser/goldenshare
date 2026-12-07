@@ -182,6 +182,10 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 
 待发卡的发送入口已实现并完成隔离联调。独立命令每次最多尝试一张试发卡，沿用现有卡片签名、发送状态与去重。离线验收使用临时 Redis、固定机器人假配置和替身 HTTP 响应。下一步准备试发目标和实盘样本，验收首张实际发出的卡片。旁路和新闻通知各沿用原入口。[飞书发送实现和验收](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-delivery-implementation)
 
+2026-12-07 13:30 已使用 ETF 专用机器人试发一张标注「试发」的实盘样本，飞书确认接受，接收方确认已收到且明细可展开。同一张卡记录一次发送尝试，待发队列清空。后续继续验收完整交易日旁路及收盘 HDD 归档，再评审正式自动通知。[单卡试发记录](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-one-card-trial)
+
+收盘归档的单日服务与迁移已在隔离 PostgreSQL 验收。沿用 14 只、五个周期和按交易日写一次的设计，分开记录归档成功和行情是否齐备。生产迁移、实际 HDD 归档和正式自动通知按各自验收推进。12 月 8 日交易日已核对，完整日旁路要在盘前启动。[归档开发和验收](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-eod-implementation)
+
 当前代码已用 CodeGraph `explore` 核对采集入口、ETF 日线 provider、Redis 和 Ops 查询/归档调用面，并与名单、前端消费及现有测试交叉核对。主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 日线采集](/Users/congming/github/goldenshare/tests/test_realtime_etf_rt_daily.py)、[监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)和[手工分钟归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)。本阶段按[离线运行合同](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-offline-runtime)验收。开盘取样仅测到源行情响应，实际结算和报送耗时待旁路和试发确认。
 
 ## 6. 后续验证与体验

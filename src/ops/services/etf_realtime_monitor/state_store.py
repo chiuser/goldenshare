@@ -37,6 +37,17 @@ class DayState:
         return _NEXT[self.cursor]
 
 
+@dataclass(frozen=True, slots=True)
+class CompletedMonitorDay:
+    revision: int
+    baseline_id: str
+    baseline: dict
+    events: dict
+    sent: dict
+    decisions: dict[int, dict]
+    deliveries: dict[int, dict]
+
+
 class MonitorStateStore:
     def __init__(
         self, client: Redis, *, prefix: str, target: str, day: date,
@@ -202,6 +213,31 @@ class MonitorStateStore:
     def read_delivery(self, minute: int) -> dict | None:
         raw = self._client.hget(self._messages, str(minute))
         return json.loads(raw) if raw is not None else None
+
+    def read_completed_day(self) -> CompletedMonitorDay | None:
+        """Freeze the completed day and final delivery states in one Redis read."""
+        minutes = tuple(map(str, MINUTES))
+        with self._client.pipeline(transaction=True) as pipe:
+            pipe.hmget(self._state, ("revision", "cursor", "baseline_id", "events", "sent"))
+            pipe.get(self._baseline)
+            pipe.hmget(self._minutes, minutes)
+            pipe.hmget(self._messages, minutes)
+            pipe.zcard(self._pending)
+            (revision, cursor, baseline_id, events, sent), baseline, decisions, deliveries, pending = pipe.execute()
+        if pending or cursor is None or int(cursor) != MINUTES[-1] or any(row is None for row in decisions):
+            return None
+        if None in (revision, baseline_id, events, sent, baseline):
+            raise ValueError("收盘监控缺少冻结基准或已提交日状态")
+        if sha256(f"{self._version}\n{baseline}".encode()).hexdigest() != baseline_id:
+            raise ValueError("收盘监控基准标识与内容不符")
+        day_decisions = {minute: json.loads(row) for minute, row in zip(MINUTES, decisions, strict=True)}
+        if any(row.get("missing_codes") != [] and not row.get("late_checked_at") for row in day_decisions.values()):
+            return None
+        day_deliveries = {minute: json.loads(row) for minute, row in zip(MINUTES, deliveries, strict=True) if row}
+        if any(row["status"] in {"pending", "inflight"} for row in day_deliveries.values()):
+            return None
+        return CompletedMonitorDay(int(revision), baseline_id, json.loads(baseline), json.loads(events),
+                                   json.loads(sent), day_decisions, day_deliveries)
 
     def read_late_candidates(self) -> tuple[int, ...]:
         records = self._client.hmget(self._minutes, tuple(map(str, MINUTES)))
