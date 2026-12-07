@@ -47,6 +47,7 @@ from src.cli_parts.maintenance_handlers import (
     run_wealth_build_turnover_snapshot as _run_wealth_build_turnover_snapshot_impl,
 )
 from src.cli_parts.realtime_handlers import (
+    run_etf_minute_monitor_send_trial as _run_etf_minute_monitor_send_trial_impl,
     run_etf_minute_monitor_shadow as _run_etf_minute_monitor_shadow_impl,
     run_realtime_collector_serve as _run_realtime_collector_serve_impl,
 )
@@ -797,6 +798,34 @@ def ops_etf_minute_monitor(
         raise typer.BadParameter(str(exc)) from None
     typer.echo(f"ops-etf-minute-monitor: {outcome}")
     if outcome in {"already_running", "lease_lost"}:
+        raise typer.Exit(1)
+
+
+@app.command("ops-etf-minute-monitor-send-trial")
+def ops_etf_minute_monitor_send_trial(
+    trade_date: str = typer.Option(..., help="北京时间交易日，格式 YYYY-MM-DD。"),
+    timeout_seconds: int = typer.Option(..., min=1, help="Feishu HTTP 总超时秒数。"),
+    redis_timeout_seconds: int = typer.Option(..., min=1, help="试发 Redis 连接与读写超时秒数。"),
+    lease_seconds: int = typer.Option(..., min=1, help="试发卡片领取有效期秒数。"),
+    send: bool = typer.Option(False, "--send", help="显式执行至多一次 ETF 试发请求。"),
+) -> None:
+    if not send:
+        raise typer.BadParameter("ETF 试发需要显式指定 --send", param_hint="--send")
+    try:
+        day = date.fromisoformat(trade_date)
+        if day.isoformat() != trade_date:
+            raise ValueError
+    except ValueError:
+        raise typer.BadParameter("交易日格式须为 YYYY-MM-DD", param_hint="--trade-date") from None
+    try:
+        outcome = _run_etf_minute_monitor_send_trial_impl(
+            day=day, timeout_seconds=timeout_seconds, redis_timeout_seconds=redis_timeout_seconds,
+            lease_seconds=lease_seconds,
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"ops-etf-minute-monitor-send-trial: {outcome}")
+    if outcome not in {"accepted", "no_due_card"}:
         raise typer.Exit(1)
 
 

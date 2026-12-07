@@ -115,3 +115,54 @@ def run_etf_minute_monitor_shadow(
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
+
+
+def run_etf_minute_monitor_send_trial(
+    *, day: date, timeout_seconds: int, redis_timeout_seconds: int, lease_seconds: int,
+) -> str:
+    import asyncio
+
+    import httpx
+    from redis import Redis
+    from redis.exceptions import RedisError
+
+    from src.foundation.config.settings import get_settings
+    from src.foundation.realtime.market_clock import CN_TIMEZONE
+    from src.ops.services.etf_realtime_monitor.baseline import MonitorSpec
+    from src.ops.services.etf_realtime_monitor.delivery import deliver_next_trial_card
+    from src.ops.services.etf_realtime_monitor.feishu import validate_webhook
+    from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
+
+    if day != datetime.now(CN_TIMEZONE).date():
+        raise ValueError("ETF 试发只处理北京时间当日的待发卡片")
+    if lease_seconds <= timeout_seconds + redis_timeout_seconds:
+        raise ValueError("ETF 试发领取期须长于 HTTP 总超时与 Redis 超时之和")
+    settings = get_settings()
+    state_url = settings.etf_trial_redis_url.strip()
+    webhook = settings.etf_trial_webhook_url.strip()
+    secret = settings.etf_trial_webhook_secret.strip()
+    if not all((state_url, webhook, secret)):
+        raise ValueError("ETF 试发需要专用 Redis、飞书机器人地址和签名密钥")
+    validate_webhook(webhook)
+
+    async def send(store: MonitorStateStore) -> str:
+        async with httpx.AsyncHTTPTransport(verify=True, trust_env=False, retries=0) as transport:
+            return await deliver_next_trial_card(
+                store, transport, webhook=webhook, secret=secret, clock=lambda: datetime.now(CN_TIMEZONE),
+                timeout_seconds=timeout_seconds, lease_seconds=lease_seconds,
+            )
+
+    try:
+        client = Redis.from_url(
+            state_url, decode_responses=True, socket_timeout=redis_timeout_seconds,
+            socket_connect_timeout=redis_timeout_seconds,
+        )
+    except ValueError:
+        raise ValueError("ETF 试发 Redis 地址无效") from None
+    try:
+        with client:
+            store = MonitorStateStore(client, prefix="rt:etf:monitor:trial", target="trial", day=day,
+                                      spec=MonitorSpec.load())
+            return asyncio.run(send(store))
+    except RedisError:
+        return "redis_unavailable"

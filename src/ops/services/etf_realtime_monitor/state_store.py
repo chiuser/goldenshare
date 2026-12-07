@@ -290,6 +290,8 @@ class MonitorStateStore:
 
                 attempt = record["attempts"][-1]
                 attempt.update(status=receipt.status, code=receipt.code, finished_at=now.isoformat())
+                if receipt.reason is not None:
+                    attempt["reason"] = receipt.reason
                 if receipt.status == "unknown":
                     attempt["review_at"] = now.isoformat()
                 retry = (receipt.status == "known_failure" and receipt.retryable and retry_at is not None

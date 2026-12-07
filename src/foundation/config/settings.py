@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     )
     redis_url: str = Field(default="redis://127.0.0.1:6379/0", alias="REDIS_URL")
     etf_shadow_redis_url: str = Field(default="", alias="GOLDENSHARE_ETF_SHADOW_REDIS_URL", repr=False)
+    etf_trial_redis_url: str = Field(default="", alias="GOLDENSHARE_ETF_TRIAL_REDIS_URL", repr=False)
+    etf_trial_webhook_url: str = Field(default="", alias="GOLDENSHARE_ETF_TRIAL_WEBHOOK_URL", repr=False)
+    etf_trial_webhook_secret: str = Field(default="", alias="GOLDENSHARE_ETF_TRIAL_WEBHOOK_SECRET", repr=False)
     wealth_clickhouse_url: str = Field(default="http://127.0.0.1:8123", alias="WEALTH_CLICKHOUSE_URL")
     wealth_clickhouse_database: str = Field(
         default="goldenshare_serving",

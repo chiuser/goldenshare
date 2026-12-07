@@ -16,7 +16,7 @@
 | 同目录 `decisions.py` | 纯计算函数 `advance_events(previous, evaluation)` 推进事件并产生候选，`select_message(candidates, sent_history)` 返回分钟消息或只记明细的原因。回放和盘中共用。 |
 | `src/scripts/etf_minute_monitor_replay.py`、同一 Ops 服务目录的 `replay.py` | 阶段 2 本地回放入口及逐分钟模拟，装配 DG Silver 历史读取、纯计算和本地报告，执行合同见 §6.1。 |
 | 同一 Ops 服务目录的 `runner.py`、`state_store.py` | 后续盘中接线、分批到齐、原子保存和恢复，调用同一套判断。进程托管见第 7 节。 |
-| 同目录 `card.py`、`feishu.py` | `render_card` 根据分钟决定渲染卡片，`build_webhook_body` 签名和编码，`classify_webhook_receipt` 分类回执，实际发送由后续 `send_card` 负责。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定并复用现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)的签名函数。 |
+| 同目录 `card.py`、`feishu.py`、`delivery.py` | `render_card` 渲染卡片，`build_webhook_body` 签名和编码，`post_webhook` 发出单次请求并分类回执，`deliver_next_trial_card` 领取并保存回执。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定并复用现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)的签名函数。 |
 | 同目录 `archive.py`、`src/ops/models/ops/` 下的对应模型与 Alembic 迁移 | `archive_trade_date(trade_date)` 在收盘后按交易日写入独立的 PostgreSQL 归档表。保存可对账的行情、判断、告警和投递证据。表与索引位于 HDD，位置和执行合同见[收盘归档](#etf-monitor-eod-archive)。 |
 
 代码复审沿统一采集、Redis、历史模型、Ops 历史查询及飞书现有调用方进行。旧监控池、规则表、历史告警查询和手工归档按原合同运行，监控状态使用独立键空间。阶段 2、3 可共用确定性回放输入，监控进程不调用 Tushare。
@@ -160,9 +160,9 @@
 
 首期在获准的 `trial` 和 `live` 使用带签名的自定义机器人，各自绑定唯一目标群和独立记录。每分钟先结算再发卡。回放和 shadow 只记录结果。目标身份、地址和签名凭据使用私有配置，凭据不进入 Redis、归档、修订、源码或日志。
 
-`feishu.py` 的 `build_webhook_body(card, *, timestamp, secret)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)。HTTP POST 请求体带字符串 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`。先编码整个 UTF-8 请求体，再按官方 20 KB 校验，按 20,000 字节执行，超限即报错。凭据由后续发送调用方提供。
+`feishu.py` 的 `build_webhook_body(card, *, timestamp, secret)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)。HTTP POST 请求体带字符串 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`。先编码整个 UTF-8 请求体，再按官方 20 KB 校验，按 20,000 字节执行，超限即报错。试发凭据由运行环境的专用配置提供。
 
-`classify_webhook_receipt(http_status, body)` 接受模拟或真实的 HTTP 状态和响应字节。HTTP 2xx 且业务整数 `code=0` 判为已确认成功。HTTP 2xx 且返回平台明确的卡片校验、签名、IP 限制或关键词错误时记已知失败，限流结果单独标记为允许后续策略考虑再试。其余回执记为结果未知。分类结果只保留状态、可识别的业务代码及是否可考虑重试。后续 `send_card(request)` 负责出站、按 §5.3 持久化结果，并在成功时记录平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
+`classify_webhook_receipt(http_status, body)` 接受模拟或真实的 HTTP 状态和响应字节。HTTP 2xx 且业务整数 `code=0` 判为已确认成功。HTTP 2xx 且返回平台明确的卡片校验、签名、IP 限制或关键词错误时记已知失败，限流结果单独标记为允许后续策略考虑再试。其余回执记为结果未知。`post_webhook` 发出请求，`deliver_next_trial_card` 持久化经过分类的结果。成功时以应用收到确认回执的时间记为平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
 
 卡片子阶段的离线范围为上述卡片、签名和回执分类。每张卡仅扫描当分钟候选、至多 14 只 ETF 的两个窗口、6 个指数组和显著再次放量所需的 3 根历史总量。用独立预期核对样本标签、合并和证据，对完整请求体按字节读回，模拟成功、明确拒绝和无回执。待发记录、重复领取和未知结果保存见 §4.3 的离线验收。人工核对操作入口与实际飞书客户端渲染在接入发送阶段验收。
 
@@ -180,6 +180,18 @@
 | 结果未知 | 超时、断连、缺回执或领取后进程退出，保留业务键和冻结内容，进入人工核对。Webhook 没有可用的应用消息 UUID 确认机制，未知结果不自动重投。 |
 
 迟到数据的补到、日终归档和历史补算均只更新排查记录。出站后的内容冻结，首期不再对原卡变更，也不因同一目标分钟的迟到另发一张。后续真正发生的不同分钟升级和显著再次放量继续按事件规则判断。
+
+<a id="etf-monitor-delivery-implementation"></a>
+
+### 5.4 飞书发送开发合同
+
+1. `ops-etf-minute-monitor-send-trial` 只处理指定的北京时间当日，从固定 `rt:etf:monitor:trial` 前缀、`trial` 目标读取。显式 `--send` 才能打开连接并处理一张待发卡。还须提供 HTTP 总超时、Redis 连接和读超时、领取期。领取期须长于 HTTP 总超时与一次 Redis 超时之和，三项不设实盘默认值。入口不初始化行情、历史、新闻、任务通知或 PostgreSQL。现有旁路 CLI 继续只接受 `shadow`。试发生产队列和实盘样本准备属于后一步。
+2. 试发入口读取 `Settings` 的 `GOLDENSHARE_ETF_TRIAL_REDIS_URL`、`GOLDENSHARE_ETF_TRIAL_WEBHOOK_URL` 和 `GOLDENSHARE_ETF_TRIAL_WEBHOOK_SECRET`。三项均默认空，由运行环境私有注入，缺项在连接 Redis 前退出。地址仅接受 `https://open.feishu.cn/open-apis/bot/v2/hook/` 下的机器人地址，HTTP 直连并验证 TLS，无重定向、环境代理或传输重试。凭据及远端响应原文不存入 Redis 或日志。试发状态沿用七日绝对到期，专用 Redis 地址由试发人员配置。
+3. `delivery.py` 调用 `MonitorStateStore.claim_delivery` 按既有队列原子领取，唯一令牌在 HTTP 出站前落 Redis。使用冻结卡和实际出站时刻签名，单次总超时取显式 HTTP 上限、截至 `send_before` 的剩余时间和领取剩余时间三者中的最短值。超限卡、签名完成时已过发送期限分别记录本地失败原因并结束，HTTP 不出站。读取飞书回执沿用交易助手机器人已有的 64 KiB 响应上限，超出时记为未知。HTTP 非成功状态、无回执、超时和断连均按 §5.3 记为结果未知。返回明确的业务限流也先记录，自动重试时机等真实试发确认。本次不传 `retry_at`。
+4. 已确认成功由原令牌写回并更新已播索引。Redis 并发冲突允许用同一令牌重写一次回执，对应原事务加一次有界尝试；从不再次 POST。两次写入均未确认则报告回执未确认，已有在途卡由领取超时规则记待核对。进程中断后重复执行只处理仍待发的卡，结果未知和已确认成功均不重新出站。本次不增表、不增常驻进程、定时任务或生产开关。影响面限试发命令、Ops 发送服务及三项专用配置。
+5. 隔离验收以现有分钟运行器生成真正的待发记录，使用临时 Redis 和替身 HTTP，通过试发入口核对成功、空队列重跑、两个领取方竞争、明确拒绝、限流、未知回执、领取过期、发送期限、卡片超限、回执写入冲突和配置缺失。每次命令至多领取一个队列条目并出站一次，冻结卡、基准和判断结果由原写入方持有。验收读回仅检查该次卡、对应分钟及已播索引，不扫历史。真实飞书送达及发送参数另行验证。
+
+2026-12-07 离线复审通过。正常 CLI 从临时 Redis 领取运行器生成的真实待发记录，替身 HTTP 接受卡片后更新已播索引。重复执行、并发领取、发送中止、限流和回执写入丢确认均验证了同卡不再次出站。92 项测试通过，包含真实隔离 Redis、隔离 PostgreSQL 旁路及旧行情读写回归。三个要求原生 Redis 可执行文件的旧用例改用仓库外临时夹具连接同一隔离 Redis，原有断言保留。试发机器人、目标群和实际客户端送达待下一步验证。
 
 ## 6. 性能预算、开市和上线验收
 
