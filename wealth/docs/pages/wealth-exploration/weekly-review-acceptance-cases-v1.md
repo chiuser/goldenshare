@@ -1,6 +1,6 @@
 # 财势探查｜每周复盘首期验收用例 v1
 
-2026-12-06 · 用例已确认。[首期 LLD 与验收记录](./weekly-review-low-level-design-v1.md) · [桌面 Figma 确认稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-154)
+2026-12-07 · 管理员确认本机 DG 桌面首期验收通过，验收版本为 `0ea2e1451`。下文保留验收用例与运行方式。 [验收结论与实测记录](./weekly-review-low-level-design-v1.md#phase-one-closeout) · [Figma 交互基准](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-154)
 
 ## 1. 验收对象与样本
 

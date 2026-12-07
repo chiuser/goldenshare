@@ -1,6 +1,6 @@
 # 财势探查｜每周复盘首期低层设计 v1
 
-2026-12-06 · 最新桌面 Figma 和本机接口新增振幅已由管理员确认。适用范围为本机 DG 桌面版。[首期需求](./weekly-review-benchmark-requirement-v1.md) · [技术实施方案](./weekly-review-implementation-design-v1.md) · [桌面 Figma 确认稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-154) · [验收用例](./weekly-review-acceptance-cases-v1.md)
+2026-12-07 · 本机 DG 桌面首期已由管理员验收，需求关闭。验收版本为 `0ea2e1451`。 [首期需求](./weekly-review-benchmark-requirement-v1.md) · [技术实施方案](./weekly-review-implementation-design-v1.md) · [Figma 交互基准](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2339-154) · [验收用例](./weekly-review-acceptance-cases-v1.md) · [收尾记录](#phase-one-closeout)
 
 ## 1. 范围和拟改动位置
 
@@ -237,3 +237,11 @@ Chromium 在 1600 px、1840 px 两种视口直读本机 DG 完整周。点位与
 本机 Chromium 直读 DG 接口。1600 px、1840 px 视口的面板分别为 782、902 CSS px，均为内容区的 50%。十张卡两行五列，卡宽分别约 142.80、166.80 CSS px。用同一正式响应逐卡量测，两种视口中点位到涨跌组的间距均为 12.16–15.53 CSS px，三行统计到 K 线绘图区的间距均为 14.44–16.80 CSS px。报价无重叠、左右留白相等，K 线与两组内容的中心对齐。两种视口各核对 50 根 K 线的交易日位置及四价端点，最大误差为 0.0279 CSS px。首进各一次模块 GET，耗时 525 ms、127 ms。
 
 把隔离时钟固定到 2026-11-30 19:59:59 和 20:00，用正式 DG 文件复验。前一次核对 11-23 至 11-29 的长报价全部同排，后一次十张卡均显示「周涨跌待更新」及首根日线。类型检查、195 个前端测试文件共 1795 项、常规及本机 DG 构建通过。
+
+<a id="phase-one-closeout"></a>
+
+## 9. 首期收尾（2026-12-07）
+
+管理员确认本机 DG 桌面首期验收通过。初始功能提交为 `41e7672da`，最终验收版本为 `0ea2e1451`，页面入口为 `/wealth/exploration/weekly-review`。交付包括首日 20:00 后按日线到达切周、周线晚到提示、主要指数周涨跌和按真实四价绘制的日线 K 线、最高、最低与振幅，以及最终的 50% 宽度两行五列布局。
+
+本机正式 DG 数据对账、到达顺序回放、四价坐标与相对布局的结果见 §7–8。半宽版以该节最后一轮桌面实测为准。首期范围限本机 DG 桌面。Prod 环境隔离由本机配置测试验证，页面和模块接口均返回 404。首期无剩余实施项。
