@@ -1,6 +1,6 @@
 # 主要 ETF（国家队）实时分钟行情方案与 LLD v1
 
-2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。ETF 分钟采集默认关闭，开市实测及发布验收仍待推进。
+2026-12-06。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。Prod 工作目录已部署 `cc157c2ec`，该版本的三项隔离 Redis 集成用例均通过。Prod 已补齐默认关闭的 `etf_rt_min`，统一采集器已恢复运行，发布和应用版本均为 v1。开市源端验证、时序参数和正式启用仍待对应阶段推进。
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -47,7 +47,22 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 
 配置中心未来为 `retry_offsets_seconds` 返回 `number_list` 控件元数据，前端把配置值类型补为可包含 `number[]`。每个输入对应一个补取秒数，可添加或删除。发布和校验原样提交按录入顺序排列的 JSON 整数数组，由服务端检查整数、严格递增以及首次请求和截止之间的范围，拒绝字符串数组、布尔值、重复值和倒序。设置待测时为 `null`，可随关闭草稿发布。`[]` 表示只尝试首次请求，启用时须选定数组及其余运行参数。清空所有输入与设为待测有独立操作，保存、回显、差异和修订保留 `null` 与 `[]` 的区别。时间单值沿用现有整数输入。原对象字段、默认值、加载错误和发布 API 路径沿用现行合同。配置记录使用现有 JSON，无新表或 Alembic 迁移。
 
-发布新版前，旧版 Web 和采集器运行期间，先用新版产物执行现有 `ops-seed-realtime-runtime-config` 的预览，确认只待添加 `etf_rt_min`，再按获准范围执行 `--apply`。初始第 4 行为 `collector_feed`，`enabled=false`，待测参数存 `null`。读回四行确认只新增这一行、旧三行内容和修订未动，再切换新版 Web 和采集器并核对 Redis 应用版本。初始化仅补缺行，重跑零新增。初始化失败时继续留在旧版。配置中心当前三条仍沿用原校验，第 4 条用显式对象身份绑定编辑、校验和发布，读取或发布缺行时沿用现行错误。关闭时空值可保存，已填项依旧按类型和相互位置校验。启用时要求填写所有参数，单次超时须小于领取有效期，首次请求须能在窗口截止前完成。采集器读到默认关闭配置时发零个 ETF 分钟请求。切回旧代码前先确认新对象关闭，留存修订和行情。正式启用单独发布并核对应用版本。本轮仅在隔离环境验证初始化和发布。
+发布新版前，旧版 Web 和采集器运行期间，先用新版产物执行现有 `ops-seed-realtime-runtime-config` 的预览，确认只待添加 `etf_rt_min`，再按获准范围执行 `--apply`。初始第 4 行为 `collector_feed`，`enabled=false`，待测参数存 `null`。读回四行确认只新增这一行、旧三行内容和修订未动，再切换新版 Web 和采集器并核对 Redis 应用版本。初始化仅补缺行，重跑零新增。初始化失败时继续留在旧版。配置中心当前三条仍沿用原校验，第 4 条用显式对象身份绑定编辑、校验和发布，读取或发布缺行时沿用现行错误。关闭时空值可保存，已填项依旧按类型和相互位置校验。启用时要求填写所有参数，单次超时须小于领取有效期，首次请求须能在窗口截止前完成。采集器读到默认关闭配置时发零个 ETF 分钟请求。切回旧代码前先确认新对象关闭，留存修订和行情。正式启用单独发布并核对应用版本。Prod 默认关闭配置的初始化与应用核对见第 6 节验收记录。
+
+2026-12-07 确认旁路试跑初值。先在生产配置中心只发布 `etf_rt_min` 的关闭版本，`enabled=false`，无需在这一步重启采集器。以读取到的发布版本作并发校验，校验差异限于以下六个字段。发布后核对目标记录、审计修订、旧配置应用版本及 ETF 日线关闭状态，保留原配置用于回退。失败后先回读目标版本和现值，已一致时结束，避免重复发布。完成发布范围审计后，按获准窗口部署并核对应用版本。采集启用另行发布，完整旁路目标为 2026-12-08 交易日。
+
+| 字段 | 试跑初值 |
+| --- | --- |
+| `first_request_delay_seconds` | 6 秒 |
+| `retry_offsets_seconds` | 13、20 秒，以上时间均自该根 K 线结束起算 |
+| `window_deadline_seconds` | 27 秒 |
+| `source_timeout_seconds` | 6 秒 |
+| `lease_ttl_seconds` | 7 秒 |
+| `max_response_bytes` | 4,096 字节 |
+
+开盘两根首次观测到目标行情时相对各自结束点约为 5.813、3.150 秒，14 只齐备时约为 9.061、5.398 秒。6 秒是试跑第一次等待及单请求超时初值，补取之间留足一次请求时间并满足采集截止的严格小于条件，最后一次在 20 秒发起时最晚在 26 秒完成。领取有效期按当前整数秒配置比超时多一秒。14 行九字段的 JSON 估算约 3.2 KB，4,096 字节先作回包上限，首次旁路核对实际情况。此步骤只读写一个配置对象和一条修订，使用已有配置校验和发布能力，不调用行情源站。
+
+2026-12-07 午休通过生产配置中心的校验和发布接口提交停用版 v2，审计修订为 204。六个初值读回一致，ETF 分钟仍为关闭，collector 进程仍应用 v1，ETF 日线仍为关闭且发布和应用均为 v4，另外两条配置无变更。旧版前端不能编辑补取偏移数组，本次沿用已登录管理员会话调用同一配置中心接口，校验通过后整体提交。采集器重启与启用另行处理。
 
 ## 4. 窗口、请求和响应
 
@@ -154,6 +169,18 @@ Prod 主机部署 `27d330519` 后，使用独立 Redis 7.0.15 临时实例，通
 
 测试完成后临时 Redis 实例退出，测试目录已清理。采集时延、请求领取过期后接手以及正式配置发布分别按对应阶段验收。
 
-后续离线开发使用隔离配置库、模拟 Tushare 响应和模拟时钟，覆盖配置回显与发布、五周期的固定请求范围、旧线与部分到齐、休市关闭及收盘后最后一根。领取和提交的实际 Lua 脚本已用本地 LuaJIT 及 Redis 命令替身走通重复提交、明确到期和过期接手。新增领取和恢复的隔离 Redis 实例验收待运行。
+后续离线开发使用隔离配置库、模拟 Tushare 响应和模拟时钟，覆盖配置回显与发布、五周期的固定请求范围、旧线与部分到齐、休市关闭及收盘后最后一根。领取和提交的实际 Lua 脚本已用本地 LuaJIT 及 Redis 命令替身走通重复提交、明确到期和过期接手。
+
+Prod 主机核对部署 `cc157c2ec` 后，通过独立 Redis 7.0.15 临时实例和 Unix socket 运行 3 项集成用例，全部通过，耗时 3.58 秒。
+
+- `test_redis_window_partial_replay_complete_and_recovery` 验证旧线证据、分批到齐、重复提交及重新创建存储对象后的读回。
+- `test_redis_three_day_retention_and_bounded_series` 验证三日绝对到期、过期窗口拒绝写入、周期隔离和有序序列读取。
+- `test_redis_reclaims_expired_lease_and_preserves_unknown_attempt` 验证有效领取阻止重复领取，过期后允许接手，拒绝旧令牌提交，保留结果未知的原尝试和接手后的有效行情。
+
+临时实例和测试目录均已清理。ETF 分钟源站采集未启用，尚待开市取样验证源端字段、就绪时序和到齐参数。
+
+2026-12-06 16:50（北京时间）收尾核对，在 Prod 对 `foundation.realtime_runtime_config` 仅按主键读取 `etf_rt_min` 的启用标记和版本，返回零行。Redis 采集器应用记录缺少该对象，统一实时采集器的启动日志持续报 `realtime runtime config missing: etf_rt_min` 并自动重启。此次核对只读。
+
+同日约 17:00，经预览确认只缺 `etf_rt_min` 后，用第 3 节的初始化命令实际新增 1 行。读回为 `collector_feed`、`enabled=false`、待实测参数为 `null`，原三条配置的内容和版本一致。采集器自动恢复，Redis 记录主进程 PID `3380197` 于 17:00:42 应用配置。PostgreSQL 发布版本与 Redis 应用版本逐对象一致，`etf_rt_min` 均为 v1，`etf_rt_daily` 仍关闭且均为 v4。17:00:56、17:01:22、17:02:12 三次读取均为 `active/running`，PID 一致，累计重启次数保持 254；应用后至最后一次核验的缺配置错误数为 0。ETF 分钟源站采集保持关闭。
 
 现有回归覆盖[采集器](/Users/congming/github/goldenshare/tests/test_realtime_collector_service.py)、[配置加载](/Users/congming/github/goldenshare/tests/test_realtime_runtime_config.py)、[状态存储](/Users/congming/github/goldenshare/tests/test_realtime_state_store.py)和[配置 API](/Users/congming/github/goldenshare/tests/web/test_ops_realtime_config_api.py)。新增用例应独立断言 ETF 源身份、出站次数、时间边界、到期和恢复。夹具标明官方或历史实测依据。
