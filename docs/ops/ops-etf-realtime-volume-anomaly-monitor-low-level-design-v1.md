@@ -357,4 +357,8 @@ goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
 4. 隔离验收复用真实 Redis 和 PostgreSQL 测试。核对手工指定日期、定时北京时间、停用和配置缺项提前返回、隔离库边界、重复执行、休市、未齐窗口以及异常日志。部署前核对 Prod 当前 `9e14fc20f`、迁移 `20261126_000193` 和候选变更清单。ETF 专用候选以现有生产分支提交为父，仅包含 ETF 归档、执行入口所需依赖及两份 unit。使用既有部署锁和 `goldenshare` 应用账户更新代码，只执行 Alembic `20261207_000194`。拥有既有系统管理权限的发布账户安装两份固定路径的 unit、重新加载 systemd 并启用定时器。应用账户无新 unit 的安装权限，部署流程不改 sudoers。不做依赖安装、前端构建或现有服务重启。
 5. 生产验收核对实际版本、独立归档命令可用、停用模式按预期退出、定时器下一执行时间、Web 健康和原有主要服务 PID。用 PG 目录与实际挂载对照四表、主键、TOAST 及其索引。迁移失败由 Alembic 事务回滚，停止 unit 发布；保留已成功的生产 DDL，不为回退自动删表。定时器可单独停用。生产整日数据落盘与覆盖按阶段 2 实测。
 
+阶段 1 独立复审补充：归档命令区分未到收盘、监控尚未结算、具体行情窗口未关闭和源已过期。行情窗口未关闭时同时输出周期、北京时间窗口结束时间和上游状态，便于按具体原因判断是否重跑。已成功的输出字段保持原样。此次补充只调整归档结果，不增加数据库迁移或定时器动作。
+
+2026-12-07 北京时间 14:02，Prod 候选 `bbb389d1e` 完成 Alembic `20261207_000194`。四张空表各有 1 个表堆、1 个主键索引、1 个 TOAST 表和 1 个 TOAST 索引，16 个对象均在 `gs_raw_cold_hdd`，实际挂载为 `/data/disk` 的 `/dev/vdb`。ETF 定时器已启用，下一次触发是当日 15:01，独立执行读回 `status=disabled`、退出码 0。两个健康接口为 200，Web、通用 worker、scheduler、实时采集器和新闻通知服务的进程与状态均与发布前核对一致。ETF 分钟和日线配置仍为关闭的 v2/v4。候选隔离回归 81 项通过。
+
 主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 历史分钟合约](/Users/congming/github/goldenshare/tests/test_etf_mins_dataset.py)、[历史监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)、[手工归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)和[任务飞书通知](/Users/congming/github/goldenshare/tests/test_feishu_task_notification_service.py)。新增专项用例的预期来自独立历史证据、算得清的样本和实盘验证。生产迁移和上线按各自前置条件推进。

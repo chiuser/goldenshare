@@ -116,7 +116,8 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     archive = lambda when=close, quote_source=quote_store, store=monitor, factory=sessions: archive_trade_date(
         day, session_factory=factory, quotes=quote_source, monitor=store, now=when,
     )
-    assert archive(close - timedelta(minutes=1)).status == "waiting"
+    waiting = archive(close - timedelta(minutes=1))
+    assert (waiting.status, waiting.reason) == ("waiting", "before_market_close")
     closed_monitor = Mock(day=day - timedelta(days=1), target="live")
     assert archive_trade_date(closed_monitor.day, session_factory=sessions, quotes=quote_store,
                               monitor=closed_monitor, now=close).status == "market_closed"
@@ -151,7 +152,8 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
         clock.value = _end_time(day, minute) + timedelta(seconds=10)
         assert runner.run_once("archive-test-producer") == "committed"
     assert runner.run_once("archive-test-producer") == "done"
-    assert archive().status == "waiting"
+    waiting = archive()
+    assert (waiting.status, waiting.reason) == ("waiting", "monitor_not_finalized")
     assert monitor.record_late(MINUTES[0], {}, checked_at=end + timedelta(seconds=27))
     assert archive().status == "waiting"
     claim_clock = end + timedelta(seconds=11)
@@ -170,7 +172,9 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
 
     incomplete_source = Mock()
     incomplete_source.read_etf_minute_window.side_effect = quote_for_incomplete_day
-    assert archive(quote_source=incomplete_source).status == "waiting"
+    waiting = archive(quote_source=incomplete_source)
+    assert (waiting.status, waiting.reason) == ("waiting", "quote_window_not_finalized")
+    assert waiting.details == {"freq": "60min", "minute_end": f"{day}T15:00:00+08:00", "source_state": "partial"}
 
     def interrupted_session():
         session = sessions()
@@ -263,7 +267,7 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     empty_store.read_completed_day.return_value = None
     missing = archive_trade_date(missing_day, session_factory=sessions, quotes=expired_source,
                                  monitor=empty_store, now=expired_at)
-    assert (missing.status, missing.bar_count) == ("source_missing", 0)
+    assert (missing.status, missing.reason, missing.bar_count) == ("source_missing", "redis_retention_expired", 0)
     with sessions() as session:
         assert session.scalar(select(EtfMinuteMonitorDayArchive.trade_date).where(
             EtfMinuteMonitorDayArchive.trade_date == missing_day,
@@ -325,8 +329,10 @@ def test_archive_cli_routes_shadow_writes_to_the_isolated_postgresql(monkeypatch
         assert monitor.target == "shadow"
         assert day == now.date() == monitor.day
         assert [call.args[0] for call in redis.call_args_list] == [config.redis_url, config.etf_shadow_redis_url]
-        return ArchiveResult("waiting")
+        return ArchiveResult("waiting", reason="quote_window_not_finalized", details={"freq": "60min"})
 
     monkeypatch.setattr("src.ops.services.etf_realtime_monitor.archive.archive_trade_date", verify_route)
     result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", "--scheduled"])
-    assert result.exit_code == 1 and json.loads(result.output)["status"] == "waiting"
+    payload = json.loads(result.output)
+    assert result.exit_code == 1 and payload["status"] == "waiting"
+    assert payload["reason"] == "quote_window_not_finalized" and payload["details"] == {"freq": "60min"}
