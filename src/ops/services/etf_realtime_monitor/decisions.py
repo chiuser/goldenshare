@@ -284,12 +284,14 @@ class SentHistory:
     singles: dict[tuple[str, int], tuple[int, Metric]] = field(default_factory=dict)
 
     def confirmed(self, message: Message) -> "SentHistory":
+        last = self.signatures.get(message.signature, -1)
         singles = self.singles | {
             (signal.code, signal.window): (message.minute, signal.metric)
             for candidate in message.candidates if candidate.kind in _SINGLE_KINDS
             for signal in candidate.signals
+            if message.minute > self.singles.get((signal.code, signal.window), (-1, None))[0]
         }
-        return SentHistory(self.signatures | {message.signature: message.minute}, singles)
+        return SentHistory(self.signatures | {message.signature: max(last, message.minute)}, singles)
 
 
 def _weaker(signal: Signal, minute: int, history: SentHistory) -> bool:
@@ -301,7 +303,10 @@ def _weaker(signal: Signal, minute: int, history: SentHistory) -> bool:
             and signal.metric.excess < prior.excess)
 
 
-def select_message(candidates: Candidates, sent_history: SentHistory) -> tuple[Message | None, str]:
+def select_message(
+    candidates: Candidates, sent_history: SentHistory, *,
+    pending_signatures: frozenset[Signature] = frozenset(),
+) -> tuple[Message | None, str]:
     items = candidates.items
     if not items:
         return None, "no_candidate"
@@ -332,6 +337,8 @@ def select_message(candidates: Candidates, sent_history: SentHistory) -> tuple[M
     last = sent_history.signatures.get(signature)
     if ordinary and last is not None and 1 <= minute - last <= 3:
         return None, "same_signature"
+    if ordinary and signature in pending_signatures:
+        return None, "pending_signature"
     contributors = {}
     if total:
         for group, members in candidates.spec.groups:

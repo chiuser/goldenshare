@@ -174,11 +174,11 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 
 1. **分钟行情与 Redis。** 交付固定 14 只、五周期闭合窗口、独立配置和三日留存，验收分批到齐、幂等、重启续采，以及 ETF 日线关闭时的分钟读写。
 2. **判断与回放。** 按 [LLD 的离线回放合同](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-offline-replay) 已完成完整前 20 个交易日的基准、三层信号、事件、同分钟合并和跨分钟去重。六日回归和三个目标日的复核证据见 §4.5。
-3. **飞书卡和发送。** 先离线交付卡片生成、签名及回执分类，用已有回放样本验收固定卡头、触发标签、指数分组与展开，无需发布采集器或配置 Webhook。后续接入待发记录，用替身验证唯一业务键、回执丢失及重复领取。回执不明进入核对。首期暂不提供分时链接。
-4. **开市核验。** 从固定 14 只的实样验收字段、单位、周期，记录源站何时还在返回上一根、何时首次出现目标分钟、何时 14 只齐备和 Redis 可读。覆盖普通分钟、开盘、午休边界、共同闭合和收盘。按测量确定首次请求等待、缺失补取、窗口截止及同分钟合并等待。
+3. **飞书卡和离线联调。** 卡片生成、签名及回执分类已离线验证。同分钟到齐或截止、缺失和迟到留痕、分钟提交及待发记录已在本机隔离 Redis 验收。模拟回执覆盖重复领取、重启、结果不明和旧回执晚到；相同输入和即时成功回执下复现原六天的 115 条通知和滚动半小时峰值 8 条。首期暂不提供分时链接。
+4. **真实行情旁路。** 2026-12-07 已只读核对 09:30 和 09:31 的 1 分钟线，均出现 9 只新线、5 只旧线，下一批 14 只齐备。离线联调按这个到达顺序补断点覆盖。首次等待、补取、截止及 Redis 可读和结算耗时在旁路测量。其他周期随行情采集验收核对，允许先完成本阶段的 1 分钟判断。
 5. **联调、收盘归档和启用。** 先跑实时只计算的旁路对账，再用获准的自定义 Webhook 试发，验证一张卡从结算到可见的时延和错误恢复。收盘归档同步验收当日读回、重跑、截止缺失和迟到证据及 PostgreSQL HDD 物理位置。两条链路通过后再决定生产外发及正式归档。
 
-当前代码已用 CodeGraph `explore` 核对采集入口、ETF 日线 provider、Redis 和 Ops 查询/归档调用面，并与名单、前端消费及现有测试交叉核对。主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 日线采集](/Users/congming/github/goldenshare/tests/test_realtime_etf_rt_daily.py)、[监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)和[手工分钟归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)。本轮只回放历史行情，实盘报送时延和买方归属仍无验收证据。
+当前代码已用 CodeGraph `explore` 核对采集入口、ETF 日线 provider、Redis 和 Ops 查询/归档调用面，并与名单、前端消费及现有测试交叉核对。主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 日线采集](/Users/congming/github/goldenshare/tests/test_realtime_etf_rt_daily.py)、[监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)和[手工分钟归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)。本阶段按[离线运行合同](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-offline-runtime)验收。开盘取样仅测到源行情响应，实际结算和报送耗时待旁路和试发确认。
 
 ## 6. 后续验证与体验
 

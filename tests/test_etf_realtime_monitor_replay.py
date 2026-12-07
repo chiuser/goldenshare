@@ -186,6 +186,11 @@ def test_dedup_uses_actual_confirmation_exact_amounts_and_window(baseline):
     assert select_message(candidate(604, _A, 650, window=3), history)[0] is not None
     assert select_message(candidate(630, _A, 650), history)[0] is not None
     assert select_message(candidate(603, _A, 650, kind=SINGLE_FIRST), history)[0] is not None
+    pending = frozenset({first.signature})
+    assert select_message(candidate(603, _A, 700), SentHistory(),
+                          pending_signatures=pending) == (None, "pending_signature")
+    assert select_message(candidate(603, _A, 700, kind=SINGLE_FIRST), SentHistory(),
+                          pending_signatures=pending)[0] is not None
 
 
 def test_same_minute_two_indexes_merge_and_total_has_priority(baseline):
