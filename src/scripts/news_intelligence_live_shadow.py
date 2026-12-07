@@ -131,6 +131,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("screen")
     runner.add_argument("--runtime", required=True, type=Path)
+    runner.add_argument("--importance-scoring", action="store_true")
     commands.add_parser("digest")
     probe = commands.add_parser("probe")
     probe.add_argument("--end", required=True, type=datetime.fromisoformat)

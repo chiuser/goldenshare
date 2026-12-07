@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timedelta
 import json
 from zoneinfo import ZoneInfo
 
+from .digest_grouping import event_category, group_ranked_items
 from .window_screening import pending_key
 
 
@@ -73,6 +74,11 @@ def event_identity(event: dict) -> str:
     return json.dumps(pending_key(event), ensure_ascii=False, separators=(",", ":"))
 
 
+def digest_rank(item):
+    return (_URGENCY[item["urgency"]], -item.get("score", 0), item["published_at"],
+            item["event_id"] if "score" in item else "")
+
+
 def digest_items(rows, slot: DigestSlot, accepted_instant: set[str]) -> list[dict]:
     unique = {}
     for row in rows:
@@ -84,11 +90,32 @@ def digest_items(rows, slot: DigestSlot, accepted_instant: set[str]) -> list[dic
             entry = {"event_id": key, "title": row["title"], "published_at": row["published_at"],
                      "source": row["source"], "urgency": event["urgency"],
                      "instant_accepted": key in accepted_instant}
+            if "score" in event:
+                entry.update(score=event["score"], actor=event["actor"], phase=event["phase"],
+                             confirmation=event["confirmation"], category=event_category(event),
+                             subject=event.get("subject") or event["actor"] or "")
+            original_url = (event.get("evidence_source") or {}).get("url") or row.get("original_url")
+            if original_url:
+                entry["original_url"] = original_url
             if key not in accepted_instant:
                 entry["evidence"] = event["evidence"]
-            if key not in unique or _URGENCY[event["urgency"]] < _URGENCY[unique[key]["urgency"]]:
+            if key not in unique or (
+                digest_rank(entry) < digest_rank(unique[key]) if "score" in entry
+                else _URGENCY[event["urgency"]] < _URGENCY[unique[key]["urgency"]]
+            ):
                 unique[key] = entry
-    return sorted(unique.values(), key=lambda item: (_URGENCY[item["urgency"]], item["published_at"]))[:15]
+    return sorted(unique.values(), key=digest_rank)[:15]
+
+
+def digest_sections(items):
+    groups = group_ranked_items(items, lambda item: (item.get("category", ""), item.get("subject", "")))
+    return [
+        {"category": category, "subjects": [
+            {"subject": subject, "event_ids": [item["event_id"] for item in entries]}
+            for subject, entries in subjects.items()
+        ]}
+        for category, subjects in groups.items()
+    ]
 
 
 def cctv_parts(title: str, sections: list[dict]) -> list[dict]:

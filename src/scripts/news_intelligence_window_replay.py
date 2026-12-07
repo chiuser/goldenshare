@@ -133,7 +133,8 @@ def pending_messages(article, events, pending, started, runtime, run_dir, on_pen
         pending[key] = {
             "status": "PENDING_ONLY", "recorded_seconds": round(time.time() - started, 3),
             "input_id": article.id, "input_number": article.number, "title": article.display,
-            "source": article.source, "published_at": article.published_at, "event": event,
+            "source": article.source, "published_at": article.published_at,
+            "original_url": article.original_url, "event": event,
         }
         runtime.write_json(run_dir / "pending.json", pending)
         if on_pending is not None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from src.biz.services.wealth.news_intelligence.policy import (
     EMBEDDING_MAX_TOKENS,
@@ -71,6 +71,8 @@ class FrozenModelRuntime:
         texts: Iterable[tuple[str, str]],
         *,
         timeout_seconds: float,
+        batch_size: int = 1,
+        profile: Callable[[dict], None] | None = None,
     ) -> dict[str, tuple[float, ...]]:
         requests = (
             {"request_id": request_id, "text": text} for request_id, text in texts
@@ -84,6 +86,9 @@ class FrozenModelRuntime:
                 str(self._paths.embedding_model),
                 "--max-tokens",
                 str(EMBEDDING_MAX_TOKENS),
+                "--batch-size",
+                str(batch_size),
+                *(("--profile",) if profile is not None else ()),
             ),
             requests,
             timeout_seconds=timeout_seconds,
@@ -91,6 +96,9 @@ class FrozenModelRuntime:
         )
         output: dict[str, tuple[float, ...]] = {}
         for response in responses:
+            if profile is not None and "profile" in response:
+                profile(response["profile"])
+                continue
             request_id = response.get("request_id")
             embedding = response.get("embedding")
             if not isinstance(request_id, str) or not isinstance(embedding, list):

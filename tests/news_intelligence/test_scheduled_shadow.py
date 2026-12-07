@@ -88,6 +88,32 @@ def test_fixed_slot_waits_for_tail_then_freezes_once_and_keeps_half_open_time(tm
     assert [item["title"] for item in message["payload"]["items"]] == ["尾段重要事项"]
 
 
+def test_fixed_slot_records_sections_without_changing_rank_or_event_identity(tmp_path):
+    ledger = ShadowLedger(tmp_path / "grouped.sqlite")
+    start, due = when("2026-12-05T08:00"), when("2026-12-05T12:10")
+    ledger.tick(start, due)
+    ends = list(schedule.batch_ends(start, due))
+    for end in ends[:-1]:
+        finish(ledger, end)
+    rows = []
+    for title, score, minute, actor in (
+        ("沙特方面宣布开始行动", 9, "11:55", "联军发言人"),
+        ("胡塞武装称一处设施遭沙特空袭", 8, "11:56", "胡塞武装"),
+    ):
+        event = {"kind": "CONFLICT_CHANGE", "phase": "UNDERWAY", "event_key": title, "urgency": "IMPORTANT",
+                 "evidence": title, "actor": actor, "confirmation": "报道载明", "score": score,
+                 "score_version": "importance-10-v1", "subject": "沙特方面"}
+        rows.append({"title": title, "source": "测试新闻", "published_at": when(f"2026-12-05T{minute}").isoformat(),
+                     "events": [event], "decision": "KEEP", "unresolved": False})
+    finish(ledger, ends[-1], rows)
+    ledger.tick(start, due)
+    payload = ledger.report()["outbox"][0]["payload"]
+    ids = [schedule.event_identity(row["events"][0]) for row in rows]
+    assert [item["event_id"] for item in payload["items"]] == ids
+    assert [item["actor"] for item in payload["items"]] == ["联军发言人", "胡塞武装"]
+    assert payload["sections"] == [{"category": "战争军事", "subjects": [{"subject": "沙特方面", "event_ids": ids}]}]
+
+
 def test_all_four_empty_summaries_are_silent_and_cctv_waits_without_ordered_input(tmp_path):
     ledger = ShadowLedger(tmp_path / "state.sqlite")
     first, last = when("2026-12-04T22:00"), when("2026-12-05T22:10")

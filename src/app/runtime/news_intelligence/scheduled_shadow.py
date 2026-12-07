@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS attempt (
     message_key TEXT NOT NULL, number INTEGER NOT NULL, started TEXT NOT NULL, outcome TEXT,
     PRIMARY KEY (message_key, number)
 );
+CREATE TABLE IF NOT EXISTS feishu_card (
+    message_key TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS live_anchor (
     key INTEGER PRIMARY KEY CHECK (key = 1), start_at TEXT NOT NULL
 );
@@ -181,6 +184,11 @@ class ShadowLedger:
                 return
             parts = schedule.cctv_parts(slot.title, json.loads(edition[0]))
         else:
+            anchor = db.execute("SELECT start_at FROM live_anchor WHERE key = 1").fetchone()
+            if anchor and slot.start < datetime.fromisoformat(anchor[0]):
+                db.execute("UPDATE digest SET status = 'SKIPPED', detail = ? WHERE key = ?",
+                           ("启用时间晚于本档起点", slot.key))
+                return
             rows = db.execute("SELECT * FROM batch WHERE end_at > ? AND end_at <= ? ORDER BY end_at",
                               (_when(slot.start), _when(through))).fetchall()
             by_end = {row["end_at"]: row for row in rows}
@@ -197,13 +205,24 @@ class ShadowLedger:
             )
             parts = [{"title": slot.title, "start_at": _when(slot.start), "end_at": _when(slot.end),
                       "items": items}] if items else []
+            if any("category" in item for item in items):
+                parts[0]["sections"] = schedule.digest_sections(items)
         for part, payload in enumerate(parts, 1):
             self._enqueue(db, f"{group}:{part}", "digest", group, part, payload)
         db.execute("UPDATE digest SET status = ?, detail = NULL WHERE key = ?",
                    ("READY" if parts else "EMPTY", slot.key))
 
+    def frozen_card(self, key: str, build):
+        with self._write() as db:
+            row = db.execute("SELECT payload FROM feishu_card WHERE message_key = ?", (key,)).fetchone()
+            if row:
+                return json.loads(row[0])
+            payload = build()
+            db.execute("INSERT INTO feishu_card VALUES (?, ?)", (key, _json(payload)))
+            return payload
+
     def attempt_next(self, now: datetime, simulate, *, delay: timedelta, max_attempts: int) -> str | None:
-        """Perform one simulated attempt. The caller supplies all retry parameters."""
+        """Claim, send and record one outcome. The caller supplies the transport and retry policy."""
         at = _when(now)
         with self._write() as db:
             row = db.execute("""
@@ -226,7 +245,7 @@ class ShadowLedger:
             receipt = SimulatedReceipt("UNKNOWN")
         outcome = receipt.outcome
         if outcome not in {"ACCEPTED", "RETRY", "REJECTED", "UNKNOWN"}:
-            raise ValueError("模拟投递回执无效")
+            raise ValueError("投递回执无效")
         next_at = None
         status = outcome
         if outcome == "RETRY":

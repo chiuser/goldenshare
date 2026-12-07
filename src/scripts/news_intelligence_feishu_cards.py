@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 
+from src.biz.services.wealth.news_intelligence.digest_grouping import event_category
 from src.biz.services.wealth.news_intelligence.feishu_card import (
     NewsCardItem,
     build_digest_card,
@@ -44,15 +45,18 @@ def main() -> None:
         if key not in pending or pending[key]["status"] != "PENDING_ONLY":
             parser.error("卡片请求含未匹配的待发事件")
         row = pending[key]
+        event = row["event"]
         items[key] = NewsCardItem(
             title=details["title"],
             published_at=datetime.fromisoformat(row["published_at"]),
             source=_SOURCES.get(row["source"], row["source"]),
             original_url=details["original_url"],
-            urgency=row["event"]["urgency"],
+            urgency=event["urgency"],
             link_label=details.get("link_label", "查看原文"),
             summary=details.get("summary", ""),
-            attribution=details.get("attribution", row["event"].get("confirmation", "")),
+            attribution=details.get("attribution", event.get("confirmation", "")),
+            category=details.get("category") or (event_category(event) if "score" in event else ""),
+            subject=details.get("subject", event.get("subject", "")),
         )
     instant_key = request["instant_event_key"]
     if instant_key not in items:

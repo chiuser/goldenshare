@@ -81,7 +81,7 @@ def run_frozen(args, ledger, started):
         if before["services"] != after["services"] or after["llama_pids"]:
             raise RuntimeError("影子运行后服务状态或模型进程异常")
     outcomes = runtime.load_json(run_dir / "results.json")
-    records = [{**outcomes[item.id], "published_at": item.published_at}
+    records = [{**outcomes[item.id], "published_at": item.published_at, "original_url": item.original_url}
                for item in articles if item.id in outcomes]
     start_at = runtime.load_json(manifest)["started"]
     pending = runtime.load_json(run_dir / "pending.json")

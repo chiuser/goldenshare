@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 import json
 
@@ -94,6 +95,31 @@ def test_digest_limits_the_card_to_fifteen_events_after_sorting():
 def test_time_without_timezone_cannot_be_displayed_as_beijing_time():
     with pytest.raises(ValueError, match="必须包含时区"):
         news("原消息", "2026-12-02T17:21:06")
+
+
+def test_grouped_digest_keeps_sources_and_distinct_progress_with_a_shared_subject():
+    stamp = "2026-12-02T17:20:00+08:00"
+    items = [
+        replace(news("重要政策正式公布", stamp, "MUST_READ"), category="国家政策", subject="国务院"),
+        replace(news("沙特联军宣布行动已开始", stamp), category="战争军事", subject="沙特方面"),
+        replace(news("胡塞武装发表领空警告", stamp), category="战争军事", subject="胡塞武装"),
+        replace(news("胡塞武装称一处设施遭沙特空袭", stamp), category="战争军事", subject="沙特方面",
+                attribution="胡塞武装说法", original_url=None),
+        replace(news("仍在核对行动主体的消息", stamp), category="战争军事", subject=""),
+    ]
+    args = {"title": "晚间重点新闻播报", "start_at": datetime.fromisoformat("2026-12-02T17:15:00+08:00"),
+            "end_at": datetime.fromisoformat("2026-12-02T17:30:00+08:00")}
+    card = build_digest_card(items, historical_test=True, **args)["card"]
+    parts = [element["content"] for element in card["body"]["elements"] if "content" in element]
+    assert parts[:2] == ["**国家政策**", "**国务院**"]
+    assert "必看" in parts[2] and "重要政策正式公布" in parts[2]
+    assert parts.count("**沙特方面**") == 1
+    assert "宣布行动已开始" in parts[5]
+    assert "胡塞武装称一处设施遭沙特空袭" in parts[6] and "胡塞武装说法" in parts[6]
+    assert "查看原文" not in parts[6]
+    assert "仍在核对行动主体的消息" in parts[-1]
+    with pytest.raises(ValueError, match="正式卡片"):
+        build_digest_card(items, **args)
 
 
 def test_replay_entry_reads_timestamp_and_source_from_matching_pending_event(tmp_path, monkeypatch, capsys):

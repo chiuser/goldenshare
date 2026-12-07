@@ -1,0 +1,16 @@
+[Unit]
+Description=Goldenshare official news Feishu delivery
+After=network-online.target
+
+[Service]
+Type=simple
+User=goldenshare
+WorkingDirectory=/data/disk/goldenshare/news-intelligence/releases/live-current
+UMask=0077
+EnvironmentFile=/etc/goldenshare/news-feishu.env
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/python -B -m src.scripts.news_intelligence_feishu_delivery --output /data/disk/goldenshare/news-intelligence/live
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

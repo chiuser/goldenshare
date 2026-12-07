@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+from itertools import islice
 import json
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 
@@ -15,6 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     embedding.add_argument(
         "--max-tokens", type=int, default=512, choices=range(1, 513), metavar="1..512"
     )
+    embedding.add_argument("--batch-size", type=int, choices=range(1, 9), default=1)
+    embedding.add_argument("--profile", action="store_true")
     nli = subparsers.add_parser("nli")
     nli.add_argument("--model-path", required=True, type=Path)
     nli.add_argument("--onnx-path", required=True, type=Path)
@@ -30,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     if args.stage == "embedding":
-        return _run_embedding(args.model_path, args.max_tokens)
+        return _run_embedding(args.model_path, args.max_tokens, args.batch_size, args.profile)
     if args.stage == "nli":
         return _run_nli(
             args.model_path, args.onnx_path, args.max_tokens, args.batch_size
@@ -38,26 +42,30 @@ def main() -> int:
     raise AssertionError(f"unsupported stage: {args.stage}")
 
 
-def _run_embedding(model_path: Path, max_tokens: int) -> int:
+def _run_embedding(model_path: Path, max_tokens: int, batch_size: int, profile: bool) -> int:
+    started = time.monotonic()
     from sentence_transformers import SentenceTransformer
 
     model = SentenceTransformer(str(model_path), local_files_only=True, device="cpu")
     model.max_seq_length = max_tokens
-    for request in _requests():
-        text = _required_text(request, "text")
-        vector = model.encode(
-            [text],
-            batch_size=1,
+    load_seconds = time.monotonic() - started
+    encode_seconds = 0.0
+    requests = iter(_requests())
+    while batch := list(islice(requests, batch_size)):
+        started = time.monotonic()
+        vectors = model.encode(
+            [_required_text(request, "text") for request in batch],
+            batch_size=batch_size,
             normalize_embeddings=True,
             show_progress_bar=False,
             convert_to_numpy=True,
-        )[0]
-        _respond(
-            {
-                "request_id": request.get("request_id"),
-                "embedding": [float(value) for value in vector],
-            }
         )
+        encode_seconds += time.monotonic() - started
+        for request, vector in zip(batch, vectors, strict=True):
+            _respond({"request_id": request.get("request_id"),
+                      "embedding": [float(value) for value in vector]})
+    if profile:
+        _respond({"profile": {"load_seconds": load_seconds, "encode_seconds": encode_seconds}})
     return 0
 
 
