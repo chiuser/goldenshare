@@ -34,6 +34,15 @@ class ArchiveResult:
     bar_count: int = 0
     decision_count: int = 0
     delivery_count: int = 0
+    reason: str | None = None
+    details: dict[str, str] | None = None
+
+    def report(self) -> dict:
+        result = asdict(self)
+        for field in ("reason", "details"):
+            if result[field] is None:
+                del result[field]
+        return result
 
 
 def _encode(value):
@@ -129,13 +138,13 @@ def archive_trade_date(
     if not is_open:
         return ArchiveResult("market_closed")
     if local_now < datetime.combine(day, time(15), CN_TIMEZONE):
-        return ArchiveResult("waiting")
+        return ArchiveResult("waiting", reason="before_market_close")
     monitored = monitor.read_completed_day()
     quotes_expired = local_now.date() >= day + timedelta(days=ETF_RT_MIN_RETENTION_DAYS)
     if monitored is None:
         if quotes_expired:
             return _reconcile_without_quotes(session_factory, day, monitor.target, None, [], [], now)
-        return ArchiveResult("waiting")
+        return ArchiveResult("waiting", reason="monitor_not_finalized")
     if any(item["baseline_id"] != monitored.baseline_id for item in monitored.decisions.values()):
         raise ValueError("收盘判断记录引用了不同的基准")
     decisions = _decision_rows(day, monitored.decisions)
@@ -151,7 +160,9 @@ def archive_trade_date(
                 return _reconcile_without_quotes(session_factory, day, monitor.target, monitored, decisions,
                                                  deliveries, now)
             if snapshot.state not in {"complete", "gap"}:
-                return ArchiveResult("waiting")
+                return ArchiveResult("waiting", reason="quote_window_not_finalized", details={
+                    "freq": freq, "minute_end": end.isoformat(), "source_state": snapshot.state,
+                })
             if snapshot.expected_codes != monitor.spec.codes:
                 raise ValueError("归档行情名单与监控名单不一致")
             windows.append({"freq": freq, "minute_end": end, "state": snapshot.state,
@@ -213,7 +224,7 @@ def _reconcile_without_quotes(
         _lock_day(session, day)
         current = session.get(EtfMinuteMonitorDayArchive, day)
         if current is None:
-            return ArchiveResult("source_missing")
+            return ArchiveResult("source_missing", reason="redis_retention_expired")
         if current.source_mode != target:
             raise ValueError("同日归档来源模式与已提交记录不符")
         if monitored is None:

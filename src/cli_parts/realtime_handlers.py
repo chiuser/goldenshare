@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import time
 from contextlib import ExitStack
-from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from typing import Callable
 
@@ -144,7 +143,7 @@ def run_etf_minute_monitor_archive(
     assert day is not None
     identity = {"trade_date": day.isoformat(), "mode": mode}
     if scheduled and mode == "disabled":
-        return identity | asdict(ArchiveResult("disabled"))
+        return identity | ArchiveResult("disabled").report()
     if mode not in {"shadow", "live"}:
         raise ValueError("ETF 收盘归档模式须为 shadow 或 live，定时任务也可配置为 disabled")
 
@@ -181,9 +180,9 @@ def run_etf_minute_monitor_archive(
                 monitor=MonitorStateStore(state, prefix=f"rt:etf:monitor:{mode}", target=mode,
                                           day=day, spec=MonitorSpec.load()), now=now,
             )
-        return identity | asdict(outcome)
+        return identity | outcome.report()
     except (RedisError, SQLAlchemyError, RealtimeStateStoreUnavailable) as exc:
-        return identity | asdict(ArchiveResult("failed")) | {"reason": type(exc).__name__}
+        return identity | ArchiveResult("failed", reason=type(exc).__name__).report()
     finally:
         if archive_engine is not None:
             archive_engine.dispose()
