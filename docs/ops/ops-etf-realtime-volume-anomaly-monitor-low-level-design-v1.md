@@ -1,6 +1,6 @@
 # 主要 ETF 1 分钟成交额异动监控低层设计 v1
 
-2026-12-06 已确认同一波内的单只候选规则，以第 6 节的六日 115 条和滚动 30 分钟峰值 8 条作为开发验收基线。阶段 2 保持暂停开发，ETF 分钟源站采集保持关闭。首期使用自定义 Webhook，在 14 只到齐或到达判断截止时间后统一判断并最多发一张卡，截止缺失随收盘归档落盘。
+2026-12-07 阶段 2 离线历史读取、基准、判断及回放已实现并对账，见第 6 节。ETF 分钟源站采集保持关闭。后续首期使用自定义 Webhook，在 14 只到齐或到达判断截止时间后统一判断并最多发一张卡，截止缺失随收盘归档落盘。
 
 [业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [上游行情 LLD](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md) · [消息卡原型](https://www.figma.com/design/oQk7no6QvBg4cNQKvyoAm0/Goldenshare-mobile?node-id=4-33)
 
@@ -11,10 +11,10 @@
 | 拟实施位置 | 输入、输出及现行依据 |
 | --- | --- |
 | `src/foundation/realtime/etf_rt_min_store.py` | 按日期、分钟读取上游已提交的行情及缺失状态。上游 LLD 定义接口，Ops 不写行情键。 |
-| `src/foundation/realtime/etf_minute_history.py` | `read_etf_minute_amounts(trade_dates, ts_codes, session_ranges)` 返回指定交易日、代码和区间的历史金额。生产候选使用[现有历史模型](/Users/congming/github/goldenshare/src/foundation/models/raw/raw_etf_minute_bar.py)，离线复用 DG Silver 回放数据。 |
+| `src/foundation/realtime/etf_minute_history.py` | `read_etf_minute_amounts(reader, trade_dates, ts_codes, deadline=...)` 读取、校验 DG Silver 原始金额。独立的生产候选读取按 §2.2 使用[现有历史模型](/Users/congming/github/goldenshare/src/foundation/models/raw/raw_etf_minute_bar.py)。 |
 | `src/ops/services/etf_realtime_monitor/baseline.py`、`rules.py` | `build_baseline(history, spec)` 返回日基准，`evaluate_minute(input, baseline)` 返回有类型的单只、组、总量和缺失原因。纯计算便于回放和验证，输入由调用者准备。 |
 | 同目录 `decisions.py` | 纯计算函数 `advance_events(previous, evaluation)` 推进事件并产生候选，`select_message(candidates, sent_history)` 返回分钟消息或只记明细的原因。回放和盘中共用。 |
-| `src/scripts/etf_minute_monitor_replay.py` | 阶段 2 本地回放入口。装配 DG Silver 历史读取、纯计算和本地报告，执行合同见 §6.1。 |
+| `src/scripts/etf_minute_monitor_replay.py`、同一 Ops 服务目录的 `replay.py` | 阶段 2 本地回放入口及逐分钟模拟，装配 DG Silver 历史读取、纯计算和本地报告，执行合同见 §6.1。 |
 | 同一 Ops 服务目录的 `runner.py`、`state_store.py` | 后续盘中接线、分批到齐、原子保存和恢复，调用同一套判断。进程托管见第 7 节。 |
 | 同目录 `card.py`、`feishu.py` | `render_card(message)` 纯渲染，`send_card(request)` 适配首期飞书自定义 Webhook。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定。现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)继续服务任务完成通知。 |
 | 同目录 `archive.py`、`src/ops/models/ops/` 下的对应模型与 Alembic 迁移 | `archive_trade_date(trade_date)` 在收盘后按交易日写入独立的 PostgreSQL 归档表。保存可对账的行情、判断、告警和投递证据。表与索引位于 HDD，位置和执行合同见[收盘归档](#etf-monitor-eod-archive)。 |
@@ -165,7 +165,7 @@
 
 ### 6.1 阶段 2 的离线回放入口
 
-计划通过 `python -m src.scripts.etf_minute_monitor_replay --trade-date YYYY-MM-DD --output-dir /private/tmp/... --read-timeout-seconds N` 运行。`--trade-date` 可重复指定，按时间顺序回放不同交易日。重复日期、非 SSE 开市日、历史范围不足和不合法的日期参数报错。输出目录放在仓库外，由调用方指定。读取超时由调用方传正数秒值，在读取日历和分区前一次性换成单调时钟截止时间，沿用现有读取器的截止接口。数值按本地读取实测设置。入口只装配本地读取与 Ops 纯计算，运行中仅读正式 DG Silver 文件并写本地报告，无须连接 Prod、Redis、Tushare 或飞书。
+通过 `python -m src.scripts.etf_minute_monitor_replay --trade-date YYYY-MM-DD --output-dir /private/tmp/... --read-timeout-seconds N` 运行。`--trade-date` 可重复指定，按时间顺序回放不同交易日。重复日期、非 SSE 开市日、历史范围不足和不合法的日期参数报错。输出目录放在仓库和正式 DG 根之外，由调用方指定。读取超时由调用方传正数秒值，在读取日历和分区前一次性换成单调时钟截止时间，沿用现有读取器的截止接口。数值按本地读取实测设置。入口只装配本地读取与 Ops 纯计算，运行中仅读正式 DG Silver 文件并写本地报告。
 
 1. 复用 [DG 交易日历读取](/Users/congming/github/goldenshare/src/foundation/clients/local_lake/reference_data_reader.py) 和 [ETF 分钟分区定位及字段校验](/Users/congming/github/goldenshare/src/foundation/clients/local_lake/etf_minute_volume_reader.py)。向读取器绑定固定 14 只和所需日期的并集，按 §2 的字段投影读回原始金额。财富图表的 SQL、最近日期选择及简称请求保留在现有页面链路。
 2. 每个目标日用其严格早于当日的前 20 个实际交易日建基准。按 §2.1 的分钟网格依次调用 `evaluate_minute`、`advance_events`、`select_message`，只保留当日计算状态。判定缺失的样例可由人工构造的截止快照输入，已经验证齐备的真实历史回放按完整输入结算。每个入选消息按 §3.4 的模拟发送口径推进已播历史。
@@ -180,7 +180,9 @@
 
 按 11-25、11-26、11-27、11-30、12-03、12-04 排列，已确认规则的全天条数为 `13 / 11 / 30 / 25 / 6 / 30`，滚动 30 分钟峰值为 `6 / 5 / 7 / 6 / 3 / 8`。与允许同一波里同一只 ETF 重新过线进入候选的对照策略相比，六日合计从 143 条降到 115 条，最高峰值从 11 条降到 8 条。表中开发验收以该离线对照和关键分钟为依据。[六日逐日对照](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-monitor-confirmed-replay)
 
-验收前从已确认的六日回放固化播报分钟、层级和触发原因，与实现逐项对账。三日复核按已定规则另出报告。历史参考回放用浮点计算，若精确计算对账有差异，列出日期、分钟、标的、两侧的金额与门槛及影响的播报，核清差异后再确认结果。
+2026-12-07 离线验收先从历史浮点回放固化播报分钟、层级和触发原因，再与精确计算版本逐项对账。115 条一致，另用独立滚动区间统计复算九日峰值，检查 2,133 个完整分钟的固定名单、历史日期及覆盖。11 月 27 日单日重跑读取 21 个分区、70,854 根，输出与批量结果逐字节一致。三个阈值复核日分别为 19、17、24 条，半小时峰值分别为 7、11、10 条。[三日逐日结果](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md)
+
+本机六日回归的读取、计算、报告写入和读回依次耗时约 0.81、5.16、0.46 秒。三日复核依次约 0.71、2.56、0.24 秒，单日重跑依次约 0.52、0.85、0.08 秒。上述为本次离线实测。30 项定向测试通过，覆盖边界与容错、现有历史库表模型、Wealth 分钟读取及子系统依赖。
 
 | 阶段 | 代码交付验收与真实边界 |
 | --- | --- |
