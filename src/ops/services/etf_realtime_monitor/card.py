@@ -66,6 +66,28 @@ def _detail_row(label: str, value: str) -> dict:
     }
 
 
+def _group_panel(group: str, color: str, synchronized: bool, rows: list[tuple[str, str]]) -> dict:
+    title = f"<text_tag color='{color}'>{group}</text_tag>"
+    if synchronized:
+        title += " **同步放量**"
+    elements = [_markdown(title)]
+    if rows:
+        labels, multiples = zip(*rows)
+        elements.append({
+            "tag": "column_set",
+            "horizontal_spacing": "8px",
+            "columns": [
+                _column(_markdown("<br>".join(labels)), weight=3),
+                _column(_markdown("<br>".join(multiples)) | {"text_align": "right"}, weight=2),
+            ],
+        })
+    return {
+        "tag": "column_set",
+        "background_style": "grey",
+        "columns": [_column(*elements) | {"padding": "8px 12px 8px 12px"}],
+    }
+
+
 def _repeat_details(
     minute: int, current: Metric, previous_totals: tuple[tuple[int, Metric], ...],
 ) -> list[tuple[str, str]]:
@@ -183,23 +205,21 @@ def render_card(
     elements = [_markdown(f"**{headline}**", text_size="heading"),
                 _markdown(intro, text_size="notation"), _headlines((item_a, item_b), color)]
     for group, codes, _ in groups:
-        group_title = f"**{group}**"
-        if group in pairs:
-            group_title += " · 同步放量"
-        lines = [group_title]
+        rows = []
         for code in codes:
             signal = preferred[code]
-            window = " · 3 分钟" if signal.window == 3 else ""
-            lines.append(f"{code} · {_multiple(signal.metric.multiple)}{window}")
+            label = f"{code} · 3 分钟" if signal.window == 3 else code
+            multiple = f"**<font color='{color}'>{signal.metric.multiple:.2f}</font>**×"
+            rows.append((label, multiple))
             for window in (1, 3):
                 if (code, window) in signals:
                     metric = signals[code, window].metric
                     details.append((f"{code} · {window} 分钟成交额", _money(metric.amount)))
         if group in message.contributors:
             code = message.contributors[group]
-            lines.append(f"{code} · 主要贡献")
+            rows.append((code, "<font color='grey'>主要贡献</font>"))
             details.append((f"{code} · 1 分钟成交额", _money(evaluation.single[code][1].amount)))
-        elements.append(_markdown("<br>".join(lines), text_size="notation"))
+        elements.append(_group_panel(group, color, group in pairs, rows))
     elements.append(_detail_panel(details))
 
     hours, minutes = divmod(message.minute, 60)

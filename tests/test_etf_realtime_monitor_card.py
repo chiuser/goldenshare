@@ -64,6 +64,15 @@ def _details(card):
             for row in panel["elements"][0]["columns"][0]["elements"]]
 
 
+def _group_text(panel):
+    assert panel["tag"] == "column_set" and panel["background_style"] == "grey"
+    assert "padding" not in panel
+    title, rows = panel["columns"][0]["elements"]
+    left, right = (column["elements"][0] for column in rows["columns"])
+    assert right["text_align"] == "right"
+    return title["content"], left["content"], right["content"]
+
+
 @pytest.mark.parametrize(("kind", "expected_label"), [
     (SINGLE_FIRST, "单只首报"), (ORDINARY, "单只异动"),
 ])
@@ -94,7 +103,9 @@ def test_single_card_uses_trigger_window_and_smaller_multiple_suffix(kind, expec
     assert amount[0]["content"] == "**<font color='blue'>6000.00 万</font>**"
     assert amount[0]["text_size"] == "heading-1"
     assert amount[1]["content"] == "1 分钟成交额"
-    assert elements[3]["content"] == "**沪深300**<br>510300.SH · 6.00×"
+    assert _group_text(elements[3]) == (
+        "<text_tag color='blue'>沪深300</text_tag>", A, "**<font color='blue'>6.00</font>**×",
+    )
     detail = elements[-1]
     assert detail["tag"] == "collapsible_panel" and detail["expanded"] is False
     assert "数据明细" in detail["header"]["title"]["content"]
@@ -126,9 +137,11 @@ def test_two_index_groups_share_one_card_and_evidence_is_not_duplicated():
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**沪深300两只 ETF 同步放量**"
     assert [column["elements"][1]["content"] for column in elements[2]["columns"]] == [A, B]
-    assert [element["content"] for element in elements[3:-1]] == [
-        "**沪深300** · 同步放量<br>510300.SH · 4.00×<br>510310.SH · 6.00×",
-        "**中证500** · 同步放量<br>510500.SH · 7.00×<br>512500.SH · 8.00×",
+    assert [_group_text(element) for element in elements[3:-1]] == [
+        ("<text_tag color='orange'>沪深300</text_tag> **同步放量**", "510300.SH<br>510310.SH",
+         "**<font color='orange'>4.00</font>**×<br>**<font color='orange'>6.00</font>**×"),
+        ("<text_tag color='orange'>中证500</text_tag> **同步放量**", "510500.SH<br>512500.SH",
+         "**<font color='orange'>7.00</font>**×<br>**<font color='orange'>8.00</font>**×"),
     ]
     rows = dict(_details(card))
     assert rows["沪深300同步 ETF 倍数之比"] == "**1.50×**"
@@ -145,7 +158,10 @@ def test_index_without_sync_marks_rolling_signal_and_does_not_claim_synchronizat
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**沪深300两只 ETF 放量**"
     assert elements[2]["columns"][1]["elements"][1]["content"] == "510310.SH · 3 分钟"
-    assert elements[3]["content"] == "**沪深300**<br>510300.SH · 6.00×<br>510310.SH · 2.40× · 3 分钟"
+    assert _group_text(elements[3]) == (
+        "<text_tag color='orange'>沪深300</text_tag>", "510300.SH<br>510310.SH · 3 分钟",
+        "**<font color='orange'>6.00</font>**×<br>**<font color='orange'>2.40</font>**×",
+    )
     assert dict(_details(card))["510310.SH · 3 分钟成交额"] == "**1.20 亿元**"
 
 
@@ -181,7 +197,9 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
     assert "6.00" in multiple[0]["columns"][0]["elements"][0]["content"]
     assert "+3.00 亿" in excess[0]["content"]
     assert excess[1]["content"] == "多成交额"
-    assert elements[4]["content"] == "**中证1000**<br>512100.SH · 主要贡献"
+    assert _group_text(elements[4]) == (
+        "<text_tag color='red'>中证1000</text_tag>", "512100.SH", "<font color='grey'>主要贡献</font>",
+    )
     detail = dict(_details(card))
     assert detail["14 只 ETF 成交额"] == "**3.60 亿元**"
     assert detail["14 只同分钟历史基准"] == "**6000.00 万元**"
