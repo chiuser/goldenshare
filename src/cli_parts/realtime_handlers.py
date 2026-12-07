@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import date, datetime, timedelta
 from typing import Callable
 
@@ -115,3 +117,73 @@ def run_etf_minute_monitor_shadow(
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
+
+
+def run_etf_minute_monitor_archive(
+    *, session_local: Callable[[], Session], day: date | None, mode: str | None, scheduled: bool,
+) -> dict:
+    from redis import Redis
+    from redis.exceptions import RedisError
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+    from sqlalchemy.orm import sessionmaker
+
+    from src.foundation.config.settings import get_settings
+    from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
+    from src.foundation.realtime.market_clock import CN_TIMEZONE
+    from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
+    from src.ops.services.etf_realtime_monitor.archive import ArchiveResult, archive_trade_date
+    from src.ops.services.etf_realtime_monitor.baseline import MonitorSpec
+    from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
+
+    now = datetime.now(CN_TIMEZONE)
+    settings = get_settings()
+    if scheduled:
+        mode, day = settings.etf_archive_mode, now.date()
+    assert day is not None
+    identity = {"trade_date": day.isoformat(), "mode": mode}
+    if scheduled and mode == "disabled":
+        return identity | asdict(ArchiveResult("disabled"))
+    if mode not in {"shadow", "live"}:
+        raise ValueError("ETF 收盘归档模式须为 shadow 或 live，定时任务也可配置为 disabled")
+
+    monitor_url = (settings.etf_shadow_redis_url if mode == "shadow" else settings.etf_live_redis_url).strip()
+    if not monitor_url:
+        raise ValueError("ETF 收盘归档尚未配置所选模式的 Redis 地址")
+
+    archive_engine = None
+    if mode == "shadow":
+        target = settings.etf_shadow_archive_database_url.strip()
+        if not target:
+            raise ValueError("ETF 旁路归档需要独立 PostgreSQL 地址")
+        try:
+            archive_url = make_url(target)
+            primary_url = make_url(settings.database_url)
+            if (archive_url.get_backend_name() != "postgresql" or not archive_url.database
+                    or not primary_url.database or archive_url.database == primary_url.database):
+                raise ValueError("ETF 旁路归档必须使用与业务库名称不同的 PostgreSQL 数据库")
+            archive_engine = create_engine(archive_url)
+        except ArgumentError:
+            raise ValueError("ETF 旁路归档数据库地址无效") from None
+
+    try:
+        options = {"decode_responses": True, "socket_connect_timeout": 2, "socket_timeout": 2}
+        with ExitStack() as stack:
+            try:
+                quotes = stack.enter_context(Redis.from_url(settings.redis_url, **options))
+                state = stack.enter_context(Redis.from_url(monitor_url, **options))
+            except ValueError:
+                raise ValueError("ETF 收盘归档 Redis 地址无效") from None
+            outcome = archive_trade_date(
+                day, session_factory=sessionmaker(archive_engine) if archive_engine is not None else session_local,
+                calendar_session_factory=session_local, quotes=EtfMinuteStore(quotes),
+                monitor=MonitorStateStore(state, prefix=f"rt:etf:monitor:{mode}", target=mode,
+                                          day=day, spec=MonitorSpec.load()), now=now,
+            )
+        return identity | asdict(outcome)
+    except (RedisError, SQLAlchemyError, RealtimeStateStoreUnavailable) as exc:
+        return identity | asdict(ArchiveResult("failed")) | {"reason": type(exc).__name__}
+    finally:
+        if archive_engine is not None:
+            archive_engine.dispose()

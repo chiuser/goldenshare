@@ -16,7 +16,7 @@
 | 同目录 `decisions.py` | 纯计算函数 `advance_events(previous, evaluation)` 推进事件并产生候选，`select_message(candidates, sent_history)` 返回分钟消息或只记明细的原因。回放和盘中共用。 |
 | `src/scripts/etf_minute_monitor_replay.py`、同一 Ops 服务目录的 `replay.py` | 阶段 2 本地回放入口及逐分钟模拟，装配 DG Silver 历史读取、纯计算和本地报告，执行合同见 §6.1。 |
 | 同一 Ops 服务目录的 `runner.py`、`state_store.py` | 后续盘中接线、分批到齐、原子保存和恢复，调用同一套判断。进程托管见第 7 节。 |
-| 同目录 `card.py`、`feishu.py` | `render_card` 根据分钟决定渲染卡片，`build_webhook_body` 签名和编码，`classify_webhook_receipt` 分类回执，实际发送由后续 `send_card` 负责。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定并复用现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)的签名函数。 |
+| 同目录 `card.py`、`feishu.py`、`delivery.py` | `render_card` 渲染卡片，`build_webhook_body` 签名和编码，`post_webhook` 发出单次请求并分类回执，`deliver_next_trial_card` 领取并保存回执。参考[新闻卡片](/Users/congming/github/goldenshare/src/biz/services/wealth/news_intelligence/feishu_card.py)的展示约定并复用现行[任务通知](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)的签名函数。 |
 | 同目录 `archive.py`、`src/ops/models/ops/` 下的对应模型与 Alembic 迁移 | `archive_trade_date(trade_date)` 在收盘后按交易日写入独立的 PostgreSQL 归档表。保存可对账的行情、判断、告警和投递证据。表与索引位于 HDD，位置和执行合同见[收盘归档](#etf-monitor-eod-archive)。 |
 
 代码复审沿统一采集、Redis、历史模型、Ops 历史查询及飞书现有调用方进行。旧监控池、规则表、历史告警查询和手工归档按原合同运行，监控状态使用独立键空间。阶段 2、3 可共用确定性回放输入，监控进程不调用 Tushare。
@@ -160,9 +160,9 @@
 
 首期在获准的 `trial` 和 `live` 使用带签名的自定义机器人，各自绑定唯一目标群和独立记录。每分钟先结算再发卡。回放和 shadow 只记录结果。目标身份、地址和签名凭据使用私有配置，凭据不进入 Redis、归档、修订、源码或日志。
 
-`feishu.py` 的 `build_webhook_body(card, *, timestamp, secret)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)。HTTP POST 请求体带字符串 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`。先编码整个 UTF-8 请求体，再按官方 20 KB 校验，按 20,000 字节执行，超限即报错。凭据由后续发送调用方提供。
+`feishu.py` 的 `build_webhook_body(card, *, timestamp, secret)` 使用现有[签名函数](/Users/congming/github/goldenshare/src/ops/services/feishu_task_notification_service.py)。HTTP POST 请求体带字符串 `timestamp`、`sign`、`msg_type=interactive` 和卡片对象 `card`。先编码整个 UTF-8 请求体，再按官方 20 KB 校验，按 20,000 字节执行，超限即报错。试发凭据由运行环境的专用配置提供。
 
-`classify_webhook_receipt(http_status, body)` 接受模拟或真实的 HTTP 状态和响应字节。HTTP 2xx 且业务整数 `code=0` 判为已确认成功。HTTP 2xx 且返回平台明确的卡片校验、签名、IP 限制或关键词错误时记已知失败，限流结果单独标记为允许后续策略考虑再试。其余回执记为结果未知。分类结果只保留状态、可识别的业务代码及是否可考虑重试。后续 `send_card(request)` 负责出站、按 §5.3 持久化结果，并在成功时记录平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
+`classify_webhook_receipt(http_status, body)` 接受模拟或真实的 HTTP 状态和响应字节。HTTP 2xx 且业务整数 `code=0` 判为已确认成功。HTTP 2xx 且返回平台明确的卡片校验、签名、IP 限制或关键词错误时记已知失败，限流结果单独标记为允许后续策略考虑再试。其余回执记为结果未知。`post_webhook` 发出请求，`deliver_next_trial_card` 持久化经过分类的结果。成功时以应用收到确认回执的时间记为平台接受时间。客户端实际可见时刻在试发观察。[自定义机器人官方说明](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
 
 卡片子阶段的离线范围为上述卡片、签名和回执分类。每张卡仅扫描当分钟候选、至多 14 只 ETF 的两个窗口、6 个指数组和显著再次放量所需的 3 根历史总量。用独立预期核对样本标签、合并和证据，对完整请求体按字节读回，模拟成功、明确拒绝和无回执。待发记录、重复领取和未知结果保存见 §4.3 的离线验收。人工核对操作入口与实际飞书客户端渲染在接入发送阶段验收。
 
@@ -180,6 +180,32 @@
 | 结果未知 | 超时、断连、缺回执或领取后进程退出，保留业务键和冻结内容，进入人工核对。Webhook 没有可用的应用消息 UUID 确认机制，未知结果不自动重投。 |
 
 迟到数据的补到、日终归档和历史补算均只更新排查记录。出站后的内容冻结，首期不再对原卡变更，也不因同一目标分钟的迟到另发一张。后续真正发生的不同分钟升级和显著再次放量继续按事件规则判断。
+
+<a id="etf-monitor-delivery-implementation"></a>
+
+### 5.4 飞书发送开发合同
+
+1. `ops-etf-minute-monitor-send-trial` 只处理指定的北京时间当日，从固定 `rt:etf:monitor:trial` 前缀、`trial` 目标读取。显式 `--send` 才能打开连接并处理一张待发卡。还须提供 HTTP 总超时、Redis 连接和读超时、领取期。领取期须长于 HTTP 总超时与一次 Redis 超时之和，三项不设实盘默认值。入口不初始化行情、历史、新闻、任务通知或 PostgreSQL。现有旁路 CLI 继续只接受 `shadow`。试发生产队列和实盘样本准备属于后一步。
+2. 试发入口读取 `Settings` 的 `GOLDENSHARE_ETF_TRIAL_REDIS_URL`、`GOLDENSHARE_ETF_TRIAL_WEBHOOK_URL` 和 `GOLDENSHARE_ETF_TRIAL_WEBHOOK_SECRET`。三项均默认空，由运行环境私有注入，缺项在连接 Redis 前退出。地址仅接受 `https://open.feishu.cn/open-apis/bot/v2/hook/` 下的机器人地址，HTTP 直连并验证 TLS，无重定向、环境代理或传输重试。凭据及远端响应原文不存入 Redis 或日志。试发状态沿用七日绝对到期，专用 Redis 地址由试发人员配置。
+3. `delivery.py` 调用 `MonitorStateStore.claim_delivery` 按既有队列原子领取，唯一令牌在 HTTP 出站前落 Redis。使用冻结卡和实际出站时刻签名，单次总超时取显式 HTTP 上限、截至 `send_before` 的剩余时间和领取剩余时间三者中的最短值。超限卡、签名完成时已过发送期限分别记录本地失败原因并结束，HTTP 不出站。读取飞书回执沿用交易助手机器人已有的 64 KiB 响应上限，超出时记为未知。HTTP 非成功状态、无回执、超时和断连均按 §5.3 记为结果未知。返回明确的业务限流也先记录，自动重试时机等真实试发确认。本次不传 `retry_at`。
+4. 已确认成功由原令牌写回并更新已播索引。Redis 并发冲突允许用同一令牌重写一次回执，对应原事务加一次有界尝试；从不再次 POST。两次写入均未确认则报告回执未确认，已有在途卡由领取超时规则记待核对。进程中断后重复执行只处理仍待发的卡，结果未知和已确认成功均不重新出站。本次不增表、不增常驻进程、定时任务或生产开关。影响面限试发命令、Ops 发送服务及三项专用配置。
+5. 隔离验收以现有分钟运行器生成真正的待发记录，使用临时 Redis 和替身 HTTP，通过试发入口核对成功、空队列重跑、两个领取方竞争、明确拒绝、限流、未知回执、领取过期、发送期限、卡片超限、回执写入冲突和配置缺失。每次命令至多领取一个队列条目并出站一次，冻结卡、基准和判断结果由原写入方持有。验收读回仅检查该次卡、对应分钟及已播索引，不扫历史。真实飞书送达及发送参数另行验证。
+
+2026-12-07 离线复审通过。正常 CLI 从临时 Redis 领取运行器生成的真实待发记录，替身 HTTP 接受卡片后更新已播索引。重复执行、并发领取、发送中止、限流和回执写入丢确认均验证了同卡不再次出站。92 项测试通过，包含真实隔离 Redis、隔离 PostgreSQL 旁路及旧行情读写回归。三个要求原生 Redis 可执行文件的旧用例改用仓库外临时夹具连接同一隔离 Redis，原有断言保留。试发机器人、目标群和实际客户端送达待下一步验证。
+
+<a id="etf-monitor-one-card-trial"></a>
+
+### 5.5 单张实盘样本试发
+
+从生产旁路只读核对 2026-12-07 13:10 的一分钟记录和模拟卡，确认 14 只齐备、`159977.SZ` 单只首报、分钟记录与冻结卡一致。只把这张卡、该卡的消息身份和基准标识复制到本机隔离试发环境。试发只验证发送，不加载或重新计算基准。卡片正文保持冻结，副标题增加「试发」并保留原行情时刻。
+
+本机回环临时 Redis 只准备一张卡。由一次隔离事务初始化 `trial` 发送状态、单张消息与待发索引，基准标识引用来源，已播索引从空开始。用现有试发命令领取、签名和写回，真实 `shadow`、行情键、现行配置和 PostgreSQL 只保留原状态。发送前核对试发目标为管理员提供的 ETF 机器人。地址及签名密钥仅注入本次发送进程。当天样本过了原有效期仍可作为显式试发，试发记录使用当次授权的发送时间窗口，签名时间以本次实际出站为准。
+
+本次发送窗口截至当日北京时间 15:00。HTTP 试发初值为 5 秒，沿用本仓任务完成通知的默认超时作为单次试发起点。Redis 超时为已在旁路联调过的 2 秒。领取期用 8 秒，满足两项超时相加后至少多一个整数秒的入口条件。这些值是本次试发参数，实际送达耗时单独记录。
+
+本次仅一次 HTTP 请求，按同一 13:10 分钟身份读回一次已存回执。超时、断连或进程中断时先查已保存记录，结果未知时进入人工核对，过期不重新登记待发。保留一条脱敏的试发结果、HTTP 应用回执和可用的实际客户端证据。清理本机临时状态。生产外发和收盘归档按原阶段推进。
+
+2026-12-07 13:30 实际试发使用提交 `fd9e7e32a` 的发送命令。卡片标题为「国家队ETF实时监控」，副标题为「试发 · 2026-12-07 13:10 北京时间」，事件为 `159977.SZ` 单只首报。13:30:21.300 领取，13:30:21.834 收到飞书业务码 `0`，约 0.534 秒。隔离 Redis 读回 `accepted`、尝试数 1、待发数 0，已播索引为 13:10。接收方确认已收到卡片且明细可展开。0.534 秒是从领取到收到飞书回执的耗时，客户端首次可见时间未计时。
 
 ## 6. 性能预算、开市和上线验收
 
@@ -245,7 +271,27 @@ goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
   --redis-timeout-seconds 2 --lease-seconds 15 --history-timeout-seconds 6
 ```
 
-### 7.2 启用与回退
+<a id="etf-monitor-afternoon-pilot"></a>
+
+### 7.2 12 月 7 日下午试跑
+
+使用 Prod 已部署的 `9e14fc20f` 和 §7.1 参数，交易日改为 `2026-12-07`。生产库通过逐交易日只读计数核对了 11 月 9 日至 12 月 4 日的 20 个开市日，14 只各 237 根有效分钟线，共 66,360 根。行情 Redis 可达。用同实例空闲逻辑库隔离旁路状态，运行时单独注入状态地址，行情仍从原逻辑库读取。复用现有 CLI、Redis 键及到期机制。飞书外发关闭。
+
+1. 确认隔离逻辑库可用及无其他数据，启动旁路并确认基准已加载。配置中心读回最新 `etf_rt_min` 及严格口径，只将 `enabled` 改为 `true`，校验并发布。受控重启统一采集器后，核对采集器存活及已应用版本。ETF 日线保持关闭。
+2. 记下配置实际生效时间和首个有请求的收盘分钟。启用前已经过截止的窗口按现有代码登记缺口，统计试跑时单列。按实际生效后首个完整分钟核对 14 只的来源时刻、到齐、Redis 可读、一次结算和缺失明细。后续分钟使用已实现的合并、去重和模拟回执。命中经核对后在当前会话反馈。
+3. 异常时先看配置读回、进程和具体缺口，按现有日游标续跑。每分钟最多读 14 根，补取和截止沿用采集 v2 的已审计参数，重启和最终对账使用 §7.1 的当日窗口上限。若需提前停用，发布 `enabled=false` 并重启核对应用版本。下午试跑结束后收口采集与旁路，保留读回证据。此次只作实际生效时段验证，完整交易日覆盖以从盘前启动的运行记录为准。
+
+生产配置中心连接超时期间，可用 `goldenshare` 服务账户在固定提交上单独运行现有 `EtfRtMinCollector.run_cycle` 做当日试跑。启动前核对生产发布仍为关闭的 v2，仅在该进程内启用该对象。按其 `next_due_at` 调度，复用同一名单、五周期、Tushare 请求、Redis 领取和三日留存，旁路继续使用独立逻辑库。每个自然分钟读回配置，正式配置有变化就退出。当天最后根完成或达到 15:00 加 27 秒截止即结束，保留已收数据。统一采集器继续应用关闭的 v2，配置中心停用状态不代表试跑进程未运行。记录实际试跑进程、首个窗口和退出时刻。此路径用于当前下午的可用性验收，统一采集器自身的启用验收另按配置中心步骤进行。
+
+实际执行时，旁路在北京时间 12:57:28 加载基准，就绪后使用 Redis 逻辑库 15。首次采集由标准输入启动，Tushare 请求子进程无法载入主入口，13:01 的三次尝试均失败并记录 14 只缺失。13:01:50 改用带入口保护的脚本文件启动。13:02 的 1 分钟线于 13:02:06.012 发起、06.725 返回全部 14 只、06.729 写入行情 Redis，旁路于 07.004 读齐，07.007 提交判断。该分钟无缺失，只记明细，飞书未外发。
+
+13:02 至 13:05 共四根 1 分钟线，均首次请求到齐 14 只，并在对应 K 线闭合约 7.006 秒后提交，四次都只记明细。13:05 同时到期的 5 分钟线首次请求到齐 14 只，于 13:05:07.479 写入 Redis。13:05 核对正式统一采集器进程仍为部署后进程，自动重启次数为 0，独立试跑进程在运行。
+
+北京时间 13:11 只读核对，13:02 至 13:11 的十个 1 分钟窗口均用齐 14 只。13:10 的 `159977.SZ`（创业板指）命中 1 分钟单只首报，旁路存下一张卡及模拟接收回执 `simulated_accepted`，未向飞书发送。
+
+北京时间 13:44 再次只读核对，13:02 至 13:44 连续 43 个窗口均用齐 14 只，共生成两条模拟通知。当日早盘缺口仍在，今日旁路用于午后覆盖验收，完整交易日按已核实开市的 12 月 8 日从开盘起对账。
+
+### 7.3 启用与回退
 
 运行模式和外发开关随已确认的部署配置加载。启动默认 shadow。生产外发开关默认为关闭。live 需要明确启用时点、可信基准版本、留存期、唯一授权目标会话、签名 Webhook 私有配置和已测运行参数，缺一项时退出外发并报告原因。试发用 trial 模式、独立命名空间和授权测试会话。发布前核对部署目录、服务账户、读库权限、Redis 权限和日志。正式 unit 及部署范围待托管方式确认，以现有服务发布流程为依据。
 
@@ -287,4 +333,28 @@ goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
 
 验收覆盖同日重复归档零增行、事务中断后重跑、较旧回执不覆盖新结果、归档失败不影响推送、过期源明示缺口以及 HDD 物理位置。以已获准的一天对比 Redis 和 PG 的逐周期条数、代码和时点、样本原值、截止时的缺失名单及原因、补到时间和通知结果。执行后抽查在 Redis 到期的条件下能从 PostgreSQL 检索同一日的缺失、判断与投递记录。
 
-主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 历史分钟合约](/Users/congming/github/goldenshare/tests/test_etf_mins_dataset.py)、[历史监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)、[手工归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)和[任务飞书通知](/Users/congming/github/goldenshare/tests/test_feishu_task_notification_service.py)。新增专项用例的预期来自独立历史证据、算得清的样本和实盘验证。方案未批准、代码未开发，实盘和上线步骤须按各自前置条件推进。
+<a id="etf-monitor-eod-implementation"></a>
+
+### 8.3 单日归档开发合同
+
+2026-12-07 Prod 只读复核与仓库 Alembic head 均为 `20261126_000193`，四张目标表尚未创建。`gs_raw_cold_hdd` 目录位于本机 `/data/disk` 的 `/dev/vdb`，块设备旋转标记为 1，应用角色具有表空间创建权限。12 月 7 日和 8 日的 SSE 开市标记均为真。生产迁移及物理文件验收仍需实际执行。隔离 PostgreSQL 使用同名临时表空间验证分配规则，不能以测试盘代替生产 HDD 证据。
+
+1. 单日服务入口 `archive_trade_date` 由调用者显式提供 PostgreSQL session 工厂、行情存储、监控状态存储和北京时间日期。先用 SSE 日历验证开市，收盘前返回等待。只接受已结算的旁路或正式监控日。旁路的写入只用于明确指定的隔离 PostgreSQL，当前不接自动任务或生产 CLI。四表经 Alembic 创建，行情、判断和投递各自的主键按首列交易日范围读写。表、主键索引、TOAST 和其索引均核对在指定表空间。降级只处理全部为空的新表。
+2. 从 `MonitorStateStore` 的同一 Redis 事务读取日状态、冻结基准、237 个判断和对应投递，同时读取待发索引大小。最终游标应为 14:57，基准应匹配日状态。任何待发或在途投递、未复查缺口、监控证据尚不齐备都返回等待。结果未知的投递可归档。行情按正式五周期网格逐窗读，完整交易日 317 个窗，只有 `complete`、`gap` 才能用于归档。一根未闭合返回等待，已经闭合但缺代码保存原始证据，不补零。行情或监控来源已过期且无法读到完整快照时，运行结果标明 `source_missing`，不以空行替代归档。
+3. `archive.py` 将时间身份以带时区的列落盘，成交额、量价使用不减精度的 `numeric`。JSON 保存源尝试、缺口、判断、冻结基准、事件及已播索引。投递落盘投影从冻结卡提取卡片摘要，尝试只取状态、时间、业务码和排查原因，领取令牌、Webhook 地址和密钥均不落盘。用业务身份和精确十进制字符串计算摘要。四表在同一事务写入，按交易日取得 PostgreSQL 事务级锁后再核对已提交记录。正常提交前按主键读回四表身份并对账。首次失败由事务回滚，重试仍读取原来源。相同快照报已归档，来源过期时继续以已提交证据为准。
+4. 归档首次冻结的行情和分钟判断不能被后来的数据替换。允许原判断的 `late` 新增且保留首次时间，原 `late_checked_at` 不回退。只有更高监控修订才能更新同一张卡的回执，保留已有成功和更晚的版本。原卡内容、分钟、目标和已提交身份发现冲突时整个交易日拒绝更新。重跑读同一个 317 窗和至多 237 条判断与 237 条投递，没有全历史扫描。读回与并发核对都按单个交易日限制，最多 4,913 个主键。重复运行只在摘要有变化时做逐项比较，保留 Redis 三日行情和七日状态到期时点。
+5. 隔离验收使用真实临时 Redis 和 PostgreSQL。覆盖五周期完整、可解释缺口、收盘前、来源过期、两次相同归档、事务中断、并发、晚到证据和迟到回执。以明确的完整根数加一根缺口对照 Redis 与 PostgreSQL。隔离库只运行本次目标迁移，验证缺表空间失败及正确路径的四种物理对象。记录耗时和行数，完整日正式归档前以实盘重新验收锁、磁盘与 WAL 开销。
+
+2026-12-07 隔离验证通过。`20261207_000194` 接 `20261126_000193`。临时 PostgreSQL 缺指定表空间时四表均未创建。有表空间时分别验证了表、主键索引、TOAST 与 TOAST 索引位置。隔离样本使用测试日历和人工构造的回包，五周期 317 个窗口，归档 4,437 根行情、237 条判断、1 条投递。明确缺失的那一根未补值。两路并发归档中一次写入、一次读回同一份记录，共用时 0.815 秒，产生 WAL 1,468,592 字节，四表物理关系合计 1,433,600 字节。这些数值只适用于本次隔离样本。验证了中断回滚、相同快照零增行、旧修订被拒绝、行情过期后仍能补记迟到回执，以及非空表降级拒绝。共 94 项定向回归通过。生产库未执行迁移，生产磁盘和整日实盘归档尚未验收。
+
+<a id="etf-monitor-archive-operation"></a>
+
+### 8.4 阶段 1 单日执行、收盘调度和发布
+
+1. 手工命令 `goldenshare ops-etf-minute-monitor-archive --trade-date YYYY-MM-DD --mode shadow|live --apply` 仅处理明确指定的一天。`--scheduled` 是独立调用方式，读取北京时间触发日和 `GOLDENSHARE_ETF_ARCHIVE_MODE`，不接受手工参数。命令装配 §8.3 的服务，按 JSON 输出交易日、模式、结果、行情完整度、行情/判断/投递行数和失败原因。已写入、已更新、内容一致、休市和配置停用有各自结果。等待、来源缺失、版本落后或运行失败返回非零退出码。只对已记录的日期手工重跑，原服务比较日期、内容和修订。系统停机错过当天执行时由手工日期入口续跑。
+2. `GOLDENSHARE_ETF_ARCHIVE_MODE` 默认 `disabled`，只控制定时归档。`GOLDENSHARE_ETF_SHADOW_ARCHIVE_DATABASE_URL` 默认空，只允许旁路归档写入明确配置且与业务数据库名称不同的隔离库。`GOLDENSHARE_ETF_LIVE_REDIS_URL` 默认空，仅供正式归档定位 `rt:etf:monitor:live` 前缀及 `live` 目标，命名供后续正式运行器复用。旁路读取现有 `GOLDENSHARE_ETF_SHADOW_REDIS_URL` 及其原前缀。两种模式均从现有 `REDIS_URL` 读五周期行情，从业务数据库只读查 SSE 日历。正式模式的归档目标为业务 PostgreSQL。三项新配置从既有服务环境文件加载，不进配置中心。缺项或旁路归档目标库名冲突时拒绝运行，连接和失败日志不输出连接串。Redis 连接及读超时沿用旁路已验证的 2 秒。
+3. 复用仓库独立 systemd 定时器模式，`goldenshare-etf-minute-monitor-archive.timer` 每日北京时间 15:01 触发一次同名 `oneshot` 服务。15:01 是 15:00 末根加当前 27 秒截止后的第一个整分钟。服务只运行归档命令，无常驻进程。`TimeoutStartSec=60` 以仓库生产长任务门槛作为本次执行上限，超时由 PostgreSQL 未提交事务回滚。归档准备和重跑各最多读取 317 个行情窗口及一个监控日快照。系统日志保留同日退出状态。阶段 1 安装定时器并核对下一触发时间，实际归档模式仍为默认 `disabled`。开关或隔离库变更随下次执行生效。
+4. 隔离验收复用真实 Redis 和 PostgreSQL 测试。核对手工指定日期、定时北京时间、停用和配置缺项提前返回、隔离库边界、重复执行、休市、未齐窗口以及异常日志。部署前核对 Prod 当前 `9e14fc20f`、迁移 `20261126_000193` 和候选变更清单。ETF 专用候选以现有生产分支提交为父，仅包含 ETF 归档、执行入口所需依赖及两份 unit。使用既有部署锁和 `goldenshare` 应用账户更新代码，只执行 Alembic `20261207_000194`。拥有既有系统管理权限的发布账户安装两份固定路径的 unit、重新加载 systemd 并启用定时器。应用账户无新 unit 的安装权限，部署流程不改 sudoers。不做依赖安装、前端构建或现有服务重启。
+5. 生产验收核对实际版本、独立归档命令可用、停用模式按预期退出、定时器下一执行时间、Web 健康和原有主要服务 PID。用 PG 目录与实际挂载对照四表、主键、TOAST 及其索引。迁移失败由 Alembic 事务回滚，停止 unit 发布；保留已成功的生产 DDL，不为回退自动删表。定时器可单独停用。生产整日数据落盘与覆盖按阶段 2 实测。
+
+主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 历史分钟合约](/Users/congming/github/goldenshare/tests/test_etf_mins_dataset.py)、[历史监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)、[手工归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)和[任务飞书通知](/Users/congming/github/goldenshare/tests/test_feishu_task_notification_service.py)。新增专项用例的预期来自独立历史证据、算得清的样本和实盘验证。生产迁移和上线按各自前置条件推进。

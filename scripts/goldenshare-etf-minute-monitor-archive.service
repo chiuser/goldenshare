@@ -1,0 +1,12 @@
+[Unit]
+Description=Archive the completed Goldenshare ETF monitoring day
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=goldenshare
+WorkingDirectory=/opt/goldenshare/goldenshare
+EnvironmentFile=/etc/goldenshare/web.env
+UMask=0077
+TimeoutStartSec=60s
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/goldenshare ops-etf-minute-monitor-archive --scheduled

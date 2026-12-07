@@ -47,6 +47,7 @@ from src.cli_parts.maintenance_handlers import (
     run_wealth_build_turnover_snapshot as _run_wealth_build_turnover_snapshot_impl,
 )
 from src.cli_parts.realtime_handlers import (
+    run_etf_minute_monitor_archive as _run_etf_minute_monitor_archive_impl,
     run_etf_minute_monitor_shadow as _run_etf_minute_monitor_shadow_impl,
     run_realtime_collector_serve as _run_realtime_collector_serve_impl,
 )
@@ -797,6 +798,41 @@ def ops_etf_minute_monitor(
         raise typer.BadParameter(str(exc)) from None
     typer.echo(f"ops-etf-minute-monitor: {outcome}")
     if outcome in {"already_running", "lease_lost"}:
+        raise typer.Exit(1)
+
+
+@app.command("ops-etf-minute-monitor-archive")
+def ops_etf_minute_monitor_archive(
+    trade_date: str | None = typer.Option(None, help="手工归档的北京时间交易日，格式 YYYY-MM-DD。"),
+    mode: str | None = typer.Option(None, help="手工归档模式 shadow 或 live。"),
+    apply: bool = typer.Option(False, "--apply", help="显式执行单日手工归档。"),
+    scheduled: bool = typer.Option(False, "--scheduled", help="按收盘调度配置归档北京时间当日。"),
+) -> None:
+    import json
+
+    day = None
+    if scheduled:
+        if trade_date is not None or mode is not None or apply:
+            raise typer.BadParameter("--scheduled 不可与手工归档参数同时使用")
+    else:
+        if trade_date is None or mode is None or not apply:
+            raise typer.BadParameter("手工归档须指定 --trade-date、--mode 和 --apply")
+        try:
+            day = date.fromisoformat(trade_date)
+            if day.isoformat() != trade_date:
+                raise ValueError
+        except ValueError:
+            raise typer.BadParameter("交易日格式须为 YYYY-MM-DD", param_hint="--trade-date") from None
+
+    try:
+        result = _run_etf_minute_monitor_archive_impl(session_local=SessionLocal, day=day, mode=mode,
+                                                       scheduled=scheduled)
+    except ValueError as exc:
+        typer.echo(json.dumps({"status": "failed", "trade_date": trade_date,
+                               "mode": mode, "reason": str(exc)}, ensure_ascii=False))
+        raise typer.Exit(2) from None
+    typer.echo(json.dumps(result, ensure_ascii=False))
+    if result["status"] not in {"disabled", "written", "updated", "unchanged", "market_closed"}:
         raise typer.Exit(1)
 
 

@@ -40,6 +40,7 @@ MODEL_MODULES: tuple[str, ...] = (
     "src.ops.models.ops.dataset_subject_completeness_gap",
     "src.ops.models.ops.dataset_subject_completeness_gap_detail",
     "src.ops.models.ops.etf_realtime_alert",
+    "src.ops.models.ops.etf_minute_monitor_archive",
     "src.ops.models.ops.etf_realtime_minute_stat",
     "src.ops.models.ops.etf_realtime_monitor_pool",
     "src.ops.models.ops.etf_realtime_monitor_rule",
