@@ -347,4 +347,14 @@ goldenshare ops-etf-minute-monitor --mode shadow --trade-date 2026-12-08 \
 
 2026-12-07 隔离验证通过。`20261207_000194` 接 `20261126_000193`。临时 PostgreSQL 缺指定表空间时四表均未创建。有表空间时分别验证了表、主键索引、TOAST 与 TOAST 索引位置。隔离样本使用测试日历和人工构造的回包，五周期 317 个窗口，归档 4,437 根行情、237 条判断、1 条投递。明确缺失的那一根未补值。两路并发归档中一次写入、一次读回同一份记录，共用时 0.815 秒，产生 WAL 1,468,592 字节，四表物理关系合计 1,433,600 字节。这些数值只适用于本次隔离样本。验证了中断回滚、相同快照零增行、旧修订被拒绝、行情过期后仍能补记迟到回执，以及非空表降级拒绝。共 94 项定向回归通过。生产库未执行迁移，生产磁盘和整日实盘归档尚未验收。
 
+<a id="etf-monitor-archive-operation"></a>
+
+### 8.4 阶段 1 单日执行、收盘调度和发布
+
+1. 手工命令 `goldenshare ops-etf-minute-monitor-archive --trade-date YYYY-MM-DD --mode shadow|live --apply` 仅处理明确指定的一天。`--scheduled` 是独立调用方式，读取北京时间触发日和 `GOLDENSHARE_ETF_ARCHIVE_MODE`，不接受手工参数。命令装配 §8.3 的服务，按 JSON 输出交易日、模式、结果、行情完整度、行情/判断/投递行数和失败原因。已写入、已更新、内容一致、休市和配置停用有各自结果。等待、来源缺失、版本落后或运行失败返回非零退出码。只对已记录的日期手工重跑，原服务比较日期、内容和修订。系统停机错过当天执行时由手工日期入口续跑。
+2. `GOLDENSHARE_ETF_ARCHIVE_MODE` 默认 `disabled`，只控制定时归档。`GOLDENSHARE_ETF_SHADOW_ARCHIVE_DATABASE_URL` 默认空，只允许旁路归档写入明确配置且与业务数据库名称不同的隔离库。`GOLDENSHARE_ETF_LIVE_REDIS_URL` 默认空，仅供正式归档定位 `rt:etf:monitor:live` 前缀及 `live` 目标，命名供后续正式运行器复用。旁路读取现有 `GOLDENSHARE_ETF_SHADOW_REDIS_URL` 及其原前缀。两种模式均从现有 `REDIS_URL` 读五周期行情，从业务数据库只读查 SSE 日历。正式模式的归档目标为业务 PostgreSQL。三项新配置从既有服务环境文件加载，不进配置中心。缺项或旁路归档目标库名冲突时拒绝运行，连接和失败日志不输出连接串。Redis 连接及读超时沿用旁路已验证的 2 秒。
+3. 复用仓库独立 systemd 定时器模式，`goldenshare-etf-minute-monitor-archive.timer` 每日北京时间 15:01 触发一次同名 `oneshot` 服务。15:01 是 15:00 末根加当前 27 秒截止后的第一个整分钟。服务只运行归档命令，无常驻进程。`TimeoutStartSec=60` 以仓库生产长任务门槛作为本次执行上限，超时由 PostgreSQL 未提交事务回滚。归档准备和重跑各最多读取 317 个行情窗口及一个监控日快照。系统日志保留同日退出状态。阶段 1 安装定时器并核对下一触发时间，实际归档模式仍为默认 `disabled`。开关或隔离库变更随下次执行生效。
+4. 隔离验收复用真实 Redis 和 PostgreSQL 测试。核对手工指定日期、定时北京时间、停用和配置缺项提前返回、隔离库边界、重复执行、休市、未齐窗口以及异常日志。部署前核对 Prod 当前 `9e14fc20f`、迁移 `20261126_000193` 和候选变更清单。ETF 专用候选以现有生产分支提交为父，仅包含 ETF 归档、执行入口所需依赖及两份 unit。使用既有部署锁和 `goldenshare` 应用账户更新代码，只执行 Alembic `20261207_000194`。拥有既有系统管理权限的发布账户安装两份固定路径的 unit、重新加载 systemd 并启用定时器。应用账户无新 unit 的安装权限，部署流程不改 sudoers。不做依赖安装、前端构建或现有服务重启。
+5. 生产验收核对实际版本、独立归档命令可用、停用模式按预期退出、定时器下一执行时间、Web 健康和原有主要服务 PID。用 PG 目录与实际挂载对照四表、主键、TOAST 及其索引。迁移失败由 Alembic 事务回滚，停止 unit 发布；保留已成功的生产 DDL，不为回退自动删表。定时器可单独停用。生产整日数据落盘与覆盖按阶段 2 实测。
+
 主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 历史分钟合约](/Users/congming/github/goldenshare/tests/test_etf_mins_dataset.py)、[历史监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)、[手工归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)和[任务飞书通知](/Users/congming/github/goldenshare/tests/test_feishu_task_notification_service.py)。新增专项用例的预期来自独立历史证据、算得清的样本和实盘验证。生产迁移和上线按各自前置条件推进。

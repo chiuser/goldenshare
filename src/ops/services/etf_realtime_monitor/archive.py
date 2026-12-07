@@ -115,12 +115,12 @@ def _lock_day(session: Session, day: date) -> None:
 
 def archive_trade_date(
     day: date, *, session_factory: Callable[[], Session], quotes: EtfMinuteStore,
-    monitor: MonitorStateStore, now: datetime,
+    monitor: MonitorStateStore, now: datetime, calendar_session_factory: Callable[[], Session] | None = None,
 ) -> ArchiveResult:
     if monitor.day != day or monitor.target not in {"shadow", "live"}:
         raise ValueError("只可归档同一交易日的旁路或正式监控")
     local_now = now.astimezone(CN_TIMEZONE)
-    with session_factory() as session:
+    with (calendar_session_factory or session_factory)() as session:
         is_open = session.scalar(select(TradeCalendar.is_open).where(
             TradeCalendar.exchange == "SSE", TradeCalendar.trade_date == day,
         ))

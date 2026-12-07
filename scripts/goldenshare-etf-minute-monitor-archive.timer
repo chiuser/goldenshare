@@ -1,0 +1,10 @@
+[Unit]
+Description=Archive ETF monitoring after the last market window (Beijing time)
+
+[Timer]
+OnCalendar=*-*-* 15:01:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

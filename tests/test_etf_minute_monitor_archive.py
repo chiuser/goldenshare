@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -7,17 +8,21 @@ import json
 import os
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
+from urllib.parse import quote
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
+from typer.testing import CliRunner
 
 from test_etf_realtime_monitor_runtime import Clock, SPEC, bars, history, monitor_redis, snapshot, synthetic_baseline
 
+from src.cli import app
 from src.foundation.models.core.trade_calendar import TradeCalendar
 from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS
 from src.foundation.realtime.etf_rt_min import EtfMinuteBar, etf_minute_end_times
@@ -29,7 +34,7 @@ from src.ops.models.ops.etf_minute_monitor_archive import (
     EtfMinuteMonitorDeliveryArchive,
     EtfRealtimeMinuteBarArchive,
 )
-from src.ops.services.etf_realtime_monitor.archive import archive_trade_date
+from src.ops.services.etf_realtime_monitor.archive import ArchiveResult, archive_trade_date
 from src.ops.services.etf_realtime_monitor.baseline import MINUTES
 from src.ops.services.etf_realtime_monitor.feishu import DeliveryReceipt
 from src.ops.services.etf_realtime_monitor.runner import MonitorRunner, _end_time
@@ -95,7 +100,9 @@ def test_migration_tables_primary_indexes_and_toast_are_in_the_archive_tablespac
             }
 
 
-def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(archive_database, monitor_redis, history):
+def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
+    archive_database, monitor_redis, history, monkeypatch,
+):
     # The test calendar is authoritative and explicitly opens its synthetic previous day.
     day = datetime.now(CN_TIMEZONE).date() - timedelta(days=1)
     end = datetime.combine(day, time(9, 31), CN_TIMEZONE)
@@ -105,7 +112,7 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(archive
         session.add_all([TradeCalendar(exchange="SSE", trade_date=day, is_open=True),
                          TradeCalendar(exchange="SSE", trade_date=day - timedelta(days=1), is_open=False)])
     quote_store = EtfMinuteStore(monitor_redis)
-    monitor = MonitorStateStore(monitor_redis, prefix=f"test:archive:{uuid4().hex}", target="live", day=day, spec=SPEC)
+    monitor = MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live", day=day, spec=SPEC)
     archive = lambda when=close, quote_source=quote_store, store=monitor, factory=sessions: archive_trade_date(
         day, session_factory=factory, quotes=quote_source, monitor=store, now=when,
     )
@@ -195,6 +202,21 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(archive
                              for model in MODELS)
     print(f"isolated archive and concurrent readback: {elapsed:.3f}s, WAL {wal_bytes} B, archive relations {relation_bytes} B")
 
+    endpoint = monitor_redis.connection_pool.connection_kwargs
+    redis_url = f"unix://{quote(endpoint['path'])}" if "path" in endpoint else f"redis://127.0.0.1:{endpoint['port']}"
+    settings = SimpleNamespace(etf_archive_mode="live", redis_url=redis_url, etf_live_redis_url=redis_url)
+    monkeypatch.setattr("src.cli.SessionLocal", sessions)
+    monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: settings)
+    monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _zone: close))
+    cli = CliRunner()
+    command = "ops-etf-minute-monitor-archive"
+    for args in ([command, "--scheduled"], [command, "--trade-date", day.isoformat(), "--mode", "live", "--apply"]):
+        outcome = cli.invoke(app, args)
+        assert outcome.exit_code == 0, outcome.exception
+        assert json.loads(outcome.output) == {"status": "unchanged", "coverage": "partial", "trade_date": day.isoformat(),
+                                               "mode": "live", "bar_count": 4437, "decision_count": 237,
+                                               "delivery_count": 1}
+
     with sessions() as session:
         original = session.get(EtfMinuteMonitorDayArchive, day)
         assert len(original.evidence["windows"]) == 317
@@ -249,3 +271,62 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(archive
     with archive_database.begin() as conn, Operations.context(MigrationContext.configure(conn)):
         with pytest.raises(RuntimeError, match="已有数据"):
             MIGRATION.downgrade()
+
+
+def test_archive_cli_defaults_to_no_writes_and_rejects_primary_db_for_shadow(monkeypatch):
+    blocked = Mock(side_effect=AssertionError("archive resources were opened before authorization"))
+    config = SimpleNamespace(etf_archive_mode="disabled", etf_shadow_redis_url="redis://quote:6379/2",
+                             database_url="postgresql+psycopg://writer@primary/core",
+                             etf_shadow_archive_database_url="postgresql+psycopg://other@alias/core")
+    monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
+    monkeypatch.setattr("src.cli.SessionLocal", blocked)
+    monkeypatch.setattr("redis.Redis.from_url", blocked)
+    monkeypatch.setattr("sqlalchemy.create_engine", blocked)
+    cli = CliRunner()
+    command = "ops-etf-minute-monitor-archive"
+    day = datetime.now(CN_TIMEZONE).date().isoformat()
+    disabled = cli.invoke(app, [command, "--scheduled"])
+    assert disabled.exit_code == 0 and json.loads(disabled.output)["status"] == "disabled"
+    manual = [command, "--trade-date", day, "--mode", "shadow"]
+    unapproved = cli.invoke(app, manual)
+    assert unapproved.exit_code == 2 and "--apply" in unapproved.output
+    mixed = cli.invoke(app, [*manual, "--scheduled"])
+    assert mixed.exit_code == 2 and "不可" in mixed.output
+    unsafe = cli.invoke(app, [*manual, "--apply"])
+    assert unsafe.exit_code == 2 and "名称不同" in unsafe.output
+    blocked.assert_not_called()
+
+
+def test_archive_cli_logs_connection_failure_without_sensitive_data(monkeypatch):
+    marker = "redis-password-must-not-appear"
+    config = SimpleNamespace(etf_archive_mode="live", redis_url=f"redis://user:{marker}@private/0",
+                             etf_live_redis_url="redis://private/4")
+    monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
+    monkeypatch.setattr("redis.Redis.from_url", Mock(side_effect=RedisConnectionError(config.redis_url)))
+    result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", "--scheduled"])
+    assert result.exit_code == 1 and json.loads(result.output)["reason"] == "ConnectionError"
+    assert marker not in result.output
+
+
+def test_archive_cli_routes_shadow_writes_to_the_isolated_postgresql(monkeypatch):
+    config = SimpleNamespace(etf_archive_mode="shadow", redis_url="redis://quotes/0",
+                             etf_shadow_redis_url="redis://monitor/15", database_url="postgresql+psycopg:///prod",
+                             etf_shadow_archive_database_url="postgresql+psycopg:///isolated_archive")
+    calendar_session = Mock(side_effect=AssertionError("composition test must not open a PostgreSQL connection"))
+    redis = Mock(side_effect=lambda url, **options: nullcontext(url))
+    monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
+    monkeypatch.setattr("src.cli.SessionLocal", calendar_session)
+    monkeypatch.setattr("redis.Redis.from_url", redis)
+
+    def verify_route(day, *, session_factory, quotes, monitor, now, calendar_session_factory):
+        with session_factory() as session:
+            assert session.get_bind().url.database == "isolated_archive"
+        assert calendar_session_factory is calendar_session
+        assert monitor.target == "shadow"
+        assert day == now.date() == monitor.day
+        assert [call.args[0] for call in redis.call_args_list] == [config.redis_url, config.etf_shadow_redis_url]
+        return ArchiveResult("waiting")
+
+    monkeypatch.setattr("src.ops.services.etf_realtime_monitor.archive.archive_trade_date", verify_route)
+    result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", "--scheduled"])
+    assert result.exit_code == 1 and json.loads(result.output)["status"] == "waiting"
