@@ -244,7 +244,7 @@ src/biz/
 
 ### 14.1 目标和范围
 
-在市场总览现有主要指数卡片的右下角增加五分钟分时折线。参考图用于确定缩略图形式。现有 2 × 5 卡片的名称、代码、点位、涨跌额、涨跌幅及点击跳转按当前页面呈现。缩略图采用卡片现有行情色，无坐标轴、图例或独立交互。产品范围见[主要指数需求 §12](./major-indices-benchmark-requirement-v1.md#12-首页五分钟分时缩略图2026-12-07)，实现与验证见[低层设计](./major-indices-intraday-low-level-design-v1.md)。
+在市场总览现有主要指数卡片的右下角增加五分钟分时折线。最终视觉以管理员确认的 [Figma 主要指数节点](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=106-113)为准。现有 2 × 5 卡片的名称、代码、点位、涨跌额、涨跌幅及点击跳转按当前页面呈现。缩略图采用卡片现有行情色，无坐标轴、图例或独立交互。产品范围见[主要指数需求 §12](./major-indices-benchmark-requirement-v1.md#12-首页五分钟分时缩略图2026-12-07)，实现与验证见[低层设计 §5](./major-indices-intraday-low-level-design-v1.md#5-实施对账)。
 
 ### 14.2 取数依据与日期规则
 

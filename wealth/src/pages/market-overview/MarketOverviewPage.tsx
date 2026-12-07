@@ -151,7 +151,7 @@ export function MarketOverviewPage({ search }: MarketOverviewPageProps) {
   );
   const [summaryErrorMessage, setSummaryErrorMessage] = useState<string | null>(null);
   const [summaryDebugInfo, setSummaryDebugInfo] = useState<SummaryDebugInfo | null>(null);
-  const [majorIndices, setMajorIndices] = useState<MarketMajorIndicesViewModel | null>(null);
+  const [majorIndices, setMajorIndices] = useState<(MarketMajorIndicesViewModel & { snapshotTradeDate?: string }) | null>(null);
   const [majorIndicesViewState, setMajorIndicesViewState] = useState<"loading" | "ready" | "error">(
     marketOverviewModuleSources.majorIndices === "real" ? "loading" : "ready",
   );
@@ -697,7 +697,7 @@ export function MarketOverviewPage({ search }: MarketOverviewPageProps) {
     )
       .then((payload) => {
         if (!canceled) {
-          setMajorIndices(buildMajorIndicesViewModelFromApi(payload));
+          setMajorIndices({ ...buildMajorIndicesViewModelFromApi(payload), snapshotTradeDate: payload.tradingDay?.tradeDate });
           setMajorIndicesViewState("ready");
           setMajorIndicesErrorMessage(null);
           setMajorIndicesDebugInfo(pageDebugEnabled ? payload.debugInfo ?? null : null);
@@ -1031,6 +1031,7 @@ export function MarketOverviewPage({ search }: MarketOverviewPageProps) {
               <MajorIndexPanel
                 viewState={majorIndicesViewState}
                 indices={majorIndices?.indices}
+                intradayTradeDate={majorIndices?.snapshotTradeDate === pageContext.tradeDate ? pageContext.tradeDate : undefined}
                 errorMessage={majorIndicesErrorMessage ?? undefined}
                 onIndexSelect={openIndexDetail}
               />

@@ -1,6 +1,6 @@
 # 市场总览｜主要指数五分钟分时缩略图低层设计
 
-2026-12-07 已明确产品展示范围和日期规则，首版本机实现待评审。对应[需求 §12](./major-indices-benchmark-requirement-v1.md#12-首页五分钟分时缩略图2026-12-07)和[实施方案 §14](./major-indices-implementation-design-v1.md#14-首页主要指数五分钟分时缩略图2026-12-07)。
+2026-12-07，首版本机功能已按管理员确认的 [Figma 设计稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=106-113)实现，开发测试和代码审计通过，实际页面由管理员验收。对应[需求 §12](./major-indices-benchmark-requirement-v1.md#12-首页五分钟分时缩略图2026-12-07)和[实施方案 §14](./major-indices-implementation-design-v1.md#14-首页主要指数五分钟分时缩略图2026-12-07)。
 
 ## 1. 页面与日期
 
@@ -85,7 +85,7 @@
 2. 前端真实 API 展示用同一隔离后端驱动 `MajorIndexPanel`。以 `2026-12-07` 19:59 显示 `2026-12-04`、20:00 齐备则显示 `2026-12-07` 为核心用例，两个日期的线形不同。验证当日未齐备时十张卡片可用、无旧日期曲线、北证 50 无曲线、总览之外无分时请求，快照数字、位置和点击保持一致。
 3. 正式 DG 的既有有界样本只读对账。2026-12-04 和 2026-12-07 分别有九只各 48 点，上证指数末点分别为 3618.689 和 3600.6208。孤立测试断言值来自独立夹具，正式样本用于验证输入字段与真实时点范围。
 4. 后端核心测试计划入口为 `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/web/test_wealth_market_major_indices_intraday_api.py tests/web/test_wealth_market_context_api.py tests/web/test_wealth_market_major_indices_api.py`。通过标准包括 `tradeDate`、`rows[].tsCode`、`rows[].closes`、空数组、错误 `code`、权限及环境装配，且原接口回归通过。
-5. 浏览器真实响应验收计划沿用 [`daily-insight-browser-fixture.py`](../../../scripts/daily-insight-browser-fixture.py) 的隔离服务模式。本轮入口拟为 `.venv/bin/python -B wealth/scripts/major-indices-intraday-browser-fixture.py --output <本任务临时目录> --playwright <现有Playwright路径>`，用于运行本机浏览器并记录§4.2 第 2 项的断言、请求次数、控制台及截图。对照视口 1420、1600、1920 CSS 像素的卡片位置和尺寸。Wealth 同轮运行 `npm --prefix wealth run typecheck`、`npm --prefix wealth run test`、`npm --prefix wealth run build`。新增实现与验收结果在开发后写回本节。
+5. 管理员负责本轮实际页面验收。对照视口 1420、1600、1920 CSS 像素的卡片位置、文字和尺寸。开发侧运行组件自动化测试，将隔离真实 API 的响应交给 `MajorIndexPanel`，对照卡片数量和点位顺序。Wealth 同轮运行 `npm` 的 `typecheck`、`test` 和 `build`。
 
 ### 4.3 八条原则的代码与测试映射
 
@@ -99,3 +99,16 @@
 | 性能预算前置 | §3 一个请求、一个文件、最多 480 点。验证没有业务自动重试并记录用时 |
 | 可观测与异常标准化 | §2 复用现有错误码。验证状态码和日志原因，页面保留原有状态行为 |
 | 用户可见结果 | §4.2 真实 API 与浏览器联动，核对数据、交互及卡片外观 |
+
+## 5. 实施对账
+
+| 项目 | 实现与证据 |
+| --- | --- |
+| 交易日 | [首页装配](../../../src/pages/market-overview/MarketOverviewPage.tsx) 以快照日期和 `pageContext.tradeDate` 相同为条件发起请求。后端测试通过真实日期路由验证 19:59、20:00 和休市日，组件验证迟到回包和日期不符均不画线 |
+| 单日、名单和齐备 | [Gold 读取器](../../../../src/foundation/clients/local_lake/major_index_mins_reader.py) 直读目标 `freq=5` 的一个 Parquet，验证完整五分钟时点。配置变化测试验证九只来自配置交集。缺行情不回看另一日期，正式文件损坏返回原有错误码 |
+| 界面和加载独立 | [卡片](../../../src/features/market-overview/indices/MajorIndexPanel.tsx) 的折线在原末行右侧，跟随既有涨跌色。组件测试断言九条线、十个卡片按钮、北证 50 留空、横线、点击透传、切日取消和超时。静态审计确认只增加末行剩余空间内的绘图，实际页面几何等待管理员查看 |
+| 环境和共享接口 | [路由装配](../../../../src/app/api/v1/router.py) 沿用已有本机分钟能力。生产和关闭能力场景均通过路由测试，生产前端构建和本机 DG 构建均成功。现有日线接口、指数详情分页接口及其他页面消费者走原路径 |
+| 正式 DG 只读核对 | `2026-12-04`、`2026-12-07` 各读取一个经确认的正式 Gold 文件。每个交易日九只共 432 点。上证指数末点分别为 `3618.689` 与 `3600.6208`。独立进程首次调用含初始化约 795 毫秒，另一次调用约 11 毫秒，仅记录这两次查询实测 |
+
+- [后端真实路由与回归](../../../../tests/web/test_wealth_market_major_indices_intraday_api.py)所在回归组 274 项通过，另有 16 项架构检查通过。自动化测试的数据文件位于隔离临时目录。
+- [前端卡片用例](../../../src/features/market-overview/indices/MajorIndexPanel.test.tsx)和首页装配回归随 Wealth 全量运行，196 个测试文件、1,804 项通过。TypeScript 类型检查、常规生产构建和 `local-dg` 构建通过。隔离真实路由返回的 JSON 另行驱动组件渲染，验证九条曲线和从首点到末点的顺序。

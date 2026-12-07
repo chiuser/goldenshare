@@ -503,6 +503,42 @@ describe("MarketOverviewPage", () => {
     window.history.pushState({}, "", "/");
   });
 
+  it.each([true, false])("requests intraday only when the quote date matches the page date (%s)", async (sameDate) => {
+    vi.stubEnv("MODE", "local-dg");
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const fallback = fetchMock.getMockImplementation()!;
+    const pageDate = pageContextPayload.pageContext.tradeDate;
+    const snapshotDate = sameDate ? pageDate : "2026-04-27";
+    const intradayQueries: string[] = [];
+    fetchMock.mockImplementation((input, options) => {
+      const url = new URL(toUrlString(input));
+      if (url.pathname.endsWith("/major-indices/intraday")) {
+        intradayQueries.push(url.searchParams.get("tradeDate") ?? "");
+        return Promise.resolve(responseJson({
+          tradeDate: pageDate,
+          rows: majorIndicesPayload.majorIndices.rows
+            .filter((row) => row.subject.subjectCode !== "899050.BJ")
+            .map((row) => ({ tsCode: row.subject.subjectCode, closes: Array<number>(48).fill(row.point) })),
+        }));
+      }
+      if (url.pathname.endsWith("/major-indices")) {
+        return Promise.resolve(responseJson({
+          ...majorIndicesPayload,
+          tradingDay: { ...majorIndicesPayload.tradingDay, tradeDate: snapshotDate },
+        }));
+      }
+      return fallback(input, options);
+    });
+
+    render(<MarketOverviewPage />);
+    const panel = await screen.findByLabelText("主要指数");
+    const beijing = await within(panel).findByRole("button", { name: /北证50/ });
+    await act(async () => {});
+    expect(intradayQueries).toEqual(sameDate ? [pageDate] : []);
+    expect(panel.querySelectorAll(".index-intraday-line")).toHaveLength(sameDate ? 9 : 0);
+    expect(beijing.querySelector("svg")).toBeNull();
+  });
+
   it("puts the local two-margin card in the left half-row and switches a stale snapshot's chart without fetching again", async () => {
     vi.stubEnv("MODE", "local-dg");
     const point = {

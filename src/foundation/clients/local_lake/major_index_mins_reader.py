@@ -83,6 +83,15 @@ INDEX_MINUTE_HISTORY_DUCKDB_CONFIG = {"memory_limit": "512MB", "threads": "2"}
 # Two independent streams share the original per-request resource envelope.
 INDEX_MINUTE_HISTORY_PAIR_DUCKDB_CONFIG = {"memory_limit": "256MB", "threads": "1"}
 
+# Gold five-minute bars end on these two trading-session grids, without the auction anchor.
+_FIVE_MINUTE_CLOSE_TIMES = frozenset(
+    clock_time(*divmod(minute, 60))
+    for start, end in ((9 * 60 + 35, 11 * 60 + 30), (13 * 60 + 5, 15 * 60))
+    for minute in range(start, end + 1, 5)
+)
+_INTRADAY_COLUMNS = ("ts_code", "freq", "trade_date", "trade_time", "close")
+_INTRADAY_SCHEMA = tuple((name, dict(GOLD_BAR_COLUMN_SPECS)[name]) for name in _INTRADAY_COLUMNS)
+
 
 class IndexMinuteHistoryBudgetError(IndexMinuteReaderError):
     """The bounded history read cannot satisfy its resource budget."""
@@ -98,6 +107,47 @@ class MajorIndexMinsLakeReader:
 
     def read_indicators(self, request: IndexMinuteReadRequest) -> IndexMinuteReadPage:
         return self._read(request, dataset="indicators")
+
+    def read_intraday_closes(
+        self, *, trade_date: date, ts_codes: Sequence[str]
+    ) -> dict[str, list[float]]:
+        """Read one Gold partition and return closes only when the requested indexes are complete."""
+        if not ts_codes:
+            return {}
+
+        try:
+            frequency_root = major_index_minute_frequency_root(self._lake_root, "bars", 5)
+            path = frequency_root / f"trade_date={trade_date.isoformat()}" / "part-000.parquet"
+            if _contains_symlink(path, stop=self._lake_root):
+                raise IndexMinuteSourceContractError("指数分钟分区不得使用符号链接。")
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return {}
+        except ValueError as exc:
+            raise IndexMinuteSourceContractError("指数分钟分区路径越界。") from exc
+        except OSError as exc:
+            raise IndexMinuteQueryError("无法检查指数分钟分区。") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise IndexMinuteSourceContractError("指数分钟分区不是普通文件。")
+
+        rows = _read_intraday_close_rows(path, ts_codes)
+        closes: dict[str, list[float]] = {code: [] for code in ts_codes}
+        previous = None
+        for code, freq, row_date, stamp, close in rows:
+            if (
+                freq != 5 or row_date != trade_date or stamp is None or stamp.date() != trade_date
+                or stamp.time() not in _FIVE_MINUTE_CLOSE_TIMES
+                or close is None or not math.isfinite(close) or close <= 0
+            ):
+                raise IndexMinuteSourceContractError("指数五分钟行情的频率、日期、时点或收盘点位无效。")
+            if (code, stamp) == previous:
+                raise IndexMinuteSourceContractError("指数五分钟行情存在重复时点。")
+            previous = (code, stamp)
+            closes[code].append(close)
+
+        if any(len(prices) != EXPECTED_BARS_PER_SESSION[5] for prices in closes.values()):
+            return {}
+        return closes
 
     def history_source_signature(
         self, request: IndexMinuteReadRequest, *, dataset: IndexMinuteDataset
@@ -415,6 +465,33 @@ def _contains_symlink(path: Path, *, stop: Path) -> bool:
             return True
         current = parent
     return False
+
+
+def _read_intraday_close_rows(path: Path, ts_codes: Sequence[str]) -> list[tuple]:
+    import duckdb
+
+    placeholders = ", ".join("?" for _ in ts_codes)
+    columns = ", ".join(_INTRADAY_COLUMNS)
+    # A row beyond the full cohort lets the caller detect a malformed oversized partition.
+    limit = len(ts_codes) * EXPECTED_BARS_PER_SESSION[5] + 1
+    try:
+        with duckdb.connect(database=":memory:", config={"threads": 1, "temp_directory": ""}) as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT {columns}
+                FROM read_parquet(?, hive_partitioning=false)
+                WHERE ts_code IN ({placeholders})
+                ORDER BY ts_code, trade_time
+                LIMIT ?
+                """,
+                [str(path), *ts_codes, limit],
+            )
+            schema = tuple((name, str(column_type)) for name, column_type, *_ in cursor.description)
+            if schema != _INTRADAY_SCHEMA:
+                raise IndexMinuteSourceContractError("指数五分钟行情列的名称或类型不符合 Gold 合同。")
+            return cursor.fetchall()
+    except duckdb.Error as exc:
+        raise IndexMinuteQueryError("指数五分钟行情分区读取失败。") from exc
 
 
 def _initial_partition_count(request: IndexMinuteReadRequest) -> int:

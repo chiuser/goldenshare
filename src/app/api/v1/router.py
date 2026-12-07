@@ -198,11 +198,14 @@ def _include_local_minute_router(target_router: APIRouter) -> None:
             index_detail_minute_nine_turn,
             index_detail_minutes,
             index_turnover_insight,
+            major_indices_intraday,
         )
 
         target_router.include_router(index_detail_minutes.build_router(run_page=run_index_minute_page))
         target_router.include_router(index_detail_minute_nine_turn.build_router(run_page=run_index_minute_page))
         target_router.include_router(index_turnover_insight.router)
+        if index_capability.lake_root is not None:
+            target_router.include_router(major_indices_intraday.build_router(lake_root=index_capability.lake_root))
 
 
 _include_local_minute_router(router)

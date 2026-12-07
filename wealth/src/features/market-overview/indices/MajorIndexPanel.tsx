@@ -3,16 +3,20 @@ import { directionClass } from "../../../shared/lib/marketDirection";
 import { formatPoint, formatSignedPercent } from "../../../shared/lib/formatters";
 import { SkeletonBlock } from "../../../shared/ui/SkeletonBlock";
 import type { MajorIndexViewItem } from "../../major-indices/api/marketMajorIndicesAdapter";
+import { MajorIndexSparkline } from "./MajorIndexSparkline";
+import { useMajorIndexIntraday } from "./useMajorIndexIntraday";
 
 interface MajorIndexPanelProps {
   viewState: "loading" | "ready" | "error";
   indices?: MajorIndexViewItem[];
+  intradayTradeDate?: string;
   errorMessage?: string;
   onIndexSelect: (tsCode: string) => void;
 }
 
-export function MajorIndexPanel({ viewState, indices, errorMessage, onIndexSelect }: MajorIndexPanelProps) {
+export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMessage, onIndexSelect }: MajorIndexPanelProps) {
   const rows = indices ?? [];
+  const closesByCode = useMajorIndexIntraday(viewState === "ready" ? intradayTradeDate : undefined);
 
   return (
     <Panel
@@ -35,24 +39,28 @@ export function MajorIndexPanel({ viewState, indices, errorMessage, onIndexSelec
       ) : null}
       {viewState === "ready" ? (
         <div className="index-grid">
-          {rows.map((index, indexNumber) => (
-            <button
-              className={indexNumber === 0 ? "index-card selected" : "index-card"}
-              key={index.code}
-              type="button"
-              onClick={() => onIndexSelect(index.code)}
-            >
-              <span className="index-name">
-                <span>{index.name}</span>
-                <span className="num muted">{index.code}</span>
-              </span>
-              <strong className={`index-point num ${directionClass(index.direction)}`}>{renderPoint(index.point)}</strong>
-              <span className={`index-change num ${directionClass(index.direction)}`}>
-                <span>{renderChange(index.change)}</span>
-                <span>{renderChangePct(index.pct)}</span>
-              </span>
-            </button>
-          ))}
+          {rows.map((index, indexNumber) => {
+            const closes = closesByCode?.get(index.code);
+            return (
+              <button
+                className={indexNumber === 0 ? "index-card selected" : "index-card"}
+                key={index.code}
+                type="button"
+                onClick={() => onIndexSelect(index.code)}
+              >
+                <span className="index-name">
+                  <span>{index.name}</span>
+                  <span className="num muted">{index.code}</span>
+                </span>
+                <strong className={`index-point num ${directionClass(index.direction)}`}>{renderPoint(index.point)}</strong>
+                <span className={`index-change num ${directionClass(index.direction)}`}>
+                  <span>{renderChange(index.change)}</span>
+                  <span>{renderChangePct(index.pct)}</span>
+                  {closes ? <MajorIndexSparkline closes={closes} /> : null}
+                </span>
+              </button>
+            );
+          })}
         </div>
       ) : null}
     </Panel>
