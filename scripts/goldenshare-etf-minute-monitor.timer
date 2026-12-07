@@ -1,0 +1,10 @@
+[Unit]
+Description=Start live ETF monitoring before the Beijing market opens
+
+[Timer]
+OnCalendar=*-*-* 09:25:00 Asia/Shanghai
+OnBootSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

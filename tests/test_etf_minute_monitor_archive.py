@@ -208,7 +208,7 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
 
     endpoint = monitor_redis.connection_pool.connection_kwargs
     redis_url = f"unix://{quote(endpoint['path'])}" if "path" in endpoint else f"redis://127.0.0.1:{endpoint['port']}"
-    settings = SimpleNamespace(etf_archive_mode="live", redis_url=redis_url, etf_live_redis_url=redis_url)
+    settings = SimpleNamespace(etf_archive_mode="live", redis_url=redis_url)
     monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: settings)
     monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _zone: close))
@@ -277,11 +277,9 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
             MIGRATION.downgrade()
 
 
-def test_archive_cli_defaults_to_no_writes_and_rejects_primary_db_for_shadow(monkeypatch):
+def test_archive_cli_defaults_to_no_writes_and_rejects_retired_shadow(monkeypatch):
     blocked = Mock(side_effect=AssertionError("archive resources were opened before authorization"))
-    config = SimpleNamespace(etf_archive_mode="disabled", etf_shadow_redis_url="redis://quote:6379/2",
-                             database_url="postgresql+psycopg://writer@primary/core",
-                             etf_shadow_archive_database_url="postgresql+psycopg://other@alias/core")
+    config = SimpleNamespace(etf_archive_mode="disabled")
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
     monkeypatch.setattr("src.cli.SessionLocal", blocked)
     monkeypatch.setattr("redis.Redis.from_url", blocked)
@@ -297,14 +295,13 @@ def test_archive_cli_defaults_to_no_writes_and_rejects_primary_db_for_shadow(mon
     mixed = cli.invoke(app, [*manual, "--scheduled"])
     assert mixed.exit_code == 2 and "不可" in mixed.output
     unsafe = cli.invoke(app, [*manual, "--apply"])
-    assert unsafe.exit_code == 2 and "名称不同" in unsafe.output
+    assert unsafe.exit_code == 2 and "须为 live" in unsafe.output
     blocked.assert_not_called()
 
 
 def test_archive_cli_logs_connection_failure_without_sensitive_data(monkeypatch):
     marker = "redis-password-must-not-appear"
-    config = SimpleNamespace(etf_archive_mode="live", redis_url=f"redis://user:{marker}@private/0",
-                             etf_live_redis_url="redis://private/4")
+    config = SimpleNamespace(etf_archive_mode="live", redis_url=f"redis://user:{marker}@private/0")
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
     monkeypatch.setattr("redis.Redis.from_url", Mock(side_effect=RedisConnectionError(config.redis_url)))
     result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", "--scheduled"])
@@ -312,23 +309,19 @@ def test_archive_cli_logs_connection_failure_without_sensitive_data(monkeypatch)
     assert marker not in result.output
 
 
-def test_archive_cli_routes_shadow_writes_to_the_isolated_postgresql(monkeypatch):
-    config = SimpleNamespace(etf_archive_mode="shadow", redis_url="redis://quotes/0",
-                             etf_shadow_redis_url="redis://monitor/15", database_url="postgresql+psycopg:///prod",
-                             etf_shadow_archive_database_url="postgresql+psycopg:///isolated_archive")
-    calendar_session = Mock(side_effect=AssertionError("composition test must not open a PostgreSQL connection"))
+def test_archive_cli_reuses_production_redis_and_database(monkeypatch):
+    config = SimpleNamespace(etf_archive_mode="live", redis_url="redis://quotes/0")
+    sessions = Mock(side_effect=AssertionError("composition test must not open a PostgreSQL connection"))
     redis = Mock(side_effect=lambda url, **options: nullcontext(url))
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: config)
-    monkeypatch.setattr("src.cli.SessionLocal", calendar_session)
+    monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("redis.Redis.from_url", redis)
 
-    def verify_route(day, *, session_factory, quotes, monitor, now, calendar_session_factory):
-        with session_factory() as session:
-            assert session.get_bind().url.database == "isolated_archive"
-        assert calendar_session_factory is calendar_session
-        assert monitor.target == "shadow"
+    def verify_route(day, *, session_factory, quotes, monitor, now):
+        assert session_factory is sessions
+        assert monitor.target == "live"
         assert day == now.date() == monitor.day
-        assert [call.args[0] for call in redis.call_args_list] == [config.redis_url, config.etf_shadow_redis_url]
+        assert [call.args[0] for call in redis.call_args_list] == [config.redis_url]
         return ArchiveResult("waiting", reason="quote_window_not_finalized", details={"freq": "60min"})
 
     monkeypatch.setattr("src.ops.services.etf_realtime_monitor.archive.archive_trade_date", verify_route)

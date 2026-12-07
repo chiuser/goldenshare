@@ -1,0 +1,14 @@
+[Unit]
+Description=Goldenshare live ETF minute monitoring and Feishu delivery
+After=network-online.target goldenshare-realtime-collector.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/goldenshare/goldenshare
+Environment=GOLDENSHARE_ENV_FILE=/etc/goldenshare/web.env
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/goldenshare ops-etf-minute-monitor
+Restart=on-failure
+RestartSec=15s
+User=goldenshare
+Group=goldenshare

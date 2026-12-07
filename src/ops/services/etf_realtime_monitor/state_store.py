@@ -13,7 +13,7 @@ from src.foundation.realtime.etf_minute_history import HISTORY_DAYS
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 
 from .baseline import MINUTES, RULES_VERSION, Baseline, MonitorSpec
-from .decisions import EventState, Message, SentHistory, Signature
+from .decisions import EventState, SentHistory, Signature
 from .feishu import DeliveryReceipt
 from .state_codec import (
     dumps, pack_baseline, pack_events, pack_sent, unpack_baseline, unpack_events,
@@ -162,7 +162,7 @@ class MonitorStateStore:
     def commit_minute(
         self, expected: DayState, token: str, now: datetime, baseline_id: str,
         minute: int, events: EventState, recent: dict[int, dict[str, Decimal]],
-        record: dict, delivery: dict | None, *, simulated: Message | None = None,
+        record: dict, delivery: dict | None,
     ) -> bool:
         if expected.next_minute != minute:
             raise ValueError("监控分钟必须紧接已结算游标")
@@ -189,14 +189,11 @@ class MonitorStateStore:
                     "recent": dumps({slot: {code: str(amount) for code, amount in amounts.items()}
                                      for slot, amounts in recent.items()}),
                 }
-                if simulated is not None:
-                    state["sent"] = pack_sent(expected.sent.confirmed(simulated))
                 pipe.hset(self._state, mapping=state)
                 pipe.hset(self._minutes, field, dumps(record))
                 if delivery is not None:
                     pipe.hset(self._messages, field, dumps(delivery))
-                    if simulated is None:
-                        pipe.zadd(self._pending, {field: now.timestamp()})
+                    pipe.zadd(self._pending, {field: now.timestamp()})
                 self._execute(pipe, self._state, self._minutes, self._messages, self._pending)
                 return True
         except WatchError:
@@ -271,6 +268,10 @@ class MonitorStateStore:
         except WatchError:
             return False
 
+    def next_delivery_due(self) -> datetime | None:
+        first = self._client.zrange(self._pending, 0, 0, withscores=True)
+        return datetime.fromtimestamp(first[0][1], CN_TIMEZONE) if first else None
+
     def claim_delivery(self, now: datetime, token: str, until: datetime) -> dict | None:
         if until <= now:
             raise ValueError("发送领取期须晚于当前时间")
@@ -326,6 +327,8 @@ class MonitorStateStore:
 
                 attempt = record["attempts"][-1]
                 attempt.update(status=receipt.status, code=receipt.code, finished_at=now.isoformat())
+                if receipt.reason is not None:
+                    attempt["reason"] = receipt.reason
                 if receipt.status == "unknown":
                     attempt["review_at"] = now.isoformat()
                 retry = (receipt.status == "known_failure" and receipt.retryable and retry_at is not None
