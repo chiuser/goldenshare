@@ -64,6 +64,8 @@ ETF 分钟接入统一采集器，Foundation 内部读入口交付行情。ETF �
 
 2026-12-07 午休通过生产配置中心的校验和发布接口提交停用版 v2，审计修订为 204。六个初值读回一致，ETF 分钟仍为关闭，collector 进程仍应用 v1，ETF 日线仍为关闭且发布和应用均为 v4，另外两条配置无变更。旧版前端不能编辑补取偏移数组，本次沿用已登录管理员会话调用同一配置中心接口，校验通过后整体提交。采集器重启与启用另行处理。
 
+2026-12-07 12:39 已部署 ETF 候选 `9e14fc20f`，仅重启统一实时采集器。12:52 读回了关闭的 v2，采集器自动重启次数为 0，ETF 日线已应用关闭的 v4。管理员确认当日下午试跑。启用和恢复停用均走配置中心校验、发布和采集器受控重启，修改仅涉及 `etf_rt_min.enabled`。每次启动后核对发布与应用版本、首次可采集窗口和 ETF 日线状态。下午试跑步骤见[监控 LLD 的当日下午试跑](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-afternoon-pilot)。
+
 ## 4. 窗口、请求和响应
 
 ### 4.1 交易时间与领取

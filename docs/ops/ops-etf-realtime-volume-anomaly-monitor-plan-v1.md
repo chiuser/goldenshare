@@ -178,6 +178,8 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 4. **真实行情旁路。** 2026-12-07 已只读核对 09:30 和 09:31 的 1 分钟线，均出现 9 只新线、5 只旧线，下一批 14 只齐备。生产历史表只读核验前 20 个交易日的 66,360 根有效分钟线齐备，两只 ETF 的六个成交额样本与 DG Silver 一致。旁路入口、盘前基准和模拟回执已接通，在隔离环境完成启动、停机、续跑和六日对账。首次等待、补取、截止及 Redis 可读和结算耗时在实盘旁路测量。发布和采集启用分别确认。[旁路运行与验收](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-shadow-runtime)
 5. **联调、收盘归档和启用。** 先跑实时只计算的旁路对账，再用获准的自定义 Webhook 试发，验证一张卡从结算到可见的时延和错误恢复。收盘归档同步验收当日读回、重跑、截止缺失和迟到证据及 PostgreSQL HDD 物理位置。两条链路通过后再决定生产外发及正式归档。
 
+2026-12-07 下午先用已部署版本采集 14 只 ETF 的分钟行情并运行旁路，按实际启用时间标明行情覆盖，在当前会话反馈命中的异动。完整交易日对账仍从开盘开始。飞书实际发送、送达和收盘落盘依各自步骤验收。[下午试跑执行顺序](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-afternoon-pilot)
+
 当前代码已用 CodeGraph `explore` 核对采集入口、ETF 日线 provider、Redis 和 Ops 查询/归档调用面，并与名单、前端消费及现有测试交叉核对。主要回归入口为[采集 CLI](/Users/congming/github/goldenshare/tests/test_realtime_collector_cli_contracts.py)、[ETF 日线采集](/Users/congming/github/goldenshare/tests/test_realtime_etf_rt_daily.py)、[监控 API](/Users/congming/github/goldenshare/tests/web/test_ops_etf_realtime_monitor_api.py)和[手工分钟归档](/Users/congming/github/goldenshare/tests/web/test_etf_realtime_minute_archive_service.py)。本阶段按[离线运行合同](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-offline-runtime)验收。开盘取样仅测到源行情响应，实际结算和报送耗时待旁路和试发确认。
 
 ## 6. 后续验证与体验
