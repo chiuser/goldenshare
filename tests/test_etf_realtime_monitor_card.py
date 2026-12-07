@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from src.ops.services.etf_realtime_monitor.baseline import MonitorSpec
 from src.ops.services.etf_realtime_monitor.card import render_card
 from src.ops.services.etf_realtime_monitor.decisions import (
     INDEX_UPGRADE,
@@ -17,7 +18,7 @@ from src.ops.services.etf_realtime_monitor.decisions import (
     Signal,
 )
 from src.ops.services.etf_realtime_monitor.feishu import build_webhook_body, classify_webhook_receipt
-from src.ops.services.etf_realtime_monitor.rules import Metric, MinuteEvaluation, MinuteInput
+from src.ops.services.etf_realtime_monitor.rules import Metric, MinuteEvaluation, MinuteInput, Sync
 
 DAY = date(2026, 11, 27)
 MINUTE = 13 * 60 + 7
@@ -36,13 +37,14 @@ def _evaluation() -> MinuteEvaluation:
         MinuteInput(DAY, MINUTE, {}, {}),
         (A, B, C, D),
         {},
-        {},
+        {"512100.SH": {1: _metric(50_000_000, 20_000_000)}},
         {
             CSI_300: _metric(100_000_000, 25_000_000),
             CSI_500: _metric(150_000_000, 30_000_000),
             CSI_1000: _metric(75_000_000, 30_000_000),
         },
-        {},
+        {CSI_300: Sync("hit", ((A, B),)), CSI_500: Sync("hit", ((C, D),)),
+         CSI_1000: Sync("miss", ())},
         _metric(360_000_000, 60_000_000),
     )
 
@@ -56,6 +58,12 @@ def _label(card):
     return card["header"]["text_tag_list"][0]["text"]["content"]
 
 
+def _details(card):
+    panel = card["body"]["elements"][-1]
+    return [tuple(column["elements"][0]["content"] for column in row["columns"])
+            for row in panel["elements"][0]["columns"][0]["elements"]]
+
+
 @pytest.mark.parametrize(("kind", "expected_label"), [
     (SINGLE_FIRST, "单只首报"), (ORDINARY, "单只异动"),
 ])
@@ -66,20 +74,38 @@ def test_single_card_uses_trigger_window_and_smaller_multiple_suffix(kind, expec
                       (_candidate(kind, (CSI_300,), first, rolling),), {})
     card = render_card(message, _evaluation(), replay=True)
 
-    assert card["header"]["title"]["content"] == "国家队ETF实时监控"
-    assert card["header"]["subtitle"]["content"] == "回放 · 2026-11-27 13:07 北京时间"
+    assert card["header"]["title"]["content"] == "【回放】国家队ETF实时监控"
+    assert card["header"]["subtitle"]["content"] == "2026-11-27 13:07 · 北京时间"
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "blue"
     assert _label(card) == expected_label
     elements = card["body"]["elements"]
-    assert elements[0]["content"] == "**510300.SH · 1 分钟**"
-    assert [(item["elements"][0]["content"], item["elements"][0]["text_size"])
-            for item in elements[1]["columns"]] == [("**6.00**", "heading-2"), ("×", "notation")]
-    assert "成交额 6000.00 万元" in elements[2]["content"]
+    assert elements[0]["content"] == "**510300.SH · 沪深300**"
+    assert elements[1]["content"] == "单只 1 分钟成交额异常放大"
+    metrics = elements[2]
+    assert metrics["flex_mode"] == "bisect" and metrics["background_style"] == "grey"
+    assert "padding" not in metrics
+    assert [column["padding"] for column in metrics["columns"]] == ["8px 8px 8px 8px"] * 2
+    multiple, amount = (column["elements"] for column in metrics["columns"])
+    assert multiple[1]["content"] == "放量倍数"
+    assert [(column["elements"][0]["content"], column["elements"][0]["text_size"])
+            for column in multiple[0]["columns"]] == [
+        ("**<font color='blue'>6.00</font>**", "heading-1"), ("<font color='blue'>×</font>", "notation"),
+    ]
+    assert amount[0]["content"] == "**<font color='blue'>6000.00 万</font>**"
+    assert amount[0]["text_size"] == "heading-1"
+    assert amount[1]["content"] == "1 分钟成交额"
+    assert elements[3]["content"] == "**沪深300**<br>510300.SH · 6.00×"
     detail = elements[-1]
     assert detail["tag"] == "collapsible_panel" and detail["expanded"] is False
-    assert detail["header"]["title"]["content"] == "明细"
-    evidence = [item["content"] for item in detail["elements"]]
-    assert any("510300.SH · 1 分钟" in line and "基准 1000.00 万元" in line for line in evidence)
-    assert any("510300.SH · 3 分钟" in line and "1.00 亿元" in line for line in evidence)
+    assert "数据明细" in detail["header"]["title"]["content"]
+    assert detail["header"]["icon"]["token"] == "down-small-ccm_outlined"
+    assert detail["header"]["padding"] == "8px 12px 8px 12px"
+    assert "padding" not in detail["elements"][0]
+    assert _details(card) == [
+        ("同窗口历史基准", "**1000.00 万元**"), ("多成交额", "**5000.00 万元**"),
+        ("14 只合计倍数", "**6.00×**"), ("510300.SH · 1 分钟成交额", "**6000.00 万元**"),
+        ("510300.SH · 3 分钟成交额", "**1.00 亿元**"),
+    ]
 
 
 def test_two_index_groups_share_one_card_and_evidence_is_not_duplicated():
@@ -95,13 +121,32 @@ def test_two_index_groups_share_one_card_and_evidence_is_not_duplicated():
     card = render_card(message, _evaluation())
 
     assert _label(card) == "指数异动"
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "orange"
+    assert card["header"]["title"]["content"] == "国家队ETF实时监控"
     elements = card["body"]["elements"]
-    assert elements[0]["content"] == "**512500.SH · 1 分钟**"
+    assert elements[0]["content"] == "**沪深300两只 ETF 同步放量**"
+    assert [column["elements"][1]["content"] for column in elements[2]["columns"]] == [A, B]
     assert [element["content"] for element in elements[3:-1]] == [
-        "**沪深300** · 同指数同步放量\n510300.SH、510310.SH",
-        "**中证500** · 同指数同步放量\n510500.SH、512500.SH",
+        "**沪深300** · 同步放量<br>510300.SH · 4.00×<br>510310.SH · 6.00×",
+        "**中证500** · 同步放量<br>510500.SH · 7.00×<br>512500.SH · 8.00×",
     ]
-    assert sum("510310.SH · 1 分钟" in element["content"] for element in elements[-1]["elements"]) == 1
+    rows = dict(_details(card))
+    assert rows["沪深300同步 ETF 倍数之比"] == "**1.50×**"
+    assert len(rows) == len(_details(card)) == 5
+    assert rows["510310.SH · 1 分钟成交额"] == "**6000.00 万元**"
+
+
+def test_index_without_sync_marks_rolling_signal_and_does_not_claim_synchronization():
+    first = Signal(A, 1, _metric(60_000_000, 10_000_000))
+    second = Signal(B, 3, _metric(120_000_000, 50_000_000))
+    message = Message(MINUTE, ("指数异动", ((CSI_300, (A, B), False),)),
+                      (_candidate(ORDINARY, (CSI_300,), first, second),), {})
+    card = render_card(message, _evaluation())
+    elements = card["body"]["elements"]
+    assert elements[0]["content"] == "**沪深300两只 ETF 放量**"
+    assert elements[2]["columns"][1]["elements"][1]["content"] == "510310.SH · 3 分钟"
+    assert elements[3]["content"] == "**沪深300**<br>510300.SH · 6.00×<br>510310.SH · 2.40× · 3 分钟"
+    assert dict(_details(card))["510310.SH · 3 分钟成交额"] == "**1.20 亿元**"
 
 
 @pytest.mark.parametrize(("kind", "expected_label"), [
@@ -126,13 +171,40 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
 
     card = render_card(message, _evaluation(), previous_totals=previous)
     assert _label(card) == expected_label
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "red"
     elements = card["body"]["elements"]
-    assert elements[0]["content"] == "**14 只 ETF 合计 · 1 分钟**"
-    assert "成交额 3.60 亿元" in elements[2]["content"]
-    assert "主要贡献 ETF 512100.SH" in elements[4]["content"]
-    history = [item["content"] for item in elements[-1]["elements"] if "前 3 分钟" in item["content"]]
-    assert history == (["**前 3 分钟** · 倍数中位数 3.00 · 多成交额中位数 1.20 亿元"]
-                       if kind == TOTAL_REPEAT else [])
+    expected_headline = "沪深300两只 ETF 同步放量" if kind == TOTAL_REPEAT else "3 个指数成交额过线"
+    assert elements[0]["content"] == f"**{expected_headline}**"
+    assert elements[1]["content"] == "14 只 ETF 合计成交 3.60 亿元"
+    multiple, excess = (item["elements"] for item in elements[2]["columns"])
+    assert multiple[1]["content"] == "总量倍数"
+    assert "6.00" in multiple[0]["columns"][0]["elements"][0]["content"]
+    assert "+3.00 亿" in excess[0]["content"]
+    assert excess[1]["content"] == "多成交额"
+    assert elements[4]["content"] == "**中证1000**<br>512100.SH · 主要贡献"
+    detail = dict(_details(card))
+    assert detail["14 只 ETF 成交额"] == "**3.60 亿元**"
+    assert detail["14 只同分钟历史基准"] == "**6000.00 万元**"
+    assert detail["512100.SH · 1 分钟成交额"] == "**5000.00 万元**"
+    history = [(label, value) for label, value in detail.items() if "前 3 分钟" in label]
+    assert history == ([
+        ("前 3 分钟倍数中位数", "**3.00×**"),
+        ("前 3 分钟多成交额中位数", "**1.20 亿元**"),
+        ("较前 3 分钟", "**倍数 +100% / 多成交额 +150%**"),
+    ] if kind == TOTAL_REPEAT else [])
+
+
+def test_total_card_with_all_codes_and_both_trigger_windows_fits_webhook():
+    spec = MonitorSpec.load()
+    groups = tuple((group, members, False) for group, members in spec.groups)
+    signals = tuple(Signal(code, window, _metric(123_400_000, 10_000_000))
+                    for code in spec.codes for window in (1, 3))
+    message = Message(MINUTE, ("总量异动", groups),
+                      (_candidate(TOTAL_REPEAT, tuple(group for group, _ in spec.groups), *signals),), {})
+    previous = tuple((slot, _metric(120_000_000, 60_000_000)) for slot in range(MINUTE - 3, MINUTE))
+    card = render_card(message, _evaluation(), previous_totals=previous)
+    assert len(_details(card)) == 33
+    assert len(build_webhook_body(card, timestamp=1717040000, secret="secret")) <= 20_000
 
 
 def test_webhook_signs_and_checks_the_entire_utf8_body():
