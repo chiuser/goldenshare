@@ -141,7 +141,6 @@ def run_etf_minute_monitor_archive(
     from sqlalchemy.exc import SQLAlchemyError
 
     from src.foundation.config.settings import get_settings
-    from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
     from src.foundation.realtime.market_clock import CN_TIMEZONE
     from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
     from src.ops.services.etf_realtime_monitor.archive import ArchiveResult, archive_trade_date
@@ -167,7 +166,7 @@ def run_etf_minute_monitor_archive(
             raise ValueError("ETF 收盘归档 Redis 地址无效") from None
         with redis_client as client:
             outcome = archive_trade_date(
-                day, session_factory=session_local, quotes=EtfMinuteStore(client),
+                day, session_factory=session_local,
                 monitor=MonitorStateStore(client, prefix="rt:etf:monitor:live", target="live",
                                           day=day, spec=MonitorSpec.load()), now=now,
             )

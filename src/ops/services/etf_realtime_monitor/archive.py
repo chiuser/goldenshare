@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -11,15 +11,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.foundation.models.core.trade_calendar import TradeCalendar
-from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS, ETF_RT_MIN_RETENTION_DAYS, ETF_RT_MIN_SOURCE_API_NAME
-from src.foundation.realtime.etf_rt_min import etf_minute_end_times
-from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.ops.models.ops.etf_minute_monitor_archive import (
     EtfMinuteMonitorDayArchive,
     EtfMinuteMonitorDecisionArchive,
     EtfMinuteMonitorDeliveryArchive,
-    EtfRealtimeMinuteBarArchive,
 )
 
 from .baseline import RULES_VERSION
@@ -35,13 +31,11 @@ class ArchiveResult:
     decision_count: int = 0
     delivery_count: int = 0
     reason: str | None = None
-    details: dict[str, str] | None = None
 
     def report(self) -> dict:
         result = asdict(self)
-        for field in ("reason", "details"):
-            if result[field] is None:
-                del result[field]
+        if self.reason is None:
+            del result["reason"]
         return result
 
 
@@ -123,8 +117,7 @@ def _lock_day(session: Session, day: date) -> None:
 
 
 def archive_trade_date(
-    day: date, *, session_factory: Callable[[], Session], quotes: EtfMinuteStore,
-    monitor: MonitorStateStore, now: datetime,
+    day: date, *, session_factory: Callable[[], Session], monitor: MonitorStateStore, now: datetime,
 ) -> ArchiveResult:
     if monitor.day != day or monitor.target != "live":
         raise ValueError("只可归档同一交易日的正式监控")
@@ -139,110 +132,68 @@ def archive_trade_date(
         return ArchiveResult("market_closed")
     if local_now < datetime.combine(day, time(15), CN_TIMEZONE):
         return ArchiveResult("waiting", reason="before_market_close")
-    monitored = monitor.read_completed_day()
-    quotes_expired = local_now.date() >= day + timedelta(days=ETF_RT_MIN_RETENTION_DAYS)
-    if monitored is None:
-        if quotes_expired:
-            return _reconcile_without_quotes(session_factory, day, monitor.target, None, [], [], now)
+
+    expired = monitor.has_expired(local_now)
+    monitored = None if expired else monitor.read_completed_day()
+    if monitored is None and not expired:
         return ArchiveResult("waiting", reason="monitor_not_finalized")
-    if any(item["baseline_id"] != monitored.baseline_id for item in monitored.decisions.values()):
-        raise ValueError("收盘判断记录引用了不同的基准")
-    decisions = _decision_rows(day, monitored.decisions)
-    deliveries = _delivery_rows(day, monitor.target, monitored.revision, monitored.deliveries)
-    if quotes_expired:
-        return _reconcile_without_quotes(session_factory, day, monitor.target, monitored, decisions, deliveries, now)
-
-    windows, bars = [], []
-    for freq in ETF_RT_MIN_PERIODS:
-        for end in etf_minute_end_times(day, freq, is_trading_day=True):
-            snapshot = quotes.read_etf_minute_window(day, freq, end)
-            if snapshot.state == "expired":
-                return _reconcile_without_quotes(session_factory, day, monitor.target, monitored, decisions,
-                                                 deliveries, now)
-            if snapshot.state not in {"complete", "gap"}:
-                return ArchiveResult("waiting", reason="quote_window_not_finalized", details={
-                    "freq": freq, "minute_end": end.isoformat(), "source_state": snapshot.state,
-                })
-            if snapshot.expected_codes != monitor.spec.codes:
-                raise ValueError("归档行情名单与监控名单不一致")
-            windows.append({"freq": freq, "minute_end": end, "state": snapshot.state,
-                            "missing_codes": snapshot.missing_codes,
-                            "missing_details": [asdict(item) for item in snapshot.missing_details],
-                            "gap_reason": snapshot.gap_reason, "window_updated_at": snapshot.window_updated_at,
-                            "attempts": [asdict(item) for item in snapshot.attempts]})
-            bars.extend(asdict(bar) | {"source_api": ETF_RT_MIN_SOURCE_API_NAME} for bar in snapshot.bars)
-
-    monitor_digest = _monitor_digest(monitor.target, monitored, decisions, deliveries)
-    evidence = json.loads(_json({"version": 1, "rules_version": RULES_VERSION, "codes": monitor.spec.codes,
-                                "baseline": monitored.baseline, "events": monitored.events, "windows": windows,
-                                "monitor_digest": monitor_digest}))
-    frozen = _digest((evidence, bars))
-    evidence["sent"] = monitored.sent
-    digest = _content_digest(frozen, monitored, decisions, deliveries)
-    coverage = "partial" if any(item["missing_codes"] for item in windows) else "complete"
 
     with session_factory() as session, session.begin():
         _lock_day(session, day)
         current = session.get(EtfMinuteMonitorDayArchive, day)
         if current is not None and current.source_mode != monitor.target:
             raise ValueError("同日归档来源模式与已提交记录不符")
+        if monitored is None:
+            if current is None:
+                return ArchiveResult("source_missing", reason="redis_retention_expired")
+            return _archived("unchanged", current)
+
+        if any(item["baseline_id"] != monitored.baseline_id for item in monitored.decisions.values()):
+            raise ValueError("收盘判断记录引用了不同的基准")
         if current is not None and current.monitor_revision > monitored.revision:
             return _archived("stale", current)
-        if current is not None and current.digest == digest:
-            _verify_identities(session, day, bars, decisions, deliveries)
-            return _archived("unchanged", current)
+        decisions = _decision_rows(day, monitored.decisions)
+        deliveries = _delivery_rows(day, monitor.target, monitored.revision, monitored.deliveries)
+        monitor_digest = _monitor_digest(monitor.target, monitored, decisions, deliveries)
         if current is None:
+            evidence = {
+                "version": 2, "rules_version": RULES_VERSION, "codes": list(monitor.spec.codes),
+                "baseline": monitored.baseline, "events": monitored.events, "monitor_digest": monitor_digest,
+            }
+            expected_codes = set(monitor.spec.codes)
+            complete = all(
+                item["settlement"] == "complete" and set(item["used_codes"]) == expected_codes
+                for item in monitored.decisions.values()
+            )
+            frozen = _digest(evidence)
             current = EtfMinuteMonitorDayArchive(
-                trade_date=day, source_mode=monitor.target, coverage=coverage, baseline_id=monitored.baseline_id,
-                monitor_revision=monitored.revision, immutable_digest=frozen, digest=digest,
-                bar_count=len(bars), decision_count=len(decisions), delivery_count=len(deliveries),
-                evidence=evidence, archived_at=now, updated_at=now,
+                trade_date=day, source_mode=monitor.target, coverage="complete" if complete else "partial",
+                baseline_id=monitored.baseline_id, monitor_revision=monitored.revision,
+                immutable_digest=frozen, digest=_content_digest(frozen, monitored, decisions, deliveries),
+                bar_count=0, decision_count=len(decisions), delivery_count=len(deliveries),
+                evidence=evidence | {"sent": monitored.sent}, archived_at=now, updated_at=now,
             )
             session.add(current)
             session.flush()
-            for model, rows in ((EtfRealtimeMinuteBarArchive, bars), (EtfMinuteMonitorDecisionArchive, decisions),
-                                (EtfMinuteMonitorDeliveryArchive, deliveries)):
-                session.add_all(model(**row) for row in rows)
+            session.add_all(EtfMinuteMonitorDecisionArchive(**row) for row in decisions)
+            session.add_all(EtfMinuteMonitorDeliveryArchive(**row) for row in deliveries)
             status = "written"
         else:
-            if current.immutable_digest != frozen:
-                raise ValueError("同日归档不可修改已冻结的行情、判断或卡片")
+            # Existing archives keep their original coverage, digest and storage version.
+            if current.evidence["monitor_digest"] != monitor_digest:
+                raise ValueError("同日归档不可修改已冻结的判断或卡片")
+            digest = _content_digest(current.immutable_digest, monitored, decisions, deliveries)
+            if current.digest == digest:
+                _verify_identities(session, day, decisions, deliveries)
+                return _archived("unchanged", current)
             _update_evidence(session, day, decisions, deliveries, monitored.revision > current.monitor_revision)
-            current.digest, current.evidence = digest, evidence
+            current.digest = digest
+            current.evidence = current.evidence | {"sent": monitored.sent}
             current.monitor_revision, current.updated_at = monitored.revision, now
             status = "updated"
         session.flush()
-        _verify_identities(session, day, bars, decisions, deliveries)
+        _verify_identities(session, day, decisions, deliveries)
         return _archived(status, current)
-
-
-def _reconcile_without_quotes(
-    session_factory: Callable[[], Session], day: date, target: str, monitored: CompletedMonitorDay | None,
-    decisions: list[dict], deliveries: list[dict], now: datetime,
-) -> ArchiveResult:
-    with session_factory() as session, session.begin():
-        _lock_day(session, day)
-        current = session.get(EtfMinuteMonitorDayArchive, day)
-        if current is None:
-            return ArchiveResult("source_missing", reason="redis_retention_expired")
-        if current.source_mode != target:
-            raise ValueError("同日归档来源模式与已提交记录不符")
-        if monitored is None:
-            return _archived("unchanged", current)
-        if current.monitor_revision > monitored.revision:
-            return _archived("stale", current)
-        digest = _content_digest(current.immutable_digest, monitored, decisions, deliveries)
-        if current.evidence["monitor_digest"] != _monitor_digest(target, monitored, decisions, deliveries):
-            raise ValueError("同日归档不可修改已冻结的判断或卡片")
-        if current.digest == digest:
-            return _archived("unchanged", current)
-        _update_evidence(session, day, decisions, deliveries, monitored.revision > current.monitor_revision)
-        current.digest = digest
-        current.evidence = current.evidence | {"sent": monitored.sent}
-        current.monitor_revision, current.updated_at = monitored.revision, now
-        session.flush()
-        _verify_identities(session, day, None, decisions, deliveries)
-        return _archived("updated", current)
 
 
 def _update_evidence(session: Session, day: date, decisions: list[dict], deliveries: list[dict],
@@ -273,15 +224,12 @@ def _update_evidence(session: Session, day: date, decisions: list[dict], deliver
             setattr(found, name, row[name])
 
 
-def _verify_identities(session: Session, day: date, bars: list[dict] | None, decisions: list[dict],
+def _verify_identities(session: Session, day: date, decisions: list[dict],
                        deliveries: list[dict]) -> None:
     for model, rows, fields in (
-        (EtfRealtimeMinuteBarArchive, bars, ("freq", "minute_end", "ts_code")),
         (EtfMinuteMonitorDecisionArchive, decisions, ("minute_end",)),
         (EtfMinuteMonitorDeliveryArchive, deliveries, ("minute_end", "target_ref")),
     ):
-        if rows is None:
-            continue
         keys = set(session.execute(select(*(getattr(model, name) for name in fields)).where(model.trade_date == day)))
         if keys != {tuple(row[name] for name in fields) for row in rows}:
             raise ValueError(f"ETF 收盘归档主键对账失败：{model.__tablename__}")

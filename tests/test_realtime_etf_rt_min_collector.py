@@ -1,8 +1,11 @@
 from datetime import timedelta
 from unittest.mock import Mock
 
+import pytest
+
 from src.foundation.clients.tushare_client import TushareApiError
 from src.foundation.realtime.collector_service import RealtimeCollectorService
+from src.foundation.realtime.etf_rt_min import TushareEtfRtMinProvider
 from src.foundation.realtime.etf_rt_min_collector import EtfRtMinCollector, EtfRtMinCycleResult
 from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore, EtfMinuteWindowProgress, EtfMinuteWindowSnapshot
 from src.foundation.realtime.market_clock import CollectionWindowContext
@@ -24,13 +27,13 @@ def snapshot(bars=(), state="not_ready", gap_reason=None):
     return EtfMinuteWindowSnapshot(bars, WATCHLIST, missing, (), state, (), None, gap_reason)
 
 
-def test_offsets_choose_latest_due_slot_and_prioritize_one_minute() -> None:
+def test_offsets_choose_latest_due_slot_and_recover_expired_lease() -> None:
     collector = EtfRtMinCollector(
         config=make_realtime_runtime_config(etf_min=ENABLED_CONFIG).etf_rt_min,
         store=Mock(), health_store=Mock(),
     )
     end = at(SAMPLE_DATE, 10, 30)
-    grid = {freq: (end,) for freq in ("1min", "5min", "15min", "30min", "60min")}
+    grid = {"1min": (end,)}
     chosen = collector._next_action(end + timedelta(seconds=11), grid, {})
     assert (chosen.freq, chosen.attempt_id, chosen.due_at) == ("1min", 3, end + timedelta(seconds=10))
 
@@ -41,6 +44,51 @@ def test_offsets_choose_latest_due_slot_and_prioritize_one_minute() -> None:
     assert take_over.attempt_id == 3
     missed = collector._next_action(end + timedelta(seconds=20), {"1min": (end,)}, reading)
     assert missed.gap_reason == "deadline"
+
+
+@pytest.mark.parametrize(("hour", "minute", "elapsed"), [(9, 30, 1), (14, 0, 181), (15, 0, 241)])
+def test_unified_collector_requests_only_one_minute_even_with_older_long_period_keys(hour, minute, elapsed):
+    end = at(SAMPLE_DATE, hour, minute)
+    now = end + timedelta(seconds=2)
+    config = make_realtime_runtime_config(etf_min=ENABLED_CONFIG)
+    store = Mock(spec=EtfMinuteStore)
+    store.start_window_attempt.return_value = True
+    store.write_etf_minute_window.return_value = True
+    market = Mock()
+    market.resolve.return_value = CollectionWindowContext(now, True, "open", ())
+
+    def progress(day, grid):
+        assert day == SAMPLE_DATE and list(grid) == ["1min"]
+        assert len(grid["1min"]) == elapsed and grid["1min"][-1] == end
+        return {("1min", earlier): EtfMinuteWindowProgress("complete", 1) for earlier in grid["1min"][:-1]} | {
+            ("60min", end): EtfMinuteWindowProgress("partial", 1),
+        }
+
+    complete = snapshot(tuple(bar(end, code) for code in WATCHLIST), "complete")
+    store.read_day_progress.side_effect = progress
+    store.read_etf_minute_window.side_effect = [snapshot(), complete]
+    source = Mock()
+
+    def fetch(**options):
+        options["before_request"]()
+        return [{"ts_code": code, "freq": "1MIN", "time": end.strftime("%Y-%m-%d %H:%M:%S"),
+                 "open": 1, "close": 1, "high": 1, "low": 1, "vol": 0, "amount": 0} for code in WATCHLIST]
+
+    source.call_bounded.side_effect = fetch
+    health = InMemoryRealtimeStateStore()
+    live_etf = EtfRtMinCollector(config=config.etf_rt_min, store=store, health_store=health,
+                                 provider=TushareEtfRtMinProvider(source), market_clock=market,
+                                 now_provider=lambda: now)
+    daily = Mock()
+    daily.run_cycle.return_value = Mock(status="disabled", collection_status="idle", batch_id=None)
+    collector = RealtimeCollectorService(store=health, config=config, daily_collector=daily,
+                                         etf_rt_min_collector=live_etf)
+    collector.run_due_cycle(Mock())
+    source.call_bounded.assert_called_once()
+    assert source.call_bounded.call_args.kwargs["params"] == {"freq": "1MIN", "ts_code": ",".join(WATCHLIST)}
+    assert [call.args[1] for call in store.read_etf_minute_window.call_args_list] == ["1min", "1min"]
+    store.write_etf_minute_window.assert_called_once()
+    assert store.write_etf_minute_window.call_args.args[1:3] == ("1min", end)
 
 
 def test_collector_persists_partial_then_finishes_the_same_minute() -> None:

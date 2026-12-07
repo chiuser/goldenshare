@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time as clock
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from itertools import count
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -27,6 +29,7 @@ WATCHLIST = (
     "512100.SH", "159845.SZ", "560010.SH", "159629.SZ", "159915.SZ", "159977.SZ", "588000.SH",
 )
 SAMPLE_DATE = date(2026, 12, 4)
+_ISOLATED_REDIS_DATABASES = count(10)
 
 
 def at(trade_date: date, hour: int, minute: int = 0) -> datetime:
@@ -135,6 +138,13 @@ def test_redis_errors_are_not_reported_as_missing_bars() -> None:
 
 @pytest.fixture
 def redis_client(tmp_path: Path):
+    if port := os.environ.get("GOLDENSHARE_ETF_TEST_REDIS_PORT"):
+        with Redis(host="127.0.0.1", port=int(port), db=next(_ISOLATED_REDIS_DATABASES),
+                   decode_responses=True, socket_timeout=1) as client:
+            assert client.dbsize() == 0, "ETF 合约测试需要空的隔离 Redis 逻辑库"
+            yield client
+        return
+
     executable = shutil.which("redis-server")
     if executable is None:
         pytest.skip("需要已安装的 redis-server 运行隔离 Redis 合约验证")

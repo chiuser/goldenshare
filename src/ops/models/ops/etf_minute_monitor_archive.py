@@ -1,9 +1,8 @@
 """PostgreSQL evidence from the ETF monitor's end-of-day archive."""
 
 from datetime import date, datetime
-from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Integer, JSON, Numeric, String
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Integer, JSON, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,25 +31,6 @@ class EtfMinuteMonitorDayArchive(Base):
     evidence: Mapped[dict] = mapped_column(_DOCUMENT)
     archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-
-
-class EtfRealtimeMinuteBarArchive(Base):
-    __tablename__ = "etf_realtime_minute_bar_archive"
-    __table_args__ = _TABLE_ARGS
-
-    trade_date: Mapped[date] = mapped_column(ForeignKey(_DAY), primary_key=True)
-    freq: Mapped[str] = mapped_column(String(8), primary_key=True)
-    minute_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
-    ts_code: Mapped[str] = mapped_column(String(16), primary_key=True)
-    open: Mapped[Decimal | None] = mapped_column(Numeric)
-    close: Mapped[Decimal | None] = mapped_column(Numeric)
-    high: Mapped[Decimal | None] = mapped_column(Numeric)
-    low: Mapped[Decimal | None] = mapped_column(Numeric)
-    vol: Mapped[Decimal | None] = mapped_column(Numeric)
-    amount_yuan: Mapped[Decimal] = mapped_column(Numeric)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    source_api: Mapped[str] = mapped_column(String(32))
 
 
 class EtfMinuteMonitorDecisionArchive(Base):

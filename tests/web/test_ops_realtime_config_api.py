@@ -87,11 +87,12 @@ def test_etf_min_offsets_and_initial_disabled_configuration(app_client, user_fac
     draft = detail["effective_config"]
     assert draft["enabled"] is False and draft["retry_offsets_seconds"] is None
     assert len(detail["locked_config"]["ts_codes"]) == 14
-    assert detail["locked_config"]["periods"] == ["1min", "5min", "15min", "30min", "60min"]
+    assert detail["locked_config"]["periods"] == ["1min"]
     assert next(field for field in detail["fields"] if field["key"] == "retry_offsets_seconds")["control"] == "number_list"
     for change in (
         {"enabled": True}, {"retry_offsets_seconds": ["5"]}, {"retry_offsets_seconds": [True]},
         {"retry_offsets_seconds": [5, 4]}, {"retry_offsets_seconds": [5, 5]}, {"ts_codes": []},
+        {"periods": ["1min", "5min"]},
     ):
         validation = app_client.post(f"{path}/validate", headers=headers, json={"runtime_config": {**draft, **change}})
         assert validation.status_code == 200 and not validation.json()["valid"]
@@ -102,6 +103,7 @@ def test_etf_min_offsets_and_initial_disabled_configuration(app_client, user_fac
     }
     validation = app_client.post(f"{path}/validate", headers=headers, json={"runtime_config": valid_enabled})
     assert validation.json()["valid"]
+    assert validation.json()["impact"]["affected_feeds"] == ["tushare_etf_rt_min_1min"]
 
     response = app_client.put(
         path, headers=headers,

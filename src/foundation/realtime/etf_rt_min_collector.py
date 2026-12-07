@@ -11,7 +11,7 @@ from src.foundation.clients.bounded_tushare_call import BoundedTushareError
 from src.foundation.clients.tushare_client import TushareApiError, TushareHttpClient, TushareRateLimitError
 from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
 from src.foundation.realtime.config_catalog import ETF_RT_MIN_CATALOG
-from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS
+from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS
 from src.foundation.realtime.etf_rt_min import EtfMinuteBar, TushareEtfRtMinProvider, etf_minute_end_times, normalize_etf_rt_min_rows
 from src.foundation.realtime.etf_rt_min_store import EtfMinuteAttempt, EtfMinuteStore, EtfMinuteWindowProgress
 from src.foundation.realtime.market_clock import CN_TIMEZONE, RealtimeMarketClock
@@ -72,7 +72,10 @@ class EtfRtMinCollector:
         )
         if not day.is_trading_day:
             return EtfRtMinCycleResult(None)
-        grid = {freq: etf_minute_end_times(now.date(), freq, is_trading_day=True) for freq in ETF_RT_MIN_PERIODS}
+        grid = {
+            freq: etf_minute_end_times(now.date(), freq, is_trading_day=True)
+            for freq in ETF_RT_MIN_COLLECTION_PERIODS
+        }
         # Future windows have no progress to recover.
         elapsed = {freq: due for freq, ends in grid.items() if (due := tuple(end for end in ends if end <= now))}
         progress = self._store.read_day_progress(now.date(), elapsed) if elapsed else {}
@@ -130,7 +133,7 @@ class EtfRtMinCollector:
         return min(
             requests or expired or future,
             default=None,
-            key=lambda action: (action.due_at, ETF_RT_MIN_PERIODS.index(action.freq), action.minute_end),
+            key=lambda action: (action.due_at, action.minute_end),
         )
 
     def _collect(self, action: _WindowAction) -> EtfRtMinCycleResult:

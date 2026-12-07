@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -17,22 +17,19 @@ from alembic.operations import Operations
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import create_engine, event, inspect, select, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
 from typer.testing import CliRunner
 
 from test_etf_realtime_monitor_runtime import Clock, SPEC, bars, history, monitor_redis, snapshot, synthetic_baseline
 
 from src.cli import app
 from src.foundation.models.core.trade_calendar import TradeCalendar
-from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS
-from src.foundation.realtime.etf_rt_min import EtfMinuteBar, etf_minute_end_times
-from src.foundation.realtime.etf_rt_min_store import EtfMinuteAttempt, EtfMinuteStore
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.ops.models.ops.etf_minute_monitor_archive import (
     EtfMinuteMonitorDayArchive,
     EtfMinuteMonitorDecisionArchive,
     EtfMinuteMonitorDeliveryArchive,
-    EtfRealtimeMinuteBarArchive,
 )
 from src.ops.services.etf_realtime_monitor.archive import ArchiveResult, archive_trade_date
 from src.ops.services.etf_realtime_monitor.baseline import MINUTES
@@ -41,14 +38,21 @@ from src.ops.services.etf_realtime_monitor.runner import MonitorRunner, _end_tim
 from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
 
 
-MODELS = (EtfMinuteMonitorDayArchive, EtfRealtimeMinuteBarArchive,
-          EtfMinuteMonitorDecisionArchive, EtfMinuteMonitorDeliveryArchive)
-_MIGRATION_SPEC = spec_from_file_location(
-    "etf_archive_migration", Path(__file__).resolve().parents[1] / "alembic" / "versions"
-    / "20261207_000194_add_etf_minute_monitor_archive.py",
-)
-MIGRATION = module_from_spec(_MIGRATION_SPEC)
-_MIGRATION_SPEC.loader.exec_module(MIGRATION)
+MODELS = (EtfMinuteMonitorDayArchive, EtfMinuteMonitorDecisionArchive, EtfMinuteMonitorDeliveryArchive)
+BAR_ARCHIVE = "etf_realtime_minute_bar_archive"
+
+
+def load_migration(name):
+    spec = spec_from_file_location(
+        name, Path(__file__).resolve().parents[1] / "alembic" / "versions" / f"{name}.py",
+    )
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+MIGRATION = load_migration("20261207_000194_add_etf_minute_monitor_archive")
+DROP_BAR_MIGRATION = load_migration("20261207_000195_drop_etf_minute_bar_archive")
 EXACT_AMOUNT = Decimal("500.0123456789")
 
 
@@ -71,6 +75,7 @@ def archive_database():
             conn.exec_driver_sql("CREATE TABLESPACE gs_raw_cold_hdd LOCATION '/tmp/gs-etf-archive-hdd'")
         with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
             MIGRATION.upgrade()
+            DROP_BAR_MIGRATION.upgrade()
         yield engine
     finally:
         engine.dispose()
@@ -91,7 +96,7 @@ def test_migration_tables_primary_indexes_and_toast_are_in_the_archive_tablespac
             WHERE n.nspname = 'ops' AND heaps.relname = ANY(:expected)
         """), {"expected": list(expected_tables)}).all()
         assert {row[1] for row in parts if row[2] == "r"} == expected_tables
-        assert sum(row[0].startswith("pk_") for row in parts) == 4
+        assert sum(row[0].startswith("pk_") for row in parts) == 3
         assert sum(row[2] == "t" for row in parts) >= 3
         assert all(row[3] == "gs_raw_cold_hdd" and row[4].startswith("pg_tblspc/") for row in parts)
         for model in MODELS:
@@ -100,42 +105,94 @@ def test_migration_tables_primary_indexes_and_toast_are_in_the_archive_tablespac
             }
 
 
+def test_drop_bar_archive_preserves_legacy_evidence_and_refuses_external_dependencies(archive_database):
+    day = date(2026, 11, 27)
+    end = _end_time(day, MINUTES[0])
+    with archive_database.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            DROP_BAR_MIGRATION.downgrade()
+        conn.execute(EtfMinuteMonitorDayArchive.__table__.insert().values(
+            trade_date=day, source_mode="live", coverage="complete", baseline_id="legacy-baseline",
+            monitor_revision=1, immutable_digest="legacy-immutable", digest="legacy-digest",
+            bar_count=1, decision_count=1, delivery_count=1, evidence={"version": 1},
+            archived_at=end, updated_at=end,
+        ))
+        conn.execute(EtfMinuteMonitorDecisionArchive.__table__.insert().values(
+            trade_date=day, minute_end=end, deadline_at=end, decided_at=end, source_state="complete",
+            settlement="complete", evidence={"amounts": {"510300.SH": str(EXACT_AMOUNT)}}, late={},
+        ))
+        conn.execute(EtfMinuteMonitorDeliveryArchive.__table__.insert().values(
+            trade_date=day, minute_end=end, target_ref="live", status="accepted", accepted_at=end,
+            monitor_revision=1, card_sha256="legacy-card", evidence={"attempts": [{"status": "accepted"}]},
+        ))
+        insert_quote = text("""
+            INSERT INTO ops.etf_realtime_minute_bar_archive
+                (trade_date, freq, minute_end, ts_code, amount_yuan, received_at, published_at, source_api)
+            VALUES (:trade_date, :freq, :minute_end, :ts_code, :amount_yuan, :received_at, :published_at, :source_api)
+        """)
+        conn.execute(insert_quote, {"trade_date": day, "freq": "1min", "minute_end": end, "ts_code": "510300.SH",
+                                    "amount_yuan": EXACT_AMOUNT, "received_at": end, "published_at": end,
+                                    "source_api": "rt_etf_min"})
+        read_quote = text("""
+            SELECT trade_date, freq, minute_end, ts_code, amount_yuan, received_at, published_at, source_api
+            FROM ops.etf_realtime_minute_bar_archive WHERE trade_date = :day
+        """)
+        saved_quote = dict(conn.execute(read_quote, {"day": day}).mappings().one())
+        before = [conn.execute(select(model.__table__).where(model.trade_date == day)).one() for model in MODELS]
+
+        conn.execute(text("CREATE VIEW ops.archive_test_dependency AS SELECT ts_code FROM ops.etf_realtime_minute_bar_archive"))
+        with pytest.raises(DBAPIError) as exc:
+            with conn.begin_nested(), Operations.context(MigrationContext.configure(conn)):
+                DROP_BAR_MIGRATION.upgrade()
+        assert exc.value.orig.sqlstate == "2BP01"
+        assert inspect(conn).has_table(BAR_ARCHIVE, schema="ops")
+        conn.execute(text("DROP VIEW ops.archive_test_dependency"))
+
+        with Operations.context(MigrationContext.configure(conn)):
+            DROP_BAR_MIGRATION.upgrade()
+        assert not inspect(conn).has_table(BAR_ARCHIVE, schema="ops")
+        assert [conn.execute(select(model.__table__).where(model.trade_date == day)).one() for model in MODELS] == before
+
+        with Operations.context(MigrationContext.configure(conn)):
+            DROP_BAR_MIGRATION.downgrade()
+        assert conn.execute(read_quote, {"day": day}).one_or_none() is None
+        conn.execute(insert_quote, saved_quote)
+        assert conn.execute(read_quote, {"day": day}).mappings().one() == saved_quote
+        spaces = conn.execute(text("""
+            SELECT t.spcname FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace
+            WHERE c.oid IN ('ops.etf_realtime_minute_bar_archive'::regclass,
+                            'ops.pk_etf_realtime_minute_bar_archive'::regclass)
+        """)).scalars().all()
+        assert spaces == ["gs_raw_cold_hdd", "gs_raw_cold_hdd"]
+
+
 def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     archive_database, monitor_redis, history, monkeypatch,
 ):
     # The test calendar is authoritative and explicitly opens its synthetic previous day.
     day = datetime.now(CN_TIMEZONE).date() - timedelta(days=1)
     end = datetime.combine(day, time(9, 31), CN_TIMEZONE)
-    close = datetime.combine(day, time(15, 0, 30), CN_TIMEZONE)
+    close = datetime.combine(day, time(15, 5), CN_TIMEZONE)
+    first_archive = datetime.combine(day + timedelta(days=3), time.min, CN_TIMEZONE)
+    state_expiry = datetime.combine(day + timedelta(days=7), time.min, CN_TIMEZONE)
     sessions = sessionmaker(archive_database)
     with sessions.begin() as session:
         session.add_all([TradeCalendar(exchange="SSE", trade_date=day, is_open=True),
                          TradeCalendar(exchange="SSE", trade_date=day - timedelta(days=1), is_open=False)])
-    quote_store = EtfMinuteStore(monitor_redis)
     monitor = MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live", day=day, spec=SPEC)
-    archive = lambda when=close, quote_source=quote_store, store=monitor, factory=sessions: archive_trade_date(
-        day, session_factory=factory, quotes=quote_source, monitor=store, now=when,
-    )
-    waiting = archive(close - timedelta(minutes=1))
+
+    def archive(when=first_archive, store=monitor, factory=sessions):
+        return archive_trade_date(day, session_factory=factory, monitor=store, now=when)
+
+    waiting = archive(close - timedelta(minutes=6))
     assert (waiting.status, waiting.reason) == ("waiting", "before_market_close")
     closed_monitor = Mock(day=day - timedelta(days=1), target="live")
-    assert archive_trade_date(closed_monitor.day, session_factory=sessions, quotes=quote_store,
+    assert archive_trade_date(closed_monitor.day, session_factory=sessions,
                               monitor=closed_monitor, now=close).status == "market_closed"
     closed_monitor.read_completed_day.assert_not_called()
 
+    # Only decision state is written to Redis, and the first archive occurs after quote retention.
     last_code = SPEC.codes[-1]
-    for freq in ETF_RT_MIN_PERIODS:
-        for minute_end in etf_minute_end_times(day, freq, is_trading_day=True):
-            codes = SPEC.codes[:-1] if freq == "5min" and minute_end.time() == time(9, 35) else SPEC.codes
-            rows = [EtfMinuteBar(day, code, freq, minute_end, None, None, None, None, None,
-                                 EXACT_AMOUNT if minute_end == end and code == "510300.SH" else Decimal(100),
-                                 minute_end) for code in codes]
-            assert quote_store.write_etf_minute_window(
-                day, freq, minute_end, rows, close_window=True,
-                attempt=EtfMinuteAttempt(1, minute_end, minute_end, "response", len(rows)),
-                gap_reason="deadline" if len(codes) == 13 else None,
-            )
-
     clock = Clock(end)
 
     def read_at_cutoff(date, freq, minute_end):
@@ -164,24 +221,12 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     old_monitor = monitor.read_completed_day()
     assert old_monitor is not None
 
-    def quote_for_incomplete_day(when, freq, minute_end):
-        original = quote_store.read_etf_minute_window(when, freq, minute_end)
-        if freq == "60min" and minute_end.hour == 15:
-            return replace(original, state="partial")
-        return original
-
-    incomplete_source = Mock()
-    incomplete_source.read_etf_minute_window.side_effect = quote_for_incomplete_day
-    waiting = archive(quote_source=incomplete_source)
-    assert (waiting.status, waiting.reason) == ("waiting", "quote_window_not_finalized")
-    assert waiting.details == {"freq": "60min", "minute_end": f"{day}T15:00:00+08:00", "source_state": "partial"}
-
     def interrupted_session():
         session = sessions()
 
         @event.listens_for(session, "before_flush")
         def fail_during_write(session, flush_context, instances):
-            if any(isinstance(row, EtfRealtimeMinuteBarArchive) for row in session.new):
+            if any(isinstance(row, EtfMinuteMonitorDecisionArchive) for row in session.new):
                 raise RuntimeError("isolated archive interruption")
 
         return session
@@ -197,7 +242,7 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = tuple(pool.map(lambda _: archive(), range(2)))
     assert sorted(item.status for item in results) == ["unchanged", "written"]
-    assert all((item.coverage, item.bar_count, item.decision_count, item.delivery_count) == ("partial", 4437, 237, 1)
+    assert all((item.coverage, item.bar_count, item.decision_count, item.delivery_count) == ("partial", 0, 237, 1)
                for item in results)
     elapsed = perf_counter() - started
     with archive_database.connect() as conn:
@@ -211,70 +256,75 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
     settings = SimpleNamespace(etf_archive_mode="live", redis_url=redis_url)
     monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: settings)
-    monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _zone: close))
     cli = CliRunner()
     command = "ops-etf-minute-monitor-archive"
-    for args in ([command, "--scheduled"], [command, "--trade-date", day.isoformat(), "--mode", "live", "--apply"]):
+    cli_runs = (
+        (close, [command, "--scheduled"]),
+        (first_archive, [command, "--trade-date", day.isoformat(), "--mode", "live", "--apply"]),
+    )
+    for now, args in cli_runs:
+        monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _zone: now))
         outcome = cli.invoke(app, args)
-        assert outcome.exit_code == 0, outcome.exception
+        assert outcome.exit_code == 0, outcome.output
         assert json.loads(outcome.output) == {"status": "unchanged", "coverage": "partial", "trade_date": day.isoformat(),
-                                               "mode": "live", "bar_count": 4437, "decision_count": 237,
+                                               "mode": "live", "bar_count": 0, "decision_count": 237,
                                                "delivery_count": 1}
 
     with sessions() as session:
         original = session.get(EtfMinuteMonitorDayArchive, day)
-        assert len(original.evidence["windows"]) == 317
-        assert next(item for item in original.evidence["windows"] if item["state"] == "gap")["missing_codes"] == [last_code]
-        quote = session.get(EtfRealtimeMinuteBarArchive, (day, "1min", end, "510300.SH"))
-        assert quote.amount_yuan == EXACT_AMOUNT and quote.source_api == "rt_etf_min"
+        assert original.evidence["version"] == 2 and "windows" not in original.evidence
         decision = session.get(EtfMinuteMonitorDecisionArchive, (day, end))
+        assert decision.evidence["amounts"]["510300.SH"] == str(EXACT_AMOUNT)
         assert decision.evidence["missing_codes"] == [last_code] and decision.late == {}
         delivery = session.get(EtfMinuteMonitorDeliveryArchive, (day, end, "live"))
         assert delivery.status == "unknown" and delivery.accepted_at is None
         assert token not in json.dumps(delivery.evidence)
-        quote_before = quote.published_at
+
+    # Represent a committed v1 day after its quote table has been dropped. Both versions use the
+    # same frozen monitor digest, while v1 also stores the original five-period coverage and count.
+    with sessions.begin() as session:
+        legacy = session.get(EtfMinuteMonitorDayArchive, day)
+        legacy.evidence = legacy.evidence | {"version": 1, "windows": [{"freq": "5min", "state": "complete"}]}
+        legacy.bar_count = 4438
+        legacy.coverage = "complete"
+        legacy.immutable_digest = "prior-quote-and-monitor-digest"
 
     assert monitor.record_late(MINUTES[0], {last_code: (end + timedelta(seconds=14)).isoformat()})
-    expired_at = close + timedelta(days=3)
-    assert monitor.finish_delivery(MINUTES[0], token, DeliveryReceipt("accepted", 0), expired_at)
-    expired_source = Mock()
-    expired_source.read_etf_minute_window.side_effect = AssertionError("must not reread expired quotes")
-    assert archive(expired_at, quote_source=expired_source).status == "updated"
-    expired_source.read_etf_minute_window.assert_not_called()
+    assert monitor.finish_delivery(MINUTES[0], token, DeliveryReceipt("accepted", 0), first_archive)
+    assert archive(first_archive).status == "updated"
     with sessions() as session:
+        legacy = session.get(EtfMinuteMonitorDayArchive, day)
+        assert (legacy.bar_count, legacy.coverage, legacy.immutable_digest) == (4438, "complete", "prior-quote-and-monitor-digest")
+        assert legacy.evidence["version"] == 1 and legacy.evidence["windows"] == [{"freq": "5min", "state": "complete"}]
         decision = session.get(EtfMinuteMonitorDecisionArchive, (day, end))
         assert decision.evidence["missing_codes"] == [last_code]
         assert decision.late == {last_code: (end + timedelta(seconds=14)).isoformat()}
         delivery = session.get(EtfMinuteMonitorDeliveryArchive, (day, end, "live"))
-        assert delivery.status == "accepted" and delivery.accepted_at == expired_at
-        assert session.get(EtfRealtimeMinuteBarArchive, (day, "1min", end, "510300.SH")).published_at == quote_before
+        assert delivery.status == "accepted" and delivery.accepted_at == first_archive
 
     stale_store = Mock(day=day, target="live")
     stale_store.spec = SPEC
+    stale_store.has_expired.return_value = False
     stale_store.read_completed_day.return_value = old_monitor
-    assert archive(expired_at, store=stale_store).status == "stale"
-    assert archive(expired_at).status == "unchanged"
+    assert archive(first_archive, store=stale_store).status == "stale"
+    assert archive(first_archive).status == "unchanged"
     current_monitor = monitor.read_completed_day()
     rewritten = dict(current_monitor.decisions)
     rewritten[MINUTES[0]] = rewritten[MINUTES[0]] | {"decision": "rewritten_test_record"}
     stale_store.read_completed_day.return_value = replace(current_monitor, decisions=rewritten)
     with pytest.raises(ValueError, match="已冻结"):
-        archive(expired_at, store=stale_store)
+        archive(first_archive, store=stale_store)
     missing_day = day - timedelta(days=2)
     with sessions.begin() as session:
         session.add(TradeCalendar(exchange="SSE", trade_date=missing_day, is_open=True))
-    empty_store = Mock(day=missing_day, target="live")
-    empty_store.read_completed_day.return_value = None
-    missing = archive_trade_date(missing_day, session_factory=sessions, quotes=expired_source,
-                                 monitor=empty_store, now=expired_at)
+    empty_store = MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live", day=missing_day, spec=SPEC)
+    missing = archive_trade_date(missing_day, session_factory=sessions, monitor=empty_store, now=state_expiry)
     assert (missing.status, missing.reason, missing.bar_count) == ("source_missing", "redis_retention_expired", 0)
+    assert archive(state_expiry).status == "unchanged"
     with sessions() as session:
-        assert session.scalar(select(EtfMinuteMonitorDayArchive.trade_date).where(
-            EtfMinuteMonitorDayArchive.trade_date == missing_day,
-        )) is None
-    with archive_database.begin() as conn, Operations.context(MigrationContext.configure(conn)):
-        with pytest.raises(RuntimeError, match="已有数据"):
-            MIGRATION.downgrade()
+        assert session.get(EtfMinuteMonitorDayArchive, missing_day) is None
+    with archive_database.connect() as conn:
+        assert not inspect(conn).has_table(BAR_ARCHIVE, schema="ops")
 
 
 def test_archive_cli_defaults_to_no_writes_and_rejects_retired_shadow(monkeypatch):
@@ -317,15 +367,15 @@ def test_archive_cli_reuses_production_redis_and_database(monkeypatch):
     monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("redis.Redis.from_url", redis)
 
-    def verify_route(day, *, session_factory, quotes, monitor, now):
+    def verify_route(day, *, session_factory, monitor, now):
         assert session_factory is sessions
         assert monitor.target == "live"
         assert day == now.date() == monitor.day
         assert [call.args[0] for call in redis.call_args_list] == [config.redis_url]
-        return ArchiveResult("waiting", reason="quote_window_not_finalized", details={"freq": "60min"})
+        return ArchiveResult("waiting", reason="monitor_not_finalized")
 
     monkeypatch.setattr("src.ops.services.etf_realtime_monitor.archive.archive_trade_date", verify_route)
     result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", "--scheduled"])
     payload = json.loads(result.output)
     assert result.exit_code == 1 and payload["status"] == "waiting"
-    assert payload["reason"] == "quote_window_not_finalized" and payload["details"] == {"freq": "60min"}
+    assert payload["reason"] == "monitor_not_finalized"

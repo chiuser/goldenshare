@@ -211,6 +211,9 @@ class MonitorStateStore:
         raw = self._client.hget(self._messages, str(minute))
         return json.loads(raw) if raw is not None else None
 
+    def has_expired(self, now: datetime) -> bool:
+        return now.timestamp() >= self._expires
+
     def read_completed_day(self) -> CompletedMonitorDay | None:
         """Freeze the completed day and final delivery states in one Redis read."""
         minutes = tuple(map(str, MINUTES))

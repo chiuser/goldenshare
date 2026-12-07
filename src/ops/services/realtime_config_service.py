@@ -34,7 +34,7 @@ from src.foundation.realtime.config_catalog import (
     STOCK_RT_MIN_OBJECT_KEY,
     RealtimeConfigCatalogEntry,
 )
-from src.foundation.realtime.constants import ETF_RT_MIN_PERIODS, ETF_RT_MIN_RETENTION_DAYS
+from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS, ETF_RT_MIN_RETENTION_DAYS
 from src.ops.models.ops.config_revision import ConfigRevision
 from src.ops.schemas.realtime_config import (
     RealtimeConfigDiffItem,
@@ -657,7 +657,7 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
         payload.pop("ts_code_pattern")
         payload.update(
             ts_codes=list(load_major_etf_watchlist()),
-            periods=list(ETF_RT_MIN_PERIODS),
+            periods=list(ETF_RT_MIN_COLLECTION_PERIODS),
             retention_days=ETF_RT_MIN_RETENTION_DAYS,
         )
     if catalog.feed_key:
@@ -693,7 +693,7 @@ def _impact_for_spec(spec: _RealtimeConfigObjectSpec) -> RealtimeConfigImpact:
     elif spec.catalog.object_key == STOCK_RT_MIN_OBJECT_KEY:
         affected_feeds = [f"{STOCK_RT_MIN_FEED_KEY_PREFIX}_{freq.lower()}" for freq in STOCK_RT_MIN_ALLOWED_FREQS]
     elif spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
-        affected_feeds = [f"{ETF_RT_MIN_CATALOG.feed_key_prefix}_{freq}" for freq in ETF_RT_MIN_PERIODS]
+        affected_feeds = [f"{ETF_RT_MIN_CATALOG.feed_key_prefix}_{freq}" for freq in ETF_RT_MIN_COLLECTION_PERIODS]
     else:
         affected_feeds = [ETF_RT_DAILY_CATALOG.feed_key or ""]
     return RealtimeConfigImpact(
