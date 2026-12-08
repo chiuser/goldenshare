@@ -18,12 +18,13 @@ const rising = Array.from({ length: 48 }, (_, i) => 3000 + i);
 const falling = [...rising].reverse();
 const flat = Array<number>(48).fill(3000);
 
-function seriesResponse(day: string, closes: number[]) {
+function seriesResponse(day: string, closes: number[], references: Record<string, number> = {}) {
   return Response.json({
     tradeDate: day,
     rows: indices.filter((index) => index.code !== "899050.BJ").map((index, i) => ({
       tsCode: index.code,
       closes: i < 2 ? closes : flat,
+      preClose: references[index.code] ?? null,
     })),
   });
 }
@@ -62,12 +63,49 @@ describe("MajorIndexPanel intraday charts", () => {
     expect(points(shanghai)?.[0]).toBe("2.00,12.85");
     expect(points(shanghai)?.at(-1)).toBe("98.00,1.15");
     expect(points(entrepreneurship)?.every((value) => value.endsWith(",7.00"))).toBe(true);
+    const gradients = Array.from(view.container.querySelectorAll(".index-intraday-line linearGradient"));
+    expect(gradients).toHaveLength(9);
+    expect(new Set(gradients.map((gradient) => gradient.id)).size).toBe(9);
+    const gradient = shanghai.querySelector("linearGradient")!;
+    const fill = shanghai.querySelector("polygon");
+    expect(fill).toHaveAttribute("points", `${points(shanghai)?.join(" ")} 98,14 2,14`);
+    expect(fill).toHaveAttribute("fill", `url(#${gradient.id})`);
+    expect(gradient.firstElementChild).toHaveAttribute("stop-color", "currentColor");
+    expect(gradient.lastElementChild).toHaveAttribute("stop-opacity", "0");
+    expect(shanghai.querySelector("svg line")).toBeNull();
     expect(beijing.querySelector("svg")).toBeNull();
     expect(shanghai.querySelector(".index-card-content > .index-intraday-line.up")).toHaveAttribute("aria-hidden", "true");
     expect(shenzhen.querySelector(".index-intraday-line.down polyline")).toHaveAttribute("stroke", "currentColor");
     expect(entrepreneurship.querySelector(".index-intraday-line.flat")).toBeInTheDocument();
     fireEvent.click(shanghai.querySelector(".index-intraday-line")!);
     expect(select).toHaveBeenCalledWith("000001.SH");
+  });
+
+  it("places the dashed prior close on the same price scale as the five-minute points", async () => {
+    const fetchMock = vi.fn(async () => seriesResponse(tradeDate, rising, {
+      "000001.SH": 2990,
+      "399001.SZ": 3060,
+      "399006.SZ": 3000,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { container } = render(<MajorIndexPanel
+      viewState="ready" indices={indices} intradayTradeDate={tradeDate} onIndexSelect={vi.fn()}
+    />);
+    await waitFor(() => expect(container.querySelectorAll(".index-intraday-line line")).toHaveLength(3));
+    const [below, above, flatReference] = container.querySelectorAll(".index-intraday-line line");
+    expect(below).toHaveAttribute("y1", "12.85");
+    expect(above).toHaveAttribute("y1", "1.15");
+    expect(flatReference).toHaveAttribute("y1", "7.00");
+    for (const reference of [below, above, flatReference]) {
+      expect(reference).toHaveAttribute("y2", reference.getAttribute("y1"));
+      expect(reference).toHaveAttribute("stroke-dasharray", "2 2");
+      expect(reference).toHaveAttribute("stroke", "currentColor");
+    }
+    const shanghai = screen.getByRole("button", { name: /上证指数/ });
+    const shenzhen = screen.getByRole("button", { name: /深证成指/ });
+    expect(points(shanghai)?.[0]).toBe("2.00,10.80");
+    expect(points(shenzhen)?.at(-1)).toBe("98.00,3.69");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("aborts an old date and discards a late response after the switch", async () => {

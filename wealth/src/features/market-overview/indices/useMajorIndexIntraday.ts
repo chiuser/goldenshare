@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import { wealthFetch } from "../../../shared/api/wealthApiClient";
 
+interface IntradayRow {
+  tsCode: string;
+  closes: number[];
+  preClose: number | null;
+}
+
 interface IntradayResponse {
   tradeDate: string;
-  rows: { tsCode: string; closes: number[] }[];
+  rows: IntradayRow[];
 }
 
 const FETCH_TIMEOUT_MS = 5000;
@@ -11,7 +17,7 @@ const FETCH_TIMEOUT_MS = 5000;
 export function useMajorIndexIntraday(tradeDate?: string) {
   const [snapshot, setSnapshot] = useState<{
     tradeDate: string;
-    closes: ReadonlyMap<string, readonly number[]>;
+    byCode: ReadonlyMap<string, IntradayRow>;
   }>();
   const { MODE, DEV } = import.meta.env;
   const enabled = MODE === "local-dg" || (MODE === "development" && DEV);
@@ -34,7 +40,7 @@ export function useMajorIndexIntraday(tradeDate?: string) {
         if (!response.ok || signal.aborted) return;
         const payload: IntradayResponse = await response.json();
         if (!signal.aborted && payload.tradeDate === tradeDate) {
-          setSnapshot({ tradeDate, closes: new Map(payload.rows.map((row) => [row.tsCode, row.closes])) });
+          setSnapshot({ tradeDate, byCode: new Map(payload.rows.map((row) => [row.tsCode, row])) });
         }
       } catch {
         // The chart remains empty while the independent index snapshot stays visible.
@@ -49,5 +55,5 @@ export function useMajorIndexIntraday(tradeDate?: string) {
     };
   }, [enabled, tradeDate]);
 
-  return enabled && snapshot?.tradeDate === tradeDate ? snapshot?.closes : undefined;
+  return enabled && snapshot?.tradeDate === tradeDate ? snapshot?.byCode : undefined;
 }

@@ -16,6 +16,7 @@ from src.biz.services.wealth.config.strategy_config_models import (
     StrategyConfigNotFoundError,
     StrategyConfigValidationError,
 )
+from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeReader
 from src.foundation.clients.local_lake.major_index_mins_reader import IndexMinuteReaderError, MajorIndexMinsLakeReader
 
 
@@ -36,7 +37,9 @@ def build_router(*, lake_root: Path) -> APIRouter:
             raise WebAppError(status_code=422, code="validation_error", message="交易日不合法。") from exc
 
         try:
-            return query_major_indices_intraday(MajorIndexMinsLakeReader(lake_root), trade_date=day)
+            return query_major_indices_intraday(
+                MajorIndexMinsLakeReader(lake_root), IndexDailyLakeReader(lake_root), trade_date=day,
+            )
         except StrategyConfigNotFoundError as exc:
             raise WebAppError(status_code=500, code="MI_CONFIG_MISSING", message="主要指数配置缺失。") from exc
         except StrategyConfigValidationError as exc:

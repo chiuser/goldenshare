@@ -16,7 +16,7 @@ interface MajorIndexPanelProps {
 
 export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMessage, onIndexSelect }: MajorIndexPanelProps) {
   const rows = indices ?? [];
-  const closesByCode = useMajorIndexIntraday(viewState === "ready" ? intradayTradeDate : undefined);
+  const intradayByCode = useMajorIndexIntraday(viewState === "ready" ? intradayTradeDate : undefined);
 
   return (
     <Panel
@@ -40,7 +40,7 @@ export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMe
       {viewState === "ready" ? (
         <div className="index-grid">
           {rows.map((index, indexNumber) => {
-            const closes = closesByCode?.get(index.code);
+            const intraday = intradayByCode?.get(index.code);
             const colorClass = directionClass(index.direction);
             return (
               <button
@@ -59,7 +59,9 @@ export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMe
                     <span>{renderChange(index.change)}</span>
                     <span>{renderChangePct(index.pct)}</span>
                   </span>
-                  {closes ? <MajorIndexSparkline closes={closes} colorClass={colorClass} /> : null}
+                  {intraday ? (
+                    <MajorIndexSparkline closes={intraday.closes} preClose={intraday.preClose ?? null} colorClass={colorClass} />
+                  ) : null}
                 </span>
               </button>
             );

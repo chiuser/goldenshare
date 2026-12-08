@@ -518,7 +518,7 @@ describe("MarketOverviewPage", () => {
           tradeDate: pageDate,
           rows: majorIndicesPayload.majorIndices.rows
             .filter((row) => row.subject.subjectCode !== "899050.BJ")
-            .map((row) => ({ tsCode: row.subject.subjectCode, closes: Array<number>(48).fill(row.point) })),
+            .map((row) => ({ tsCode: row.subject.subjectCode, closes: Array<number>(48).fill(row.point), preClose: null })),
         }));
       }
       if (url.pathname.endsWith("/major-indices")) {

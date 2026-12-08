@@ -8,6 +8,7 @@ from pydantic import BaseModel
 class MajorIndexIntradayRowDto(BaseModel):
     tsCode: str
     closes: list[float]
+    preClose: float | None
 
 
 class MajorIndicesIntradayResponseDto(BaseModel):

@@ -1,4 +1,4 @@
-"""Read-only access to the DG Silver sources used by index detail."""
+"""Read-only access to DG Silver index and calendar data."""
 
 from __future__ import annotations
 
@@ -94,6 +94,21 @@ class IndexDailyLakeReader:
             tuple((column, "VARCHAR") for column in _IDENTITY_COLUMNS),
         )
         return dict(zip(_IDENTITY_COLUMNS, rows[0], strict=True)) if rows else None
+
+    def daily_closes(self, *, trade_date: date, ts_codes: Sequence[str]) -> dict[str, float]:
+        """Read valid close points for the requested codes from one published partition."""
+        path, = _part_paths(self._path(_DAILY_DIR), (trade_date,))
+        rows = _read(
+            """
+            SELECT ts_code, close
+            FROM read_parquet(?, hive_partitioning=false)
+            WHERE trade_date = ? AND ts_code IN (SELECT unnest(?::VARCHAR[]))
+                AND close > 0 AND isfinite(close)
+            """,
+            [path, trade_date, list(ts_codes)],
+            (("ts_code", "VARCHAR"), ("close", "DOUBLE")),
+        )
+        return dict(rows)
 
     def latest_daily_quote(self, ts_code: str, *, start: date, end: date) -> dict[str, Any] | None:
         directory = self._path(_DAILY_DIR)

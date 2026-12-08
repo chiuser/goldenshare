@@ -71,6 +71,36 @@ def write_gold(root: Path, day: date, base: int, *, fault: str = "") -> Path:
     return target
 
 
+def write_reference_calendar(root: Path) -> None:
+    # DG Silver trade_calendar uses VARCHAR exchange, DATE keys, and BOOLEAN is_open.
+    target = root / "silver/calendar/trade_calendar/full/part-000.parquet"
+    target.parent.mkdir(parents=True)
+    with duckdb.connect(":memory:") as conn:
+        conn.execute("""
+            COPY (
+                SELECT * FROM (VALUES
+                    ('SSE', DATE '2026-12-04', true, DATE '2026-12-03'),
+                    ('SSE', DATE '2026-12-06', false, DATE '2026-12-04'),
+                    ('SSE', DATE '2026-12-07', true, DATE '2026-12-04')
+                ) t(exchange, trade_date, is_open, pretrade_date)
+            ) TO ? (FORMAT PARQUET)
+        """, [str(target)])
+
+
+def write_daily_closes(root: Path, day: date, closes: dict[str, float | None]) -> Path:
+    # DG Silver index_daily uses physical DATE trade_date and DOUBLE close.
+    target = root / f"silver/index_daily/trade_date={day}/part-000.parquet"
+    target.parent.mkdir(parents=True)
+    with duckdb.connect(":memory:") as conn:
+        conn.execute("""
+            COPY (
+                SELECT unnest($codes::VARCHAR[]) AS ts_code, $day::DATE AS trade_date,
+                    unnest($closes::DOUBLE[]) AS close
+            ) TO $target (FORMAT PARQUET)
+        """, {"codes": list(closes), "day": day, "closes": list(closes.values()), "target": str(target)})
+    return target
+
+
 @pytest.fixture
 def intraday_client(tmp_path, db_session, monkeypatch):
     monkeypatch.setenv("QUOTE_API_AUTH_REQUIRED", "false")
@@ -87,6 +117,11 @@ def intraday_client(tmp_path, db_session, monkeypatch):
 def test_cutoff_and_weekend_use_effective_homepage_date(intraday_client, tmp_path, db_session, monkeypatch):
     write_gold(tmp_path, PREVIOUS, 2000)
     write_gold(tmp_path, TODAY, 3000)
+    write_reference_calendar(tmp_path)
+    write_daily_closes(tmp_path, date(2026, 12, 3), {code: 700 + i for i, code in enumerate(CODES, 1)})
+    write_daily_closes(tmp_path, PREVIOUS, {code: 800 + i for i, code in enumerate(CODES, 1)})
+    # The Monday chart already has its reference even before Monday's daily file exists.
+    write_daily_closes(tmp_path, date(2026, 12, 6), {code: 900 for code in CODES})
     TradeCalendar.__table__.create(db_session.get_bind(), checkfirst=True)
     db_session.add_all([
         TradeCalendar(exchange="SSE", trade_date=PREVIOUS, is_open=True, pretrade_date=date(2026, 12, 3)),
@@ -96,10 +131,10 @@ def test_cutoff_and_weekend_use_effective_homepage_date(intraday_client, tmp_pat
     db_session.commit()
 
     shanghai = ZoneInfo("Asia/Shanghai")
-    for now, expected_day, base in (
-        (datetime(2026, 12, 7, 19, 59, tzinfo=shanghai), PREVIOUS, 2000),
-        (datetime(2026, 12, 7, 20, 0, tzinfo=shanghai), TODAY, 3000),
-        (datetime(2026, 12, 6, 20, 0, tzinfo=shanghai), PREVIOUS, 2000),
+    for now, expected_day, base, reference_base in (
+        (datetime(2026, 12, 7, 19, 59, tzinfo=shanghai), PREVIOUS, 2000, 700),
+        (datetime(2026, 12, 7, 20, 0, tzinfo=shanghai), TODAY, 3000, 800),
+        (datetime(2026, 12, 6, 20, 0, tzinfo=shanghai), PREVIOUS, 2000, 700),
     ):
         monkeypatch.setattr(market_context, "_now_cn", lambda: now)
         day_response = intraday_client.get("/api/v1/wealth/market/context")
@@ -111,10 +146,40 @@ def test_cutoff_and_weekend_use_effective_homepage_date(intraday_client, tmp_pat
         assert response.json() == {
             "tradeDate": day,
             "rows": [
-                {"tsCode": code, "closes": list(range(base + index * 100 + 1, base + index * 100 + 49))}
+                {
+                    "tsCode": code,
+                    "closes": list(range(base + index * 100 + 1, base + index * 100 + 49)),
+                    "preClose": reference_base + index,
+                }
                 for index, code in enumerate(CODES, start=1)
             ],
         }
+
+
+@pytest.mark.parametrize("unavailable", ["calendar", "daily", "corrupt_daily", "single_code"])
+def test_reference_unavailability_does_not_block_complete_minutes(intraday_client, tmp_path, unavailable):
+    write_gold(tmp_path, TODAY, 3000)
+    if unavailable != "calendar":
+        write_reference_calendar(tmp_path)
+    if unavailable in {"calendar", "corrupt_daily", "single_code"}:
+        target = write_daily_closes(tmp_path, PREVIOUS, {
+            "000001.SH": 3618.689,
+            "399001.SZ": None,
+            "399006.SZ": float("inf"),
+            "000688.SH": 0,
+            OTHER_GOLD_CODE: 5100,
+        })
+        if unavailable == "corrupt_daily":
+            target.write_bytes(b"invalid Parquet")
+
+    response = intraday_client.get(PATH, params={"tradeDate": TODAY.isoformat()})
+    assert response.status_code == 200, response.text
+    rows = response.json()["rows"]
+    assert [row["tsCode"] for row in rows] == list(CODES)
+    assert all(len(row["closes"]) == 48 for row in rows)
+    assert [row["preClose"] for row in rows] == [
+        3618.689 if code == "000001.SH" and unavailable == "single_code" else None for code in CODES
+    ]
 
 
 @pytest.mark.parametrize("fault", ["missing_partition", "missing_code", "missing_slot"])
