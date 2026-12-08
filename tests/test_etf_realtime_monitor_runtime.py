@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import os
@@ -117,11 +117,13 @@ def test_after_cutoff_uses_only_on_time_rows_and_records_late_once(store_factory
     assert (len(first_codes), len(old_codes)) == (9, 5)
     target_code = old_codes[-1]
     overrides = {"510300.SH": 400, "510310.SH": 800}
-    early = bars(END, first_codes, at=start, overrides=overrides)
+    early = tuple(replace(bar, open=Decimal("4"), close=Decimal("4.01"))
+                  for bar in bars(END, first_codes, at=start, overrides=overrides))
     before_cutoff = cutoff - timedelta(seconds=1)
     next_start = cutoff - timedelta(milliseconds=500)
     before_late = bars(END, old_codes[:-1], at=before_cutoff)
-    later = bars(END, (target_code,), at=late)
+    late_bar, = bars(END, (target_code,), at=late, overrides={target_code: 800})
+    later = (replace(late_bar, open=Decimal("4"), close=Decimal("3.99")),)
     old = EtfMinuteAttempt(
         1, END, start, "response", 14,
         {code: EtfMinuteSourceObservation(END - timedelta(minutes=1), "previous_bar") for code in old_codes},
@@ -152,6 +154,7 @@ def test_after_cutoff_uses_only_on_time_rows_and_records_late_once(store_factory
     assert record["total"]["reason"] == "incomplete_total"
     assert record["late"] == {target_code: late.isoformat()}
     original = store.read_delivery(FIRST)
+    assert original["card"]["header"]["template"] == "red"
 
     restarted = MonitorRunner(store_factory(), reader, clock=clock, wait=WAIT, delivery_age=AGE)
     assert restarted.run_once("worker") == "waiting"

@@ -1,9 +1,12 @@
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from fractions import Fraction
 import json
 
 import pytest
 
+from src.foundation.realtime.etf_rt_min import EtfMinuteBar
+from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.ops.services.etf_realtime_monitor.baseline import MonitorSpec
 from src.ops.services.etf_realtime_monitor.card import render_card
 from src.ops.services.etf_realtime_monitor.decisions import (
@@ -54,6 +57,54 @@ def _candidate(kind, groups, *signals):
                      tuple(dict.fromkeys(signal.code for signal in signals)), signals)
 
 
+def _minute_bars(closes):
+    end = datetime(2026, 11, 27, 13, 7, tzinfo=CN_TIMEZONE)
+    return {
+        code: EtfMinuteBar(
+            DAY, code, "1min", end, Decimal("4"), Decimal(close) if close is not None else None,
+            None, None, None, Decimal("60000000"), end, end,
+        )
+        for code, close in closes.items()
+    }
+
+
+COLOR_CASES = (
+    ("单只上涨", "单只异动", ((CSI_300, (A,), False),), {A: "4.01", B: "3.99"}, "red"),
+    ("指数内两只 ETF 全跌", "指数异动", ((CSI_300, (A, B), True),), {A: "3.98", B: "3.99"}, "green"),
+    ("合卡涨跌混合", "单只异动", ((CSI_300, (A,), False), (CSI_500, (C,), False)),
+     {A: "4.01", C: "3.99"}, "grey"),
+    ("单只平盘", "单只异动", ((CSI_300, (A,), False),), {A: "4"}, "grey"),
+    ("单只缺收盘价", "单只异动", ((CSI_300, (A,), False),), {A: None}, "grey"),
+    ("总量异动｜入选 ETF 全涨", "总量异动",
+     ((CSI_300, (A, B), True), (CSI_500, (C,), False), (CSI_1000, (), False)),
+     {A: "4.01", B: "4.02", C: "4.03"}, "blue"),
+)
+
+
+def _render_color_case(level, groups, closes):
+    kind = {"单只异动": SINGLE_FIRST, "指数异动": INDEX_UPGRADE, "总量异动": TOTAL_FIRST}[level]
+    signals = tuple(Signal(code, 1, _metric(60_000_000, 10_000_000))
+                    for _, codes, _ in groups for code in codes)
+    candidate = _candidate(kind, tuple(group for group, _, _ in groups), *signals)
+    contributors = {CSI_1000: "512100.SH"} if level == "总量异动" else {}
+    message = Message(MINUTE, (level, groups), (candidate,), contributors)
+    return render_card(message, _evaluation(), minute_bars=_minute_bars(closes))
+
+
+@pytest.mark.parametrize(("label", "level", "groups", "closes", "color"), COLOR_CASES,
+                         ids=[case[0] for case in COLOR_CASES])
+def test_color_follows_triggered_etfs_for_the_whole_card(label, level, groups, closes, color):
+    card = _render_color_case(level, groups, closes)
+    tag_color = "neutral" if color == "grey" else color
+    assert card["header"]["template"] == color, label
+    assert card["header"]["text_tag_list"][0]["color"] == tag_color
+    assert _label(card) == {"单只异动": "单只首报", "指数异动": "指数异动", "总量异动": "总量首报"}[level]
+    for panel in card["body"]["elements"][3:-1]:
+        title, _, values = _group_text(panel)
+        assert f"color='{tag_color}'" in title
+        assert f"color='{color}'" in values or "主要贡献" in values
+
+
 def _label(card):
     return card["header"]["text_tag_list"][0]["text"]["content"]
 
@@ -81,11 +132,11 @@ def test_single_card_uses_trigger_window_and_smaller_multiple_suffix(kind, expec
     rolling = Signal(A, 3, _metric(100_000_000, 30_000_000))
     message = Message(MINUTE, ("单只异动", ((CSI_300, (A,), False),)),
                       (_candidate(kind, (CSI_300,), first, rolling),), {})
-    card = render_card(message, _evaluation(), replay=True)
+    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "4.01"}), replay=True)
 
     assert card["header"]["title"]["content"] == "【回放】国家队ETF实时监控"
     assert card["header"]["subtitle"]["content"] == "2026-11-27 13:07 · 北京时间"
-    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "blue"
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "red"
     assert _label(card) == expected_label
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**510300.SH · 沪深300**"
@@ -98,13 +149,13 @@ def test_single_card_uses_trigger_window_and_smaller_multiple_suffix(kind, expec
     assert multiple[1]["content"] == "放量倍数"
     assert [(column["elements"][0]["content"], column["elements"][0]["text_size"])
             for column in multiple[0]["columns"]] == [
-        ("**<font color='blue'>6.00</font>**", "heading-1"), ("<font color='blue'>×</font>", "notation"),
+        ("**<font color='red'>6.00</font>**", "heading-1"), ("<font color='red'>×</font>", "notation"),
     ]
-    assert amount[0]["content"] == "**<font color='blue'>6000.00 万</font>**"
+    assert amount[0]["content"] == "**<font color='red'>6000.00 万</font>**"
     assert amount[0]["text_size"] == "heading-1"
     assert amount[1]["content"] == "1 分钟成交额"
     assert _group_text(elements[3]) == (
-        "<text_tag color='blue'>沪深300</text_tag>", A, "**<font color='blue'>6.00</font>**×",
+        "<text_tag color='red'>沪深300</text_tag>", A, "**<font color='red'>6.00</font>**×",
     )
     detail = elements[-1]
     assert detail["tag"] == "collapsible_panel" and detail["expanded"] is False
@@ -129,19 +180,19 @@ def test_two_index_groups_share_one_card_and_evidence_is_not_duplicated():
                   _candidate(ORDINARY, (CSI_300,), second))
     message = Message(MINUTE, ("指数异动", ((CSI_300, (A, B), True), (CSI_500, (C, D), True))),
                       candidates, {})
-    card = render_card(message, _evaluation())
+    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "3.99", B: "3.98", C: "3.97", D: "3.96"}))
 
     assert _label(card) == "指数异动"
-    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "orange"
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "green"
     assert card["header"]["title"]["content"] == "国家队ETF实时监控"
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**沪深300两只 ETF 同步放量**"
     assert [column["elements"][1]["content"] for column in elements[2]["columns"]] == [A, B]
     assert [_group_text(element) for element in elements[3:-1]] == [
-        ("<text_tag color='orange'>沪深300</text_tag> **同步放量**", "510300.SH<br>510310.SH",
-         "**<font color='orange'>4.00</font>**×<br>**<font color='orange'>6.00</font>**×"),
-        ("<text_tag color='orange'>中证500</text_tag> **同步放量**", "510500.SH<br>512500.SH",
-         "**<font color='orange'>7.00</font>**×<br>**<font color='orange'>8.00</font>**×"),
+        ("<text_tag color='green'>沪深300</text_tag> **同步放量**", "510300.SH<br>510310.SH",
+         "**<font color='green'>4.00</font>**×<br>**<font color='green'>6.00</font>**×"),
+        ("<text_tag color='green'>中证500</text_tag> **同步放量**", "510500.SH<br>512500.SH",
+         "**<font color='green'>7.00</font>**×<br>**<font color='green'>8.00</font>**×"),
     ]
     rows = dict(_details(card))
     assert rows["沪深300同步 ETF 倍数之比"] == "**1.50×**"
@@ -154,13 +205,14 @@ def test_index_without_sync_marks_rolling_signal_and_does_not_claim_synchronizat
     second = Signal(B, 3, _metric(120_000_000, 50_000_000))
     message = Message(MINUTE, ("指数异动", ((CSI_300, (A, B), False),)),
                       (_candidate(ORDINARY, (CSI_300,), first, second),), {})
-    card = render_card(message, _evaluation())
+    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "4.01", B: "4.01"}))
+    assert card["header"]["template"] == "red"
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**沪深300两只 ETF 放量**"
     assert elements[2]["columns"][1]["elements"][1]["content"] == "510310.SH · 3 分钟"
     assert _group_text(elements[3]) == (
-        "<text_tag color='orange'>沪深300</text_tag>", "510300.SH<br>510310.SH · 3 分钟",
-        "**<font color='orange'>6.00</font>**×<br>**<font color='orange'>2.40</font>**×",
+        "<text_tag color='red'>沪深300</text_tag>", "510300.SH<br>510310.SH · 3 分钟",
+        "**<font color='red'>6.00</font>**×<br>**<font color='red'>2.40</font>**×",
     )
     assert dict(_details(card))["510310.SH · 3 分钟成交额"] == "**1.20 亿元**"
 
@@ -187,7 +239,7 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
 
     card = render_card(message, _evaluation(), previous_totals=previous)
     assert _label(card) == expected_label
-    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "red"
+    assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "blue"
     elements = card["body"]["elements"]
     expected_headline = "沪深300两只 ETF 同步放量" if kind == TOTAL_REPEAT else "3 个指数成交额过线"
     assert elements[0]["content"] == f"**{expected_headline}**"
@@ -198,7 +250,7 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
     assert "+3.00 亿" in excess[0]["content"]
     assert excess[1]["content"] == "多成交额"
     assert _group_text(elements[4]) == (
-        "<text_tag color='red'>中证1000</text_tag>", "512100.SH", "<font color='grey'>主要贡献</font>",
+        "<text_tag color='blue'>中证1000</text_tag>", "512100.SH", "<font color='grey'>主要贡献</font>",
     )
     detail = dict(_details(card))
     assert detail["14 只 ETF 成交额"] == "**3.60 亿元**"

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -192,8 +193,10 @@ def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, 
     monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _: clock()))
     attempt = EtfMinuteAttempt(1, END, END + timedelta(seconds=1), "response", 14)
+    values = tuple(replace(bar, open=Decimal("4"), close=Decimal("3.99")) if bar.ts_code == "510300.SH" else bar
+                   for bar in bars(END, overrides={"510300.SH": 500}))
     assert EtfMinuteStore(monitor_redis).write_etf_minute_window(
-        DAY, "1min", END, bars(END, overrides={"510300.SH": 500}), attempt=attempt,
+        DAY, "1min", END, values, attempt=attempt,
     )
     read_window = EtfMinuteStore.read_etf_minute_window
 
@@ -222,6 +225,8 @@ def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, 
     assert store.read_minute(FIRST)["used_codes"] == list(SPEC.codes)
     assert store.read_delivery(FIRST)["status"] == "accepted"
     transport.assert_called_once()
+    sent_card = json.loads(transport.call_args.args[0].content)["card"]
+    assert sent_card["header"]["template"] == "green"
 
 
 def test_recovery_does_not_create_cards_for_windows_before_start(monitor_redis, history):

@@ -96,10 +96,11 @@ class MonitorRunner:
             source_state = "read_failed"
         now = self._clock()
         known = snapshot is not None and snapshot.state != "expired"
-        amounts = {
-            bar.ts_code: bar.amount_yuan for bar in snapshot.bars
+        minute_bars = {
+            bar.ts_code: bar for bar in snapshot.bars
             if bar.published_at is not None and bar.published_at <= min(now, deadline)
         } if known else {}
+        amounts = {code: bar.amount_yuan for code, bar in minute_bars.items()}
         complete = len(amounts) == len(self.store.spec.codes)
         if not complete and now < deadline:
             return "waiting"
@@ -146,7 +147,8 @@ class MonitorRunner:
                 "target": self.store.target, "send_before": send_before.isoformat(),
                 "status": "pending",
                 "message": record["selected"], "attempts": [],
-                "card": render_card(message, evaluation, previous_totals=state.events.recent_total, replay=self._replay),
+                "card": render_card(message, evaluation, previous_totals=state.events.recent_total,
+                                    minute_bars=minute_bars, replay=self._replay),
             }
         record["notification"] = delivery["status"] if delivery is not None else (
             "expired" if message is not None and may_enqueue else "record_only"

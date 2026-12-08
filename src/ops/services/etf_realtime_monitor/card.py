@@ -1,7 +1,10 @@
 """Render a selected ETF notification as a Feishu JSON 2.0 card."""
 
+from collections.abc import Mapping
 from fractions import Fraction
 from statistics import median
+
+from src.foundation.realtime.etf_rt_min import EtfMinuteBar
 
 from .decisions import SINGLE_FIRST, TOTAL_FIRST, TOTAL_REPEAT, TOTAL_UPGRADE, Message
 from .rules import Metric, MinuteEvaluation
@@ -88,6 +91,16 @@ def _group_panel(group: str, color: str, synchronized: bool, rows: list[tuple[st
     }
 
 
+def _direction_color(codes: tuple[str, ...], minute_bars: Mapping[str, EtfMinuteBar]) -> str:
+    colors = set()
+    for code in codes:
+        bar = minute_bars.get(code)
+        if bar is None or bar.open is None or bar.close is None or bar.close == bar.open:
+            return "grey"
+        colors.add("red" if bar.close > bar.open else "green")
+    return colors.pop() if len(colors) == 1 else "grey"
+
+
 def _repeat_details(
     minute: int, current: Metric, previous_totals: tuple[tuple[int, Metric], ...],
 ) -> list[tuple[str, str]]:
@@ -143,6 +156,7 @@ def render_card(
     evaluation: MinuteEvaluation,
     *,
     previous_totals: tuple[tuple[int, Metric], ...] = (),
+    minute_bars: Mapping[str, EtfMinuteBar] | None = None,
     replay: bool = False,
 ) -> dict:
     kinds = {candidate.kind for candidate in message.candidates}
@@ -153,10 +167,11 @@ def render_card(
     groups = message.signature[1]
     pairs = _selected_pairs(message, evaluation)
     pair = next(iter(pairs.items()), None)
+    color = "blue" if message.level == "总量异动" else _direction_color(tuple(preferred), minute_bars or {})
+    tag_color = "neutral" if color == "grey" else color
     details: list[tuple[str, str]] = []
     if message.level == "总量异动":
         tag = next(kind for kind in (TOTAL_REPEAT, TOTAL_UPGRADE, TOTAL_FIRST) if kind in kinds)
-        color = "red"
         metric = evaluation.total
         count = sum(metric.status == "hit" for metric in evaluation.groups.values())
         headline = f"{pair[0]}两只 ETF 同步放量" if tag == TOTAL_REPEAT and pair else f"{count} 个指数成交额过线"
@@ -170,7 +185,7 @@ def render_card(
         if tag == TOTAL_REPEAT:
             details.extend(_repeat_details(message.minute, metric, previous_totals))
     elif message.level == "指数异动":
-        tag, color = message.level, "orange"
+        tag = message.level
         if pair:
             group, codes = pair
             first, second = (signals[code, 1] for code in codes)
@@ -189,7 +204,7 @@ def render_card(
             for signal in (first, second)
         )
     else:
-        tag, color = (SINGLE_FIRST if SINGLE_FIRST in kinds else message.level), "blue"
+        tag = SINGLE_FIRST if SINGLE_FIRST in kinds else message.level
         primary = max(preferred.values(), key=lambda signal: signal.metric.excess)
         group = next(name for name, codes, _ in groups if primary.code in codes)
         headline = f"{primary.code} · {group}"
@@ -219,7 +234,7 @@ def render_card(
             code = message.contributors[group]
             rows.append((code, "<font color='grey'>主要贡献</font>"))
             details.append((f"{code} · 1 分钟成交额", _money(evaluation.single[code][1].amount)))
-        elements.append(_group_panel(group, color, group in pairs, rows))
+        elements.append(_group_panel(group, tag_color, group in pairs, rows))
     elements.append(_detail_panel(details))
 
     hours, minutes = divmod(message.minute, 60)
@@ -232,7 +247,7 @@ def render_card(
             "subtitle": {"tag": "plain_text",
                          "content": f"{evaluation.input.day.isoformat()} {hours:02d}:{minutes:02d} · 北京时间"},
             "text_tag_list": [
-                {"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": color},
+                {"tag": "text_tag", "text": {"tag": "plain_text", "content": tag}, "color": tag_color},
             ],
         },
         "body": {"padding": "12px", "vertical_spacing": "8px", "elements": elements},
