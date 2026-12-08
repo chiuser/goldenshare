@@ -174,6 +174,8 @@ Biz 只依赖以下端口：`EmbeddingPort.embed()`、`NliClassifierPort.classif
 
 处理顺序：确定性清洗 → 精确去重 → embedding/事件聚类 → mDeBERTa 多标签与初排 → 有界 Qwen → NLI 摘要核验 → 最终排序。
 
+上述顺序为原设计。Prod 快讯、通讯的实际清洗链路、代码对应关系及第一期改造后的内部架构见 [新闻原稿清洗总方案](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-cleaning-plan-v1.md)。
+
 禁止让模型直接写 0–100 分；它只返回 schema 固定的档位、证据和置信度。任意非法 JSON、超长输出、证据越界或 Prompt 注入迹象都转 reason code。
 
 M0 已冻结 discovery batch 为 500、摘要资格默认阈值为正文 800 字、HDD 一期容量预算为 10 GiB/年。800 字只是进入摘要候选的必要条件，仍须先通过事件选择和重分析预算；不得把全部长文直接交给生成模型。
