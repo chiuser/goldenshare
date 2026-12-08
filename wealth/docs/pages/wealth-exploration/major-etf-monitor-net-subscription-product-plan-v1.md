@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**开发与本机验收阶段已收尾。** 本机桌面页和 API 已验收，每日自动筛查已完成开发与隔离审计。正式 DG 自动接续待试运行验证。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [阶段性收尾](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-stage-closeout)
+**2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
 ## 1. 目标和范围
 
@@ -55,7 +55,7 @@
 
 筛查校准样本使用名单外的华宝国防军工 ETF（`512810.SH`）。DG 份额从 2025-06-19 的 51,179.17 万份变为 06-20 的 102,358.35 万份，单位净值由 1.2098 元变为 0.5983 元，估算规模约从 6.19 亿元变为 6.12 亿元。基金公司确认 06-20 日日终拆分；本机复权因子到下一开市日 06-23 才变化。若把 06-20 照常相减，会多算约 3.06 亿元。按确认规则，06-20 留空，06-23 与 06-20 用同单位比较，结果约为 −0.07 亿元。样本用于校准和验收，固定 14 只的正式验收窗口内适用事件另行核对。 [份额拆分结果公告](https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-06-23/512810_20250623_MN62.pdf)
 
-**每日筛查已通过开发审计。** 单日 ETF 份额规模 Raw 作业发布成功并通过现有两项检查后，由 DG 触发独立筛查作业。首版按份额与单位净值各自至少相差 `1.05` 倍且反向、两者乘积的变化在 ±5% 内列入待复核。固定 14 只在已验收三个月窗口内的 840 个单只交易日对比为 0 条命中，已知拆分样本命中。待复核证据查 DG 的筛查作业日志，人工可按一个交易日重跑，补读随后发布的复权因子。正式日更试运行和筛查启用分别验收。[筛查实施 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-daily-screening)
+**每日筛查已在正式 DG 验收。** 单日 ETF 份额规模 Raw 作业发布成功并通过现有两项检查后，由 DG 触发独立筛查作业。首版按份额与单位净值各自至少相差 `1.05` 倍且反向、两者乘积的变化在 ±5% 内列入待复核。固定 14 只在已验收三个月窗口内的 840 个单只交易日对比为 0 条命中，已知拆分样本命中。待复核证据查 DG 的筛查作业日志，人工可按一个交易日重跑，补读随后发布的复权因子。 [筛查实施 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-daily-screening)
 
 ## 5. 接口安排与验收
 
