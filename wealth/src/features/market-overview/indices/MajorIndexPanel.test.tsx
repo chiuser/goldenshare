@@ -63,9 +63,9 @@ describe("MajorIndexPanel intraday charts", () => {
     expect(points(shanghai)?.at(-1)).toBe("98.00,1.15");
     expect(points(entrepreneurship)?.every((value) => value.endsWith(",7.00"))).toBe(true);
     expect(beijing.querySelector("svg")).toBeNull();
-    expect(shanghai.querySelector(".index-change.up svg")).toHaveAttribute("aria-hidden", "true");
-    expect(shenzhen.querySelector(".index-change.down polyline")).toHaveAttribute("stroke", "currentColor");
-    expect(entrepreneurship.querySelector(".index-change.flat svg")).toBeInTheDocument();
+    expect(shanghai.querySelector(".index-card-content > .index-intraday-line.up")).toHaveAttribute("aria-hidden", "true");
+    expect(shenzhen.querySelector(".index-intraday-line.down polyline")).toHaveAttribute("stroke", "currentColor");
+    expect(entrepreneurship.querySelector(".index-intraday-line.flat")).toBeInTheDocument();
     fireEvent.click(shanghai.querySelector(".index-intraday-line")!);
     expect(select).toHaveBeenCalledWith("000001.SH");
   });

@@ -1,8 +1,9 @@
 interface MajorIndexSparklineProps {
   closes: readonly number[];
+  colorClass: string;
 }
 
-export function MajorIndexSparkline({ closes }: MajorIndexSparklineProps) {
+export function MajorIndexSparkline({ closes, colorClass }: MajorIndexSparklineProps) {
   const low = Math.min(...closes);
   const range = Math.max(...closes) - low;
   const points = closes.map((close, index) => {
@@ -12,7 +13,7 @@ export function MajorIndexSparkline({ closes }: MajorIndexSparklineProps) {
   }).join(" ");
 
   return (
-    <svg className="index-intraday-line" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <svg className={`index-intraday-line num ${colorClass}`} viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true" focusable="false">
       <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round"
         strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
     </svg>

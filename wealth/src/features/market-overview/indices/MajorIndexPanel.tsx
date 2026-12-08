@@ -41,6 +41,7 @@ export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMe
         <div className="index-grid">
           {rows.map((index, indexNumber) => {
             const closes = closesByCode?.get(index.code);
+            const colorClass = directionClass(index.direction);
             return (
               <button
                 className={indexNumber === 0 ? "index-card selected" : "index-card"}
@@ -48,15 +49,17 @@ export function MajorIndexPanel({ viewState, indices, intradayTradeDate, errorMe
                 type="button"
                 onClick={() => onIndexSelect(index.code)}
               >
-                <span className="index-name">
-                  <span>{index.name}</span>
-                  <span className="num muted">{index.code}</span>
-                </span>
-                <strong className={`index-point num ${directionClass(index.direction)}`}>{renderPoint(index.point)}</strong>
-                <span className={`index-change num ${directionClass(index.direction)}`}>
-                  <span>{renderChange(index.change)}</span>
-                  <span>{renderChangePct(index.pct)}</span>
-                  {closes ? <MajorIndexSparkline closes={closes} /> : null}
+                <span className="index-card-content">
+                  <span className="index-name">
+                    <span>{index.name}</span>
+                    <span className="num muted">{index.code}</span>
+                  </span>
+                  <strong className={`index-point num ${colorClass}`}>{renderPoint(index.point)}</strong>
+                  <span className={`index-change num ${colorClass}`}>
+                    <span>{renderChange(index.change)}</span>
+                    <span>{renderChangePct(index.pct)}</span>
+                  </span>
+                  {closes ? <MajorIndexSparkline closes={closes} colorClass={colorClass} /> : null}
                 </span>
               </button>
             );
