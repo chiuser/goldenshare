@@ -6,9 +6,9 @@ from datetime import date
 import json
 import re
 
+from .cleaning import CleanedArticle, clean_article
 from .interest_screening import INTEREST_RULES, check_evidence
-from .review_prelabel import build_review_input
-from .screening_agent import EvidenceError, evidence_sections, normalize, policy_stage
+from .screening_agent import EvidenceError, normalize, policy_stage
 
 
 POLICY_ACTOR = r"中共中央办公厅[、，和及]国务院办公厅|中办[、，和及]国办|国务院(?:办公厅)?|全国人大常委会|最高人民法院|最高人民检察院"
@@ -92,18 +92,22 @@ class Article:
     sections: dict[int, str]
     original_url: str | None = None
     title_only: bool = False
+    cleaned: CleanedArticle | None = None
 
     @classmethod
     def from_row(cls, number: int, row: dict) -> Article:
-        title, body, _ = build_review_input(row["title"], row["body"])
-        heading = re.match(r"^【([^】]+)】\s*", body)
-        if heading and normalize(heading[1]) in {normalize(title), normalize(row["display"])}:
-            body = body[heading.end():].strip()
-        title_only = bool(title) and (not body or normalize(body).strip("|：:。！？") ==
-                                      normalize(title).strip("|：:。！？"))
+        cleaned = clean_article(row["title"], row["body"], row["source"] or "")
         return cls(number, row["id"], row["published_at"], row["source"] or "",
-                   row["display"], row["representative"], evidence_sections("", body),
-                   row.get("original_url"), title_only)
+                   cleaned.display_title or "", row["representative"],
+                   {sentence.number: sentence.text for sentence in cleaned.sentences},
+                   row.get("original_url"), cleaned.body_state == "TITLE_ONLY", cleaned)
+
+    @property
+    def section_headings(self):
+        headings = {block.number + 1: (block.heading_number, block.text)
+                    for block in self.cleaned.blocks if block.heading_number is not None}
+        return {sentence.number: headings[sentence.block_number] for sentence in self.cleaned.sentences
+                if sentence.block_number in headings}
 
     @property
     def byline(self) -> str:
@@ -259,12 +263,20 @@ def validated(response, members):
     return checked
 
 
-def extract_batches(members, infer, *, instruction=INSTRUCTION, encode=grammar, decode=validated):
+def extract_batches(members, infer, *, instruction=INSTRUCTION, encode=grammar, decode=validated, headings=None):
     """Yield completed chunks, including explicit failures at the smallest input."""
-    payload = "\n".join(
-        f"#{number}\n" + "\n".join(f"S{ref} {line}" for ref, line in sections.items())
-        for number, sections in members.items()
-    )
+    lines = []
+    for number, sections in members.items():
+        lines.append(f"#{number}")
+        included = set()
+        for ref, line in sections.items():
+            if heading := (headings or {}).get(number, {}).get(ref):
+                heading_number, title = heading
+                if heading_number not in included:
+                    lines.append(f"H{heading_number} {title}")
+                    included.add(heading_number)
+            lines.append(f"S{ref} {line}")
+    payload = "\n".join(lines)
     try:
         response = infer(instruction, payload, encode(members), len(members))
         if response is not None:
@@ -273,7 +285,7 @@ def extract_batches(members, infer, *, instruction=INSTRUCTION, encode=grammar, 
     except EvidenceError:
         pass
     items = list(members.items())
-    config = {"instruction": instruction, "encode": encode, "decode": decode}
+    config = {"instruction": instruction, "encode": encode, "decode": decode, "headings": headings}
     if len(items) > 1:
         middle = len(items) // 2
         yield from extract_batches(dict(items[:middle]), infer, **config)

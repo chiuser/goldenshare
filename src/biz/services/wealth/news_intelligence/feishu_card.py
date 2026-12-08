@@ -10,6 +10,7 @@ import re
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
+from .cleaning import duplicate_title_end
 from .digest_grouping import group_ranked_items
 
 
@@ -37,6 +38,7 @@ class NewsCardItem:
     attribution: str = ""
     category: str = ""
     subject: str = ""
+    summary_limit: int | None = None
 
     def __post_init__(self) -> None:
         _beijing(self.published_at)
@@ -86,9 +88,13 @@ def build_instant_card(item: NewsCardItem, *, historical_test: bool = False, all
     if item.original_url is None and not allow_missing_url:
         raise ValueError("即时播报需要已核对的 HTTPS 原文链接")
     label, color = _URGENT_STYLES[item.urgency]
-    elements = [_markdown(f"**{_text(item.title)}**", "heading")]
-    if item.summary:
-        elements.append(_markdown(_text(item.summary)))
+    elements = []
+    if item.title:
+        elements.append(_markdown(f"**{_text(item.title)}**", "heading"))
+    summary = item.summary.strip()
+    summary = summary[duplicate_title_end(item.title, summary):].lstrip()
+    if summary:
+        elements.append(_markdown(_text(summary[:item.summary_limit])))
     byline = " · ".join(_text(value) for value in (item.source, item.attribution) if value)
     elements.append(_markdown(byline, "notation"))
     if item.original_url is not None:
@@ -108,7 +114,7 @@ def _digest_element(item: NewsCardItem, start, end, *, grouped, allow_missing_ur
     published_at = _beijing(item.published_at)
     if not start <= published_at < end:
         raise ValueError("新闻发布时间超出简报窗口")
-    headline = f"**{_text(item.title)}**"
+    headline = f"**{_text(item.title)}**" if item.title else _text(item.summary[:item.summary_limit])
     if item.urgency in _URGENT_STYLES:
         label, color = _URGENT_STYLES[item.urgency]
         headline = f"<text_tag color='{color}'>{label}</text_tag> {headline}"

@@ -100,11 +100,12 @@ def validated(response, members, *, verify=False):
     return findings
 
 
-def extract_batches(members, infer, *, verify=False):
+def extract_batches(members, infer, *, verify=False, headings=None):
     return screen.extract_batches(
         members, infer, instruction=VERIFY_INSTRUCTION if verify else INSTRUCTION,
         encode=lambda rows: grammar(rows, verify=verify),
         decode=lambda response, rows: validated(response, rows, verify=verify),
+        headings=headings,
     )
 
 

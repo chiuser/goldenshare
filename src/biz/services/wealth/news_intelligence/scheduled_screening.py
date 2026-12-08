@@ -90,14 +90,19 @@ def digest_items(rows, slot: DigestSlot, accepted_instant: set[str]) -> list[dic
             entry = {"event_id": key, "title": row["title"], "published_at": row["published_at"],
                      "source": row["source"], "urgency": event["urgency"],
                      "instant_accepted": key in accepted_instant}
+            if row.get("source_display"):
+                entry["source_display"] = row["source_display"]
             if "score" in event:
                 entry.update(score=event["score"], actor=event["actor"], phase=event["phase"],
                              confirmation=event["confirmation"], category=event_category(event),
                              subject=event.get("subject") or event["actor"] or "")
-            original_url = (event.get("evidence_source") or {}).get("url") or row.get("original_url")
+            evidence_source = event.get("evidence_source")
+            if evidence_source:
+                entry["evidence_source"] = evidence_source
+            original_url = (evidence_source or {}).get("url") or row.get("original_url")
             if original_url:
                 entry["original_url"] = original_url
-            if key not in accepted_instant:
+            if key not in accepted_instant or not row["title"]:
                 entry["evidence"] = event["evidence"]
             if key not in unique or (
                 digest_rank(entry) < digest_rank(unique[key]) if "score" in entry

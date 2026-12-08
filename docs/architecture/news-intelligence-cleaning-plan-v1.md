@@ -1,6 +1,6 @@
 # Goldenshare 新闻原稿清洗总方案 v1
 
-2026-12-07 校准现状，依据为代码和 Prod 冻结样本。产品优化第一期为待评审设计。
+2026-12-07 校准改造前的 Prod 流程。2026-12-08 一期代码完成本地实现和验证，真实冻结批次及模型耗时仍待 Prod 隔离验收。逐项对照见[一期 LLD 的开发审计](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-cleaning-low-level-design-v1.md#9-开发结果与独立审计)。
 
 ## 1. 目标与范围
 
@@ -10,7 +10,7 @@
 
 端到端顺序为原稿清洗、去重、重要性评分、排序排版、发送。本文负责第一阶段，以及飞书卡片消费清洗结果时的一处重复展示检查。跨来源事件合并、评分阈值、自动补证的触发条件、播报时点与发送防重继续由新闻 Agent 主方案管理。新闻联播按有序完整稿排版，走独立入口。 [新闻 Agent 总体方案](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-digest-feishu-plan-v1.md) · [正式筛选及发送低层设计](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-digest-feishu-low-level-design-v1.md#L514)
 
-## 2. 当前实际流程
+## 2. 一期改造前的 Prod 实际流程
 
 ### 2.1 现状流程图
 

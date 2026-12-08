@@ -7,26 +7,13 @@ from datetime import datetime
 import json
 from pathlib import Path
 
+from src.biz.services.wealth.news_intelligence.cleaning import source_display_name
 from src.biz.services.wealth.news_intelligence.digest_grouping import event_category
 from src.biz.services.wealth.news_intelligence.feishu_card import (
     NewsCardItem,
     build_digest_card,
     build_instant_card,
 )
-
-
-# Display names for the src values in the Tushare news flash contract.
-_SOURCES = {
-    "sina": "新浪财经",
-    "wallstreetcn": "华尔街见闻",
-    "10jqka": "同花顺",
-    "eastmoney": "东方财富",
-    "yuncaijing": "云财经",
-    "fenghuang": "凤凰新闻",
-    "jinrongjie": "金融界",
-    "cls": "财联社",
-    "yicai": "第一财经",
-}
 
 
 def main() -> None:
@@ -49,7 +36,7 @@ def main() -> None:
         items[key] = NewsCardItem(
             title=details["title"],
             published_at=datetime.fromisoformat(row["published_at"]),
-            source=_SOURCES.get(row["source"], row["source"]),
+            source=row.get("source_display") or source_display_name(row["source"]),
             original_url=details["original_url"],
             urgency=event["urgency"],
             link_label=details.get("link_label", "查看原文"),

@@ -149,19 +149,21 @@ def evidenced_phase(fact, phase):
     return phase
 
 
-def _verify(article, event, pages, infer):
-    headline = title_query(article.display)
-    usable = [(page, sections) for page in pages if (sections := _readable_sections(page, headline))]
+def _verify(article, event, pages, infer, headline):
+    fact_hint = event["evidence"][:250]
+    match_text = headline or fact_hint
+    usable = [(page, sections) for page in pages if (sections := _readable_sections(page, match_text))]
     members = dict(enumerate(usable, 1))
     if not members:
         return [], []
     interviews = {n: candidate for n, (page, sections) in members.items()
-                  if (candidate := _attributed_candidate(page, headline, sections))}
+                  if headline and (candidate := _attributed_candidate(page, headline, sections))}
     for number, (fact, attribution, _) in interviews.items():
         page, sections = members[number]
         members[number] = page, {ref: sections[ref] for ref in sorted({fact, attribution})}
     payload = "\n".join([
-        f"原稿日期 {article.published_at[:10]}\n原稿标题 {headline}\n原稿进展 {event['evidence'][:250]}",
+        f"原稿日期 {article.published_at[:10]}\n原稿标题 {headline}\n"
+        f"{'原稿进展' if headline else '原稿事实线索'} {fact_hint}",
         *(f"网页 {n} {page['title']} 网页标注日期 {page['published']} 出处栏 {page.get('credit', '')}\n" +
           (f"具名候选 事实 S{interviews[n][0]}，归属 S{interviews[n][1]}，"
            f"消息来源 {interviews[n][2]}。核对事实句是否确为本次进展。\n" if n in interviews else "") +
@@ -191,7 +193,7 @@ def _verify(article, event, pages, infer):
         lead = f"{fact}\n{attribution}"
         witness = re.search(re.escape(actor) + rf"[^。；]{{0,30}}(?:{ATTRIBUTION})", attribution) if actor else None
         named_interview = interviews.get(number) == (fact_ref, source_ref, actor)
-        if ((not witness and not named_interview) or abs(fact_ref - source_ref) > 2 or title_overlap(headline, fact) == 0
+        if ((not witness and not named_interview) or abs(fact_ref - source_ref) > 2 or title_overlap(match_text, fact) == 0
                 or re.search(r"另一起|另一事件|与此无关", lead) or stage == "未证实"
                 or re.search(screen.ANONYMOUS + r"|未经证实|未获确认|尚未证实|网传", lead)):
             record["verdict"] = "正文未验证发布方或有未证实表述"
@@ -238,7 +240,7 @@ def recover_event(article, event, reader, infer, deadline):
                 audit["checked"].append({"url": url, "verdict": "无法读取正文"})
         if not pages:
             return None
-        accepted, checked = _verify(article, event, pages, infer)
+        accepted, checked = _verify(article, event, pages, infer, headline)
         audit["checked"].extend(checked)
         if accepted:
             selected = accepted[0]
@@ -248,6 +250,10 @@ def recover_event(article, event, reader, infer, deadline):
     original_url = public_url(article.original_url or "", EVIDENCE_DOMAINS)
     if original_url and (recovered := verify([(original_url, "原稿链接")])):
         return recovered
+    if not headline:
+        reason = "原稿链接未确认该进展，缺少可检索标题" if original_url else "缺可用标题或原稿链接"
+        return {**event, "eligible": False, "urgency": "REGULAR", "confirmation": "待补证",
+                "recovery": {**audit, "reason": reason}}
 
     # The two engines are merged by the reader before any model review.
     normalized = re.sub(r'[：:“”"《》，、？?]+', "", headline)
@@ -290,8 +296,9 @@ def recover_events(article, events, reader, infer, deadline):
 
 def prefetch_evidence(articles_and_events, reader, deadline):
     reader.prefetch(
-        (title_query(article.display) for article, events in articles_and_events
+        (headline for article, events in articles_and_events
          if not public_url(article.original_url or "", EVIDENCE_DOMAINS)
+         and (headline := title_query(article.display))
          and any(needs_recovery(article, event) for event in events)),
         deadline,
     )

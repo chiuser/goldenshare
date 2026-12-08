@@ -146,7 +146,7 @@ docs/
 - [Serving Light 现行读取与刷新边界](/Users/congming/github/goldenshare/docs/architecture/core-serving-light-design-v1.md)
 - [新闻智能分类、摘要、排序与飞书推送方案 v1（已完成评审并形成 LLD；尚未开发或执行 M1）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-digest-feishu-plan-v1.md)
 - [新闻智能分类、摘要、排序与飞书推送 LLD v1（M0 数据/容量盘点已完成；模型基准待单独授权）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-digest-feishu-low-level-design-v1.md)
-- [Goldenshare 新闻原稿清洗总方案 v1（Prod 现状、一期待评审、内部架构）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-cleaning-plan-v1.md)
+- [Goldenshare 新闻原稿清洗总方案 v1（一期已本地实现，待 Prod 隔离验收）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-cleaning-plan-v1.md)
 - [Goldenshare 新闻原稿清洗一期低层设计 v1（代码接线、测试及开工审计）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-cleaning-low-level-design-v1.md)
 - [新闻智能简报 M0 只读测量报告（2026-09-24；30 窗口、HDD/硬件与来源门禁）](/Users/congming/github/goldenshare/docs/architecture/news-intelligence-digest-feishu-m0-readonly-validation-2026-09-24.md)
 - [新闻关联与股票详情事件展示维护说明（已合并技术方案；2026-09-01/09-09 两阶段结案）](/Users/congming/github/goldenshare/docs/architecture/news-stock-linking-low-level-design-v1.md)

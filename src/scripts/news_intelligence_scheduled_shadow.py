@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 import fcntl
 import json
@@ -35,18 +36,20 @@ def run_frozen(args, ledger, started):
     if end.minute % 15 or end.second or end.microsecond:
         raise ValueError("筛选批次必须结束于北京时间的整刻钟")
     runtime = replay.archived_runtime(args.runtime)
-    articles = replay.load_articles(args.snapshot, args.snapshot_sha256)
+    loaded = replay.load_articles(args.snapshot, args.snapshot_sha256)
     if not ledger.begin_batch(end, args.snapshot_sha256):
         return {"status": "REUSED", "batch": end.isoformat()}
     use_scores = getattr(args, "importance_scoring", False)
     scoring_paths = replay.scoring_paths() if use_scores else ()
     binding = {
         "snapshot_sha256": args.snapshot_sha256, "model_sha256": runtime.MODEL_SHA,
+        "cleaning_version": replay.cleaning.CLEANING_VERSION,
         **({"score_version": replay.importance_scoring.VERSION} if use_scores else {}),
         "code": {path.name: runtime.sha(path) for path in (
             Path(__file__), Path(scheduled_shadow.__file__), Path(scheduled_screening.__file__),
             Path(replay.__file__), Path(replay.screen.__file__), Path(replay.interest_screening.__file__),
             Path(replay.screening_agent.__file__), Path(replay.qwen_server.__file__),
+            Path(replay.cleaning.__file__),
             args.runtime, args.runtime.with_name("run-llama.sh"), *scoring_paths,
         )},
     }
@@ -62,19 +65,22 @@ def run_frozen(args, ledger, started):
     before = runtime.host_status()
     if before["llama_pids"] or any(service["ActiveState"] != "active" for service in before["services"]):
         raise RuntimeError("模型端口并非空闲，或 Web/Ops 状态异常")
-    os.environ["NEWS_LLAMA_BINARY"] = str(runtime.ROOT / "runtime/llama.cpp/b11146/llama-server")
-    server = runtime.QwenLoopbackServer(
-        server_binary=args.runtime.with_name("run-llama.sh"), model_path=runtime.MODEL,
-        lock_path=runtime.ROOT / "tmp/m1-model.lock", port=runtime.PORT,
-    )
+    server = None
+    if loaded.has_visible_text:
+        os.environ["NEWS_LLAMA_BINARY"] = str(runtime.ROOT / "runtime/llama.cpp/b11146/llama-server")
+        server = runtime.QwenLoopbackServer(
+            server_binary=args.runtime.with_name("run-llama.sh"), model_path=runtime.MODEL,
+            lock_path=runtime.ROOT / "tmp/m1-model.lock", port=runtime.PORT,
+        )
     try:
-        with replay.monitor(runtime, server) as memory:
-            runtime.verify_model(runtime.MODEL)
-            with server, replay.evidence_reader(use_scores) as reader:
-                model = server if args.timeout_after is None else InjectedTimeout(server, args.timeout_after)
-                ready = time.time()
+        with (replay.monitor(runtime, server) if server is not None else nullcontext()) as memory:
+            if server is not None:
+                runtime.verify_model(runtime.MODEL)
+            with server or nullcontext(), replay.evidence_reader(use_scores and server is not None) as reader:
+                model = server if server is None or args.timeout_after is None else InjectedTimeout(server, args.timeout_after)
+                ready = time.time() if server is not None else started
                 summary = replay.run_round(runtime, model, run_dir, args.snapshot, binding, started, ready,
-                                           on_pending=ledger.record_instant, news_reader=reader)
+                                           on_pending=ledger.record_instant, news_reader=reader, loaded=loaded)
     finally:
         after = runtime.host_status()
         runtime.verify_port()
@@ -82,7 +88,7 @@ def run_frozen(args, ledger, started):
             raise RuntimeError("影子运行后服务状态或模型进程异常")
     outcomes = runtime.load_json(run_dir / "results.json")
     records = [{**outcomes[item.id], "published_at": item.published_at, "original_url": item.original_url}
-               for item in articles if item.id in outcomes]
+               for item in loaded.articles if item.id in outcomes]
     start_at = runtime.load_json(manifest)["started"]
     pending = runtime.load_json(run_dir / "pending.json")
     summary.update({

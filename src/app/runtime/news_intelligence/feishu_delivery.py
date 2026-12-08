@@ -12,6 +12,7 @@ from time import time
 
 from src.app.runtime.news_intelligence.scheduled_shadow import SimulatedReceipt
 from src.biz.services.wealth.market.trading_assistant.feishu_protocol import MAX_MESSAGE_BYTES
+from src.biz.services.wealth.news_intelligence.cleaning import source_display_name
 from src.biz.services.wealth.news_intelligence.digest_grouping import event_category
 from src.biz.services.wealth.news_intelligence.feishu_card import NewsCardItem, build_digest_card, build_instant_card
 from src.foundation.clients.public_news import EVIDENCE_DOMAINS, public_url
@@ -23,9 +24,9 @@ def card_item(row, event):
     actor, confirmation = event.get("actor"), event.get("confirmation")
     return NewsCardItem(
         title=row["title"], published_at=datetime.fromisoformat(row["published_at"]),
-        source=evidence_source.get("credit") or row["source"] or "来源未标注",
+        source=evidence_source.get("credit") or row.get("source_display") or source_display_name(row["source"]),
         original_url=url, urgency=event["urgency"],
-        summary=event.get("evidence", "")[:350],
+        summary=event.get("evidence", ""), summary_limit=350,
         attribution=" · ".join(filter(None, (actor, confirmation))),
         category=event_category(event) if "kind" in event else event.get("category", ""),
         subject=event.get("subject") or actor or "",

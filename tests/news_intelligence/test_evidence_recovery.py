@@ -84,6 +84,29 @@ def test_empty_original_then_same_development_in_authoritative_report():
     assert recovery.recover_event(a, result, reader, confirms, 0) is result
 
 
+@pytest.mark.parametrize("original_url", [None, ORIGINAL_URL])
+def test_no_title_keeps_fact_hint_local_and_only_verifies_the_allowed_original(original_url):
+    reader = Reader([page(ORIGINAL_URL)])
+    row = {"id": "body-only", "source": "yicai", "title": "", "display": TITLE, "body": TITLE + "。",
+           "published_at": "2026-12-06T15:00:00+08:00", "representative": True, "original_url": original_url}
+    original = Article.from_row(1, row)
+
+    def infer(*args):
+        assert "原稿事实线索 " + TITLE in args[1]
+        assert "具名候选" not in args[1]
+        return confirms(*args)
+
+    recovery.prefetch_evidence([(original, [assessed()])], reader, 0)
+    result = recovery.recover_event(original, assessed(), reader, infer, 0)
+    assert reader.prefetched == []
+    if original_url:
+        assert reader.calls == [("article", ORIGINAL_URL)]
+        assert result["eligible"] and result["evidence_source"]["url"] == ORIGINAL_URL
+    else:
+        assert reader.calls == [] and not result["eligible"]
+        assert result["recovery"]["reason"] == "缺可用标题或原稿链接"
+
+
 def test_origin_search_hit_without_body_leaves_room_for_next_readable_report():
     first_authority = "https://www.jiemian.com/article/bridge.html"
     reader = Reader([page(first_authority, "松桥大桥有一项待查的施工消息。"), page(REPORT_URL)],
@@ -285,6 +308,8 @@ def test_scored_window_recovers_before_pending_and_resumes_without_search(tmp_pa
     outcome = replay.run_round(runtime, None, tmp_path / "run", snapshot, binding, started, started,
                                news_reader=reader)
     assert outcome["pending"] == 1 and outcome["evidence_pending"] == 0
+    cleaned = runtime.load_json(tmp_path / "run" / "results.json")["a"]["cleaning"]
+    assert cleaned["body_state"] == "TITLE_ONLY" and cleaned["sentences"] == []
     items = runtime.load_json(tmp_path / "run" / "pending.json")
     assert next(iter(items.values()))["event"]["evidence_source"]["url"] == REPORT_URL
     assert replay.run_round(runtime, None, tmp_path / "run", snapshot, binding, started, started,
