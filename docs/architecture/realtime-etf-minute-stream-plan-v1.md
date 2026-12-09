@@ -2,7 +2,7 @@
 
 2026-12-06 阶段 1 记录。ETF 实时日线已在生产暂停。阶段 1 已完成离线开发，包含固定名单、K 线时间网格、Redis 行情读写、配置中心、请求处理及采集调度和恢复。Prod 工作目录当时部署 `cc157c2ec`，该版本的三项隔离 Redis 集成用例均通过。Prod 当时补齐默认关闭的 `etf_rt_min`，发布和应用版本均为 v1。
 
-2026-12-07 正式发布时，生产五周期采集 `etf_rt_min` 已启用，发布和应用版本均为 v3。[正式发布记录](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-live-launch) · [只采 1 分钟的待上线修正轮次](#etf-realtime-one-minute-correction)
+2026-12-07 正式发布时，生产五周期采集 `etf_rt_min` 已启用，发布和应用版本均为 v3。12 月 9 日完整交易日已核对生产只采 1 分钟线。[原正式发布记录](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-live-launch) · [只采 1 分钟的修正轮次](#etf-realtime-one-minute-correction)
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
@@ -193,6 +193,6 @@ Prod 主机核对部署 `cc157c2ec` 后，通过独立 Redis 7.0.15 临时实例
 
 ## 7. 修正轮次｜实时采集只保留 1 分钟
 
-离线开发与验证已完成，待生产切换。本轮将固定 14 只 ETF 的生产采集网格收缩为每天 241 个 `1min` 窗口。首次及补取仍为一批 14 只，使用当前时间网格、截止及领取规则。Redis 按北京时间 00:00 滚动，保留当天及前两个自然日的行情，交易日 D 的行情在 D+3 日 00:00 到期。配置中心展示实际采集周期，既有长周期 Redis 键按原到期时点退出。历史分钟维护仍按现行合同运行。
+生产已切换为固定 14 只 ETF、每天 241 个 `1min` 窗口。首次及补取仍为一批 14 只，使用当前时间网格、截止及领取规则。Redis 按北京时间 00:00 滚动，保留当天及前两个自然日的行情，交易日 D 的行情在 D+3 日 00:00 到期。配置中心展示实际采集周期，既有长周期 Redis 键按原到期时点退出。历史分钟维护仍按现行合同运行。2026-12-09 生产采集日志只有 1 分钟周期。Redis 当日 241 个窗口均收齐，保存 3,374 根，行情键到期时间为 12 月 12 日 00:00。[生产核对](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-correction-production-acceptance)
 
 采集、收盘归档和删表迁移须同轮交付。归档改为北京时间 15:05 读取已结算的监控证据，并删除重复的实时行情归档表和写入链路。执行位置、配置边界、时序、测试和回退以[修正轮次方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-monitor-collection-archive-correction)及[修正轮次 LLD §9](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-collection-archive-correction-lld)为准。§1–§6 保存五周期版本的实现与验收记录。

@@ -4,7 +4,7 @@
 
 [业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [上游行情 LLD](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md) · [消息卡原型](https://www.figma.com/design/oQk7no6QvBg4cNQKvyoAm0/Goldenshare-mobile?node-id=4-33)
 
-**独立修正轮次已完成离线开发与验证，待生产发布验收。** 原版上线记录和归档合同见 §7.3、§8，修正轮次的实现、验收和版本衔接见[第 9 节](#etf-monitor-collection-archive-correction-lld)。
+**独立修正轮次已在生产生效。** 只采 1 分钟、正式播报和 HDD 证据归档已经对账。15:05 定时器已同步，首次按新时刻自动落盘待验收。原版上线和归档记录见 §7.3、§8。[修正轮次生产验收](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-correction-production-acceptance)
 
 ## 1. 范围、入口与依赖
 
@@ -388,7 +388,7 @@
 
 ## 9. 修正轮次｜盘中只采 1 分钟线，HDD 只归档监控证据
 
-2026-12-07，离线开发与验证完成，待生产发布验收。原版采集器按五周期建网格，`MonitorRunner` 只读 `1min`，原版归档仍等待五个周期完成并写行情表。只改采集会让归档等待停采的窗口，采集、归档和删表迁移须在同一次发布交付。[原方案第 7 节](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-monitor-collection-archive-correction)
+2026-12-07 完成离线开发与验证。原版采集器按五周期建网格，`MonitorRunner` 只读 `1min`，原版归档仍等待五个周期完成并写行情表。只改采集会让归档等待停采的窗口，采集、归档和删表迁移须同轮交付。生产实测和定时器切换见 §9.6。[原方案第 7 节](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-monitor-collection-archive-correction)
 
 ### 9.1 只请求 1 分钟，配置页按实际采集范围显示
 
@@ -434,4 +434,12 @@
 1. 定向回归 190 项通过。统一采集器用模拟源站回包验证 09:30、14:00 和 15:00 的请求均为 `1MIN`，每次包含固定 14 只。配置接口、Redis 写入和到期、补取与重启、历史分钟入口均通过对应回归。定时器文件为北京时间 15:05，定时和手工入口均在隔离环境验证。生产定时器的实际触发时刻留待上线验收。
 2. 在隔离 Redis 和 PostgreSQL 中验证了行情过期后首次归档、缺只与迟到证据、同日并发及失败后重跑。迁移只删除行情归档表，保留三张证据表及原记录。外部依赖会阻止删表。降级按原 HDD 表空间还原表结构，并用隔离样本核对原记录能从备份恢复。
 3. 使用既有历史 1 分钟线重跑六天。修正前后逐分钟回放文件完全一致。11 月 25、26、27、30 日及 12 月 3、4 日依次为 13、11、30、25、6、30 条，共 115 条。各日滚动 30 分钟峰值依次为 6、5、7、6、3、8 条。11 月 26 日 14:53 的 `510310.SH` 单只首报，以及 11 月 27 日 13:07、13:27、13:34 的总量播报均保留。
-4. 生产库删表、实际出站请求和收盘定时运行待独立发布验收，按 §9.3 的专项步骤执行。
+
+<a id="etf-monitor-correction-production-acceptance"></a>
+
+### 9.6 生产验收与定时器同步
+
+1. 2026-12-09 完整交易日生产工作目录为包含方向配色的 `790a2bcdc`。实时采集日志只出现 `1min`，开盘和收盘采集窗口各收到 14 只。Redis 有 241 个已收齐的 1 分钟窗口、共 3,374 根 K 线。5、15、30、60 分钟当日窗口数为 0。行情窗口键到期为 12 月 12 日 00:00，监控投递键到期为 12 月 16 日 00:00。
+2. 12 月 9 日服务完成 237 个判断，飞书接受 8 条，管理员确认实收 8 条。当天生产定时器仍在 15:01 执行，落盘 `coverage=complete`、`bar_count=0`、237 条判断及 8 条成功投递，归档证据版本为 2。生产 PostgreSQL 迁移位置为 `20261207_000195`，重复实时行情表已不存在，历史分钟表及三张监控证据表仍在。三张证据表位于 `gs_raw_cold_hdd`，投递时刻和接受回执与 Redis 逐条相符。
+3. 12 月 10 日 00:30 首次同步误在旧定时器运行时重载了配置，systemd 随即提前启动归档。归档按收盘前规则返回 `before_market_close`，当天三张归档表只读计数均为 0，定时器回退。随后按 §9.3 先停定时器，再安装同一生产提交内的 unit、重载并启动定时器。00:31 核对已启用、等待中，下一次触发为北京时间 12 月 10 日 15:05，归档服务未因第二次同步启动。
+4. 生产切换已完成，整体验收剩余首次 15:05 自动执行记录和同日落盘对账。到时核对服务日志、HDD 日记录、237 个判断窗口及当日投递，并和 Redis 的回执逐条核对。归档命令按已结算状态记录实盘缺口。

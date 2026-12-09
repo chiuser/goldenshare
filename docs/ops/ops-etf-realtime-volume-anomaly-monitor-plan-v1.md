@@ -4,7 +4,7 @@
 
 [监控低层设计 v1](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [已评审的飞书卡片原型](https://www.figma.com/design/oQk7no6QvBg4cNQKvyoAm0/Goldenshare-mobile?node-id=4-33)
 
-**独立修正轮次已完成离线开发与验证，待生产发布验收。** 盘中只采固定 14 只的 1 分钟线，收盘 HDD 只存监控证据。修改范围、上线顺序和验收见[第 7 节](#etf-monitor-collection-archive-correction)。原生产发布行为和验收按原发布记录追溯。
+**独立修正轮次已在生产生效。** 盘中只采固定 14 只的 1 分钟线，收盘 HDD 只存监控证据。15:05 定时器已同步，首次按新时刻自动落盘待验收。[第 7 节](#etf-monitor-collection-archive-correction)
 
 ## 1. 目标与范围
 
@@ -206,7 +206,7 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 
 ## 7. 修正轮次｜盘中只采 1 分钟线，HDD 只归档监控证据
 
-**2026-12-07，离线开发与验证完成，待生产发布验收。** 本轮减少源站请求与重复落盘，盘中实时监控继续按既定规则判断及发送。前文保留原版实现和已执行记录。[本轮 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-collection-archive-correction-lld)
+**2026-12-10，生产采集、监控播报和证据归档已核对。** 12 月 9 日 14 只 ETF 的 241 个 1 分钟窗口均收齐，生产记录了 237 条判断，飞书实收、Redis 与 HDD 的 8 条投递逐条对上。12 月 10 日生产归档定时器已同步到北京时间 15:05，首次按新时刻落盘待核验。[生产验收记录](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-monitor-correction-production-acceptance)
 
 1. **盘中只请求 `1MIN`。** 固定 14 只 ETF 一次请求发给 Tushare，每次补取仍发同一名单。全天 241 个采集时点收到的有效 1 分钟线全部写入生产 Redis。行情按北京时间 00:00 滚动，保留当天及前两个自然日。异动判断在上午 09:31–11:30 的 120 个时点和下午 13:01–14:57 的 117 个时点执行，共 237 次。每个时点判断一次是否触发通知。每日采集窗口由 `241 + 48 + 16 + 8 + 4 = 317` 收缩到 `241`，少 76 个窗口，实际请求数随补取变化。
 2. **需要长周期时再计算。** 本轮停止 5、15、30、60 分钟的实时源请求及 Redis 新写入。该四周期当前无判断用途，本轮无长周期计算服务或页面交付。2026-12-04 历史全日和 12 月 7 日实时样本中，合计 1,506 根可比长周期 K 线的开高低收、成交量、成交额全部与同源直接取得的结果一致。长周期按上午与下午各自收线，09:30 独立，窗口缺分钟则注明不完整。历史任务 `etf_mins.maintain` 继续承担历史行情写入，盘前仍读取完整的前 20 个交易日。
