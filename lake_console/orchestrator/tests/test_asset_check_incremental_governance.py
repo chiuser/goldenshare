@@ -743,6 +743,12 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         phase="DC_INDUSTRY_HIERARCHY_P1",
         retention_allowed=True,
     ),
+    "silver_dc_concept_classification": _rules(
+        ("silver_dc_concept_classification_core_check",),
+        category=KEEP_BLOCKING_DAGSTER,
+        phase="DC_CONCEPT_CLASSIFICATION_V1",
+        retention_allowed=False,
+    ),
     "raw_tushare_suspend_d": _rules(
         RAW_SUSPEND_D_CHECKS,
         category=MOVE_TO_SENSOR_LAKE_READINESS,

@@ -958,6 +958,14 @@ SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA = (
     ColumnContract("code_reference_trade_date", "DATE", "补齐 BK 代码所用 dc_index 交易日"),
 )
 
+SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA = (
+    ColumnContract("ts_code", "VARCHAR", "东方财富板块 BK 代码"),
+    ColumnContract("name", "VARCHAR", "参考交易日的东方财富板块名称"),
+    ColumnContract("board_type", "VARCHAR", "映射分类，允许概念板块、风格板块、特殊板块"),
+    ColumnContract("baseline_version", "VARCHAR", "批准的板块映射版本"),
+    ColumnContract("code_reference_trade_date", "DATE", "核对代码和名称所用 dc_index 交易日"),
+)
+
 PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA = (
     ColumnContract("sector_code", "VARCHAR", "当前行业板块 BK 代码"),
     ColumnContract("sector_name", "VARCHAR", "东方财富行业名称"),

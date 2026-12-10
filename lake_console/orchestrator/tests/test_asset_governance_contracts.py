@@ -38,6 +38,7 @@ from orchestrator.defs.assets.dc_daily_technical_serving import (
     ch_dc_daily_technical,
     prod_ch_dc_daily_technical,
 )
+from orchestrator.defs.assets.dc_concept_classification import silver_dc_concept_classification
 from orchestrator.defs.assets.dc_industry_hierarchy import silver_dc_industry_hierarchy
 from orchestrator.defs.assets.etf_basic import raw_tushare_etf_basic, silver_etf_basic
 from orchestrator.defs.assets.etf_daily import (
@@ -368,6 +369,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_namechange,
     silver_namechange,
     silver_stock_identity_map,
+    silver_dc_concept_classification,
     silver_dc_industry_hierarchy,
     raw_tushare_suspend_d,
     silver_stock_suspend_daily,
