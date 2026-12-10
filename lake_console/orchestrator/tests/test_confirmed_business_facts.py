@@ -25,6 +25,7 @@ from orchestrator.defs.confirmed_business_facts import (
     correct_fact,
     find_effective_facts,
     list_fact_history,
+    read_fact_revisions,
     register_fact,
     resolve_fund_status,
     revoke_fact,
@@ -207,6 +208,12 @@ def test_full_day_suspension_expires_on_resumption_and_can_be_revoked(registry, 
     with connect_confirmed_facts(writable=True) as db:
         revoke_fact(db, fact_id=registered["fact_id"], expected_revision=1, reason="测试撤销")
     assert not active_on(DAY_16)
+    with connect_confirmed_facts() as db:
+        recorded, = read_fact_revisions(
+            db, ((registered["fact_id"], 1), (registered["fact_id"], 99))
+        )
+    assert recorded.action == "confirm" and recorded.applies_on(DAY_16)
+    assert not recorded.applies_on(DAY_18)
 
 
 def test_registry_history_and_fresh_retry(registry):

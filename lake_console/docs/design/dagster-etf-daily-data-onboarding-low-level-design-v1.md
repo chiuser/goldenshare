@@ -6,6 +6,7 @@
 > 上位方案：`dagster-etf-daily-data-onboarding-plan-v1.md`
 > P0 证据：`dagster-etf-daily-data-onboarding-p0-audit-2026-09-02.md`
 > 开发目录：`lake_console/orchestrator`
+> 2026-12-10 补充 [基金日线零成交查证 LLD](#fund-daily-no-trade-verification-lld)，当前为设计阶段。
 
 ---
 
@@ -2464,3 +2465,153 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home curl --fail-with-body -sS
 2026-12-05 00:10:56（北京时间）正式检查通过，运行耗时 0.339 秒，新增检查记录 `1934555`，指向 12 月 4 日原 Silver 物化 `8608875`。应有 1,743 只，基金日线 Raw 匹配和 ETF 日线 Silver 实有各 1,743 只，缺失及 Silver 多余均为 0。通过日审计的只读汇总再核对，Raw 和 Silver 完整性均为 `complete`。两份行情文件及冻结的 ETF 基础信息文件的 SHA-256 与运行前一致，运行未产生新物化事件。 [正式运行](http://127.0.0.1:3000/runs/653afb5c-5e14-4de7-877c-bad6cb36fa12)
 
 隔离验证共 161 项通过，其中 7 项使用临时 PostgreSQL，另 154 项覆盖 Dagster 检查选择、停牌与缺码边界、旧复权因子规则和日审计。Dagster Definitions、Ruff 和文档完整性检查通过。正式登记后的单日只读查询含连接耗时 5.98 毫秒。代码位置刷新前后，现有 sensor 和 schedule 状态核对一致。
+
+<a id="fund-daily-no-trade-verification-lld"></a>
+
+## 2026-12-10 基金日线零成交查证 LLD
+
+本节落实[零成交查证方案](dagster-etf-daily-data-onboarding-plan-v1.md#fund-daily-no-trade-verification-plan)。阶段 1 复核留存证据并完成设计。阶段 2 交付人工运行的单交易日只读工具，阶段 3 再接入正式 Check 和日报。
+
+2026 年 12 月 10 日，管理员确认以交易所收市后的当日日线判断覆盖。沪市日线的原始成交量、成交额均为零时按零成交处理，取消大宗成交专项查询。深市仍按日报和同日精确收市快照区分精确零值与显示舍入。该口径用于基金日线 Raw 和 ETF 日线 Silver 的覆盖判断。
+
+<a id="fund-daily-stage1-evidence"></a>
+
+### 阶段 1 留存证据复核
+
+| 样本 | 原始响应复核 | 判定 |
+|---|---|---|
+| 沪市 12 月 9 日 5 只 LOF、12 月 7 日货币 ETF `511930.SH` | 12 月 9 日样本在次日 00:07 保存，5 只 `dayk` 都有正确交易日且原始成交量、成交额均为 0。12 月 7 日样本在当日 22:32 保存，日线的两项原值也为 0。此前针对 12 月 9 日 5 只的人工补查中，上交所两类大宗成交披露均成功返回 0 条。 | 按管理员确认的日线口径判为零成交。既有大宗披露补查仅用于记录历史人工核对。 [上交所基金日线入口](https://star.sse.com.cn/assortment/fund/lof/market/) |
+| 沪市 12 月 10 日盘中反例 | 当日 14:23 留存的 `501222.SH` 响应已含当日记录，成交量、成交额均为 0。同一响应没有 12 月 8 日记录。 | 区分盘中零值和目标日缺行。两者均待核实。 |
+| 深市 12 月 9 日 30 只 LOF | 次日 00:07 至 00:10 留存的当日报表，`cjgs`、`cjje` 均为 `0.00`。同日快照的 `marketTime` 均为 15:00，`amount=0`、`volume=null`、`now=null`、`volumeAhT=0`、`amountAhT=0`。精确快照补足日报的量额显示精度。 | 30 只确认零成交。采集时间已越过当日适用场次。`marketTime=15:00` 是本批零成交报价记录的时间。 [深交所交易规则第 3.5、3.6 节](https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf) |
+| 深市 12 月 9 日有成交对照 `159919.SZ` | 同日快照保留 15:30 的盘后数据，`amount=456432766.557` 元和 `amountAhT=9770.4` 元之和按万元两位小数为 45,644.25，与原日报一致。其 `tradingPhaseCode1/2` 和零成交样本都为 `00/00`。沪市有成交对照 `510300.SH` 的日线量额均为正。 | 两个市场的正值能证明有成交。深市阶段码和快照时间本身不足以证明全部场次已收市。 |
+| 12 月 8 日 34 只两层均缺 | 沪市 5 个公开日线响应无目标日。深市 29 份日报有当日记录，且两项都是 `0.00`，留存材料缺同日精确快照。 | 34 只待核实，扣除 0。 |
+
+本次以留存响应中的代码、官方记录日期、成交原值及原审计抓取批次为证据，本机文件时间仅用于交叉核对批次时段。隔离用例可标注这批留存响应的采集时段，正式证据保留由发起请求的程序当时记录的查询时点。12 月 9 日正式 Check 的 20 条样本属于留存完整缺码清单的 35 只。阶段 1 曾将 5 只沪市 LOF 留待核实，随后人工补查了大宗成交披露。按管理员最终确认的日线口径，沪深合计 35 只均可从当天应有名单扣除，基金日线 Raw 和 ETF 日线 Silver 各应有、实际 2,091 只，已确认缺少和待核实均为 0。
+
+<a id="fund-daily-audit-inputs"></a>
+
+### 阶段 2 同版缺码算法
+
+1. 新入口放在 `orchestrator.maintenance.etf_daily_no_trade_audit`。必填 `--date YYYY-MM-DD`、`--output-dir`，日期使用 Asia/Shanghai。线上需要显式提供单请求总超时 `--request-timeout-seconds`，有沪市候选时还需要提供近端日线的有限条数 `--sse-lookback-bars`。隔离回放用 `--evidence-dir` 读取已留存请求的原响应及捕获记录。中断续跑用 `--resume` 复用同一目录。只读正式事件、文件和业务事实，写入范围为本任务专用临时目录。
+2. 复用 [Dagster 日审计证据读取](../../orchestrator/src/orchestrator/defs/daily_data_audit/evidence.py#L134) 的单分区选择和 Check 目标物化校验。冻结该日 ETF 日线 Silver 物化和覆盖 Check，读取 Silver 的 `dagster/input_event_pointer/raw_tushare_fund_daily` 定位原基金日线 Raw。记录物化和覆盖 Check 的运行号、事件 ID、源数据一致性 Check 结果、两份日线的内容指纹及冻结的 ETF 基础信息引用和版本。按该条覆盖 Check 的 `confirmed_business_fact_versions` 原样回读全日停牌事实编号与版本，一次按主键查询，空名单时为零次。事实版本、日期或适用代码无法核实就保留数据版本待核实。 [现有版本判断](../../orchestrator/src/orchestrator/defs/daily_data_audit/summary.py#L651)
+3. 核对同日正式文件与发布版本后，复用 ETF 日线检查处理方式，两份行情分别固定到同一 DuckDB 会话的临时关系，用同一关系做内容指纹、结构、目标日和唯一键校验及差集计算。ETF 基础信息按原 `raw_snapshot_hash`、`silver_content_hash` 和 `reference_fingerprint` 校验冻结的 Raw/Silver 快照对，名单只用已验过的 Silver 行。文件是否被替换参考仓库的 `stat_version`，不得用当前最新的基础信息补证。获准的新版数据需要形成自己的报告。 [文件审计方式](../../orchestrator/src/orchestrator/defs/checks/etf_daily_checks.py#L526) · [ETF 基础信息快照核验](../../orchestrator/src/orchestrator/defs/io/etf_daily_silver_writer.py#L334) · [文件版本读取](../../orchestrator/src/orchestrator/defs/checks/daily_audit_coverage.py#L54)
+4. 用覆盖 Check 的共同条件从冻结的 ETF 基础信息取得应有集合。代码后缀在沪深，`exchange` 与后缀一致，`list_status='L'`，且非空 `list_date` 不晚于目标日。当日有效的全日停牌事实仅在两层都无日线时扣除。基金类型不另加过滤。设排除既有停牌后的应有集合为 `E`，同日两层代码为 `R` 和 `S`。保存 `E − R`、`E − S`，只查 `E − (R ∪ S)`。单侧缺码由前两个差集各去掉共同缺码得到。与同版 Check 对账时统一使用扣除零成交前的计数。诊断样本仅用于交叉核对。源数据一致性失败仍保留原诊断，单侧差异照实报告，零成交结论不消除这类异常。 [共同覆盖条件](../../orchestrator/src/orchestrator/defs/io/etf_daily_silver_writer.py#L658)
+5. 源请求前复核文件身份。结束和续跑时核对当日物化与 Check 标识、四个已绑定文件身份和本次候选名单，续跑重新计算同版名单。首次核对版本失败时停止官网请求。收尾发现版变时将本次覆盖结果标为待核实，保留原响应待新版本重新判断。
+
+只读入口复用现有 Dagster PostgreSQL 只读实例工厂和物化证据读取器。数据库连接禁止自动建表，并以只读事务打开。两份日线用任务目录的无磁盘溢出 DuckDB 连接核验，沿用现有基金日线覆盖计算，另读该计算的完整缺码集合。精确停牌版本查询使用已确认业务事实登记库的现有只读连接。隔离测试用本机临时实例、临时 Lake 及用户已留存的官网证据，现有正式资产、作业、传感器、Check 和日报不接入新工具。
+
+<a id="fund-daily-audit-baseline"></a>
+
+旧覆盖 Check 直接取 `expected_code_count`、`raw_matching_code_count`、`missing_expected_code_count` 和 `silver_extra_code_count`。新版覆盖 Check 的 `verification_status=evaluated` 时，应有数取 `eligible_before_no_trade_count`，原 Silver 缺少数取顶层 `missing_expected_code_count + no_trade_count`，Raw 匹配数与 Silver 多余数沿用顶层字段。被扣除的代码两层都无记录，所以只需还原应有数和缺少数。新版元数据缺失该组字段、状态未评估、两组计数自相矛盾或与同版文件重算不符时，标为输入待核实并停止请求。验收用 12 月 9 日的 2,126、2,091 和 35 验证，旧告警和扣除后的新版结果应得到同一份候选名单。
+
+### 阶段 2 官网请求与判定
+
+| 市场 | 请求和证据 |
+|---|---|
+| 上交所 | 对候选调用 `https://yunhq.sse.com.cn:32042/v1/sh1/dayk/{code}`，参数 `begin=-N`、`end=-1`、`select=date,close,volume,amount`，其中 `N` 为运行者显式给定的近端日线条数。按实际返回的 `code` 和记录日期匹配唯一一行，使用原始量额。现行常规安排以北京时间 15:30 后采集的目标日日线为证据，15:30 是适用 ETF 盘后固定价格交易的结束时间。每个代码只请求这一个日线窗口。若两项精确值均为 0，按零成交处理。有效正成交值判有成交。原始量额缺失、盘中抓取或未命中目标日时保留待核实。 [上交所基金日线入口](https://star.sse.com.cn/assortment/fund/lof/market/) · [上交所交易规则第 3.7 节](https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml) |
+| 深交所 | 对候选调用 `https://www.szse.cn/api/report/ShowReport/data`，使用 `SHOWTYPE=JSON`、`CATALOGID=1815_stock_snapshot`、`TABKEY=tab2`、`PAGENO=1`、`txtDMorJC=code`，`txtBeginDate` 与 `txtEndDate` 均为目标日。核对报表身份、单页及唯一准确的 `jyrq/zqdm`。量额为正可确认有成交。两项均显示 `0.00` 时，再请求 `https://www.szse.cn/api/market/ssjjhq/getTimeData`，使用 `marketId=1` 和 `code`，优先复用同日已留存的收市快照。现行常规交易安排用北京时间 15:30 后的采集时点，核对 `data.code` 及 `data.marketTime`。普通 LOF 的快照须到当日 15:00，适用 ETF 盘后固定价格交易的证券须有已覆盖该场次的快照，例如当日 15:30 的完整字段。`amount=0`、`volume` 明确为 0 或 `null`、`now=null`、`volumeAhT=0`、`amountAhT=0`，且日报两项均为 `0.00` 时判零成交。明确成交的精确字段可证明有成交，包括日报舍入为零的微量成交。如果同日证据有不能由精度差异解释的冲突，则待核实。 [深交所行情入口](https://www.szse.cn/market/trend/index.html) · [深交所交易规则第 3.6 节](https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf) |
+
+每条请求按响应实际日期及证券代码校验。缺目标日、错误代码、无法解析的字段、空响应、请求失败以及无法确认行情已收市时，均保留待核实。现行标准时段的依据是 2026 年 7 月 6 日起生效的交易规则。目标日碰到已知临时交易安排或未验证的历史规则时，使用已核实的源证据，否则待核实。累计量额按原精度解析，字段缺失和 JSON `null` 分开。前收、今收相等、报买报卖、阶段码及其他交易日的数据不单独参与零成交判定。官网结果用于覆盖判断，Tushare 无返回只在另有授权的归因检查中解释。
+
+深市同日有效报价的证券简称明确标有 LOF 时，采用 LOF 的收市时点。其余证券的快照按 15:30 核验收市时点。12 月 9 日的 30 只深市样本均由深交所响应的简称明确标为 LOF。
+
+### 单日报告与恢复
+
+请求开始前写 `report.partial.json`。每次尝试先记请求标识和开始时间，取得结果后把原响应和摘要落在 `responses/` 下，再更新草稿。摘要记录实际发送时间、取得响应时间和 SHA-256。各文件用同目录临时文件和原子替换提交。异常中断留下草稿，已开始但无完整响应的项按已尝试计入上次预算。下一次同日重建并核对输入身份、候选名单和原响应 SHA-256。原响应和摘要均已保存而草稿尚未更新时，从摘要恢复该项判定。只补缺少可用证据且仍在预算内的请求。发现输入换版时保留旧版草稿，用新目录重查。
+
+| `report.json` 首版字段 | 约定 |
+|---|---|
+| `schema_version`、`trade_date`、`run_status`、`started_at`、`finished_at` | `schema_version=1`，两时间字段带时区。`run_status` 为 `complete` 或 `input_unverified`，中断仅保留草稿及 `in_progress` 状态。已尝试、证据不足的候选属于待核实，允许完整报告包含待核实。 |
+| `inputs` | ETF 日线 Silver 及基金日线 Raw 物化 ID、覆盖 Check 的执行记录 ID 和运行号、源数据一致性 Check 的执行记录 ID 和结果、两份日线的内容指纹、冻结 ETF 基础信息的两份快照 URI、Raw/Silver 快照版本及引用指纹，以及分别绑定的四份文件身份、全日停牌事实版本和覆盖规则版本。 |
+| `counts`、`raw_missing_codes`、`silver_missing_codes`、`candidates[]` | 保存完整排序缺码清单及各层原应有数、原实有数、单侧缺码数、多余数和各类候选数。候选逐只含 `ts_code`、`status`（`no_trade`、`traded`、`unverified`）、`reason_code`、`evidence[]`。候选集合必须等于两层缺码交集，且等于三类代码去重后的并集。两层扣除后应有数仅减去 `no_trade`。版本待核实时，无法证明的计数为 `null`。 |
+| `candidates[].evidence[]` | 每个响应写入 `schema_version`、`publisher`、`url`、`request_params`、`ts_code`、`trade_date`、`queried_at`、`official_date_or_time`、`close_proof`（时段来源、适用结束时间、采集和快照时间）、`source_fields`（原字段、原类型、原值、单位）、`response_path`、`response_sha256`。响应路径以报告目录为相对根。候选状态和证据来源必须可用这些字段复算。后续登记用报告文件字节算 `report_sha256`，报告内不写自身哈希。 |
+| `requests` | 保存本次请求计划、单请求超时、本次及累计实际请求次数，按市场和来源拆分。每个已尝试的请求均记录成功、超时或其他失败。默认串行，无自动重试、重定向跟随或分页补拉。官网快照滚到其他日期时本次待核实，不能以重复请求消除错日。 |
+
+收尾从草稿和保存的原响应核对分组、计数、同版输入及摘要，原子写 `report.json`，完成后再清理草稿。版本无法验证时可写出 `input_unverified` 的诊断报告。后续正式登记只接受 `complete` 且逐项收市证据有效的报告。登记时将候选的 `status` 写入证据的 `trade_status`，附上完整报告的 SHA-256。
+
+离线回放目录使用同日报告的证据清单和原响应。读取其中的接口、参数、采集时点和摘要，从原响应复算结果。旧留存样本可在隔离测试中用已知批次时段构造回放清单。报告以 `requests.mode` 标明线上采集 `online` 或离线回放 `replay`。离线回放的网络请求为零，回放报告用于验收。
+
+### 正常执行、续跑和验收预算
+
+| 环节 | 上界与依据 |
+|---|---|
+| DG 和文件 | 一次一个交易日，按两层分区读发布及 Check，读一对冻结 ETF 基础信息快照，合计四个正式文件路径。按需一次批量读业务事实的指定版本。两份行情每次各形成一个临时关系，复用该关系计算指纹和集合。继续执行的文件和事件范围同首轮。最后读回按同日事件与四个文件身份验证，汇总复用已保存的结果。 |
+| 官网首轮 | 设沪市及深市共同缺码数分别为 `H`、`S`。沪市每只最多一次日线请求，深市每只一次日报，只有报表两项均为零且缺少保存的同日精确证据才补一次快照，合计至多 `H + 2 × S`。12 月 9 日为 `5 + 2 × 30 = 65` 次，12 月 8 日同规模估算为 `5 + 2 × 29 = 63` 次，各为首轮上界。零候选为零次。大宗成交专项请求为零次。 |
+| 单次时间和续跑 | 每个 HTTP 请求整体由运行者显式给定的秒数 `T` 限制，含连接、接收和完整响应读取。串行首轮的网络等待上界为 `(H + 2 × S) × T` 秒，另计本地读写。无已测的默认超时。续跑一次的请求上界为尚未取得可用证据的沪市窗口数、深市日报数、仍可能需要的深市快照数之和，网络等待按该数乘 `T`，每次由报告单独记录。 |
+| 证据验收 | 留存响应回放为零次官网请求。后续获准的单次真实合同验证可用沪市有成交样本一次请求，深市有成交且含盘后数据的样本两次请求，共至多 3 次，此项单列。12 月 9 日原文件的首尾保存时间相差约 137 秒，覆盖两市场候选和对照的 68 份响应。这是既有批次跨度，未量得单请求时延。 |
+
+### 阶段 2 开工评审与验收
+
+| 场景 | 应看到的结果 |
+|---|---|
+| 12 月 9 日留存证据回放 | 同版候选为 35 只，沪市 5 只仅凭合格的同日收市日线判定，深市 30 只用同日报道和精确快照判定。35 只均按零成交处理，两层各应有、实际 2,091 只，已确认缺少和待核实均为 0。留存回放使用完整候选清单，正式 Check 的 20 条诊断样本仅作对照。 |
+| 12 月 7 日及 8 日留存证据回放 | 沪市货币 ETF `511930.SH` 的同日收市日线原始成交量、成交额均为零，按零成交处理。12 月 8 日 34 只均待核实，零扣除。两日结果均不得跨日沿用。 |
+| 有成交、只缺一层、证据反例 | 分别用 `510300.SH`、`159919.SZ` 的留存正值在隔离样本移去两层日线，仍报告已确认缺少。覆盖仅缺 Raw、仅缺 Silver、月份滚动、盘中零、错日、错码、舍入零、报价未覆盖盘后、官方数据冲突和证据缺失。零成交不得消除单层差异。 |
+| 同版、恢复与边界 | 隔离输入覆盖旧告警、基础信息换版、任一日线文件在读取或请求期间替换、全日停牌事实更正后按原版本重现、候选为空、截断响应、部分请求失败和中断续跑。验收检查请求次数、状态、原始证据摘要和目录写入边界。 |
+
+管理员已确认阶段 2 的日线零成交口径并授权开发。开发范围为只读入口、同版计算及必要的证据读取与隔离测试，使用现有生产者的校验函数和 DuckDB 连接约束。12 月 9 日以 35 只均按零成交处理为验收预期。新增入口测试，并回归 [ETF 日线 Silver 检查](../../orchestrator/tests/test_etf_daily_silver_checks.py)、[ETF 日线 Silver 文件](../../orchestrator/tests/test_etf_daily_silver_writer.py)及[日审计证据](../../orchestrator/tests/test_daily_data_audit_evidence.py)。正式 Check、日报与登记库写入留在后续阶段。
+
+<a id="fund-daily-stage2-isolated-results"></a>
+
+### 阶段 2 隔离验收结果
+
+单日只读入口为 [`orchestrator.maintenance.etf_daily_no_trade_audit`](../../orchestrator/src/orchestrator/maintenance/etf_daily_no_trade_audit.py)。隔离测试使用实际 Dagster 事件记录和由现有生产者合同生成的临时 Parquet。旧 Check 和新版 Check 指向同一物化时，扣除前的对账计数与候选名单一致。测试另覆盖文件替换、只缺一层、盘中零值、部分查询失败和中断续跑。临时 PostgreSQL 核验停牌事实撤销后仍可按原版本读取。 [隔离入口测试](../../orchestrator/tests/test_etf_daily_no_trade_audit.py) · [事实版本测试](../../orchestrator/tests/test_confirmed_business_facts.py)
+
+用留存官网响应从实际命令入口回放。隔离 Lake 和 DG 事件按原日覆盖计数构造，官网原响应由工具重新解析。12 月 9 日沪市 5 只、深市 30 只均按零成交处理，两层各应有和实际 2,091 只。12 月 8 日 34 只仍待核实。12 月 7 日的 1 只按零成交处理。三次回放的新增官网请求均为零。实时官网最小验证、正式 Check 重查及事实登记尚待对应授权。
+
+<a id="fund-daily-formal-coverage-check"></a>
+
+### 正式 ETF 日线覆盖 Check 与日审计接入
+
+让同一条覆盖 Check 明确区分正常无日线、已确认缺口和待核实。接入范围为当日基金日线 Raw 和 ETF 日线 Silver 的覆盖结果。开工前，首步须交付经过验收的单日报告合同，能够证明用的是已收市的交易所记录、同版文件的完整候选名单，并能按报告中保存的原值复算结论。接入继续使用现有 Check 名称 `silver_etf_daily_basic_coverage_check`、单交易日分区、`WARN` 及 `blocking=False`。行情生产、Raw 准入、Silver 源数据一致性、全日停牌规则、复权因子覆盖、Bootstrap 和 sensor 编排沿用现行合同。 [ETF 日线及复权因子 Check](../../orchestrator/src/orchestrator/defs/checks/etf_daily_checks.py#L1284)
+
+#### 成交证据登记与读取
+
+1. 复用本机 `goldenshare_lake_meta.public.confirmed_business_facts`。已确认记录使用 `subject_type=listed_fund`、`fact_type=fund_daily_exchange_trade`，`subject_key` 为含市场后缀的证券代码，ETF 和 LOF 均使用该对象类型。记录按上海日期生效，起点为交易日零点，结束为次日零点且不含次日。按阶段 2 的日线覆盖判定口径登记有足够证据的 `no_trade` 或 `traded`。证据不足时在只读报告中保留待核实。
+2. 使用现有 `evidence` JSON 数组保存官网证据。每个交易所响应保留 `schema_version=1`、`trade_status`、`publisher`、`url`、`request_params`、`ts_code`、`trade_date`、`queried_at`、`official_date_or_time`、`close_proof`（可复核的收市依据及原值）、`source_fields`（用于判定的原字段、原值和单位）、`response_sha256` 及 `report_sha256`。保留原有精度，区分空值和零。精确成交字段和用于确认收市的字段须能从登记记录读回，报告校验值用于追溯提交批次。深交所确认零成交时一并保留依照首步合同使用的日报和精确收市响应字段。历史回看不依赖官网还保留同日快照或本机临时文件仍存在。 [登记库表结构](../../orchestrator/sql/create_confirmed_business_facts.sql)
+3. 获准的运营人员用拟新增的 `confirmed_business_facts_cli record-fund-trade-observations --date YYYY-MM-DD --report PATH` 提交。接受一份与目标日相符且通过首步合同校验的完整报告，只入库其中已核实的候选。登记前核对报告中的分组和代码全集，并根据原字段及收市依据复验每项结论。报告有缺页、未完成、结构不一致或结论与证据不符时整份退回。报告完整但存在证据不足的代码时可登记其中已核实项。写入使用现有单独的登记库写入身份，Dagster Check 复用其只读资源。旧 ETF 公告事实的命令选项及 `fund-status` 查询范围保持现行规则。
+4. 同一日同一代码只有一条事实版本链。新类型以 `uuid5(NAMESPACE_URL, "urn:goldenshare:listed-fund:fund-daily-exchange-trade:{YYYY-MM-DD}:{ts_code}")` 生成固定 `fact_id`，用现有 `(fact_id, revision)` 主键定位。每只一笔短事务，结果输出代码、编号、版本和处理状态。重复提交时，当前版本的成交结论和官方判定字段相同则复用该版本，查询时间、响应包装和报告文件哈希的变化本身不产生新版本。不同结论或判定字段有改动由运营人员核对后，用专用更正或撤销命令按 `fact_id`、`expected_revision` 追加版本。撤销后的恢复也须显式更正并附新的完整证据。日期或代码登记错时撤销原记录，再登记正确的日期和代码。重复或中断后按固定编号读回已提交版本，只继续未提交的记录。版本冲突以最新记录为依据，禁止覆盖已有版本。实际更正与撤销的入口、事务和旧类型解码兼容见[登记库 LLD](dagster-confirmed-business-facts-low-level-design-v1.md#fund-daily-trade-observation-registry)。
+5. Check 只为当天两层均缺的代码构造上述编号，一次批量按主键取各编号的最新版本。在同一条查询取得本次使用的版本，先选最新版本再判断其是否撤销，并校验事实类型、代码、上海日期和收市证据。撤销、无记录、该条证据无效或读取失败的候选均为待核实。整批查失败时仍保留已由文件证实的层间差异，登记库恢复后可重查。基金全日停牌事实的已有查询和失败规则照常生效。 [现有登记库资源](../../orchestrator/src/orchestrator/defs/resources.py#L54) · [登记库连接与事务](../../orchestrator/src/orchestrator/defs/confirmed_business_facts.py#L131)
+
+#### 两层计数和状态
+
+在 [现有覆盖计算](../../orchestrator/src/orchestrator/defs/io/etf_daily_silver_writer.py#L658) 复用同批冻结的 ETF 基础信息、上市规则和全日停牌排除规则。设排除全日停牌后的应有代码集合为 `E`，实际 Raw 和 Silver 代码集合分别为 `R` 和 `S`。仅对 `E − (R ∪ S)` 查询成交证据，将它完整分为确认零成交 `Z`、确认有成交 `G`、待核实 `U`。确认零成交的代码才会从应有集合移除。两层各以 `|E − Z|` 为应有数，以本层与 `E − Z` 的交集数为实际数。
+
+| 项目 | 基金日线 Raw | ETF 日线 Silver |
+|---|---|---|
+| 已确认缺少 | `G ∪ ((E ∩ S) − R)` | `G ∪ ((E ∩ R) − S)` |
+| 待核实代码 | `U` | `U` |
+| 应有范围外的代码 | 计入原 Raw 诊断，沿用 Raw 镜像口径 | 沿用 Silver 多余代码判断 |
+
+每层应有数等于实际数、该层已确认缺少数、待核实数三项之和。同一日仅一层有记录的代码按缺失层计入已确认缺少，官网零成交记录不抵消差异。已有源数据一致性 Check 的结果、诊断和证据继续单独呈现。
+
+| 本次覆盖结果 | 正式覆盖 Check | 日审计的两层分别计算 |
+|---|---|---|
+| 应有代码全部匹配，或缺码均已确认零成交，且无覆盖差异 | `passed=True`，说明已扣除的零成交数 | `complete / check_passed`。前提是该行原有文件、版本和适用检查已经核实 |
+| 只有待核实代码 | `passed=False`、`WARN`，说明待核实数量和原因 | `pending / not_verified`（页面显示「待系统核验」），已确认缺少数为 0，说明中显示待核实数 |
+| 有已确认缺少或 Silver 多余，待核实数为 0 或非 0 | `passed=False`、`WARN`，同时给出已确认差异和待核实数量 | 有已确认差异的层为 `gap / coverage_gap`，同时显示待核实数。另一层仍按自身结果判定 |
+| 文件、物化或冻结名单无法绑定 | `passed=False`、`WARN`，保留原诊断或标明版本不匹配 | 本次覆盖结论为 `pending`，缺少文件证据用 `not_verified`，版本不符用 `version_mismatch`。无法证明的计数为 `null` |
+
+已有检查继续独立决定各自的通过状态。对日报而言，同版证据已证明的代码缺失仍可判缺口。源数据一致性未通过或无可用记录时，Silver 即使代码覆盖无差异也保持待核实，并给出原检查诊断。只有字段存在但无法证明文件身份、代码集合或日期时，不采用其计数。
+
+#### Check 元数据与日报复查
+
+1. ETF 日线覆盖 Check 先从当日 Silver 物化保存的输入引用定位 Raw，再绑定该次冻结的 ETF 基础信息。日线 Raw 和 Silver 沿用现有 ETF 复权因子 Check 的单会话临时表方式，将目标分区各读一次，同一份临时关系用于既有内容指纹计算和代码差集，避免文件替换使两次读到不同版本。ETF 基础信息使用现有按内容寻址的快照校验，覆盖名单取该次已验证的快照。比较实际读到的内容指纹和物化记录后再采用分组。当日检查后的新物化由日报的版本校验识别。 [现有文件审计与临时关系](../../orchestrator/src/orchestrator/defs/checks/etf_daily_checks.py#L526) · [ETF 基础信息快照核验](../../orchestrator/src/orchestrator/defs/io/etf_daily_silver_writer.py#L334)
+2. 由 [ETF 日线 Check 结果构建](../../orchestrator/src/orchestrator/defs/checks/etf_daily_checks.py#L1003) 在这条日线覆盖 Check 写入 JSON 元数据 `goldenshare/fund_daily_coverage_verification`。首版始终包含 `schema_version=1`、`trade_date` 和 `verification_status`（`evaluated`、`not_verified` 或 `version_mismatch`）。有同版文件和可用名单时为 `evaluated`，并写入 `raw_materialization_id`、`silver_materialization_id`、`eligible_before_no_trade_count`、`no_trade_count`、`evidence_read_status`（`not_needed`、`read` 或 `unavailable`）、`raw`、`silver` 和 `evidence_refs[]`。两个层对象各含 `expected_count`、`actual_count`、`confirmed_missing_count`、`pending_count`、`extra_count` 及按原因分列的限长样本，复用现有样本上限。样本沿用 `ts_code` 和 `reason_code`，区分有成交、仅一层缺、无登记、已撤销、证据无效及登记库不可读。引用包含所有采用的 `ts_code`、`trade_status`、`fact_id` 和 `revision`。使用既有 `raw_content_hash`、`silver_content_hash`、`basic_silver_content_hash`、`basic_reference_fingerprint` 绑定同批文件。原 `confirmed_business_fact_versions` 仍记录全日停牌事实。原 `missing_expected_code_count` 记录扣除已确认零成交后的 Silver 物理缺少数，即已确认缺少加待核实。文件、物化或名单无法核实而无法分组时只写基础字段，沿用 Check 的诊断字段说明原因。
+3. [现有日报 `_etf_daily`](../../orchestrator/src/orchestrator/defs/daily_data_audit/summary.py#L651) 验证当日两项物化 ID、Silver 记录中的 Raw 输入引用、Check 关联的 Silver 物化及三份覆盖输入的版本。要求原有 Raw 同版检查证据，使用与 Silver 物化同批的源数据一致性结果判定 Silver 是否可以标齐备。核对新元数据的日期、两层计数关系和证据引用，零成交的引用数须等于 `no_trade_count`，有成交的引用数不得超过任一层已确认缺少数，引用按代码去重。覆盖 Check 只重跑时同样验证实际读取指纹，旧版文件的结果不能用于新物化。公告停牌与交易所成交事实均记录使用的版本。新 Check 使用当前事实版本，历史 Check 和日报依靠原 `fact_id:revision` 回看当时证据。日报仅消费 Check 当时写下的版本，不另取事实当前版本修改历史解释。
+4. 日报沿用现有 `completeness` 结构。各行 `reason.message` 写明基于 ETF 基础信息名单核对，给出已确认缺少和待核实两类数量。把 `confirmed_missing_count` 写入 `missing_count`，基金日线 Raw 继续按现有镜像口径输出覆盖 `extra_count=0`，保留 Check 中的 Raw 额外代码诊断。样本分原因展示，`exceptions` 保留采纳的零成交事实版本，`evidence` 指向覆盖 Check。更新状态仍按实际交付时间判断。已有日报和 Check 事件保留，按当时规则展示。新汇总若只有旧 Check，旧通过结果可在原版本验证后继续使用。旧缺码告警没有证据分组时，缺少部分标待核实，已能从原同版检查独立确认的差异保留。新版 Check 的分组缺失或校验失败时按本次诊断标待核实。 [日报字段与接入](dagster-daily-data-audit-low-level-design-v1.md#fund-daily-coverage-audit) · [现有详情页](../../../wealth/src/pages/data-center/DataAuditPage.tsx#L205)
+5. 事实登记、更正或撤销之后，先读取已有运行，获准时仅在 `silver_etf_daily_update_job` 为目标日期重查上述覆盖 Check。使用空资产选择，先预览执行计划确认唯一一步。新 Check 成功生成后，由现有刷新传感器在其已启用且目标日在现有范围内时发现结果，或在已有当天日报时按授权运行 `daily_data_audit_summary_job`，填写该日 `business_date` 和 `changed_asset_keys=["silver_etf_daily"]`。现有依赖展开会同时复查 Raw 和 Silver，其余行按既有依赖规则处理。无当天日报时使用现有单日补生成流程。中断先查本日 Check 记录和最新成功日报所引用的检查事件，已完成相同步骤可复用。正式文件改版时以新版本重查，保留此前 Check 和日报。 [现有日报配置及刷新](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py#L144)
+
+#### 读取预算和验收
+
+Check 限一个交易日的两份行情分区文件和一对冻结的 ETF 基础信息快照。基础信息 Raw 只用于现有快照校验，基础信息 Silver 参与覆盖计算。会话临时表行数等于当日两份行情文件的行数之和，分组只读完整的两层均缺代码。空集合时增加零次登记库查询，非空时增加一次批量查询，返回版本数不超过候选数。正式 Check 和日报的新增官网请求均为零。12 月 9 日有 35 只候选，获准登记时上界为 35 笔逐代码事务，Check 上界为查询 35 个编号、读回 35 条有效版本。中断后读回已提交版本，再提交剩余项。一次重查的文件、查询和返回范围与首轮相同。最终验收读回当日已保存的证据版本、一条新 Check 和一份最新成功日报，核对原文件身份。沿用登记库现有 10 秒连接超时。批量查询的耗时、Check 用时和输出大小在隔离测试记录空集合、35 项和中断恢复三个样本，以原 Check 的同日耗时作对照。现阶段只有范围和次数预算，实际耗时待验证。
+
+| 验收场景 | 独立证据和预期 |
+|---|---|
+| 2026-12-09 按同日收市行情验收 | 采用 35 只与原物化日期相符的行情证据。原应有 2,126，扣除后两层应有、实际均为 2,091，已确认缺少和待核实均为 0。Check 通过，引用 35 条证据版本，日报两层显示齐备。 |
+| 2026-12-08 证据不足 | 用当日 34 只缺码及已留存的来源响应验证。缺目标日或只有舍入值而无同日精确证据时，待核实 34，只扣除有有效证据的代码，本样本扣除 0。Check WARN，日报两层待核实。 |
+| 有成交、混合情况和只缺一层 | 用已证实有成交的 `510300.SH` 的同日官网记录，隔离移去两层日线，断言两层各缺 1。再加入一只证据不足的候选，断言两层仍是缺口并各待核实 1。另验证仅移去 Silver 或 Raw 一侧时，只缺的层仍报缺口，Silver 原一致性异常继续存在，旧的停牌和复权因子路径正常。 |
+| 证据和版本 | 盘中零值、舍入零值、错日、错代码、矛盾证据、登记库故障分别覆盖。验证重试复用、回滚后续跑、撤销与恢复只影响该代码该日。更正后已保存 Check 仍能读回原版本，当前 Check 使用新版本。验证新日报拒绝重复、残缺或版本不符的元数据，文件换版后不沿用旧结论，候选为空无额外查询。 |
+| 正式最小验收，另行授权 | 以 12 月 9 日单日为界，在只读核对原版本后，按获准范围登记、只重查覆盖 Check、刷新已有日报。读回同日新 Check 和 Raw/Silver 两行，核对上表数值、原源数据一致性记录和正式文件指纹，确认无新物化且旧告警仍可查。 |
+
+对应隔离测试在 [业务事实](../../orchestrator/tests/test_confirmed_business_facts.py)、[ETF 日线覆盖](../../orchestrator/tests/test_etf_daily_silver_checks.py) 和[日报证据](../../orchestrator/tests/test_daily_data_audit_evidence.py) 中补齐。用已核实的官网记录和独立的预期计数验证，隔离 PostgreSQL 用于验证实际版本读写，隔离 DG 实例用于验证 Check 选择与日报生成。

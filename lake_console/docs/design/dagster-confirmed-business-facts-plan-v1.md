@@ -168,3 +168,7 @@ CodeGraph 与当前代码复核覆盖了 ETF Basic 快照选择、现有单日�
 ## 2026-12-04 ETF 全日停牌接入
 
 ETF 日线覆盖检查增加 `fund_full_day_suspension`。只登记公告确认的全日停牌及其生效范围。复牌日期从区间中排除，跨日停牌仅在有准确依据时登记相应区间。基金清算日期和正式退市日期继续保留各自的含义。复用现有表、版本和本机连接，先在隔离实例验证，再按批准范围登记正式记录。 [消费规则、两只 ETF 的事实凭据和验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#etf-daily-full-day-suspension-coverage)
+
+## 2026-12-10 基金日线交易所成交证据
+
+拟复用登记库保存单只 ETF 或 LOF 在指定交易日已核实的交易所收市证据，供 ETF 日线覆盖 Check 复核并引用。获准的运营人员从验收过的单日报告登记、按版本更正或撤销。Check 只读，当日证据不足仍显示待核实。现有登记表、连接角色、公告类事实和 ETF 基础信息状态查询继续沿用现行合同。先验收只读证据合同，再审计和开发正式接入。 [登记和修订设计](dagster-confirmed-business-facts-low-level-design-v1.md#fund-daily-trade-observation-registry) · [Check 和日审计接入](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-formal-coverage-check)

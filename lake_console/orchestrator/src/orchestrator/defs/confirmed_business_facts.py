@@ -246,6 +246,26 @@ def list_fact_history(
         return [_revision(row) for row in cursor.fetchall()]
 
 
+def read_fact_revisions(
+    db: connection, revisions: Sequence[tuple[str, int]]
+) -> tuple[FactRevision, ...]:
+    """Read the exact historical versions named in a Check result."""
+    if not revisions:
+        return ()
+    ids, versions = zip(*revisions, strict=True)
+    with db.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {_COLUMNS} FROM {_TABLE}
+            WHERE (fact_id, revision) IN (
+                SELECT * FROM unnest(%s::uuid[], %s::int[])
+            )
+            """,
+            (list(ids), list(versions)),
+        )
+        return tuple(_revision(row) for row in cursor.fetchall())
+
+
 def _current_revision(cursor, fact_id: str) -> FactRevision:
     cursor.execute(
         f"""SELECT {_COLUMNS} FROM {_TABLE} WHERE fact_id = %s

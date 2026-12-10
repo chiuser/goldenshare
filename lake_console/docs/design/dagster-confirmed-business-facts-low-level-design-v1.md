@@ -287,3 +287,15 @@ ETF 复权因子的正式覆盖检查和日常 sensor 文件核验都已接入�
 17、18、19 日覆盖检查均记录上述清算事实第 `1` 版，仍应有但缺失的代码数均为 `0`。16–19 日都通过 sensor 使用的文件核验。18、19 日正式文件读回后，确认本次两个候选文件均已移出暂存路径。ETF 复权因子 Silver 的 sensor 由暂停恢复为原来的 `RUNNING`。同期查询确认 ETF 基础信息 Raw、Silver 和 ETF 复权因子 Raw 的三条 sensor 也均为 `RUNNING`。
 
 为保留 `159528.SZ` 而增加的人工补数配置通过 81 项隔离回归。用 CodeGraph 核对了单日任务、ETF 基础信息选择、正式检查和 sensor 文件核验的调用关系。配置只接入 ETF 复权因子单日作业，已有自动流程继续用执行日快照。正式补数和后续接入都按各自获准的范围执行。
+
+<a id="fund-daily-trade-observation-registry"></a>
+
+## 2026-12-10 基金日线成交证据登记
+
+为基金日线 Raw 和 ETF 日线 Silver 的覆盖判断保存可追溯的收市证据。沿用现有表的 `(fact_id, revision)` 主键及 `evidence` JSON 数组。新增记录的对象、编号算法和必填 JSON 字段由 [ETF 日线接入 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-formal-coverage-check) 定义。
+
+- 在 `confirmed_business_facts.py` 按事实类型读写相应的证据格式。对新类型用包含日期的固定编号和单日区间。读一批候选时用编号集合及主键按编号取最新一版，保证一条查询最多返回每只一条当前记录，再检查其是否撤销及是否满足证据合同。历史回看按 `fact_id` 与 `revision` 定位原证据。原有 ETF 公告证据继续接受现有格式，现有读取方保持各自的事实类型过滤。
+- 原 `register`、`correct`、`revoke` 和 `fund-status` 命令保持原有 ETF 范围。新增 `record-fund-trade-observations --date --report`、`correct-fund-trade-observation --fact-id --expected-revision --report`、`revoke-fund-trade-observation --fact-id --expected-revision --reason`。更正报告必须含固定编号对应的同日同代码且证据完整。初次登记追加 `confirm`，更正或恢复追加 `correct`，撤销追加 `revoke`。当前版本与更正目标仍相同可读回原结果，实际修改前须校验预期版本。已有 `history` 用事实编号读取完整版本链。
+- 使用现有专用写入身份和 `SERIALIZABLE` 逐代码提交，`recorded_by` 和 `recorded_at` 继续由库生成。首轮核验整份报告再逐项写。重提同一报告复用未变的版本，不隐式恢复已撤销事实。若该代码发生并发冲突或提交后回执丢失，先读回最新版本，再按相同结果复用或向运营报告冲突。持久化结果以库中提交版本为准，继续执行仅处理本报告还未提交的代码。覆盖 Check 复用现有只读连接。
+
+隔离数据库验收包括 ETF 与 LOF、同一代码的相邻日、报告部分已提交后恢复、并发版本冲突、撤销后显式恢复，以及用原编号与版本读回历史证据。全日停牌、清算与退市的旧登记、查询结果及 ETF 复权因子消费者须通过回归。正式登记仍按实际批准的业务日和报告执行。 [现有事实读写实现](../../orchestrator/src/orchestrator/defs/confirmed_business_facts.py) · [现有登记 CLI](../../orchestrator/src/orchestrator/defs/confirmed_business_facts_cli.py)

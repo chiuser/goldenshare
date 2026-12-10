@@ -6,6 +6,7 @@
 > 适用范围：`lake_console/orchestrator` 当前 Dagster 数据湖主链
 > 正式 Lake：`/Volumes/datasource/data_lake`
 > 数据集：Tushare `fund_daily`、`fund_adj`
+> 2026-12-10 补充 [基金日线零成交查证方案](#fund-daily-no-trade-verification-plan)，当前为设计阶段。
 
 ---
 
@@ -1140,3 +1141,32 @@ ETF 日线覆盖检查按当次物化绑定的 ETF 基础信息判断应有代�
 复用现有 DG 已确认业务事实登记库，增加按上海日期生效的 ETF 全日停牌事实。只在 ETF 日线 Silver 的正式覆盖检查中查当天记录。检查继续使用 WARN，读取失败时显示核验失败。日审计据同一物化绑定的检查结果解释 Raw 和 Silver 的差异，并使用停牌事实名称与版本。基金日线 Raw 镜像、ETF 日线 Silver 写入、ETF 复权因子、调度和历史补录验收沿用既有规则。
 
 12 月 5 日已登记两只 ETF 的全日停牌事实，并只重跑 12 月 4 日 ETF 日线 Silver 覆盖检查。应有与实有各 1,743 只，缺失 0 只。日审计核对 Raw、Silver 均完整，原物化和文件指纹一致。 [详细设计和正式验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#etf-daily-full-day-suspension-coverage)
+
+<a id="fund-daily-no-trade-verification-plan"></a>
+
+## 2026-12-10 基金日线零成交查证
+
+管理员确认先补方案与 LLD。目标是让日审计能把交易所确认的零成交与真实漏数分开，同时保留对有成交却缺日线的告警。适用对象为基金日线 Raw（`raw_tushare_fund_daily`）和 ETF 日线 Silver（`silver_etf_daily`）在同一交易日的覆盖告警。
+
+正式的 ETF 日线 Silver 覆盖检查按当次绑定的 ETF 基础信息生成应有名单，已能按日读取确认全日停牌事实，仍会对名单中的零成交基金报缺码。12 月 7、8、9 日连续报 1、34、35 个缺码。12 月 9 日 Tushare 返回的 2,206 个日线键与基金日线 Raw 完全一致，覆盖应有 2,126 只，两层各匹配 2,091 只。
+
+管理员于 2026 年 12 月 10 日确认，基金日线覆盖以交易所收市后的同日日线为依据。原始成交量、成交额均为零时按零成交处理，大宗成交专项查询移出查证范围。深市日报的展示值只有 `0.00` 时仍使用同日精确收市快照分辨实际成交。盘中零值、错日、缺行和请求失败均保留待核实。
+
+按确认后的口径，12 月 9 日的 5 只沪市 LOF、30 只深市 LOF 均按零成交处理。12 月 7 日的货币 ETF `511930.SH` 也符合沪市零成交规则。12 月 8 日的 34 只仍待核实，其中深市 29 只缺当日精确收市快照，沪市 5 只的公开日线窗口没有目标日。 [覆盖规则](../../orchestrator/src/orchestrator/defs/io/etf_daily_silver_writer.py#L658) · [12 月 9 日正式覆盖告警](http://127.0.0.1:3000/runs/07148995-dbf1-49d8-89ad-ea69546e749f) · [阶段 1 证据复核](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-stage1-evidence)
+
+| 步骤 | 做法与验收 |
+|---|---|
+| 阶段 1 · 复核证据并补全设计 | 已完成留存样本复核、同版缺码算法、可续跑报告格式和单日预算。已按管理员确认的日线判定口径同步方案与 LLD。 |
+| 阶段 2 · 开发官网只读查证工具 | 人工指定一个交易日。按同一物化绑定的两份行情文件和冻结基础信息重算完整缺码名单，只有两层都缺日线的代码进入官网请求。报告保留完整代码、版本、各结论、原响应和请求账目。证据不足保留待核实。验收 12 月 9 日 35 只按零成交处理、12 月 8 日 34 只待核实。有成交却缺日线、只缺一层和文件换版分别做反例。 |
+| 阶段 3 · 接入正式覆盖检查与日报 | 阶段 2 验收后，获准的运营人员将已核实证据登记到 DG 已确认业务事实登记库。现有 `silver_etf_daily_basic_coverage_check` 只读证据，引用事实版本和同批行情文件版本。混合情况下日报标缺口并显示待核实数量。沿用 Check 名称、分区和非阻断级别。 [正式接入设计](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-formal-coverage-check) |
+| 阶段 4 · 正式单日验收 | 按授权选择 12 月 9 日原物化，登记 35 只的同日行情证据，只重查覆盖 Check 并刷新该日两行日报。按同版证据验收两层各应有和实际均为 2,091 只，已确认缺少和待核实均为 0。 |
+
+零成交只在两层均无该证券当日日线，且有符合上述判定规则的同日证据时生效。只缺一层时保留差异。两份日线与原物化的冻结基础信息同版校验后才允许发送候选请求。报告按单日保存，首轮请求上界为沪市候选数加两倍深市候选数，中断时只补未保存的有效证据，验收优先用留存样本。只读工具使用独立临时目录保存报告与证据。 [同版算法、报告和预算](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-audit-inputs)
+
+同版对账统一使用扣除零成交前的口径。12 月 9 日原应有 2,126 只、两层均缺 35 只。后续正式覆盖 Check 扣除零成交后的 2,091 只用于说明结果，复查仍从 2,126 只重算候选。 [旧版和新版字段对应](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-audit-baseline)
+
+[详细设计、读取预算及验收用例](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-no-trade-verification-lld)
+
+阶段 2 使用管理员已确认的零成交口径，并已获准开发只读工具。正式 Check 和日报的接入及正式执行按各自获准范围推进。
+
+阶段 2 入口已实现并完成隔离验收。用留存官网响应回放 12 月 9 日的 35 只零成交、12 月 8 日的 34 只待核实和 12 月 7 日的 1 只零成交，三次均未发送官网请求。实时官网验证与正式接入另行执行。 [隔离验收结果](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-stage2-isolated-results)

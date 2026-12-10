@@ -155,6 +155,8 @@ class EtfDailyCoverageAudit:
     raw_extra_code_count: int
     silver_extra_code_count: int
     failure_samples: tuple[dict[str, object], ...]
+    raw_missing_codes: tuple[str, ...] = ()
+    silver_missing_codes: tuple[str, ...] = ()
 
     @property
     def error_codes(self) -> tuple[str, ...]:
@@ -664,6 +666,7 @@ def audit_etf_daily_basic_coverage(
     partition_key: str,
     liquidating_codes: Sequence[str] = (),
     full_day_suspended_codes: Sequence[str] = (),
+    include_missing_codes: bool = False,
 ) -> EtfDailyCoverageAudit:
     """Return coverage facts; callers apply the daily WARN or factor ERROR policy."""
 
@@ -747,6 +750,21 @@ def audit_etf_daily_basic_coverage(
         """,
         [*coverage_parameters, ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT],
     ).fetchall()
+    missing = ((), ())
+    if include_missing_codes:
+        missing = connection.execute(
+            f"""
+            {coverage_relations}
+            SELECT
+              (SELECT list(ts_code ORDER BY ts_code) FROM (
+                SELECT ts_code FROM required EXCEPT SELECT ts_code FROM raw_codes
+              )),
+              (SELECT list(ts_code ORDER BY ts_code) FROM (
+                SELECT ts_code FROM required EXCEPT SELECT ts_code FROM silver_codes
+              ))
+            """,
+            coverage_parameters,
+        ).fetchone()
     return EtfDailyCoverageAudit(
         expected_code_count=int(counts[0] or 0),
         raw_matching_code_count=int(counts[1] or 0),
@@ -757,6 +775,8 @@ def audit_etf_daily_basic_coverage(
         failure_samples=tuple(
             {"reason_code": row[0], "ts_code": row[1]} for row in samples
         ),
+        raw_missing_codes=tuple(missing[0] or ()),
+        silver_missing_codes=tuple(missing[1] or ()),
     )
 
 
