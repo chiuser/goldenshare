@@ -919,6 +919,6 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 
 ## 18. 基金日线 Raw 与 ETF 日线 Silver 覆盖结果
 
-日报从同日、同版的 ETF 日线 Silver 覆盖 Check 读取两层覆盖结果，分别填原有 `completeness` 字段。有已确认缺少或 ETF 日线 Silver 存在多余代码时，该层为缺口。只有待核实代码时显示「待系统核验」。混合情况保留缺口，并同时显示已确认缺少和待核实数量。`missing_count` 只表示已确认缺少。`reason.message` 报两类数量，采纳的零成交证据版本在现有例外字段中可追溯。齐备仍以已验证的同版文件和所需 Check 为前提。历史日报、更新状态、现有页面分类和刷新范围按原有规则处理。
+日报从同日、同版的 ETF 日线 Silver 覆盖 Check 读取两层覆盖结果，分别填原有 `completeness` 字段。先校验覆盖证据和版本，再判断本层已确认差异、待核实数量和齐备所需检查。有已确认缺少或 ETF 日线 Silver 存在多余代码时，该层为缺口。只有待核实代码时显示「待系统核验」。混合情况保留缺口，并同时显示已确认缺少和待核实数量。`missing_count` 只表示已确认缺少。`reason.message` 报两类数量，采纳的零成交证据版本在现有例外字段中可追溯。Silver 源数据一致性失败、缺失或无法绑定原物化时，Silver 不能标齐备。已经由同版证据证实的缺口及其原诊断继续呈现，Raw 仍按自身证据判断。历史日报、更新状态、现有页面分类和刷新范围沿用现有规则。 [两层判定顺序与例子](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-coverage-precedence)
 
 已生成的单日报表需要复查时，现有 `daily_data_audit_summary_job` 的 `changed_asset_keys` 指定 `silver_etf_daily`，依赖展开同时复查基金日线 Raw。自动刷新沿用原传感器的启用状态及日期范围。正式覆盖 Check 元数据、版本校验、旧证据处理和验收场景见 [ETF 日线接入 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-formal-coverage-check)。
