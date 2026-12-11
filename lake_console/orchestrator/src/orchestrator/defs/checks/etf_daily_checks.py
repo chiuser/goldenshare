@@ -34,6 +34,7 @@ from orchestrator.defs.confirmed_business_facts import (
     FactType,
 )
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.fund_daily_coverage import evaluate_fund_daily_coverage
 from orchestrator.defs.io.etf_daily_raw_writer import (
     FUND_ADJ_RAW_SPEC,
     FUND_DAILY_RAW_SPEC,
@@ -67,7 +68,9 @@ from orchestrator.defs.run_contracts.etf_basic import (
     EtfBasicSilverSnapshotReference,
 )
 from orchestrator.defs.run_contracts.etf_daily import (
+    ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT,
     ETF_FACTOR_COMPLETION_METADATA_KEY,
+    FUND_DAILY_COVERAGE_VERIFICATION,
     RAW_FUND_ADJ_CHECKS,
     RAW_FUND_DAILY_CHECKS,
     SILVER_ETF_ADJ_FACTOR_BLOCKING_CHECKS,
@@ -114,6 +117,7 @@ class EtfDailySilverFileAudit:
     coverage_facts: tuple[FactRevision, ...] | None = None
     confirmed_facts_read_failed: bool = False
     raw_content_hash: str | None = None
+    coverage_verification: dict | None = None
 
 
 def _metadata_scalar(value: Any) -> Any:
@@ -358,6 +362,7 @@ def audit_etf_daily_silver_partition(
     needs_raw = bool(selected_kinds & {"source_parity", "coverage"})
     needs_basic = bool(selected_kinds & {"source_filter", "source_parity", "coverage"})
     needs_domain = "domain" in selected_kinds
+    daily_coverage = "coverage" in selected_kinds and spec is FUND_DAILY_SILVER_SPEC
     raw_file_path = spec.raw_spec.target_path_builder(lake_root_path, partition_key)
     silver_file_path = spec.target_path_builder(lake_root_path, partition_key)
     records = instance.fetch_materializations(
@@ -520,16 +525,17 @@ def audit_etf_daily_silver_partition(
     coverage_facts: tuple[FactRevision, ...] | None = None
     confirmed_facts_read_failed = False
     raw_content_hash: str | None = None
+    coverage_verification = None
     raw_errors: tuple[str, ...] = ("raw_file_missing",) if raw_missing else ()
     error_type: str | None = None
     try:
         with duckdb_resource.connect() as connection:
             silver_sql = read_parquet(silver_file_path, hive_partitioning=False)
-            if spec is FUND_ADJ_SILVER_SPEC:
+            if spec is FUND_ADJ_SILVER_SPEC or daily_coverage:
                 connection.execute(
-                    f"CREATE OR REPLACE TEMP TABLE etf_factor_check_silver AS SELECT * FROM {silver_sql}"
+                    f"CREATE OR REPLACE TEMP TABLE etf_check_silver AS SELECT * FROM {silver_sql}"
                 )
-                silver_sql = "etf_factor_check_silver"
+                silver_sql = "etf_check_silver"
             relation = audit_etf_daily_silver_relation(
                 connection,
                 relation_sql=silver_sql,
@@ -540,11 +546,11 @@ def audit_etf_daily_silver_partition(
             if needs_raw and not raw_missing:
                 try:
                     raw_sql = read_parquet(raw_file_path, hive_partitioning=False)
-                    if spec is FUND_ADJ_SILVER_SPEC:
+                    if spec is FUND_ADJ_SILVER_SPEC or daily_coverage:
                         connection.execute(
-                            f"CREATE OR REPLACE TEMP TABLE etf_factor_check_raw AS SELECT * FROM {raw_sql}"
+                            f"CREATE OR REPLACE TEMP TABLE etf_check_raw AS SELECT * FROM {raw_sql}"
                         )
-                        raw_sql = "etf_factor_check_raw"
+                        raw_sql = "etf_check_raw"
                     raw_relation = audit_etf_daily_raw_relation(
                         connection,
                         relation_sql=raw_sql,
@@ -633,7 +639,13 @@ def audit_etf_daily_silver_partition(
                             partition_key=partition_key,
                             liquidating_codes=() if is_daily_bar else codes,
                             full_day_suspended_codes=codes if is_daily_bar else (),
+                            include_missing_codes=daily_coverage,
                         )
+                        if daily_coverage:
+                            coverage_verification = _verify_daily_coverage(
+                                instance, partition_key, records, raw_content_hash, relation,
+                                reference, metadata, coverage, confirmed_business_facts,
+                            )
     except Exception as error:  # noqa: BLE001 - checks report corrupt files.
         error_type = type(error).__name__
     return EtfDailySilverFileAudit(
@@ -660,6 +672,7 @@ def audit_etf_daily_silver_partition(
         coverage_facts=coverage_facts,
         confirmed_facts_read_failed=confirmed_facts_read_failed,
         raw_content_hash=raw_content_hash,
+        coverage_verification=coverage_verification,
         missing_file_paths=(
             *missing_paths,
             *(
@@ -670,6 +683,46 @@ def audit_etf_daily_silver_partition(
                 else ()
             ),
         ),
+    )
+
+
+def _verify_daily_coverage(
+    instance, partition, silver_records, raw_hash, silver_relation, reference,
+    silver_fields, coverage, facts_resource,
+) -> dict | None:
+    if not silver_records:
+        return None
+    silver_record = silver_records[0]
+    raw_key = FUND_DAILY_RAW_SPEC.asset_key
+    raw_records = instance.fetch_materializations(
+        dg.AssetRecordsFilter(asset_key=dg.AssetKey(raw_key), asset_partitions=[partition]),
+        limit=1,
+    ).records
+    if not raw_records:
+        return None
+    raw_record = raw_records[0]
+    raw_fields = raw_record.asset_materialization.metadata
+    pointer = (silver_record.asset_materialization.tags or {}).get(
+        f"dagster/input_event_pointer/{raw_key}"
+    )
+    if (
+        pointer != str(raw_record.storage_id)
+        or not raw_hash
+        or raw_hash != _metadata_scalar(raw_fields.get("goldenshare/content_hash"))
+        or _silver_materialization_errors(
+            metadata=silver_fields, relation=silver_relation, parity=None, reference=reference
+        )
+    ):
+        return {"schema_version": 1, "trade_date": partition, "verification_status": "version_mismatch"}
+
+    def read_facts(day, codes):
+        if facts_resource is None:
+            raise ConfirmedFactsError("读取基金日线成交证据失败。")
+        return facts_resource.read_fund_trade_facts(day, codes)
+
+    return evaluate_fund_daily_coverage(
+        coverage, date.fromisoformat(partition), raw_record.storage_id,
+        silver_record.storage_id, read_facts,
     )
 
 
@@ -1025,6 +1078,26 @@ def build_etf_daily_silver_check_result(
     source_filter = audit.source_filter
     domain = audit.domain
     coverage = audit.coverage
+    verification = None
+    evaluated = False
+    if coverage_warn_only:
+        verification = audit.coverage_verification or {
+            "schema_version": 1,
+            "trade_date": partition_key,
+            "verification_status": "not_verified",
+        }
+        evaluated = verification["verification_status"] == "evaluated"
+        if evaluated:
+            raw_group, silver_group = verification["raw"], verification["silver"]
+            failed_rules = tuple(
+                rule for rule, failed in (
+                    ("missing_expected_codes", silver_group["confirmed_missing_count"] or silver_group["pending_count"]),
+                    ("unexpected_silver_codes", silver_group["extra_count"]),
+                    ("missing_raw_expected_codes", raw_group["confirmed_missing_count"]),
+                ) if failed
+            )
+        elif not failed_rules:
+            failed_rules = ("fund_daily_coverage_" + verification["verification_status"],)
     if is_coverage:
         passed = not failed_rules
         failed_row_count = (
@@ -1032,6 +1105,12 @@ def build_etf_daily_silver_check_result(
             if coverage is not None
             else 0
         )
+        if evaluated:
+            traded = sum(ref["trade_status"] == "traded" for ref in verification["evidence_refs"])
+            failed_row_count = (
+                raw_group["confirmed_missing_count"] + silver_group["confirmed_missing_count"]
+                - traded + silver_group["pending_count"] + silver_group["extra_count"]
+            )
     else:
         passed = not failed_rules
         failed_row_count = {
@@ -1066,6 +1145,15 @@ def build_etf_daily_silver_check_result(
         failure_samples = domain.failure_samples
     elif check_kind == "coverage" and coverage is not None:
         failure_samples = coverage.failure_samples
+        if evaluated:
+            sample_pairs = tuple(dict.fromkeys(
+                (sample["reason_code"], sample["ts_code"])
+                for sample in (*silver_group["samples"], *raw_group["samples"])
+            ))
+            failure_samples = tuple(
+                {"reason_code": reason, "ts_code": code}
+                for reason, code in sample_pairs[:ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT]
+            )
     input_file_paths: list[Path] = []
     if check_kind in {"source_parity", "coverage"}:
         input_file_paths.append(audit.raw_file_path)
@@ -1099,6 +1187,8 @@ def build_etf_daily_silver_check_result(
             extra_metadata={
                 "asset_key": spec.asset_key,
                 "partition_key": partition_key,
+                **({FUND_DAILY_COVERAGE_VERIFICATION: dg.MetadataValue.json(verification)}
+                   if verification is not None else {}),
                 "reason_code": (
                     "ready"
                     if passed
@@ -1157,13 +1247,15 @@ def build_etf_daily_silver_check_result(
                     dict(domain.failure_counts) if domain is not None else {}
                 ),
                 "expected_code_count": (
-                    coverage.expected_code_count if coverage is not None else 0
+                    raw_group["expected_count"] if evaluated
+                    else coverage.expected_code_count if coverage is not None else 0
                 ),
                 "raw_matching_code_count": (
                     coverage.raw_matching_code_count if coverage is not None else 0
                 ),
                 "missing_expected_code_count": (
-                    coverage.missing_expected_code_count if coverage is not None else 0
+                    silver_group["confirmed_missing_count"] + silver_group["pending_count"]
+                    if evaluated else coverage.missing_expected_code_count if coverage is not None else 0
                 ),
                 "raw_extra_code_count": (
                     coverage.raw_extra_code_count if coverage is not None else 0
@@ -1189,7 +1281,12 @@ def build_etf_daily_silver_check_result(
                 "failure_samples": list(failure_samples),
                 "error_type": audit.error_type,
                 "conclusion": (
-                    f"已核对原有行未变，另有{audit.history.added_row_count}条指定Raw记录追加；未生成因子。"
+                    f"已扣除 {verification['no_trade_count']} 只零成交。"
+                    f"基金日线 Raw 已确认缺少 {raw_group['confirmed_missing_count']} 只，"
+                    f"ETF 日线 Silver 已确认缺少 {silver_group['confirmed_missing_count']} 只，"
+                    f"两层各待核实 {silver_group['pending_count']} 只。"
+                    if evaluated
+                    else f"已核对原有行未变，另有{audit.history.added_row_count}条指定Raw记录追加；未生成因子。"
                     if passed
                     and audit.history is not None
                     and audit.history.added_row_count

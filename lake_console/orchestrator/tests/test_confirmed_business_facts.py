@@ -9,10 +9,16 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import dagster as dg
 import psycopg2
 import pytest
 from psycopg2.extensions import make_dsn
 
+from orchestrator.defs import confirmed_business_facts_cli
+from orchestrator.defs.assets.etf_daily import silver_etf_daily
+from orchestrator.defs.checks.etf_daily_checks import (
+    silver_etf_daily_basic_coverage_check,
+)
 from orchestrator.defs.confirmed_business_facts import (
     READ_URL,
     SHANGHAI,
@@ -26,17 +32,47 @@ from orchestrator.defs.confirmed_business_facts import (
     find_effective_facts,
     list_fact_history,
     read_fact_revisions,
+    read_latest_fund_trade_facts,
     register_fact,
     resolve_fund_status,
     revoke_fact,
 )
 from orchestrator.defs.confirmed_business_facts_cli import main
+from orchestrator.defs.daily_data_audit import jobs as audit_jobs
+from orchestrator.defs.daily_data_audit.evidence import read_summary
 from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
     connect_configured_duckdb,
 )
-from orchestrator.defs.resources import DuckDBResource
+from orchestrator.defs.jobs.etf_daily import silver_etf_daily_update_job
+from orchestrator.defs.resources import (
+    ConfirmedBusinessFactsResource,
+    DuckDBResource,
+    LakeRootResource,
+)
+from orchestrator.defs.run_contracts.etf_daily import (
+    RAW_FUND_DAILY_CHECKS,
+    SILVER_ETF_DAILY_BLOCKING_CHECKS,
+)
+from tests import test_etf_daily_no_trade_audit
 from tests.etf_daily_test_support import basic_row, make_roots, write_basic_reference
+from tests.test_etf_daily_no_trade_audit import (
+    CAPTURED,
+    RAW,
+    SILVER,
+    SSE,
+    SZSE,
+    _audit,
+    _response,
+)
+from tests.test_etf_daily_no_trade_audit import (
+    DAY as TRADE_DAY,
+)
+from tests.test_etf_daily_no_trade_audit import (
+    PARTITION as TRADE_PARTITION,
+)
+
+fund_publication = test_etf_daily_no_trade_audit.publication
 
 DAY_16 = date(2026, 11, 16)
 DAY_17 = date(2026, 11, 17)
@@ -214,6 +250,145 @@ def test_full_day_suspension_expires_on_resumption_and_can_be_revoked(registry, 
         )
     assert recorded.action == "confirm" and recorded.applies_on(DAY_16)
     assert not recorded.applies_on(DAY_18)
+
+
+def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publication, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
+    )
+    output = tmp_path / "capture"
+    report = _audit(fund_publication, output, fetch=lambda request, timeout: _response(request))
+    assert report["run_status"] == "complete"
+    commands = ["record-fund-trade-observations", "--date", TRADE_PARTITION, "--report", str(output / "report.json")]
+    writer = confirmed_business_facts_cli._write_trade_observation
+
+    def fail_second(day, code, entries):
+        if code == SSE:
+            raise ConfirmedFactsError("模拟第二只提交前中断")
+        return writer(day, code, entries)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(confirmed_business_facts_cli, "_write_trade_observation", fail_second)
+        assert main(commands) == 1
+        assert [entry["status"] for entry in json.loads(capsys.readouterr().out)] == ["confirm", "failed"]
+    assert main(commands) == 0
+    saved = {entry["ts_code"]: entry for entry in json.loads(capsys.readouterr().out)}
+    assert {code: value["status"] for code, value in saved.items()} == {SSE: "confirm", SZSE: "reused"}
+    assert main(commands) == 0
+    assert [entry["status"] for entry in json.loads(capsys.readouterr().out)] == ["reused", "reused"]
+
+    instance, lake, _, report_check, raw_id, silver_id = fund_publication
+    for key, names in ((RAW, RAW_FUND_DAILY_CHECKS), (SILVER, SILVER_ETF_DAILY_BLOCKING_CHECKS)):
+        for name in names:
+            report_check(
+                {"content_hash": report["inputs"]["raw_content_hash"]},
+                key=key, check_name=name, same_run=True,
+            )
+    struct = dg.Definitions(
+        assets=[silver_etf_daily],
+        jobs=[silver_etf_daily_update_job],
+        asset_checks=[silver_etf_daily_basic_coverage_check],
+        resources={
+            "lake_root": LakeRootResource(root_path=str(lake)),
+            "duckdb": DuckDBResource(),
+            "confirmed_business_facts": ConfirmedBusinessFactsResource(),
+        },
+    )
+    instance.add_dynamic_partitions(silver_etf_daily.partitions_def.name, [TRADE_PARTITION])
+    key = silver_etf_daily_basic_coverage_check.check_key
+    job = struct.resolve_job_def("silver_etf_daily_update_job").get_subset(
+        asset_selection=set(), asset_check_selection={key}
+    )
+    assert not job.asset_layer.executable_asset_keys
+
+    original_targets = audit_jobs.targets_for_day
+    monkeypatch.setattr(audit_jobs, "read_calendar", lambda _root, _day: {TRADE_DAY: True})
+    monkeypatch.setattr(audit_jobs, "targets_for_day", lambda day, calendar: tuple(
+        item for item in original_targets(day, calendar) if item.asset_key in {RAW, SILVER}
+    ))
+    monkeypatch.setattr(audit_jobs, "DEFAULT_LAKE_ROOT", str(lake))
+
+    def daily_summary(changed):
+        summary_run = audit_jobs.daily_data_audit_summary_job.execute_in_process(
+            instance=instance,
+            run_config={"ops": {"generate_data_audit_summary": {"config": {
+                "business_date": TRADE_PARTITION, "changed_asset_keys": changed,
+            }}}},
+        )
+        assert summary_run.success
+        return {row["scope"]["asset_key"]: row for row in read_summary(instance, TRADE_DAY)["rows"]}
+
+    initial = daily_summary([])
+    assert [initial[key]["completeness"]["status"] for key in (RAW, SILVER)] == ["pending", "pending"]
+    result = job.execute_in_process(instance=instance, partition_key=TRADE_PARTITION)
+    assert not result.get_asset_materialization_events()
+    evaluation, = result.get_asset_check_evaluations()
+    assert evaluation.passed and evaluation.target_materialization_data.storage_id == silver_id
+    value = evaluation.metadata["goldenshare/fund_daily_coverage_verification"].value
+    assert (value["raw_materialization_id"], value["silver_materialization_id"]) == (raw_id, silver_id)
+    assert value["no_trade_count"] == 2
+    assert {ref["fact_id"] for ref in value["evidence_refs"]} == {item["fact_id"] for item in saved.values()}
+    new = daily_summary([SILVER])
+    for key in (RAW, SILVER):
+        assert new[key]["completeness"]["status"] == "complete"
+        assert new[key]["completeness"]["expected_count"] == new[key]["completeness"]["actual_count"] == 1
+        assert new[key]["update"] == initial[key]["update"]
+
+    fact_id = saved[SSE]["fact_id"]
+    assert main([
+        "revoke-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "1", "--reason", "核验撤销",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["revision"] == 2
+    result = job.execute_in_process(instance=instance, partition_key=TRADE_PARTITION)
+    evaluation, = result.get_asset_check_evaluations()
+    assert not evaluation.passed
+    value = evaluation.metadata["goldenshare/fund_daily_coverage_verification"].value
+    assert value["no_trade_count"] == value["silver"]["pending_count"] == 1
+    assert value["silver"]["samples"] == [{"ts_code": SSE, "reason_code": "trade_evidence_revoked"}]
+    assert daily_summary([SILVER])[SILVER]["completeness"]["status"] == "pending"
+
+    assert main(commands) == 1
+    assert json.loads(capsys.readouterr().out)[-1]["status"] == "failed"
+    with pytest.raises(SystemExit):
+        main([
+            "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "1",
+            "--report", str(output / "report.json"),
+        ])
+    assert "版本已变化" in capsys.readouterr().err
+    assert main([
+        "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "2",
+        "--report", str(output / "report.json"),
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["revision"] == 3
+    with connect_confirmed_facts() as db:
+        records = read_latest_fund_trade_facts(db, TRADE_DAY, [SSE, SZSE])
+        assert records[SSE].revision == 3 and records[SZSE].revision == 1
+        assert not read_latest_fund_trade_facts(db, TRADE_DAY + timedelta(days=1), [SSE])
+        original, = read_fact_revisions(db, [(fact_id, 1)])
+        assert original.evidence[0]["trade_status"] == "no_trade"
+
+    correction = tmp_path / "traded"
+    corrected_report = _audit(
+        fund_publication, correction, fetch=lambda request, timeout: _response(
+            request, volume=10 if request.ts_code == SSE else 0,
+            amount=10 if request.ts_code == SSE else 0,
+        ),
+    )
+    assert corrected_report["run_status"] == "complete"
+    assert corrected_report["counts"]["traded"] == 1
+    assert main([
+        "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "3",
+        "--report", str(correction / "report.json"),
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["revision"] == 4
+    result = job.execute_in_process(instance=instance, partition_key=TRADE_PARTITION)
+    evaluation, = result.get_asset_check_evaluations()
+    assert not evaluation.passed
+    after_trade = daily_summary([SILVER])
+    for key in (RAW, SILVER):
+        completeness = after_trade[key]["completeness"]
+        assert (completeness["status"], completeness["missing_count"]) == ("gap", 1)
+        assert "待核实 0 只" in completeness["reason"]["message"]
 
 
 def test_registry_history_and_fresh_retry(registry):

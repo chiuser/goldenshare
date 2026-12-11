@@ -2684,3 +2684,22 @@ Check 限一个交易日的两份行情分区文件和一对冻结的 ETF 基础
 九组 ETF 日线和日审计回归共通过 175 项。补充旧告警的单侧差异判断后，针对覆盖复查的 30 个用例通过。隔离 PostgreSQL 的 8 项测试和 Dagster Definitions 加载验证通过。
 
 阶段 3 完成隔离实现和验收。正式登记、覆盖 Check 重查与正式日报刷新由阶段 4 执行，以后续一个获准交易日的收市后在线报告为依据。
+
+<a id="fund-daily-stage4-20261211"></a>
+
+### 阶段 4 正式单日验收（2026-12-11）
+
+管理员授权本次定时任务在条件齐备后验收 12 月 11 日。北京时间 23:46 读回新版 ETF 日线覆盖 Check `1940525`，绑定基金日线 Raw 物化 `8658708`、ETF 日线 Silver 物化 `8658963`，Silver 源数据一致性 Check `1940529` 通过。只读重算了两份行情和原冻结 ETF 基础信息快照，四个文件合计 450,110 字节。两层各应有 2,126、实有 2,085，只缺一层的代码为零。共同缺码 41 只，沪市 10、深市 31。两个原行情作业在本日均无在途运行。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式实例为 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，使用现有 `.venv/bin/python3 -B`。请求和读回文件放在 `/private/tmp/dg-fund-phase4-20261211.Wkw5Zs`。执行清单如下。
+
+1. 使用原 `orchestrator.maintenance.etf_daily_no_trade_audit --date 2026-12-11 --output-dir /private/tmp/dg-fund-phase4-20261211.Wkw5Zs/capture --request-timeout-seconds 10 --sse-lookback-bars 5`，装载本机登记库只读连接。官网最多 10 + 2 × 31 = 72 次，串行网络等待上界 720 秒。10 秒与沪市近 5 条沿用已验收的实时样本。恢复时复用已保存的有效响应并核算剩余请求预算，换版或错日时停止采用旧证据。
+2. 使用 `orchestrator.defs.confirmed_business_facts_cli record-fund-trade-observations --date 2026-12-11 --report /private/tmp/dg-fund-phase4-20261211.Wkw5Zs/capture/report.json`，复用现有维护身份。只为通过原回执验证的证据生成追加事务，上界为 41 只。复提读回已提交版本，冲突或结果不明须先查询实际记录。
+3. 使用 `.venv/bin/python3 -B /private/tmp/dg-fund-phase4-20261211.Wkw5Zs/control.py preview-check|launch-check` 调现有 `http://127.0.0.1:3000/graphql`。目标为 `orchestrator / __repository__ / silver_etf_daily_update_job`，空资产选择且只选 `silver_etf_daily_basic_coverage_check`，预览必须只有该覆盖 Check。运行标签为分区 `2026-12-11` 和意图 `fund_daily_exchange_trade_phase4_20261211`。本日同意图只提交一次。先读回原物化和新 Check，确认正式文件身份不变。
+4. 使用同一控制脚本 `preview-summary|launch-summary`。优先复用已消费新 Check 的正常日报与正在生成的日报。确需刷新时只对 `daily_data_audit_summary_job` 传入 `business_date=2026-12-11`、`changed_asset_keys=["silver_etf_daily"]`。以日报引用的新覆盖 Check、两层计数和原源数据一致性为验收依据。前半段中断先查报告、事实和同意图运行，刷新中断先读最新成功日报和在途运行。执行和验收不运行业务数据生产，正式日线文件继续供原消费者读取。
+
+**盘后取证与登记读回。** 取证从北京时间 23:48:21 开始，23:48:51 完成。实际请求 72 次，包含沪市日线 10 次、深市日报 31 次及深市同日精确快照 31 次。大宗成交查询为零。报告 SHA-256 为 `76f6d66136e7ff79047dba06036b0cb01c1c3ea8f142cb694eeed88fa37543e2`。沪市 10 只及深市 30 只确认为零成交，40 条事实均已用独立只读连接读回第 1 版。`160515.SZ` 的精确快照只有当日 15:00。按现行规则该次响应需要覆盖至 15:30，保留待核实。未发现有成交却两层缺日线的证券。
+
+**正式覆盖 Check 读回。** 预览只有 `silver_etf_daily_silver_etf_daily_basic_coverage_check` 一步，资产选择为空。运行 `8ab1e1f9-d312-4f97-b0ed-e5e72340f1d3` 成功，生成一条覆盖 Check 记录 `1940618`，无物化事件。该 Check 引用 40 条已读回的事实版本，两层各应有 2,086 只、实有 2,085 只、已确认缺少 0 只、待核实 1 只，结果为 WARN。四份正式输入的文件身份、两层物化 ID 和原源数据一致性 Check 与取证前相同。原覆盖 Check `1940525` 保留。 [正式覆盖 Check 运行](http://127.0.0.1:3000/runs/8ab1e1f9-d312-4f97-b0ed-e5e72340f1d3)
+
+**正式日报读回。** 覆盖 Check 于 23:57:36 完成，午夜正常日报运行 `26a12f5b-4201-4db2-85cb-7ee6adb5bf14` 于次日 00:05:02 成功，直接复用该自动结果。日报两行均引用覆盖 Check `1940618` 和 40 条零成交事实版本，显示「待系统核验」，各应有 2,086 只、实有 2,085 只、已确认缺少 0 只、待核实 1 只，文件版本与原物化一致。阶段 4 单日正式验收完成。 [正式日报运行](http://127.0.0.1:3000/runs/26a12f5b-4201-4db2-85cb-7ee6adb5bf14)

@@ -12,9 +12,18 @@ from dagster._core.definitions.asset_checks.asset_check_evaluation import (
     AssetCheckEvaluationPlanned,
     AssetCheckEvaluationTargetMaterializationData,
 )
-from dagster._core.events import DagsterEvent, DagsterEventType
+from dagster._core.events import DagsterEvent, DagsterEventType, StepMaterializationData
 
+from orchestrator.defs.confirmed_business_facts import ConfirmedFactsError
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.fund_daily_exchange_evidence import (
+    SSE_DAYK,
+    SZSE_REPORT,
+    SZSE_SNAPSHOT,
+    ReceivedResponse,
+    classify_response,
+    exchange_request,
+)
 from orchestrator.defs.io.etf_daily_raw_writer import (
     FUND_DAILY_RAW_SPEC,
     audit_etf_daily_raw_relation,
@@ -26,13 +35,7 @@ from orchestrator.defs.io.etf_daily_silver_writer import (
 from orchestrator.defs.resources import DuckDBResource
 from orchestrator.maintenance.etf_daily_no_trade_audit import PARTIAL, run_audit
 from orchestrator.maintenance.etf_daily_no_trade_exchange import (
-    SSE_DAYK,
-    SZSE_REPORT,
-    SZSE_SNAPSHOT,
     ExchangeRequestError,
-    ReceivedResponse,
-    classify_response,
-    exchange_request,
 )
 from orchestrator.maintenance.etf_daily_no_trade_inputs import (
     RAW,
@@ -41,6 +44,7 @@ from orchestrator.maintenance.etf_daily_no_trade_inputs import (
     CoverageInputError,
     coverage_baseline,
 )
+from orchestrator.maintenance.fund_daily_trade_report import read_fund_trade_report
 from tests.etf_daily_test_support import (
     basic_row,
     make_roots,
@@ -111,7 +115,16 @@ def publication(tmp_path, monkeypatch):
         basic_reference=ref,
     )
     with dg.DagsterInstance.local_temp(tempdir=str(tmp_path)) as instance:
-        instance.report_runless_asset_event(
+        def publish(materialization):
+            instance.report_dagster_event(
+                DagsterEvent(
+                    DagsterEventType.ASSET_MATERIALIZATION.value, "coverage-audit-test",
+                    event_specific_data=StepMaterializationData(materialization),
+                ),
+                run_id=str(uuid4()),
+            )
+
+        publish(
             dg.AssetMaterialization(
                 asset_key=RAW,
                 partition=PARTITION,
@@ -121,7 +134,7 @@ def publication(tmp_path, monkeypatch):
         (raw_record,) = instance.fetch_materializations(
             dg.AssetKey(RAW), limit=1
         ).records
-        instance.report_runless_asset_event(
+        publish(
             dg.AssetMaterialization(
                 asset_key=SILVER,
                 partition=PARTITION,
@@ -129,19 +142,16 @@ def publication(tmp_path, monkeypatch):
                 metadata={
                     f"goldenshare/{key}": value
                     for key, value in silver.to_details().items()
-                },
+                } | {"dagster/row_count": silver.written_row_count},
             )
         )
         (silver_record,) = instance.fetch_materializations(
             dg.AssetKey(SILVER), limit=1
         ).records
-        target = AssetCheckEvaluationTargetMaterializationData(
-            storage_id=silver_record.storage_id,
-            run_id=silver_record.run_id,
-            timestamp=silver_record.timestamp,
-        )
-
-        def report_check(counts):
+        def report_check(
+            counts, *, key=SILVER, check_name="silver_etf_daily_basic_coverage_check",
+            same_run=False,
+        ):
             fields = {
                 **counts,
                 "raw_content_hash": raw.content_hash,
@@ -150,7 +160,11 @@ def publication(tmp_path, monkeypatch):
                 "basic_reference_fingerprint": ref.reference_fingerprint,
                 "basic_silver_content_hash": ref.silver_content_hash,
             }
-            run_id = str(uuid4())
+            record = raw_record if key == RAW else silver_record
+            run_id = record.run_id if same_run else str(uuid4())
+            target = AssetCheckEvaluationTargetMaterializationData(
+                storage_id=record.storage_id, run_id=record.run_id, timestamp=record.timestamp,
+            )
             partition_subset = dg.StaticPartitionsDefinition(
                 [PARTITION]
             ).subset_with_partition_keys([PARTITION])
@@ -158,17 +172,17 @@ def publication(tmp_path, monkeypatch):
                 (
                     DagsterEventType.ASSET_CHECK_EVALUATION_PLANNED,
                     AssetCheckEvaluationPlanned(
-                        asset_key=dg.AssetKey(SILVER),
-                        check_name="silver_etf_daily_basic_coverage_check",
+                        asset_key=dg.AssetKey(key),
+                        check_name=check_name,
                         partitions_subset=partition_subset,
                     ),
                 ),
                 (
                     DagsterEventType.ASSET_CHECK_EVALUATION,
                     AssetCheckEvaluation(
-                        asset_key=dg.AssetKey(SILVER),
-                        check_name="silver_etf_daily_basic_coverage_check",
-                        passed=not fields["missing_expected_code_count"],
+                        asset_key=dg.AssetKey(key),
+                        check_name=check_name,
+                        passed=not fields.get("missing_expected_code_count"),
                         partition=PARTITION,
                         target_materialization_data=target,
                         metadata={
@@ -301,6 +315,39 @@ def test_old_and_new_coverage_match_same_candidates_and_replay(publication, tmp_
     assert replay["run_status"] == "complete", replay.get("reason")
     assert replay["counts"] == report["counts"]
     assert replay["requests"]["actual_total"]["count"] == 0 and len(calls) == 3
+
+
+def test_formal_report_replays_original_receipts_and_rejects_changes(publication, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
+    )
+    output = tmp_path / "capture"
+    report = _audit(publication, output, fetch=lambda request, timeout: _response(request))
+    assert report["run_status"] == "complete"
+    path = output / "report.json"
+    facts = read_fund_trade_report(path, DAY)
+    assert {key: len(items) for key, items in facts.items()} == {SSE: 1, SZSE: 2}
+    assert all(entry["trade_status"] == "no_trade" for items in facts.values() for entry in items)
+
+    _audit(publication, tmp_path / "replayed", replay=output)
+    with pytest.raises(ConfirmedFactsError, match="在线报告"):
+        read_fund_trade_report(tmp_path / "replayed" / "report.json", DAY)
+
+    original = path.read_bytes()
+    for field, value in (
+        ("queried_at", "2026-12-10T00:00:00+08:00"), ("response_sha256", "0" * 64),
+        ("ts_code", "510300.SH"), ("trade_date", "2026-12-08"),
+    ):
+        modified = json.loads(original)
+        modified["candidates"][0]["evidence"][0][field] = value
+        path.write_text(json.dumps(modified))
+        with pytest.raises(ConfirmedFactsError):
+            read_fund_trade_report(path, DAY)
+    modified = json.loads(original)
+    modified["counts"]["raw"]["confirmed_missing"] = 1
+    path.write_text(json.dumps(modified))
+    with pytest.raises(ConfirmedFactsError, match="计数"):
+        read_fund_trade_report(path, DAY)
 
 
 def test_resume_reuses_saved_receipts_and_only_requests_the_interrupted_source(

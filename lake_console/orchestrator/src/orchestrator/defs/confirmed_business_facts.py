@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 import psycopg2
@@ -28,6 +28,13 @@ class FactType(StrEnum):
     FUND_LIQUIDATION_STARTED = "fund_liquidation_started"
     FUND_DELISTED = "fund_delisted"
     FUND_FULL_DAY_SUSPENSION = "fund_full_day_suspension"
+    FUND_DAILY_EXCHANGE_TRADE = "fund_daily_exchange_trade"
+
+
+ANNOUNCEMENT_FACT_TYPES = tuple(
+    fact_type for fact_type in FactType if fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE
+)
+LISTED_FUND = "listed_fund"
 
 
 class ConfirmedFactsError(ValueError):
@@ -78,7 +85,7 @@ class FactRevision:
     time_precision: str
     effective_from: datetime
     effective_until: datetime | None
-    evidence: tuple[Evidence, ...]
+    evidence: tuple[Evidence | dict, ...]
     reason: str
     recorded_by: str
     recorded_at: datetime
@@ -117,11 +124,16 @@ def _start_of_day(day: date | None) -> datetime | None:
 
 
 def _revision(row: dict) -> FactRevision:
+    fact_type = FactType(row["fact_type"])
     return FactRevision(
         **{
             **row,
-            "fact_type": FactType(row["fact_type"]),
-            "evidence": tuple(Evidence(**entry) for entry in row["evidence"]),
+            "fact_type": fact_type,
+            "evidence": (
+                tuple(row["evidence"])
+                if fact_type == FactType.FUND_DAILY_EXCHANGE_TRADE
+                else tuple(Evidence(**entry) for entry in row["evidence"])
+            ),
         }
     )
 
@@ -266,6 +278,31 @@ def read_fact_revisions(
         return tuple(_revision(row) for row in cursor.fetchall())
 
 
+def fund_trade_fact_id(day: date, code: str) -> str:
+    return str(uuid5(
+        NAMESPACE_URL,
+        f"urn:goldenshare:listed-fund:fund-daily-exchange-trade:{day}:{code}",
+    ))
+
+
+def read_latest_fund_trade_facts(
+    db: connection, day: date, codes: Sequence[str]
+) -> dict[str, FactRevision]:
+    if not codes:
+        return {}
+    ids = {fund_trade_fact_id(day, code): code for code in codes}
+    with db.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute(
+            f"""
+            SELECT DISTINCT ON (confirmed_business_facts.fact_id) {_COLUMNS} FROM {_TABLE}
+            WHERE confirmed_business_facts.fact_id = ANY(%s::uuid[])
+            ORDER BY confirmed_business_facts.fact_id, revision DESC
+            """,
+            (list(ids),),
+        )
+        return {ids[row["fact_id"]]: _revision(row) for row in cursor.fetchall()}
+
+
 def _current_revision(cursor, fact_id: str) -> FactRevision:
     cursor.execute(
         f"""SELECT {_COLUMNS} FROM {_TABLE} WHERE fact_id = %s
@@ -308,26 +345,28 @@ def _append_revision(
     fact_type: FactType,
     effective_from: datetime,
     effective_until: datetime | None,
-    evidence: tuple[Evidence, ...],
+    evidence: tuple[Evidence | dict, ...],
     reason: str,
+    subject_type: str = "etf",
 ) -> FactRevision:
     cursor.execute(
         f"""
         INSERT INTO {_TABLE} (
             fact_id, revision, action, subject_type, subject_key, fact_type,
             time_precision, effective_from, effective_until, evidence, reason
-        ) VALUES (%s, %s, %s, 'etf', %s, %s, 'day', %s, %s, %s, %s)
+        ) VALUES (%s, %s, %s, %s, %s, %s, 'day', %s, %s, %s, %s)
         RETURNING {_COLUMNS}
         """,
         (
             fact_id,
             revision,
             action,
+            subject_type,
             subject_key,
             fact_type,
             effective_from,
             effective_until,
-            Json([asdict(entry) for entry in evidence]),
+            Json([asdict(entry) if isinstance(entry, Evidence) else entry for entry in evidence]),
             reason,
         ),
     )
@@ -339,6 +378,8 @@ def register_fact(
 ) -> FactRevision:
     subject_key = validate_etf_code(subject_key)
     fact_type = FactType(fact_type)
+    if fact_type not in ANNOUNCEMENT_FACT_TYPES:
+        raise ConfirmedFactsError("交易所成交证据须使用专用登记命令。")
     with db.cursor(cursor_factory=RealDictCursor) as cursor:
         for fact in _overlapping_etf_facts(cursor, subject_key, fact_type, details):
             if _same_details(fact, details):
@@ -365,6 +406,8 @@ def correct_fact(
 ) -> FactRevision:
     with db.cursor(cursor_factory=RealDictCursor) as cursor:
         current = _current_revision(cursor, fact_id)
+        if current.subject_type != "etf":
+            raise ConfirmedFactsError("该事实须使用专用更正命令。")
         if current.action == "revoke":
             raise ConfirmedFactsError("该事实已撤销，请重新登记。")
         if _same_details(current, details):
@@ -402,6 +445,8 @@ def revoke_fact(
         raise ConfirmedFactsError("请填写撤销说明。")
     with db.cursor(cursor_factory=RealDictCursor) as cursor:
         current = _current_revision(cursor, fact_id)
+        if current.subject_type != "etf":
+            raise ConfirmedFactsError("该事实须使用专用撤销命令。")
         if current.action == "revoke":
             return current
         if current.revision != expected_revision:
@@ -418,6 +463,93 @@ def revoke_fact(
             evidence=evidence,
             reason=reason,
         )
+
+
+def _same_trade_evidence(current: FactRevision, entries: tuple[dict, ...]) -> bool:
+    fields = ("source", "trade_status", "official_date_or_time", "source_fields")
+    return current.action != "revoke" and all(isinstance(entry, dict) for entry in current.evidence) and [
+        tuple(entry.get(field) for field in fields) for entry in current.evidence
+    ] == [tuple(entry.get(field) for field in fields) for entry in entries]
+
+
+def record_fund_trade_fact(
+    db: connection,
+    *,
+    day: date,
+    code: str,
+    evidence: tuple[dict, ...],
+    expected_revision: int | None = None,
+) -> tuple[FactRevision, str]:
+    """Commit one already validated observation or return its identical revision."""
+    fact_id = fund_trade_fact_id(day, code)
+    current = read_latest_fund_trade_facts(db, day, (code,)).get(code)
+    if current is not None:
+        _require_fund_trade_fact(current)
+        if _same_trade_evidence(current, evidence):
+            return current, "reused"
+        if current.revision != expected_revision:
+            raise ConfirmedFactsError("成交证据已登记或版本已变化，请核对后更正。")
+    elif expected_revision is not None:
+        raise ConfirmedFactsError("找不到待更正的成交证据。")
+
+    action = "confirm" if current is None else "correct"
+    with db.cursor(cursor_factory=RealDictCursor) as cursor:
+        fact = _append_revision(
+            cursor,
+            fact_id=fact_id,
+            revision=1 if current is None else current.revision + 1,
+            action=action,
+            subject_type=LISTED_FUND,
+            subject_key=code,
+            fact_type=FactType.FUND_DAILY_EXCHANGE_TRADE,
+            effective_from=_start_of_day(day),
+            effective_until=_start_of_day(day + timedelta(days=1)),
+            evidence=evidence,
+            reason="已核实的交易所收市行情",
+        )
+    return fact, action
+
+
+def read_matching_fund_trade_fact(
+    db: connection, *, day: date, code: str, evidence: tuple[dict, ...]
+) -> FactRevision | None:
+    current = read_latest_fund_trade_facts(db, day, (code,)).get(code)
+    if current is not None and _same_trade_evidence(current, evidence):
+        _require_fund_trade_fact(current)
+        return current
+    return None
+
+
+def _require_fund_trade_fact(fact: FactRevision) -> None:
+    if fact.subject_type != LISTED_FUND or fact.fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE:
+        raise ConfirmedFactsError("事实编号不是基金日线成交证据。")
+
+
+def revoke_fund_trade_fact(
+    db: connection, *, fact_id: str, expected_revision: int, reason: str
+) -> tuple[FactRevision, str]:
+    if not reason.strip():
+        raise ConfirmedFactsError("请填写撤销说明。")
+    with db.cursor(cursor_factory=RealDictCursor) as cursor:
+        current = _current_revision(cursor, fact_id)
+        _require_fund_trade_fact(current)
+        if current.action == "revoke":
+            return current, "reused"
+        if current.revision != expected_revision:
+            raise ConfirmedFactsError("成交证据版本已变化，请核对后撤销。")
+        return _append_revision(
+            cursor,
+            fact_id=fact_id,
+            revision=current.revision + 1,
+            action="revoke",
+            subject_type=LISTED_FUND,
+            subject_key=current.subject_key,
+            fact_type=current.fact_type,
+            effective_from=current.effective_from,
+            effective_until=current.effective_until,
+            evidence=(),
+            reason=reason,
+        ), "revoke"
 
 
 def resolve_fund_status(

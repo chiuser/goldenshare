@@ -38,10 +38,12 @@ from orchestrator.defs.run_contracts.etf_daily import (
     RAW_TUSHARE_FUND_DAILY_ASSET_KEY,
     SILVER_ETF_DAILY_ASSET_KEY,
 )
+from orchestrator.defs.run_contracts.etf_daily import (
+    FUND_DAILY_COVERAGE_VERIFICATION as VERIFICATION,
+)
 
 RAW = RAW_TUSHARE_FUND_DAILY_ASSET_KEY
 SILVER = SILVER_ETF_DAILY_ASSET_KEY
-VERIFICATION = "fund_daily_coverage_verification"
 
 
 class CoverageInputError(ValueError):

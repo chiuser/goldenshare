@@ -17,6 +17,7 @@ from orchestrator.defs.confirmed_business_facts import (
     FactType,
     connect_confirmed_facts,
     find_effective_facts,
+    read_latest_fund_trade_facts,
 )
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.health.lake_root import assert_lake_root_available_for_run
@@ -75,6 +76,15 @@ class ConfirmedBusinessFactsResource(dg.ConfigurableResource):
                 )
         except (ValueError, psycopg2.Error) as error:
             raise ConfirmedFactsError("读取已确认业务事实失败。") from error
+
+    def read_fund_trade_facts(
+        self, day: date, codes: Sequence[str]
+    ) -> dict[str, FactRevision]:
+        try:
+            with connect_confirmed_facts() as connection:
+                return read_latest_fund_trade_facts(connection, day, codes)
+        except (ValueError, psycopg2.Error) as error:
+            raise ConfirmedFactsError("读取基金日线成交证据失败。") from error
 
 
 @dataclass(frozen=True)

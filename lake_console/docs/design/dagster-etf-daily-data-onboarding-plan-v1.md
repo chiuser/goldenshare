@@ -1176,3 +1176,5 @@ ETF 日线覆盖检查按当次物化绑定的 ETF 基础信息判断应有代�
 2026 年 12 月 11 日，沪深实时取证及 12 月 9 日正式 DG 同版回放均已核验，两层状态的判定顺序与验收用例已补齐。12 月 9 日回放有真实同版输入和原响应，作为阶段 3 的隔离验收样本。 [开工复核记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-stage3-readiness)
 
 2026 年 12 月 11 日，阶段 3 完成代码接入和隔离验收。已走通登记、只重查覆盖 Check 与增量刷新两层日报，验证了零成交、待核实和有成交却缺日线三个结果。正式执行进入阶段 4 后按获准的日期和证据办理。 [实现与隔离验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-stage3-validation)
+
+阶段 4 已完成 12 月 11 日正式单日验收。共同缺码 41 只，盘后取证确认并登记零成交 40 只。只重查覆盖 Check，新结果已进入当日正式日报。基金日线 Raw 和 ETF 日线 Silver 各应有 2,086 只、实有 2,085 只，已确认缺少 0 只、待核实 1 只。两层均显示「待系统核验」。 [单日执行与验收记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-stage4-20261211)

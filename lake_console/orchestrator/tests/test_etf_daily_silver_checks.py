@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,12 +31,14 @@ from orchestrator.defs.duckdb_sql import duckdb_string, read_parquet
 from orchestrator.defs.io.etf_daily_raw_writer import (
     FUND_ADJ_RAW_SPEC,
     FUND_DAILY_RAW_SPEC,
+    audit_etf_daily_raw_relation,
 )
 from orchestrator.defs.io.etf_daily_silver_writer import (
     FUND_ADJ_SILVER_SPEC,
     FUND_DAILY_SILVER_SPEC,
     EtfDailySilverSpec,
     EtfDailySilverWriteResult,
+    audit_etf_daily_silver_relation,
     write_etf_adj_factor_silver_partition,
     write_etf_daily_silver_partition,
 )
@@ -99,10 +102,24 @@ def _report_materialization(
     instance: dg.DagsterInstance,
     result: EtfDailySilverWriteResult,
 ) -> None:
+    tags = {}
+    if result.asset_key == SILVER_ETF_DAILY_ASSET_KEY:
+        key = dg.AssetKey(FUND_DAILY_RAW_SPEC.asset_key)
+        with DuckDBResource().connect() as connection:
+            raw = audit_etf_daily_raw_relation(
+                connection, relation_sql=read_parquet(result.raw_path, hive_partitioning=False),
+                spec=FUND_DAILY_RAW_SPEC, partition_key=PARTITION,
+            )
+        instance.report_runless_asset_event(dg.AssetMaterialization(
+            asset_key=key, partition=PARTITION, metadata={"goldenshare/content_hash": raw.content_hash}
+        ))
+        raw_event, = instance.fetch_materializations(key, limit=1).records
+        tags[f"dagster/input_event_pointer/{key.to_user_string()}"] = str(raw_event.storage_id)
     instance.report_runless_asset_event(
         dg.AssetMaterialization(
             asset_key=result.asset_key,
             partition=PARTITION,
+            tags=tags,
             metadata=build_materialization_metadata(
                 uri=result.target_path,
                 row_count=result.written_row_count,
@@ -346,6 +363,12 @@ def test_daily_coverage_check_only_uses_confirmed_full_day_suspensions(
     )
     if raw_present:
         _replace_target(written, "SELECT * FROM {relation} WHERE ts_code = '510330.SH'")
+        with DuckDBResource().connect() as connection:
+            silver = audit_etf_daily_silver_relation(
+                connection, relation_sql=read_parquet(written.target_path, hive_partitioning=False),
+                spec=FUND_DAILY_SILVER_SPEC, partition_key=PARTITION,
+            )
+        written = replace(written, written_row_count=silver.row_count, content_hash=silver.content_hash)
     day = date.fromisoformat(PARTITION)
     started = datetime.fromisoformat(PARTITION).replace(tzinfo=SHANGHAI)
     fact_id = "12345678-1234-1234-1234-123456789012"
@@ -371,7 +394,7 @@ def test_daily_coverage_check_only_uses_confirmed_full_day_suspensions(
             "lake_root": LakeRootResource(root_path=str(lake_root)),
             "duckdb": DuckDBResource(),
             "confirmed_business_facts": dg.ResourceDefinition.hardcoded_resource(
-                SimpleNamespace(read_facts=read_facts)
+                SimpleNamespace(read_facts=read_facts, read_fund_trade_facts=lambda day, codes: {})
             ),
         },
     )

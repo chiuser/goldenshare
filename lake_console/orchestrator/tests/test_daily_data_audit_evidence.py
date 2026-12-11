@@ -113,7 +113,14 @@ def _targets(day=DAY):
 
 
 @pytest.mark.parametrize("different_input", [None, "raw_content_hash", "silver_content_hash"])
-def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(different_input):
+@pytest.mark.parametrize("status_case", ["legacy", "legacy_gap", "zero", "raw_only", "silver_only", "pending", "mixed", "bad_refs", "parity_failed", "other_check_failed"])
+def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(different_input, status_case):
+    from orchestrator.defs.confirmed_business_facts import fund_trade_fact_id
+    from orchestrator.defs.run_contracts.etf_daily import (
+        RAW_FUND_DAILY_CHECKS,
+        SILVER_ETF_DAILY_BLOCKING_CHECKS,
+    )
+
     raw_key, silver_key = "raw_tushare_fund_daily", "silver_etf_daily"
     coverage_key = "silver_etf_daily_basic_coverage_check"
     raw_hash, silver_hash = "a" * 64, "b" * 64
@@ -133,38 +140,93 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
         "silver_content_hash": silver_hash,
         "confirmed_business_fact_versions": facts,
     }
+    day = DAY.isoformat()
+    expected_rows = ("complete", "complete")
+    parity_ok = status_case not in {"raw_only", "silver_only", "parity_failed"}
+    if status_case == "legacy_gap":
+        fields.update(raw_matching_code_count=1741, missing_expected_code_count=1, reason_code="coverage_warning")
+        expected_rows = ("gap", "pending")
+    elif status_case != "legacy":
+        raw_actual, silver_actual, raw_missing, silver_missing, pending = {
+            "raw_only": (1742, 1743, 1, 0, 0),
+            "silver_only": (1743, 1742, 0, 1, 0),
+            "pending": (1742, 1742, 0, 0, 1),
+            "mixed": (1741, 1741, 1, 1, 1),
+        }.get(status_case, (1743, 1743, 0, 0, 0))
+        zero = int(status_case in {"zero", "bad_refs"})
+        traded = status_case == "mixed"
+        refs = []
+        if zero or traded:
+            code = "159999.SZ"
+            refs.append({
+                "ts_code": code, "fact_id": fund_trade_fact_id(DAY, code),
+                "revision": 1, "trade_status": "traded" if traded else "no_trade",
+            })
+        if status_case == "bad_refs":
+            refs *= 2
+        fields.update(
+            raw_matching_code_count=raw_actual,
+            missing_expected_code_count=silver_missing + pending,
+            fund_daily_coverage_verification={
+                "schema_version": 1, "trade_date": day, "verification_status": "evaluated",
+                "raw_materialization_id": 7, "silver_materialization_id": 8,
+                "eligible_before_no_trade_count": 1743 + zero, "no_trade_count": zero,
+                "evidence_read_status": "read" if (pending or refs) else "not_needed",
+                "evidence_refs": refs,
+                **{layer: {
+                    "expected_count": 1743, "actual_count": actual,
+                    "confirmed_missing_count": missing, "pending_count": pending,
+                    "extra_count": 0, "samples": [],
+                } for layer, actual, missing in (
+                    ("raw", raw_actual, raw_missing), ("silver", silver_actual, silver_missing),
+                )},
+            },
+        )
+        expected_rows = {
+            "raw_only": ("gap", "pending"), "silver_only": ("complete", "gap"),
+            "pending": ("pending", "pending"), "mixed": ("gap", "gap"),
+            "bad_refs": ("pending", "pending"), "parity_failed": ("complete", "pending"),
+            "other_check_failed": ("complete", "pending"),
+        }.get(status_case, expected_rows)
     if different_input:
         fields[different_input] = "e" * 64
 
-    def check(run_id, metadata):
+    def check(run_id, metadata, passed=True):
         return SimpleNamespace(
             run_id=run_id, id=41, event=SimpleNamespace(timestamp=1),
-            evaluation=dg.AssetCheckResult(passed=True, metadata=metadata),
+            evaluation=dg.AssetCheckResult(passed=passed, metadata=metadata),
         )
 
     evidence = {
         raw_key: SimpleNamespace(
             materialization=SimpleNamespace(storage_id=7),
-            checks={"source": check("raw-run", {"content_hash": raw_hash})},
+            checks={name: check("raw-run", {"content_hash": raw_hash}) for name in RAW_FUND_DAILY_CHECKS},
         ),
         silver_key: SimpleNamespace(
             materialization=SimpleNamespace(
                 run_id="silver-run",
+                storage_id=8,
                 asset_materialization=dg.AssetMaterialization(
                     asset_key=silver_key, metadata=basic,
                     tags={f"dagster/input_event_pointer/{raw_key}": "7"},
                 ),
             ),
             checks={
-                f"{silver_key}_source_parity_check": check("silver-run", {}),
-                coverage_key: check("coverage-recheck", fields),
+                **{name: check("silver-run", {}, passed=(
+                    (parity_ok or not name.endswith("source_parity_check"))
+                    and not (status_case == "other_check_failed" and name.endswith("bar_domain_check"))
+                )) for name in SILVER_ETF_DAILY_BLOCKING_CHECKS},
+                coverage_key: check(
+                    "coverage-recheck", fields,
+                    passed=status_case not in {"legacy_gap", "raw_only", "silver_only", "pending", "mixed"},
+                ),
             },
         ),
     }
     rows = {
         key: {
             "completeness": {"status": "pending", "evidence": []},
-            "scope": {"asset_key": key},
+            "scope": {"asset_key": key, "partition_key": day},
             "version": {"target_version": version, "inputs": []},
         }
         for key, version in ((raw_key, raw_hash), (silver_key, silver_hash))
@@ -172,11 +234,17 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
 
     _etf_daily(silver_key, evidence, rows, set(rows))
 
-    for row in rows.values():
-        assert row["completeness"]["status"] == ("pending" if different_input else "complete")
-        if different_input is None:
-            assert row["completeness"]["exceptions"] == facts
+    for row, expected in zip(rows.values(), expected_rows, strict=True):
+        outcome = row["completeness"]
+        assert outcome["status"] == ("pending" if different_input else expected)
+        if different_input is None and status_case != "bad_refs":
+            assert outcome["exceptions"][:1] == facts
             assert row["version"]["inputs"][1]["asset_key"] == "基金全日停牌事实"
+            if status_case == "zero":
+                assert outcome["exceptions"][1]["trade_status"] == "no_trade"
+            if status_case in {"mixed", "pending"}:
+                assert outcome["missing_count"] == (1 if status_case == "mixed" else 0)
+                assert "待核实 1 只" in outcome["reason"]["message"]
 
 
 def test_audit_scope_pauses_exact_keys_on_the_effective_date(monkeypatch):

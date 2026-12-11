@@ -20,9 +20,15 @@ from orchestrator.defs.daily_data_audit.registry import (
     AuditTarget,
     index_weight_audit_partitions,
 )
+from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
     CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET,
+)
+from orchestrator.defs.run_contracts.etf_daily import (
+    FUND_DAILY_COVERAGE_VERIFICATION,
+    RAW_FUND_DAILY_CHECKS,
+    SILVER_ETF_DAILY_BLOCKING_CHECKS,
 )
 from orchestrator.defs.run_contracts.index_period import INDEX_PERIOD_COVERAGE_RULE
 from orchestrator.defs.run_contracts.major_index_mins import (
@@ -648,7 +654,189 @@ def _etf_minutes(row, bundle, rows):
             return
 
 
+def _fund_daily_groups(fields, value, day, raw, silver, raw_version, silver_version):
+    if FUND_DAILY_COVERAGE_VERIFICATION not in fields:
+        expected = fields.get("expected_code_count")
+        raw_actual = fields.get("raw_matching_code_count")
+        silver_missing = fields.get("missing_expected_code_count")
+        extra = fields.get("silver_extra_code_count")
+        if (
+            not all(type(count) is int and count >= 0 for count in (expected, raw_actual, silver_missing, extra))
+            or raw_actual > expected or silver_missing > expected
+            or fields.get("reason_code") not in {"ready", "coverage_warning", "etf_daily_silver_coverage_failed"}
+            or not set(fields.get("failed_rule_names", ())) <= {"missing_expected_codes", "unexpected_silver_codes"}
+        ):
+            return None, "not_verified"
+        # Old counts cannot identify the common codes. Any difference between
+        # the missing totals still proves at least that many one-sided misses.
+        pending = min(expected - raw_actual, silver_missing)
+        return {
+            layer: {
+                "expected_count": expected,
+                "actual_count": actual,
+                "confirmed_missing_count": expected - actual - pending,
+                "pending_count": pending,
+                "extra_count": extra_count,
+                "samples": samples,
+            }
+            for layer, actual, extra_count, samples in (
+                ("raw", raw_actual, 0, []),
+                ("silver", expected - silver_missing, extra, [
+                    sample for sample in fields.get("failure_samples", ())
+                    if sample.get("reason_code") in {"MISSING_EXPECTED_CODE", "SILVER_EXTRA_CODE"}
+                ]),
+            )
+        }, None
+    if not isinstance(value, dict) or type(value.get("schema_version")) is not int or value["schema_version"] != 1:
+        return None, "not_verified"
+    if value.get("trade_date") != day.isoformat():
+        return None, "version_mismatch"
+    state = value.get("verification_status")
+    if state != "evaluated":
+        return None, "version_mismatch" if state == "version_mismatch" else "not_verified"
+    if (
+        type(value.get("raw_materialization_id")) is not int
+        or type(value.get("silver_materialization_id")) is not int
+        or value["raw_materialization_id"] != raw.materialization.storage_id
+        or value.get("silver_materialization_id") != silver.materialization.storage_id
+        or fields.get("raw_content_hash") != raw_version
+        or fields.get("silver_content_hash") != silver_version
+    ):
+        return None, "version_mismatch"
+    if not valid_fund_daily_groups(value, fields, day):
+        return None, "not_verified"
+    return value, None
+
+
+def _fund_daily(key, evidence, rows, recalculated):
+    raw_key = ETF_DAILY_INPUTS[key]
+    raw, silver = evidence.get(raw_key), evidence.get(key)
+    if not raw or not silver or not raw.materialization or not silver.materialization:
+        return
+    raw_row, silver_row = rows[raw_key], rows[key]
+    name = ETF_COVERAGE_CHECK[key]
+    check = silver.checks.get(name)
+    day = silver_row["scope"].get("partition_key")
+    if not check or not _iso_date(day):
+        return
+    fields = metadata(check.evaluation)
+    value = fields.get(FUND_DAILY_COVERAGE_VERIFICATION)
+    details = materialization_fields(silver)
+    frozen_reference = details.get("basic_reference_fingerprint")
+    basic_version = details.get("basic_silver_content_hash")
+    raw_version, silver_version = (
+        row["version"]["target_version"] for row in (raw_row, silver_row)
+    )
+    source = (silver.materialization.asset_materialization.tags or {}).get(
+        f"dagster/input_event_pointer/{raw_key}"
+    )
+    reason_code = "not_verified"
+    groups = None
+    if raw_version and silver_version and frozen_reference and basic_version:
+        if source != str(raw.materialization.storage_id):
+            reason_code = "version_mismatch"
+        elif (
+            fields.get("basic_reference_fingerprint") == frozen_reference
+            and fields.get("basic_silver_content_hash") == basic_version
+        ):
+            # Coverage-only evaluations must prove the actual file identities.
+            if (
+                check.run_id == silver.materialization.run_id
+                or (fields.get("raw_content_hash"), fields.get("silver_content_hash"))
+                == (raw_version, silver_version)
+            ):
+                groups, reason_code = _fund_daily_groups(
+                    fields, value, date.fromisoformat(day), raw, silver, raw_version, silver_version
+                )
+            else:
+                reason_code = "version_mismatch"
+        elif fields.get("basic_reference_fingerprint") and fields.get("basic_silver_content_hash"):
+            reason_code = "version_mismatch"
+    facts = fields.get("confirmed_business_fact_versions", [])
+    if not isinstance(facts, list) or any(
+        not isinstance(fact, dict)
+        or type(fact.get("revision")) is not int or fact["revision"] <= 0
+        or not isinstance(fact.get("ts_code"), str)
+        or not isinstance(fact.get("fact_id"), str)
+        for fact in facts
+    ):
+        groups, reason_code, facts = None, "not_verified", []
+    if groups and value is not None:
+        raw_group, silver_group = groups["raw"], groups["silver"]
+        has_difference = bool(
+            raw_group["confirmed_missing_count"] or silver_group["confirmed_missing_count"]
+            or silver_group["pending_count"] or silver_group["extra_count"]
+        )
+        if check.evaluation.passed == has_difference:
+            groups, reason_code = None, "not_verified"
+    inputs = [{
+        "asset_key": "silver_etf_basic",
+        "target_version": basic_version,
+        "scope": {"reference_fingerprint": frozen_reference},
+    }]
+    references = groups.get("evidence_refs", []) if groups else []
+    for fact in (*facts, *references):
+        status = fact.get("trade_status")
+        inputs.append({
+            "asset_key": "基金日线交易所成交证据" if status else "基金全日停牌事实",
+            "target_version": f"{fact['fact_id']}:{fact['revision']}",
+            "scope": {"ts_code": fact["ts_code"], **({"trade_status": status} if status else {})},
+        })
+    exceptions = [*facts, *(fact for fact in references if fact["trade_status"] == "no_trade")]
+
+    raw_ready = _checks_passed(RAW_FUND_DAILY_CHECKS, raw.checks) and all(
+        metadata(raw.checks[check_name].evaluation).get("content_hash") == raw_version
+        for check_name in RAW_FUND_DAILY_CHECKS
+    )
+    parity = silver.checks.get(f"{key}_source_parity_check")
+    silver_ready = (
+        parity is not None and parity.run_id == silver.materialization.run_id
+        and _checks_passed(SILVER_ETF_DAILY_BLOCKING_CHECKS, silver.checks)
+    )
+    for layer, asset_key, row, ready, bound_inputs in (
+        ("raw", raw_key, raw_row, raw_ready, inputs),
+        ("silver", key, silver_row, silver_ready, [*inputs, _input(raw_row)]),
+    ):
+        result = row["completeness"]
+        if asset_key not in recalculated or result["status"] == "not_applicable":
+            continue
+        proof = {**_check_ref(name, check, silver_version), "asset_key": key}
+        if proof not in result["evidence"]:
+            result["evidence"].append(proof)
+        result["checked_at"] = _timestamp(check.event.timestamp)
+        if groups is None:
+            message = "基金日线覆盖证据与当日发布版本不一致" if reason_code == "version_mismatch" else "基金日线覆盖证据待系统核验"
+            result.update(
+                status="pending", reason=_reason(reason_code, message),
+                expected_count=None, actual_count=None, missing_count=None, extra_count=None,
+                samples=[], exceptions=[],
+            )
+            continue
+        group = groups[layer]
+        missing, waiting = group["confirmed_missing_count"], group["pending_count"]
+        extra = group["extra_count"] if layer == "silver" else 0
+        confirmed = f"至少 {missing}" if value is None and missing else str(missing)
+        message = f"按当日沪深上市基金名单核对，已确认缺少 {confirmed} 只，待核实 {waiting} 只"
+        if not ready:
+            message += "。原物化同版适用检查尚未通过或缺少记录"
+        if missing or extra:
+            status, reason = "gap", "coverage_gap"
+        elif waiting or not ready:
+            status, reason = "pending", "not_verified"
+        else:
+            status, reason = "complete", "check_passed"
+        result.update(
+            status=status, reason=_reason(reason, message), missing_count=missing,
+            expected_count=group["expected_count"], actual_count=group["actual_count"],
+            extra_count=extra, samples=group["samples"], exceptions=exceptions,
+        )
+        row["version"]["inputs"] = bound_inputs
+
+
 def _etf_daily(key, evidence, rows, recalculated):
+    if key == "silver_etf_daily":
+        _fund_daily(key, evidence, rows, recalculated)
+        return
     raw_key = ETF_DAILY_INPUTS[key]
     silver = evidence.get(key)
     raw = evidence.get(raw_key)
@@ -665,20 +853,12 @@ def _etf_daily(key, evidence, rows, recalculated):
     silver_version = silver_row["version"]["target_version"]
     fields = metadata(check.evaluation)
     facts = fields.get("confirmed_business_fact_versions")
-    is_daily_bar = key == "silver_etf_daily"
     frozen_reference = details.get("basic_reference_fingerprint")
     basic_version = details.get("basic_silver_content_hash")
     pointer = (silver.materialization.asset_materialization.tags or {}).get(
         f"dagster/input_event_pointer/{raw_key}"
     )
-    # A later coverage-only run must prove which files it actually checked.
-    # Evidence loading has already checked its target materialization.
-    coverage_bound = check.run_id == silver.materialization.run_id or (
-        is_daily_bar
-        and facts is not None
-        and fields.get("raw_content_hash") == raw_version
-        and fields.get("silver_content_hash") == silver_version
-    )
+    coverage_bound = check.run_id == silver.materialization.run_id
     if not (
         raw_version
         and silver_version
@@ -701,7 +881,7 @@ def _etf_daily(key, evidence, rows, recalculated):
         and fields.get("expected_code_count", 0) > 0
     ):
         return
-    if not is_daily_bar and facts is None:
+    if facts is None:
         return
     inputs = [
         {
@@ -712,7 +892,7 @@ def _etf_daily(key, evidence, rows, recalculated):
     ]
     inputs.extend(
         {
-            "asset_key": "基金全日停牌事实" if is_daily_bar else "基金清算事实",
+            "asset_key": "基金清算事实",
             "target_version": f"{fact['fact_id']}:{fact['revision']}",
             "scope": {"ts_code": fact["ts_code"]},
         }
