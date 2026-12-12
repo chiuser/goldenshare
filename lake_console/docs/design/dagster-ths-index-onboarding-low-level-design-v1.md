@@ -15,6 +15,12 @@
 
 正式文件拟为 `/Volumes/datasource/data_lake/{raw,silver}/board/ths_index/snapshot_date=YYYY-MM-DD/part-000.parquet`。每层每天一个文件。`snapshot_date` 只在路径和元数据表示采集日，不给源记录加虚构交易日。用 `hive_partitioning=false` 验证实际列。
 
+### 公共下载组件
+
+正式取数统一参照[每日涨跌停名单的调用](../../orchestrator/src/orchestrator/defs/io/limit_list_d.py#L115)，从 [TushareDownloader.load()](../../orchestrator/src/orchestrator/tushare_download/download_api.py) 取得下载器，在 `with downloader.download(task, control=…, on_progress=…) as stream` 内消费 `UnitResult`。首采、日更和同日恢复均提交一个 `DownloadTask("ths_index", DownloadMode.SNAPSHOT)`。无时间输入，采集日只决定交付目标。
+
+按[公共组件的设计](dagster-tushare-download-component-low-level-design-v1.html)复用合同注册、参数构造、分页、HTTP 请求、同页重试、取消和进度报告。业务层只决定范围与调度，校验交付结果并写入文件。不得自行调用 HTTP、SDK 或另写下载循环。验收要验证正式注册可解析、真实请求参数和次数、重试时的偏移与取消后无新请求。隔离验证的临时合同和计量代码不进入正式任务。
+
 ## 2. 源合同与物理列
 
 一个目标日只生成一个 `SNAPSHOT` 单元。[请求构造](../../orchestrator/src/orchestrator/tushare_download/request_builder.py)显式传下表六列，不传代码、市场、分类、日期或分页参数。[分页判断](../../orchestrator/src/orchestrator/tushare_download/page_download.py#L71)采用策略 1，`truncation_limit=5000`，满额且没有一致的源总数就不能确认完整。不按板块循环。源没有可用的历史时点或区间输入。采集日在调度和文件中表达。

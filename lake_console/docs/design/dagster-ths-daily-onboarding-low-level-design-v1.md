@@ -15,6 +15,12 @@
 
 正式文件拟为 `/Volumes/datasource/data_lake/{raw,silver}/board/ths_daily/trade_date=YYYY-MM-DD/part-000.parquet`。每层每天一个文件。`trade_date` 在文件中保留源交易日，按层核对类型。用 `hive_partitioning=false` 验证实际列。
 
+### 公共下载组件
+
+正式取数统一参照[每日涨跌停名单的调用](../../orchestrator/src/orchestrator/defs/io/limit_list_d.py#L115)，从 [TushareDownloader.load()](../../orchestrator/src/orchestrator/tushare_download/download_api.py) 取得下载器，在 `with downloader.download(task, control=…, on_progress=…) as stream` 内消费 `UnitResult`。历史初始化、日更和缺日恢复都调用同一个按日下载函数，提交 `DownloadTask("ths_daily", DownloadMode.BY_POINT, points=(D,))`。由日历提供 D，首日为 2020-01-02，历史入口不得另外实现请求或分页。
+
+按[公共组件的设计](dagster-tushare-download-component-low-level-design-v1.html)复用合同注册、参数构造、分页、HTTP 请求、同页重试、取消和进度报告。业务层只决定范围与调度，校验交付结果并写入文件。不得自行调用 HTTP、SDK 或另写下载循环。验收要验证正式注册可解析、真实请求参数和次数、重试时的偏移与取消后无新请求。隔离验证的临时合同和计量代码不进入正式任务。
+
 ## 2. 请求和数据合同
 
 按上海时间从 2020-01-01 起选取上交所开市日。首个日期 `2020-01-02` 经[正式日历路径](../../orchestrator/src/orchestrator/defs/paths.py)对应的 Silver 日历核对。历史、恢复和日更都执行相同下限。日期由[单元规划](../../orchestrator/src/orchestrator/tushare_download/unit_planner.py)按 `BY_POINT` 展开，[请求构造](../../orchestrator/src/orchestrator/tushare_download/request_builder.py)转换为 `trade_date=YYYYMMDD`。不传板块代码、市场或起止日期，不查询上一个交易日补昨收。

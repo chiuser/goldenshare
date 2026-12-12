@@ -1,8 +1,10 @@
 # DG 同花顺板块日线行情接入方案 v1
 
-2026-12-12 评审稿 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 方案已通过，尚未开发 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 交付目标
+
+统一使用 [DG 公共 Tushare 下载组件](../../orchestrator/src/orchestrator/tushare_download/download_api.py)。历史初始化、日更及历史缺日重取共用同一个按交易日下载函数。复用组件的分页和重试，不另建下载器。
 
 管理员确定同花顺板块日线行情从 **2020-01-01** 起按 A 股交易日采集。首个上交所开市日为 **2020-01-02**。只提交交易日参数，保留当日接口返回的全部市场、全部板块及 16 个字段。境外独有交易日不请求、不登记为缺日。不向 2020 年前预取昨收，不依赖[同花顺板块列表](dagster-ths-index-onboarding-plan-v1.md)或同花顺板块成分的当日状态。
 

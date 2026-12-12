@@ -1,8 +1,10 @@
 # DG 同花顺板块列表接入方案 v1
 
-2026-12-12 评审稿 · `ths_index` · [低层设计](dagster-ths-index-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0259_同花顺概念和行业指数.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=259)
+2026-12-12 方案已通过，尚未开发 · `ths_index` · [低层设计](dagster-ths-index-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0259_同花顺概念和行业指数.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=259)
 
 ## 1. 交付目标
+
+统一使用 [DG 公共 Tushare 下载组件](../../orchestrator/src/orchestrator/tushare_download/download_api.py)。首次及日常采集都提交一次全市场列表请求。复用组件的分页和重试，不另建下载器。
 
 每个 A 股开市日记录一次当日可见的同花顺全部市场板块列表，供[同花顺板块成分](dagster-ths-member-onboarding-plan-v1.md)选取 A 股板块，也供按采集日查代码和名称。保留全部市场及其原始分类。日线行情独立取数，不能用这份当前目录删减历史行情。
 
