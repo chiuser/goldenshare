@@ -327,6 +327,7 @@ docs/
 - [DG 同花顺板块成分接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-member-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-member-onboarding-low-level-design-v1.md)
 - [DG 同花顺板块日线行情接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-daily-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-daily-onboarding-low-level-design-v1.md)
 - [每日筹码分布维护说明（股票×1095自然日窗口；股票池回退差异单列）](/Users/congming/github/goldenshare/docs/datasets/cyq-chips-dataset-development.md)
+- [DG 筹码分布估算与逐笔成交验证（研究记录，含交互图）](/Users/congming/github/goldenshare/docs/datasets/cyq-distribution-research-v1.md)
 - [股票历史基础列表](/Users/congming/github/goldenshare/docs/datasets/bak-basic-dataset-development.md)
 - [北交所新旧代码对照](/Users/congming/github/goldenshare/docs/datasets/bse-mapping-dataset-development.md)
 - [股票曾用名](/Users/congming/github/goldenshare/docs/datasets/namechange-dataset-development.md)
