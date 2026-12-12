@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-12）｜阶段 1、2 已提交。阶段 3 的单卡投递测试已收到飞书成功回执，管理员已确认群内可见。带链接试发和正式启用待验。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [阶段 2 验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-phase-two-result) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial)
+状态（2026-12-12）｜阶段 1、2 已提交。阶段 3 的单卡投递测试已收到飞书成功回执，管理员已确认群内可见。历史回放验证了去重和恢复，同时发现首版日报的超期状态可能滞后于实际交付。带链接试发待确认访问地址，单日正式试运行前需校准超期提醒判断。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [历史回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-day-replay)
 
 ## 1. 目标与首期范围
 
