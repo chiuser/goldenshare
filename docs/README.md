@@ -18,6 +18,8 @@
 - [财势乾坤数据中心：本地 DG 每日数据审计方案 v1（一期业务口径已确认）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-data-audit-wealth-data-center-plan-v1.md)
 - [本地 DG 数据审计：逐资产规则、评审进度与触发方式](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-data-audit-rules-review-v1.md)
 - [财势乾坤本地 DG 每日数据审计 LLD v1（编码入口、接口、证据和验收）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-data-audit-low-level-design-v1.md)
+- [财势乾坤数据审计飞书提醒方案 v1（卡片已评审，接入设计待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-data-audit-feishu-notification-plan-v1.md)
+- [财势乾坤数据审计飞书提醒 LLD v1（判定、投递、跳转及验收）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
 - [量化研究数据基座能力框架与三期建设规划 v1（HTML；8项能力、5大方向、上游需求与三期节奏；总体方案待审阅，非实施授权）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-research-data-foundation-plan-v1.html)
 - [财势量化平台（QTF）架构方案（M1–M3 基础已实现；旧 M4 已否决，纠偏待实施）](/Users/congming/github/goldenshare/docs/architecture/qtf-quant-platform-architecture-v1.html)
 - [QTF 低层设计（含九个现行 API 与 M4R 目标分界；不授权迁移或真实研究）](/Users/congming/github/goldenshare/docs/architecture/qtf-quant-platform-low-level-design-v1.md)
