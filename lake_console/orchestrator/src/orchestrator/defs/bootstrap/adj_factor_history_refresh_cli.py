@@ -10,16 +10,14 @@ from pathlib import Path
 
 import dagster as dg
 
+from orchestrator.defs.adj_factor_revision import source_pages
 from orchestrator.defs.bootstrap.adj_factor_history_refresh import (
-    FIELDS,
-    PAGE_SIZE,
     prepare_history_refresh,
     publish_history_refresh,
 )
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, DEFAULT_LAKE_STAGING_ROOT
 from orchestrator.defs.resources import TushareResource
 from orchestrator.defs.stock_factor_price_checks import ADJ_FACTOR_PARTITION_SET
-from orchestrator.defs.tushare_api_io import iter_tushare_pages
 
 
 def _source_snapshot_pages(root: Path, day: str):
@@ -30,13 +28,6 @@ def _source_snapshot_pages(root: Path, day: str):
         if len(page) != size:
             raise ValueError(f"Invalid isolated source snapshot: {day}")
         yield offset, page
-
-
-def _source_pages(client: TushareResource, day: str):
-    return iter_tushare_pages(
-        tushare=client, api_name="adj_factor", api_params={"trade_date": day.replace("-", "")},
-        field_names=FIELDS, limit=PAGE_SIZE,
-    )
 
 
 def _progress(record: dict) -> None:
@@ -97,7 +88,7 @@ def main(argv: list[str] | None = None) -> dict:
         client = TushareResource(token=os.environ["TUSHARE_TOKEN"])
 
         def pages(day: str):
-            return _source_pages(client, day)
+            return source_pages(client, day)
 
     return prepare_history_refresh(start=args.start_date, end=args.end_date, registered=registered,
                                    pages=pages, **common)

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from orchestrator.defs.paths import (
@@ -173,6 +174,22 @@ def _publish_locked(
     return state["result"]
 
 
+@contextmanager
+def silver_adj_factor_write_lock(staging_root: Path, trade_date: str):
+    """Coordinate the daily writer and a revision for the same partition."""
+    lock_dir = staging_root / "adj_factor" / "silver" / "locks"
+    _check_path(lock_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f"trade_date={trade_date}.lock"
+    _check_path(lock_path)
+    with lock_path.open("a+") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise AdjFactorPublicationError("adj_factor_publication_writer_busy") from error
+        yield
+
+
 def publish_silver_adj_factor(
     *, lake_root: Path, staging_root: Path, publication_id: str, trade_date: str,
     target: Path, sources: tuple[Path, ...], restore_keys: tuple[tuple[str, str], ...],
@@ -187,19 +204,10 @@ def publish_silver_adj_factor(
     _check_path(run_root)
     run_root.mkdir(parents=True, exist_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    lock_dir = staging_root / "adj_factor" / "silver" / "locks"
-    _check_path(lock_dir)
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_dir / f"trade_date={trade_date}.lock"
-    _check_path(lock_path)
     binding = {"revision": "adj_factor_retired_retention_v1", "trade_date": trade_date,
                "target": str(target), "sources": [str(p) for p in sources],
                "restore_keys": [list(key) for key in restore_keys]}
-    with lock_path.open("a+") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise AdjFactorPublicationError("adj_factor_publication_writer_busy") from error
+    with silver_adj_factor_write_lock(staging_root, trade_date):
         return _publish_locked(control=run_root / "publication.json", target=target,
                                sources=sources, binding=binding,
                                build_candidate=build_candidate)

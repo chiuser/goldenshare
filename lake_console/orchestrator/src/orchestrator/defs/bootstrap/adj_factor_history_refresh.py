@@ -7,7 +7,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from orchestrator.defs import adj_factor_revision
+from orchestrator.defs.adj_factor_revision import FIELDS, PAGE_SIZE
 from orchestrator.defs.duckdb_connection import (
     DEFAULT_DUCKDB_CONNECTION_SETTINGS,
     connect_configured_duckdb,
@@ -35,6 +37,7 @@ from orchestrator.defs.io.adj_factor_silver_publication import (
     _sha256,
     _stable_identity,
     file_identity,
+    silver_adj_factor_write_lock,
 )
 from orchestrator.defs.paths import (
     raw_adj_factor_path,
@@ -50,8 +53,6 @@ from orchestrator.defs.stock_factor_price_checks import (
     audit_adj_factor_candidate_rules,
 )
 
-FIELDS = ("ts_code", "trade_date", "adj_factor")
-PAGE_SIZE = 6000
 LAYERS = ("raw", "silver")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 PageReader = Callable[[str], Iterable[tuple[int, list[dict]]]]
@@ -129,6 +130,10 @@ def _parse_day(value: str) -> date:
     return result
 
 
+def _implementation() -> dict:
+    return {"history": _sha256(Path(__file__)), "revision": _sha256(Path(adj_factor_revision.__file__))}
+
+
 def _plan(connection, lake: Path, start: str, end: str, registered: Collection[str]) -> dict:
     if _parse_day(start) > _parse_day(end) or _parse_day(end) > datetime.now(SHANGHAI).date():
         raise AdjFactorHistoryRefreshError("Invalid historical date range")
@@ -145,8 +150,8 @@ def _plan(connection, lake: Path, start: str, end: str, registered: Collection[s
     if not days:
         raise AdjFactorHistoryRefreshError("Date range has no open SSE trading days")
     return {
-        "version": 1, "lake": str(lake), "start": start, "end": end,
-        "implementation": _sha256(Path(__file__)),
+        "version": 2, "lake": str(lake), "start": start, "end": end,
+        "implementation": _implementation(),
         "calendar": calendar_identity, "lifecycle": _identity(lifecycle), "days": days,
         "registered": [day for day in days if day in registered],
     }
@@ -269,8 +274,25 @@ def _verify_merge(connection, layer: str, old: Path, new: Path, counts: dict) ->
         raise AdjFactorHistoryRefreshError(f"Candidate differs from approved keys or values: {new}")
 
 
+def compare_source(connection, targets: dict[str, Path], lifecycle: Path, source: dict) -> None:
+    connection.register("source_rows", pd.DataFrame(source["rows"], columns=FIELDS))
+    try:
+        connection.execute("""CREATE OR REPLACE TEMP TABLE incoming AS
+            SELECT ts_code, strptime(trade_date, '%Y%m%d')::DATE trade_date, adj_factor::DOUBLE adj_factor
+            FROM source_rows""")
+    finally:
+        connection.unregister("source_rows")
+    _build_differences(connection, targets, lifecycle)
+
+
+def write_differences(connection, path: Path) -> dict:
+    _copy_query(connection, """SELECT * EXCLUDE (raw_exists, silver_exists) FROM differences
+                WHERE raw_action IS NOT NULL OR silver_action IS NOT NULL ORDER BY trade_date, ts_code""", path)
+    return _fingerprint(path)
+
+
 def _prepare_day(connection, plan: dict, run: Path, lake: Path, day: str, pages: PageReader,
-                 cancel: Callable[[], None]) -> dict:
+                 cancel: Callable[[], None], *, observed: dict | None = None) -> dict:
     if not adj_factor_partition_allowed_status(
         partition_key=day, registered_keys=set(plan["registered"]), today=datetime.now(SHANGHAI).date().isoformat(),
     )["passed"]:
@@ -285,24 +307,29 @@ def _prepare_day(connection, plan: dict, run: Path, lake: Path, day: str, pages:
     root = run / day
     _check_path(root)
     root.mkdir(exist_ok=True)
-    attempt = Path(mkdtemp(prefix="attempt-", dir=root))
-    source = _read_day_source(day, pages, cancel)
+    if observed is not None:
+        if plan["revision"]["inputs"] != inputs:
+            raise AdjFactorHistoryRefreshError(f"Inputs changed while fetching: {day}")
+        for layer, path in targets.items():
+            checks = _check_file(connection, path, day, layer, lifecycle, targets["raw"])
+            if not checks["rows"] or any(checks[k] for k in (
+                "partition_mismatch", "duplicate_keys", "nonpositive_factor"
+            )):
+                return {"day": day, "status": "blocked", "reason": "invalid_old_partition",
+                        "layer": layer, "checks": checks}
+    source = observed if observed is not None else _read_day_source(day, pages, cancel)
     cancel()
-    source_file = attempt / "source.json"
-    _checkpoint(source_file, source)
-    connection.register("source_rows", pd.DataFrame(source["rows"], columns=FIELDS))
-    try:
-        connection.execute("""CREATE OR REPLACE TEMP TABLE incoming AS
-            SELECT ts_code, strptime(trade_date, '%Y%m%d')::DATE trade_date, adj_factor::DOUBLE adj_factor
-            FROM source_rows""")
-    finally:
-        connection.unregister("source_rows")
-    _build_differences(connection, targets, lifecycle)
-    diff = attempt / "differences.parquet"
-    _copy_query(connection, """SELECT * EXCLUDE (raw_exists, silver_exists) FROM differences
-                WHERE raw_action IS NOT NULL OR silver_action IS NOT NULL ORDER BY trade_date, ts_code""", diff)
-    result = {"day": day, "status": "ready", "attempt": attempt.name, "inputs": inputs,
-              "source": _fingerprint(source_file), "differences": _fingerprint(diff), "layers": {}}
+    compare_source(connection, targets, lifecycle, source)
+    result = {"day": day, "status": "ready", "inputs": inputs, "layers": {}}
+    if observed is not None:
+        result["observation"] = adj_factor_revision.observation(source)
+        result["counts"] = adj_factor_revision.classify_revision(connection, lake, day)
+    if observed is None or any(result["counts"].values()):
+        attempt = Path(mkdtemp(prefix="attempt-", dir=root))
+        source_file = attempt / "source.json"
+        _checkpoint(source_file, source)
+        result.update(attempt=attempt.name, source=_fingerprint(source_file),
+                      differences=write_differences(connection, attempt / "differences.parquet"))
     paths = targets.copy()
     for layer in LAYERS:
         actions = _actions(connection, layer)
@@ -320,6 +347,7 @@ def _prepare_day(connection, plan: dict, run: Path, lake: Path, day: str, pages:
                                    "candidate": _fingerprint(candidate) if candidate else None}
         if not _passed(counts):
             result["status"] = "blocked"
+            result["reason"] = "candidate_checks_failed"
         _verify_merge(connection, layer, targets[layer], paths[layer], actions)
     restored_missing_raw = connection.execute(f"""
         SELECT count(*) FROM (
@@ -356,14 +384,26 @@ def _verify_prepared_artifacts(run: Path, record: dict, *, include_candidates: b
 
 def prepare_history_refresh(*, lake: Path, staging: Path, operation_id: str, start: str, end: str,
                             registered: Collection[str], pages: PageReader,
+                            revision: dict | None = None,
                             cancel: Callable[[], None] = _noop,
                             progress: Callable[[dict], None] = _no_progress) -> dict:
     """Freeze the dated inputs and write candidates only under this staging execution."""
+    observed = None
+    if revision is not None:
+        if start != end or start != revision["day"] or start not in registered:
+            raise AdjFactorHistoryRefreshError("Revision requires one registered target date")
+        # Only the validated reader can supply an automatic observation. Fetch outside the lock.
+        observed = _read_day_source(start, pages, cancel)
     with _operation(lake, staging, operation_id) as run:
         run.mkdir(exist_ok=True)
         plan_file, seal = run / "plan.json", run / "sealed.json"
         with _connect(run) as connection:
             plan = _plan(connection, lake, start, end, registered)
+            if revision is not None:
+                if (plan["days"] != [revision["day"]]
+                        or any(plan[k] != revision[k] for k in ("calendar", "lifecycle"))):
+                    raise AdjFactorHistoryRefreshError("Revision date or upstream inputs changed")
+                plan["revision"] = revision
             if plan_file.exists():
                 if _json(plan_file) != plan:
                     raise AdjFactorHistoryRefreshError("Preparation scope or inputs changed")
@@ -384,7 +424,7 @@ def prepare_history_refresh(*, lake: Path, staging: Path, operation_id: str, sta
                     for layer, identity in record.get("inputs", {}).items():
                         _assert_identity(_targets(lake, day)[layer], identity)
                 else:
-                    record = _prepare_day(connection, plan, run, lake, day, pages, cancel)
+                    record = _prepare_day(connection, plan, run, lake, day, pages, cancel, observed=observed)
                     _checkpoint(checkpoint, record)
                 receipts[day] = {"sha256": _sha256(checkpoint), "status": record["status"]}
                 progress({"phase": "prepare", "day": day, "completed": index, "total": len(plan["days"]),
@@ -396,13 +436,18 @@ def prepare_history_refresh(*, lake: Path, staging: Path, operation_id: str, sta
         return sealed
 
 
-def _load_sealed(run: Path, lake: Path) -> tuple[dict, dict]:
+def read_sealed_plan(run: Path, lake: Path) -> tuple[dict, dict]:
     plan_file = run / "plan.json"
     plan, sealed = _json(plan_file), _json(run / "sealed.json")
-    if (plan["lake"] != str(lake) or plan["implementation"] != _sha256(Path(__file__))
+    if (plan["lake"] != str(lake) or plan["version"] != 2 or plan["implementation"] != _implementation()
             or sealed["plan_sha256"] != _sha256(plan_file)
             or plan["days"] != sorted(sealed["days"])):
         raise AdjFactorHistoryRefreshError("Sealed execution does not match its plan or target")
+    return plan, sealed
+
+
+def _load_sealed(run: Path, lake: Path) -> tuple[dict, dict]:
+    plan, sealed = read_sealed_plan(run, lake)
     _assert_identity(silver_trade_calendar_path(lake), plan["calendar"])
     _assert_identity(silver_stock_lifecycle_path(lake), plan["lifecycle"])
     return plan, sealed
@@ -473,7 +518,9 @@ def publish_history_refresh(*, lake: Path, staging: Path, operation_id: str,
         plan, sealed = _load_sealed(run, lake)
         totals = {"days": 0, "blocked": 0, "raw_changed": 0, "silver_changed": 0}
         lifecycle = silver_stock_lifecycle_path(lake)
-        with _connect(run) as connection:
+        day_lock = (silver_adj_factor_write_lock(staging, plan["revision"]["day"])
+                    if "revision" in plan else nullcontext())
+        with day_lock, _connect(run) as connection:
             for index, day in enumerate(plan["days"], 1):
                 cancel()
                 record = _sealed_day(run, day, sealed["days"][day])
@@ -484,7 +531,8 @@ def publish_history_refresh(*, lake: Path, staging: Path, operation_id: str,
                     raise AdjFactorHistoryRefreshError(f"Partition no longer registered: {day}")
                 _assert_identity(lifecycle, plan["lifecycle"])
                 _verify_prepared_artifacts(run, record, include_candidates=False)
-                attempt, targets = _attempt_path(run, record), _targets(lake, day)
+                attempt = _attempt_path(run, record) if "attempt" in record else run / day
+                targets = _targets(lake, day)
                 states = {}
                 for layer in LAYERS:
                     states[layer] = _publish_state(run, day, layer, targets[layer], record["inputs"][layer],

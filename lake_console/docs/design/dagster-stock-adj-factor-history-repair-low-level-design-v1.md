@@ -1,6 +1,6 @@
 # 25股修复LLD v1：R3/R4/R5完成记录
 
-> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30](#adj-revision-monitor-20261213)的自动改值、跨日跟踪、Wealth 展示和飞书异常提醒尚未开发或启用。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
+> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30.6](#adj-revision-development-20261213)常规复查、自动改值和复验已通过隔离验证，未启用。跨日跟踪、Wealth 展示和飞书异常提醒尚未接入。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
 
 > 2026-11-25 股票复权因子历史重刷已正式完成。[§26](#adj-factor-history-refresh-lld-20261125)保留执行口径，[§26.12](#adj-factor-refresh-publish-20261125)记录 3,134 个交易日的正式发布和读回结果。对应[资产设计 §16](dagster-adj-factor-asset-design.md#adj-factor-history-refresh-plan-20261125)。原 25 股专项和 §25 的执行记录供追溯。
 
@@ -1678,7 +1678,7 @@ Raw 正式文件读回后用原 `raw_adj_factor_update_job` 的检查选择运�
 
 ## 30. 第二步实施设计，持续复查、自动改值和跨日跟踪
 
-**2026-12-13 已确认维护原则，尚未开发或启用。** 以[资产设计 §19](dagster-adj-factor-asset-design.md#adj-revision-monitor-plan-20261213)为业务依据。下文的入口名称、历史核对排期和存储方式是实施设计。当前[日更](../../orchestrator/src/orchestrator/defs/sensors/stock_adj_factor_sensor.py)核对最近 10 个交易日的物理就绪情况，[原检查](../../orchestrator/src/orchestrator/defs/checks/adj_factor_checks.py)和[日报](../../orchestrator/src/orchestrator/defs/daily_data_audit/dependent_evidence.py)能核对 Raw 与 Silver 的发布和对应关系。两层同为旧值时需要再次取源才能发现修订。
+**2026-12-13 已确认维护原则。** 以[资产设计 §19](dagster-adj-factor-asset-design.md#adj-revision-monitor-plan-20261213)为业务依据。下文保留分步实施设计，已完成范围见[§30.6](#adj-revision-development-20261213)。当前[日更](../../orchestrator/src/orchestrator/defs/sensors/stock_adj_factor_sensor.py)核对最近 10 个交易日的物理就绪情况，[原检查](../../orchestrator/src/orchestrator/defs/checks/adj_factor_checks.py)和[日报](../../orchestrator/src/orchestrator/defs/daily_data_audit/dependent_evidence.py)能核对 Raw 与 Silver 的发布和对应关系。两层同为旧值时需要再次取源才能发现修订。
 
 ### 30.1 日期、入口与边界
 
@@ -1741,3 +1741,28 @@ Raw 正式文件读回后用原 `raw_adj_factor_update_job` 的检查选择运�
 | 接入 | 原资产的检查、当日统计和历史事件不变。验证 Wealth 列表与详情同版、只读权限、异常合并、正常改值静默、失败仅提醒一次和确认恢复。禁止在测试中向真实群发消息。 |
 
 复用[历史维护测试](../../orchestrator/tests/test_adj_factor_history_refresh.py)、[日报证据测试](../../orchestrator/tests/test_daily_data_audit_evidence.py)，补充自动维护、跨日清单、Wealth 接口与页面和飞书隔离回归。各层测试与正式执行结果分列。两个复查时点、定期核对及个别专项都不能证明其余全部历史已无修订。
+
+<a id="adj-revision-development-20261213"></a>
+
+### 30.6 常规复查、改值和复验的开发范围（2026-12-13）
+
+目标是按 §30.1–30.2 对每个原交易日独立完成核对、修正和复验，交付 §30.3 需要的逐日证据。[方案 §19.4](dagster-adj-factor-asset-design.md#adj-revision-development-plan-20261213)规定的后续汇总和接入不在本轮。§29.5 无未结事项。已核对已有两批历史重刷的封存和发布汇总，另两次专项有独立发布记录，未发现需要跨版本续跑的未完成重刷。正式环境现有 Raw、Silver 日更和日报处于运行状态，本轮不重载、不发起正式请求或写入。
+
+| 约束和依据 | 实现位置与验证 |
+|---|---|
+| 只取计划日 D 之前的第 1、第 14 个上交所开市日。现有日更的 10 日窗口用于查缺，不能用来选这两个日期。 | `defs/adj_factor_revision.py` 核对日历完整性，`defs/ops/adj_factor_revision.py` 从明确配置读取 D，`defs/jobs/adj_factor_revision.py` 仅定义 `raw_adj_factor_revision_audit_job`。验证跨周、月切换、长假、休市和未知日历。 |
+| 日更不等复查，调度不取源。现有 `TushareResource.call` 和 §29 回执只证明本批取数成功，不能给出日更时段共享额度。 | `defs/schedules/adj_factor_revision.py` 按传入的已核定时刻构造 `raw_adj_factor_revision_audit_schedule`，北京时间、默认关闭，使用现有作业名和日期构造运行键。只在隔离测试提供时刻，正式定时注册留到启用阶段。 |
+| 原人工入口可补齐部分 Silver 键，自动作业只改两层都有、身份符合要求的原键。 | 从 `defs/bootstrap/adj_factor_history_refresh.py` 复用同日响应校验、差异、候选及读回。自动路径在生成候选前逐键区分改值、少返回保留和人工事项。保留同日停牌及退市事实，未确认时如实记录。人工入口继续独立验收补键。 |
+| 发布沿用原检查点，不能持写锁取源，也不能覆盖换版的文件。 | 取源前记录原文件和上游身份。在准备与发布时复核，按日绑定原运行和执行标识。计划记录历史维护和共享实现摘要，旧版不跨版本续跑。从 `defs/io/adj_factor_silver_publication.py` 提取原按日锁，自动发布在历史维护锁内按同一日期与日更互斥。验证锁冲突、换版、替换后中断、仅一层完成及重复执行。 |
+| 文件完成与最新源值结果分开，单日可独立恢复。 | 正常运行冻结 D 和对应目标日。按 §30.3 暂存路径保存原运行、目标日、差异摘要和逐日结果。续跑指定原运行、原 D、原目标日，仅补复验还须匹配原差异摘要。复查同值不写入，出现新差异单列，复验失败保留已提交事实。作业输出分日摘要，不发原资产事件。 |
+
+工作量沿用 §29.3、§30.5。常规一次两个目标日，单页时首次 2 页，最多再核对 2 页。逐日处理，避免累积整批明细。同值日仅保留摘要与回执。恢复只处理原目标日，准备未完成重取该日，已封存复核候选，已发布只补所缺的复验。测试覆盖 §30.5 前三类与单日失败隔离，使用临时 Lake、临时 Dagster 实例和替代源验证，不代表正式接口配额、运行耗时或上线验收。
+
+**实现与续跑。** [作业](../../orchestrator/src/orchestrator/defs/jobs/adj_factor_revision.py)调用[逐日处理](../../orchestrator/src/orchestrator/defs/ops/adj_factor_revision.py)。`planned_date` 指计划复查日，`intervals` 固定为 1、14。需要单独补查时，`target_date` 只能选本计划日应查的日期。原运行的 `scope.json` 保存日期与间隔，顺序按间隔恢复。原运行和目标日决定唯一的历史维护执行标识。新计划版本为 2，绑定历史维护及[复查逻辑](../../orchestrator/src/orchestrator/defs/adj_factor_revision.py)的实现摘要。旧版回执保留供追溯。
+
+- 对 §30.3 目录下每个目标日的 `result.json`，先读 `file_status` 判断已发布、无需改写、阻塞或未完成，再读 `latest` 判断最新源与正式文件是否一致。`same_as_prepared` 比较两次完整响应的代码和数值，忽略返回顺序。源端一直少返回的记录仍标记为保留。发生新差异时只写 `latest_differences.parquet`，不在原运行再次改值。
+- 续跑指定 `resume_run_id`、原 `planned_date` 和 `target_date`。只补复验时还要传回原 `difference_sha256`，复核正式文件版本后仅取该日新响应。文件换版时停止使用旧证据。阻塞或失败通过作业失败元数据交付，另一个日期已完成的结果保留。没有跨日汇总或自动关闭历史事项。
+
+**隔离验收。** 使用项目环境 Dagster 1.13.26 加载完整定义，作业唯一，未注册正式定时触发。[调度构造函数](../../orchestrator/src/orchestrator/defs/schedules/adj_factor_revision.py)用隔离时刻验证休市跳过、北京时间与运行键。[新增测试](../../orchestrator/tests/test_adj_factor_revision.py)覆盖 32 项，连同 `tests/test_adj_factor_*.py` 原回归共 157 项通过。实际作业在临时实例执行，用替代源验证三列、日期和分页参数，未产生资产物化或检查事件。人工历史补键仍可用，自动路径遇到同类缺键只列待审。
+
+同一测试进程逐项计时，计时从进入 `run_revision` 到返回或模拟中断，包括本地比较、检查点、应做的发布读回和替代源复验，不含夹具准备、Dagster 启动及网络。两日小样本一日改一条、另一日同值，耗时 156.52 毫秒，原运行重放 2.65 毫秒。按 §29.5 单日 5,588 条合成 5,402 条变化，耗时 152.94 毫秒，执行后暂存文件合计 408,972 字节。Raw 读回后中断样本耗时 65.19 毫秒，接续 Silver 和复验另用 29.74 毫秒。两日样本首次复验失败耗时 133.09 毫秒，单日补复验另用 17.93 毫秒。整组进程最高常驻内存为 285,409,280 字节，含解释器、测试框架和夹具。以上均为单次隔离观察，未测正式外置盘开销和日更时段共享额度。

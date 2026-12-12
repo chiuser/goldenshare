@@ -1,0 +1,241 @@
+"""Run a pair of independent, recoverable same-day adjustment factor comparisons."""
+
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID, uuid5
+
+import dagster as dg
+from pydantic import Field
+
+from orchestrator.defs.adj_factor_revision import (
+    INTERVALS,
+    classify_revision,
+    observation,
+    revision_targets,
+    source_pages,
+)
+from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
+from orchestrator.defs.io.adj_factor_silver_publication import (
+    _check_path,
+    _check_roots,
+    _checkpoint,
+)
+from orchestrator.defs.paths import (
+    DEFAULT_LAKE_STAGING_ROOT,
+    silver_stock_lifecycle_path,
+    silver_trade_calendar_path,
+)
+from orchestrator.defs.stock_factor_price_checks import ADJ_FACTOR_PARTITION_SET
+
+
+class RevisionConfig(dg.Config):
+    planned_date: str
+    intervals: list[int] = Field(default_factory=lambda: list(INTERVALS))
+    target_date: str | None = None
+    resume_run_id: str | None = None
+    difference_sha256: str | None = None
+
+
+def _scope(lake, root, config):
+    planned = history._parse_day(config.planned_date)
+    if planned > datetime.now(history.SHANGHAI).date() or tuple(config.intervals) != INTERVALS:
+        raise ValueError("Expected a due plan date and the approved revision intervals")
+    path = root / "scope.json"
+    if config.target_date is not None:
+        history._parse_day(config.target_date)
+    if config.resume_run_id is not None and not config.target_date:
+        raise ValueError("Recovery requires the original target date")
+    if config.difference_sha256 is not None and not config.resume_run_id:
+        raise ValueError("A recheck must reference the original run")
+    if config.resume_run_id or path.exists():
+        scope = history._json(path)
+        if scope["planned_date"] != config.planned_date:
+            raise ValueError("Recovery plan date differs from the original")
+        targets = dict(sorted(scope["targets"].items(), key=lambda item: item[1]))
+    else:
+        with history._connect(lake) as connection:
+            targets = revision_targets(connection, lake, planned)
+        if config.target_date and config.target_date not in targets:
+            raise ValueError("Target is not due on the requested plan date")
+        if config.target_date:
+            targets = {config.target_date: targets[config.target_date]}
+        root.mkdir(parents=True, exist_ok=True)
+        _checkpoint(path, {"planned_date": config.planned_date, "targets": targets})
+    if config.target_date:
+        if config.target_date not in targets:
+            raise ValueError("Recovery target differs from the original")
+        return {config.target_date: targets[config.target_date]}
+    return targets
+
+
+def _prepare(lake, staging, binding, pages, registered):
+    day = binding["day"]
+    inputs = {k: history._identity(p) for k, p in history._targets(lake, day).items()}
+    revision = {**binding, "inputs": inputs,
+                "calendar": history._identity(silver_trade_calendar_path(lake)),
+                "lifecycle": history._identity(silver_stock_lifecycle_path(lake))}
+    history.prepare_history_refresh(
+        lake=lake, staging=staging, operation_id=binding["operation_id"], start=day, end=day,
+        pages=pages, registered=registered, revision=revision,
+    )
+
+
+def _read_publications(lake, run, record):
+    day = record["day"]
+    states = {}
+    for layer, target in history._targets(lake, day).items():
+        state = history._json(run / day / f"{layer}-publication.json")
+        prepared = record["layers"][layer]
+        if (state["phase"] != "verified" or state["candidate"] != prepared["candidate"]
+                or state["changed"] != bool(prepared["candidate"]) or state["checks"] != prepared["checks"]):
+            raise ValueError(f"Unverified publication: {day} {layer}")
+        history._assert_identity(target, state["target"])
+        states[layer] = state
+    return states
+
+
+def _recheck(lake, folder, day, layers, pages, observed):
+    """Compare a new complete response with the versions that passed readback. Never publish."""
+    lifecycle = silver_stock_lifecycle_path(lake)
+    identity = history._identity(lifecycle)
+    source = history._read_day_source(day, pages, history._noop)
+    targets = history._targets(lake, day)
+    for layer, path in targets.items():
+        history._assert_identity(path, layers[layer]["target"])
+    with history._connect(folder) as connection:
+        history.compare_source(connection, targets, lifecycle, source)
+        counts = classify_revision(connection, lake, day)
+        latest = {**observation(source), "counts": counts, "status": "same"}
+        latest["same_as_prepared"] = latest["values_sha256"] == observed["values_sha256"]
+        if any(counts.values()):
+            latest["status"] = "different" if counts["update"] or counts["review"] else "missing"
+            details = folder / "latest_differences.parquet"
+            latest["differences"] = history.write_differences(connection, details)
+    for layer, path in targets.items():
+        history._assert_identity(path, layers[layer]["target"])
+    history._assert_identity(lifecycle, identity)
+    return latest
+
+
+def _audit_day(lake, staging, folder, binding, pages, registered, expected_digest):
+    day, operation = binding["day"], binding["operation_id"]
+    run = staging / "adj_factor" / "history_refresh" / operation
+    _check_path(run)
+    path = folder / "result.json"
+    prior = history._json(path) if path.exists() else {}
+    if prior and any(prior[key] != value for key, value in binding.items()):
+        raise ValueError("Prior revision belongs to another plan")
+    if prior.get("file_status") == "verified" and prior["latest"]["status"] == "unverified" and not expected_digest:
+        raise ValueError("Recheck requires the original difference digest")
+    if expected_digest is not None and (
+        not prior.get("difference_sha256") or prior["difference_sha256"] != expected_digest
+        or prior["file_status"] != "verified"
+    ):
+        raise ValueError("Recheck requires a verified publication and its difference digest")
+    result = {**binding, "file_status": "incomplete", "latest": {"status": "not_requested"}}
+    step = "prepare"
+    try:
+        if day not in registered:
+            raise history.AdjFactorHistoryRefreshError(f"Missing registered partition: {day}")
+        if not (run / "sealed.json").exists():
+            if prior.get("file_status") in ("verified", "unchanged") or expected_digest is not None:
+                raise ValueError("Missing sealed evidence for published revision")
+            _prepare(lake, staging, binding, pages, registered)
+        plan, seal = history.read_sealed_plan(run, lake)
+        if plan["days"] != [day] or any(plan["revision"][k] != v for k, v in binding.items()):
+            raise ValueError("Sealed revision differs from the original plan")
+        record = history._sealed_day(run, day, seal["days"][day])
+        history._verify_prepared_artifacts(run, record, include_candidates=False)
+        result.update(counts=record.get("counts"), observation=record.get("observation"),
+                      difference_sha256=record.get("differences", {}).get("sha256"))
+        if "attempt" in record:
+            result["differences"] = f"{record['attempt']}/differences.parquet"
+        if expected_digest is not None and result["difference_sha256"] != expected_digest:
+            raise ValueError("Sealed differences changed")
+        if record["status"] != "ready":
+            result.update(file_status="blocked", reason=record["reason"])
+            if "layer" in record:
+                result["failed_checks"] = {record["layer"]: record["checks"]}
+            elif "attempt" in record or "counts" in record:
+                result["failed_checks"] = {layer: state["checks"] for layer, state in record["layers"].items()
+                                           if not history._passed(state["checks"])}
+            _checkpoint(path, result)
+            return result
+
+        step = "publish"
+        if not (run / "published.json").exists():
+            if expected_digest is not None or prior.get("file_status") in ("verified", "unchanged"):
+                raise ValueError("Missing publication evidence for recheck")
+            history.publish_history_refresh(lake=lake, staging=staging, operation_id=operation,
+                                            registered=registered)
+        layers = _read_publications(lake, run, record)
+        changed = any(state["changed"] for state in layers.values())
+        result.update(file_status="verified" if changed else "unchanged", layers=layers)
+        if prior.get("latest", {}).get("status") in ("same", "different", "missing"):
+            if prior["layers"] != layers or prior["difference_sha256"] != result["difference_sha256"]:
+                raise ValueError("Published versions changed since recheck")
+            if "differences" in prior["latest"]:
+                history._assert_artifact(folder / "latest_differences.parquet", prior["latest"]["differences"])
+            return prior
+        if changed:
+            step = "recheck"
+            result["latest"] = {"status": "unverified"}
+            _checkpoint(path, result)
+            result["latest"] = _recheck(lake, folder, day, layers, pages, result["observation"])
+    except Exception as error:
+        # A provider or storage failure is scoped to one target. Never persist SDK credentials.
+        if prior.get("file_status") in ("verified", "unchanged") and step != "recheck":
+            raise
+        result.update(failed_step=step, reason=type(error).__name__)
+        if isinstance(error, (history.AdjFactorHistoryRefreshError, FileNotFoundError)):
+            result["detail"] = str(error)
+    _checkpoint(path, result)
+    return result
+
+
+def run_revision(*, lake: Path, staging: Path, run_id: str, config: RevisionConfig,
+                 pages, is_registered, progress) -> list[dict]:
+    _check_roots(lake, staging)
+    original = config.resume_run_id if config.resume_run_id is not None else run_id
+    if str(UUID(original)) != original:
+        raise ValueError("Invalid revision run ID")
+    root = staging / "adj_factor" / "revision_audit" / original
+    _check_path(root)
+    targets = _scope(lake, root, config)
+    results = []
+    for day, interval in targets.items():
+        history._parse_day(day)
+        binding = {"run_id": original, "planned_date": config.planned_date, "day": day,
+                   "interval": interval, "operation_id": str(uuid5(UUID(original), day))}
+        folder = root / day
+        _check_path(folder)
+        folder.mkdir(exist_ok=True)
+        result = _audit_day(lake, staging, folder, binding, pages,
+                            {day} if is_registered(day) else set(), config.difference_sha256)
+        results.append(result)
+        progress(result)
+    return results
+
+
+@dg.op(required_resource_keys={"lake_root", "tushare"}, out=dg.Out(dg.Nothing))
+def raw_adj_factor_revision_audit_op(context: dg.OpExecutionContext, config: RevisionConfig):
+    lake = context.resources.lake_root.root()
+    staging = lake.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name
+
+    def report(result):
+        context.log.info(
+            "股票复权因子复查 %s 执行 %s，文件 %s，复验 %s，差异 %s，失败步骤 %s",
+            result["day"], result["operation_id"], result["file_status"], result["latest"]["status"],
+            result.get("counts"), result.get("failed_step"),
+        )
+
+    results = run_revision(
+        lake=lake, staging=staging, run_id=context.run_id, config=config,
+        pages=lambda day: source_pages(context.resources.tushare, day),
+        is_registered=lambda day: context.instance.has_dynamic_partition(ADJ_FACTOR_PARTITION_SET, day),
+        progress=report,
+    )
+    metadata = {"planned_date": config.planned_date, "targets": dg.MetadataValue.json(results)}
+    if any(row["file_status"] in ("blocked", "incomplete") or row.get("failed_step") for row in results):
+        raise dg.Failure(description="股票复权因子复查有未完成日期，请按原日期续跑。", metadata=metadata)
+    context.add_output_metadata(metadata)

@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19](#adj-revision-monitor-plan-20261213)已确认维护原则，尚未开发或启用。
+> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。
 
 > 2026-11-25 股票复权因子历史重刷已正式发布并完成读回，覆盖 2014-01-02 至 2026-11-24 的 3,134 个交易日。Raw 和 Silver 各替换 3,133 份文件，阻塞日期为 0。执行口径见 [§16](#adj-factor-history-refresh-plan-20261125)，结果见 [§16.6](#adj-factor-history-refresh-published-20261125)。
 
@@ -773,3 +773,11 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 - 清单按原交易日、股票代码和具体事项跟踪。处理结果取自核对与发布回执，飞书发送成功只证明消息已送达。详见[详细设计 §30](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-monitor-20261213)。
 
 **交付顺序。** [第一步](#adj-revision-published-20261213)已验收。第二步按[修复 LLD §30](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-monitor-20261213)先核对开发前提，再按批准范围开发与隔离验证。第一步的执行授权仅覆盖本批，第二步正式写入、启用自动维护或发送飞书均需另行授权。本次不改变 Prod、周月线、交易助手、旧预计算任务或股票技术指标文件。
+
+<a id="adj-revision-development-plan-20261213"></a>
+
+### 19.4 常规复查、改值和复验（2026-12-13，已通过隔离验证）
+
+本轮已实现 T+1、T+14 的复查、自动改值、发布读回及独立复验。作业按计划复查日分别保存两个目标日的处理结果，单日取源或发布失败不取消另一日的核对。隔离测试验证了源端少返回时保留原值、缺键转人工、集中修正 5,402 条及中断后只恢复未完成步骤。下一项是跨日跟踪，日报与 Wealth、飞书、较早历史分摊及正式启用随后推进。
+
+§18.4 已证实正式账号能完成这批单日请求，未测出日更时段的共享剩余额度。当前股票复权因子请求入口没有返回账号余量，周月线专项的限频参数不适用于这里。正式时刻待核定，本轮只验证默认关闭的调度定义，未核定时间前不注册定时触发。实施和验收见[修复 LLD §30.6](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-development-20261213)。
