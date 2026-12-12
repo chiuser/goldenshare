@@ -944,3 +944,14 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 ## 22. 同花顺板块日线行情
 
 [日线行情](dagster-ths-daily-onboarding-low-level-design-v1.md)的两层共用 `registry.THS_TRADE_DAY_CONTRACTS`，由 `ths_daily.FIRST_DAY` 指定日更首日。未交接或早于首日时不要求更新。开市日按交易日分区和 `as_of_trade_date` 匹配，实际采集起止时间独立保存。次日上海时间零点到期。迟到后复用当日物化及对应检查，分别判断更新和覆盖，检查版本与物化版本不一致时不能确认齐备。生产检查负责逐值比对，汇总只读当日证据。
+
+<a id="adj-revision-wealth-lld"></a>
+
+## 23. 股票复权因子历史复查结果接入（2026-12-13 设计，待实施）
+
+对应[日报方案 §13](dagster-daily-data-audit-wealth-data-center-plan-v1.md#adj-revision-wealth-plan)。复查、改值、复验和跨日合并由[股票复权因子 LLD §30](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-monitor-20261213)负责。这里仅消费版本明确的结果。
+
+1. **取证。** [汇总入口](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py)按本次处理日和作业名核实最新尝试、已完成回执及上次未结索引。不能只取最新成功运行，也不能用旧成功掩盖本次失败。迟到回执按处理日合并，只刷新受影响的复查结果，原交易日保留在明细内。初次生成、普通刷新、板块审核提前返回及独立复验路径都保留同版摘要。日报不重新取源、查行情明细或改写原资产事件。
+2. **回包。** 现有统计和资产行保持原义。新增可选的 `adj_factor_revision`，包含处理日、核对状态、目标日列表、当次结果、仍待处理的分日摘要和证据引用。目标日分别给出两层处理结果、文件修正结论及最新源值结论。每类数字按本类内去重的股票日期计数，已修正但尚未复验可同时出现在两列，不能相加当作差异总数。日期级失败无可靠数量时返回未知。原始源响应、磁盘路径和内部凭证不透传页面。
+3. **接口和页面。** [读取服务](../../../src/biz/services/wealth/data_center/data_audit.py)显式提取新增字段。[日汇总与单资产接口](../../../src/biz/api/wealth/data_center/data_audit.py)沿用现有本机权限和 `summary_run_id`。日汇总给一份摘要，点击任一股票复权因子条目查看同一版分日结果，详情区分当前层和两层共同事项。同步[前端类型](../../../wealth/src/features/data-center/api/dataAuditApi.ts)及[数据审计页面](../../../wealth/src/pages/data-center/DataAuditPage.tsx)。历史未提供、应查未运行、读取失败与核对同值使用不同文案。沿用已有资产行，不新增一条重复资产。
+4. **边界与验收。** 汇总只读有界运行证据，按日汇总差异，明细按需核对。两个复权因子条目不得重复累计或各触发一次通知。验证正常日更伴随旧问题、部分完成、复验失败后恢复、同一问题连续出现、板块结果刷新和旧日报缺字段。列表与详情固定同一运行后结论应相同。提醒入口只消费同版摘要，见[飞书提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)。

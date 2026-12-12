@@ -44,3 +44,11 @@
 启用定时发送前另行确认首个业务日、日报未生成的核查时点和目标群，按当时实际排队和执行耗时复核检查时点。定时发送获准后，机器人地址和签名密钥通过受限本机配置交接。 [专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
 
 本次使用已通过试发的目标群和正式机器人，在本机手动运行一轮。账本只记录 2026-12-11 的正式日报，待发卡片为零。原地址和签名密钥仅用于本次运行进程。 [单日运行与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
+
+<a id="adj-revision-feishu-plan"></a>
+
+## 6. 股票复权因子历史修订提醒（2026-12-13 确认，待实施）
+
+[日报中的股票复权因子复查](dagster-daily-data-audit-wealth-data-center-plan-v1.md#adj-revision-wealth-plan)沿用现有无链接卡片和送达记录。仅在需要人工处理、文件修正失败或复查失败时通知。核对一致、正常自动修正、正在等本轮复验及有依据保留的少返回记录保持静默。复验请求失败属于复查失败，卡片说明文件是否已经修好，不能提示重复改值。
+
+按原交易日合并同类事项，显示股票复权因子、原交易日、最近处理时间、涉及数量、原因和下一步。相同问题跨日持续、日报刷新或两层同时受影响，不重复提醒。已确认送达的异常按 §4 的正向恢复规则处理，投递结果不明不自动重发。具体逻辑见[提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)。本次设计不配置定时投递、不更改收件人、不发送消息。
