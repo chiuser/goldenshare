@@ -608,6 +608,12 @@ def silver_stock_suspend_daily_select(
 
 
 def market_breadth_daily_select(silver_stock_daily_path: Path, partition_key: str) -> str:
+    return market_breadth_daily_relation(
+        read_parquet(silver_stock_daily_path, hive_partitioning=False), partition_key
+    )
+
+
+def market_breadth_daily_relation(relation: str, partition_key: str) -> str:
     partition_date = f"DATE {duckdb_string(partition_key)}"
     up_count = "COALESCE(SUM(CASE WHEN pct_chg > 0 THEN 1 ELSE 0 END), 0)"
     down_count = "COALESCE(SUM(CASE WHEN pct_chg < 0 THEN 1 ELSE 0 END), 0)"
@@ -624,7 +630,7 @@ SELECT
     WHEN {total_count} = 0 THEN 0.0
     ELSE ROUND(({up_count}) * 100.0 / {total_count}, 2)
   END AS red_rate
-FROM {read_parquet(silver_stock_daily_path, hive_partitioning=False)}
+FROM {relation}
 WHERE trade_date = {partition_date}
 """
 

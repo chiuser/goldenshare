@@ -209,7 +209,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration LLD / 2026-05-21</p>
     <h1>Stock Daily 历史迁移 Low Level Design</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复已验收</a>　<a href="#downstream-contract">下游修复 LLD（待开发）</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复已验收</a>　<a href="#downstream-contract">下游修复 LLD（四阶段离线开发）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档把 <code>dagster-stock-daily-migration.html</code> 中已经拍板的历史迁移设计落成技术实现方案。
       它是历史 bootstrap 记录，不是当前日常生产入口说明；当前 Tushare API 更新、sensor、run contract 和 metadata helper 口径以 Phase 2 收口文档、topology 和 run contract governance 为准。
@@ -220,7 +220,7 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 股票日线已完成正式修复 · 在用下游待开发</p>
+    <p class="muted">2026-12-12 · 股票日线已完成正式修复 · 在用下游四阶段已开发，尚未正式执行</p>
     <h2>股票日线历史修复详细设计</h2>
     <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。第 1 至 7 节保留获准的设计口径，实际开发和隔离验收见<a href="#daily-history-developed">第 8 节</a>。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
     <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a> · <a href="#daily-history-result">正式日线结果</a> · <a href="#downstream-contract">下游 LLD</a> · <a href="#downstream-review">开工核对</a></p>
@@ -412,7 +412,7 @@
     <p>实际解码 2,989 × 4 = 11,956 次，含候选。三份来源按日相加为 1,061,133,047 字节，候选合计 531,472,453 字节，均为文件大小之和。除试点外两批实测耗时 156.38 和 611.68 秒，仅指本次日线处理。最后用回执及文件版本核验，未重算历史。下列工作不能沿用日线实测速度估算分钟或数据库成本。</p>
 
     <h3 id="downstream-contract">10. 在用下游的输入、操作范围和开工边界</h3>
-    <p>对应<a href="dagster-stock-daily-migration.html#downstream-repair">下游修复方案</a>。第 10 至 16 节为待开发设计，以下拟增文件均相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。本轮证据来自前次正式执行、正式工作区、分区计数和有界样本，未再次打开行情、查库或请求源。首次开发只增加离线人工入口及测试，不将其导入常驻 Definitions，不改现有任务选择、日更时间、资产和检查名。默认生成预览，不隐式串联文件、事件、外部取数、数据库发布。</p>
+    <p>对应<a href="dagster-stock-daily-migration.html#downstream-repair">下游修复方案</a>。第 10 至 16 节保留开发前设计，<a href="#downstream-offline">第 17 节记录本轮实际范围</a>。以下文件均相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。本轮证据来自前次正式执行、正式工作区、分区计数和有界样本，未再次打开行情、查库或请求源。首次开发只增加离线人工入口及测试，不将其导入常驻 Definitions，不改现有任务选择、日更时间、资产和检查名。默认生成预览，不隐式串联文件、事件、外部取数、数据库发布。</p>
     <p><a href="#downstream-breadth">市场统计和 ClickHouse</a> · <a href="#downstream-minutes">股票分钟线</a> · <a href="#downstream-turnover">成交额及资金流</a> · <a href="#downstream-recovery">进度与恢复</a> · <a href="#downstream-budget">成本</a> · <a href="#downstream-review">开发审计</a></p>
     <table>
       <thead><tr><th>正式资产与产生它的日更入口</th><th>本次允许规划的工作</th></tr></thead>
@@ -498,7 +498,7 @@
       </tbody>
     </table>
     <p>分钟源阶段沿用 <code>stk_mins_gap_recovery.py</code> 的受控资源。原工具的 DuckDB 内存上限为 2 GB、2 线程、进程 RSS 检查线为 4 GiB，单个响应页最多 8,000 行。仅在原合同仍适用时引用。8,000 行只用于 Tushare 请求。生产库按本窗口中单股单日最多需要的独立时点数设置游标取数行数，每次取一批就写入受控暂存。按频率、日期、源代码、时点排序，批尾同一键未确认完整前不前移断点。连接中断从最后已落盘的完整键后续取；若来源版本改变，仅重新处理失效窗口。预览按每个实际选中窗口、原生页数、别名和失败次数列明请求计划。文件大小由对应版本的属性相加，不以行数估字节。缓存、索引、暂存及未发布候选分别报占用，按现有发布器空间要求校验。不同环节只要输入版本和选取列相符就共用相同结果，不为填写预算另读一次行情。</p>
-    <p><strong>目前允许的操作仅为设计与文档核对。</strong> 以上是批准后各阶段的工作量。若需要覆盖几乎全部历史的行情投影，须在执行前按实际数据集、日期、列、文件数、文件大小、必要性和替代方案另行申请。按月拆分不能代替批准。磁盘实读、峰值内存、吞吐、缺源数和墙钟耗时均待隔离样本及获准的小范围实际运行验证。提交前从被选文件属性、候选大小及请求计划报告费用，实测发现重复解码或超出模型先停相应批次。</p>
+    <p><strong>本轮获准开发和隔离测试。正式数据读取和写入仍按范围单独核实。</strong> 以上是批准后各阶段的工作量。若需要覆盖几乎全部历史的行情投影，须在执行前按实际数据集、日期、列、文件数、文件大小、必要性和替代方案另行申请。按月拆分不能代替批准。磁盘实读、峰值内存、吞吐、缺源数和墙钟耗时均待隔离样本及获准的小范围实际运行验证。提交前从被选文件属性、候选大小及请求计划报告费用，实测发现重复解码或超出模型先停相应批次。</p>
 
     <h3 id="downstream-review">16. 开发前对账与阶段结论（2026-12-12）</h3>
     <p><strong>可先开发离线清单、共用恢复逻辑和两份市场统计。</strong> 下一步为设计确认后的开发，不是生产放行。各阶段测试必须使用独立预期，至少一条用真实生产者合同构造临时输入；未运行的测试在下表列作计划。现有日线试点只证明日线修复成立。不得以本节替代下游的隔离实测、真实预览和写入批准。</p>
@@ -514,6 +514,17 @@
       </tbody>
     </table>
     <p>核对使用 CodeGraph 的 explore、impact 和项目源码。路径函数的调用图不足以覆盖动态依赖，已补查任务实际选择、生产开关、检查输入、正式发布函数、既有测试与财富市场查询。<a href="https://dagster.io/docs/api/dagster/assets">Dagster 资产及阻断检查约定</a>用于区分物化和检查。版本、资格和读写范围仍以本项目真实实现为准。未改日常资产、资源、分区、调度、数据库结构或服务接口。</p>
+
+    <h3 id="downstream-offline">17. 四阶段离线实现与验收边界（2026-12-12）</h3>
+    <p>目标是让每一步可单独预览、执行和恢复，保留未完成事项。此次仅使用临时目录、项目现有 Python 环境、隔离 Dagster 实例与模拟来源。未读取正式历史行情，未调源、提交正式作业、写正式文件或登记正式事件。第 9 节的 2,989 日为日线交付范围，尚无本轮下游真实处理数量。</p>
+    <ol>
+      <li>在 <code>lake_console/orchestrator</code> 使用 <code>.venv/bin/python3 -B -m orchestrator.defs.bootstrap.stock_daily_downstream_cli</code>。默认 <code>index</code> 预览。指定 <code>--operation</code>、无密码的 <code>--storage</code> 和同月升序 <code>--dates</code>。冻结索引后传 <code>--plan</code>，可选其中一个交易日，不用再读父清单。<code>summary</code> 只汇总执行凭据，不能证明此后实表仍未变化。</li>
+      <li><code>gold</code> 生成候选与日线投影。按交易日共用一次 Silver 读取，分别验证两份旧值、独立增量和新值。<code>publish</code> 复核无任务编号检查占用，逐文件替换。<code>register</code> 单独登记并核对实际物化与检查。检查或候选不齐，不能同步服务表。</li>
+      <li><code>local</code> 和 <code>prod</code> 返回逐日差异及确认摘要。每次提交或恢复只选一天。根据提交标签和实际运行、目标行及绑定检查判断进度。等价缺证据时停在 <code>evidence_pending</code>。日常审计继续排除生产环境，专项明确选取两端的检查。未通过真实服务或行情接口验收。</li>
+      <li><code>minutes</code> 用 <code>--freq</code> 限定周期。仅输出精确缺点、保留项和候选。<code>--pages</code> 接收已审定的单日单频率缓存清单，列明来源代码、频率、路径和摘要。生产只读游标适配器 <code>prod_pages</code> 按核实的来源版本保存分批断点，<code>PageCache.fetch</code> 复用已验证的响应页。二者均不由候选入口自动调用。只有明确选择 <code>--aggregate</code> 才使用完整同股一分钟数据，复用 <code>calculate_missing_windows</code>，保留原生记录和推导时点。没有批准分钟文件提升、登记或外发。2024-11-28 缺少可信来源的北交所时点保留待解决。2021-11-15 前只在分钟实际变化影响成交额时另验 v1 公式。</li>
+    </ol>
+    <p>每个写入步骤另需 <code>--apply</code>、同次预览的 <code>--confirm</code> 及 <code>--environment-reviewed</code> 指定的工作区核实记录。记录为 JSON，包含 <code>operation</code>、<code>storage</code>、<code>stage</code>、<code>dates</code>、<code>confirmation</code>、资产到生产任务列表的映射 <code>producers</code>、运行中生产入口 <code>active_jobs</code> 及尚未解除的冲突 <code>conflicts</code>。依据当次工作区核对生产 sensor、替代入口、同日任务、回补和外发，日期注册不计为生产任务。程序核对该记录，不会替操作人实时评估 sensor。中断后按原执行号、计划和未完成日期重新预览。发现版本冲突就核实对应输入，不重跑全部历史。</p>
+    <p>隔离证据见 <code>tests/test_stock_daily_downstream.py</code>。覆盖文件替换后中断、登记后丢失回执、同数错股、边界分桶、跨环境检查绑定、逐日运行恢复、源页损坏、游标中断、别名冲突、停牌、退市生效、同数错点与部分原生记录。共享逻辑通过 CodeGraph 的 explore、impact 和真实调用点检查，原文件入口与日常检查范围保持不变。上线前仍需核实正式工作区、实际输入版本、读写预算与试点，不能从隔离测试推断真实缺口已恢复。</p>
   </section>
 
   <section>

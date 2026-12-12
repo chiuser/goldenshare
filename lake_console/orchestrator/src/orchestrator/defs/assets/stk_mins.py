@@ -1522,12 +1522,26 @@ def _create_silver_stk_mins_base_tables(
     source_prefix: str,
     apply_price_corrections: bool,
 ) -> dict[str, int]:
+    return _create_silver_stk_mins_base_relations(
+        connection=connection,
+        relation=read_parquet(raw_path, hive_partitioning=False),
+        identity_relation=read_parquet(identity_map_path, hive_partitioning=False),
+        suspend_relation=read_parquet(suspend_path, hive_partitioning=False),
+        partition_key=partition_key,
+        source_prefix=source_prefix,
+        apply_price_corrections=apply_price_corrections,
+    )
+
+
+def _create_silver_stk_mins_base_relations(
+    *, connection, relation, identity_relation, suspend_relation,
+    partition_key, source_prefix, apply_price_corrections,
+) -> dict[str, int]:
     raw_table = f"{source_prefix}_raw"
     corrected_table = f"{source_prefix}_corrected"
     mapped_table = f"{source_prefix}_mapped"
     filtered_table = f"{source_prefix}_filtered"
 
-    relation = read_parquet(raw_path, hive_partitioning=False)
     trade_date_literal = duckdb_string(partition_key)
     correction_join = (
         "LEFT JOIN stk_mins_price_corrections corrections "
@@ -1608,7 +1622,6 @@ def _create_silver_stk_mins_base_tables(
             ).fetchone()[0]
         )
 
-    identity_relation = read_parquet(identity_map_path, hive_partitioning=False)
     unmapped_count = int(
         connection.execute(
             f"""
@@ -1674,7 +1687,6 @@ def _create_silver_stk_mins_base_tables(
         """
     )
 
-    suspend_relation = read_parquet(suspend_path, hive_partitioning=False)
     connection.execute(
         f"""
         CREATE TEMP TABLE {filtered_table} AS

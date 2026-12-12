@@ -234,10 +234,20 @@ def load_partition_evidence(
     new_runless_checks: tuple[dg.AssetCheckKey, ...] = (),
 ) -> dict[tuple[str, str | None], DeliveryEvidence]:
     """Two reads across the exact asset/partition pairs. No reads of asset files."""
+    return _load_scoped_partition_evidence(
+        instance, _publication_targets(targets), day, observed_at,
+        require_unambiguous_checks=require_unambiguous_checks,
+        new_runless_checks=new_runless_checks,
+    )
+
+
+def _load_scoped_partition_evidence(
+    instance, keys, day, observed_at, *, require_unambiguous_checks, new_runless_checks=()
+):
+    """Read caller-selected partitions after applying that caller's delivery scope."""
     storage = instance.event_log_storage
     if not isinstance(storage, SqlEventLogStorage):
         raise TypeError("data audit requires SQL event storage")
-    keys = _publication_targets(targets)
     if not keys:
         return {}
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)

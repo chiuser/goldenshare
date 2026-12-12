@@ -1,0 +1,724 @@
+"""Exact stock/time gaps for repaired trading days. This module cannot publish files."""
+
+import json
+from pathlib import Path
+
+from orchestrator.defs import duckdb_sql as sql
+from orchestrator.defs import paths
+from orchestrator.defs.assets import stk_mins as producer
+from orchestrator.defs.bootstrap import stk_mins_gap_recovery as recovery
+from orchestrator.defs.bootstrap import stk_mins_gap_recovery_source as source
+from orchestrator.defs.bootstrap import stock_daily_downstream as work
+from orchestrator.defs.bootstrap import stock_daily_downstream_breadth as gold
+from orchestrator.defs.bootstrap.stk_mins_gap_aggregation_plan import core_bad
+from orchestrator.defs.bootstrap.stk_mins_gap_recovery_raw import inspect_relation
+from orchestrator.defs.bootstrap.stock_daily_history_checks import _schema
+from orchestrator.defs.checks.stk_mins_checks import SILVER_STK_MINS_CHECK_NAMES
+from orchestrator.defs.run_contracts.asset_column_schemas import SILVER_STK_MINS_SCHEMA
+from orchestrator.defs.run_contracts.stk_mins_silver_policy import (
+    SILVER_STK_MINS_FREEZE_POLICY_VERSION,
+)
+
+
+def _read(path):
+    return sql.read_parquet(path, hive_partitioning=False)
+
+
+def _count(db, query):
+    return db.execute("SELECT count(*) FROM " + query).fetchone()[0]
+
+
+def _group(db, relation):
+    return dict(
+        db.execute(f"""SELECT ts_code,list(strftime(trade_time,'%H:%M:%S') ORDER BY trade_time)
+        FROM {relation} GROUP BY ts_code ORDER BY ts_code""").fetchall()
+    )
+
+
+def _silver_checks(db, table, day, freq):
+    _schema(db, table, SILVER_STK_MINS_SCHEMA)
+    n, dup, invalid = db.execute(
+        f"""SELECT count(*),count(*)-count(DISTINCT(ts_code,trade_time)),
+        countif(ts_code IS NULL OR trade_date IS DISTINCT FROM ?::DATE OR freq IS DISTINCT FROM ?
+        OR trade_time::DATE IS DISTINCT FROM trade_date OR trade_time::TIME>TIME '15:00:00'
+        OR {core_bad()} OR low<=0 OR amount IS NULL OR NOT isfinite(amount) OR amount<0
+        OR vol=0 AND amount<>0 OR vol>0 AND (vol<100 OR amount<=0)
+        OR exchange IS NULL OR exchange IS DISTINCT FROM
+            CASE WHEN ends_with(ts_code,'.SH') THEN 'SSE' WHEN ends_with(ts_code,'.SZ') THEN 'SZSE'
+            WHEN ends_with(ts_code,'.BJ') THEN 'BSE' END) FROM {table}""",
+        [day, freq],
+    ).fetchone()
+    if not n or dup or invalid:
+        raise ValueError(f"Silver 分钟合同、主键或值域不符 {n, dup, invalid}")
+    if _count(
+        db,
+        f"(SELECT DISTINCT ts_code FROM {table}) ANTI JOIN ds_tradable USING(ts_code)",
+    ):
+        raise ValueError("Silver 分钟与日线、停牌或上市区间不符")
+    return n
+
+
+def _decode(db, folder, relation):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "candidate.parquet"
+    db.execute(
+        sql.copy_query_to_parquet(
+            f"SELECT * FROM {relation} ORDER BY ts_code,trade_time", path
+        )
+    )
+    db.execute(
+        f"CREATE OR REPLACE TEMP TABLE ds_decoded AS SELECT * FROM {_read(path)}"
+    )
+    if _count(
+        db,
+        f"""((SELECT * FROM {relation} EXCEPT ALL SELECT * FROM ds_decoded)
+        UNION ALL (SELECT * FROM ds_decoded EXCEPT ALL SELECT * FROM {relation}))""",
+    ):
+        raise ValueError("候选逐列对账失败")
+    return path
+
+
+def _base(db, day, relation, prefix, is_one):
+    for suffix in ("raw", "corrected", "mapped", "filtered"):
+        db.execute(f"DROP TABLE IF EXISTS temp.{prefix}_{suffix}")
+    producer._create_silver_stk_mins_base_relations(
+        connection=db,
+        relation=relation,
+        identity_relation="ds_alias",
+        suspend_relation="ds_stops",
+        partition_key=day,
+        source_prefix=prefix,
+        apply_price_corrections=is_one,
+    )
+    table = f"{prefix}_filtered"
+    if _count(
+        db,
+        f"""(SELECT ts_code,trade_time FROM {table} GROUP BY ALL
+        HAVING count(DISTINCT (open,high,low,close,vol,amount))>1)""",
+    ):
+        raise ValueError("有效别名同一时点取值冲突")
+    db.execute(f"""CREATE OR REPLACE TEMP TABLE {table} AS SELECT * FROM {table}
+        QUALIFY row_number() OVER(PARTITION BY ts_code,trade_time ORDER BY source_ts_code)=1""")
+
+
+def _finish(db, freq):
+    for name in (
+        "one_minute_standard_rows",
+        "complete_one_minute_code_days",
+        "missing_coarse_source_rows",
+        "coarse_anomaly_rows",
+        "coarse_recomputed_rows",
+        "silver_final_rows",
+    ):
+        db.execute(f"DROP TABLE IF EXISTS temp.{name}")
+    return producer._create_silver_stk_mins_final_rows(connection=db, freq=freq)
+
+
+class MinuteDay:
+    def __init__(self, db, batch, day, entry):
+        self.db, self.batch, self.day, self.entry = db, batch, day, entry
+        self.directory = batch.directory / day / "minutes"
+        self.sources = {}
+        self.snapshots = {}
+        self.ready = False
+        self.one = None
+        self.one_ready = False
+
+    def _references(self):
+        if self.ready:
+            return
+        db, day, root = self.db, self.day, self.batch.lake
+        projection = self.batch.directory / day / "projection.parquet"
+        pair = gold.pair(self.batch, day, self.entry, published=False)
+        self.sources = {**pair[gold.BREADTH]["sources"]}
+        work.unchanged(self.sources)
+        identity = paths.silver_stock_identity_map_path(root)
+        life = paths.silver_stock_lifecycle_path(root)
+        stops = paths.silver_stock_suspend_daily_path(root, day)
+        self.snapshots = {
+            str(p): work.files.required_version(p) for p in (identity, life, stops)
+        }
+        db.execute(
+            f"CREATE OR REPLACE TEMP TABLE ds_stops AS SELECT * FROM {_read(stops)} WHERE trade_date=?::DATE",
+            [day],
+        )
+        db.execute(
+            f"""CREATE OR REPLACE TEMP TABLE ds_tradable AS
+             SELECT DISTINCT d.ts_code FROM {_read(projection)} d
+             JOIN ({sql.silver_cny_stock_lifecycle_select(life)}) l USING(ts_code)
+             WHERE l.list_date<=?::DATE AND (l.delist_date IS NULL OR ?::DATE<l.delist_date)
+             AND NOT EXISTS(SELECT 1 FROM ds_stops s WHERE s.ts_code=d.ts_code AND s.suspend_type='S'
+                 AND nullif(trim(s.suspend_timing),'') IS NULL)""",
+            [day, day],
+        )
+        db.execute(
+            "CREATE OR REPLACE TEMP TABLE ds_codes AS SELECT unnest(?::VARCHAR[]) ts_code",
+            [sorted(set(self.entry["impact"]["codes"]) - work.FROZEN)],
+        )
+        db.execute(
+            f"""CREATE OR REPLACE TEMP TABLE ds_alias AS
+            SELECT DISTINCT i.source_ts_code,i.latest_ts_code,i.valid_from,i.valid_to
+            FROM {_read(identity)} i JOIN ds_codes c ON c.ts_code=i.latest_ts_code
+            JOIN ds_tradable t ON t.ts_code=c.ts_code
+            WHERE i.valid_from<=?::DATE AND (i.valid_to IS NULL OR i.valid_to>?::DATE)
+            AND i.source_ts_code NOT IN (SELECT unnest(?::VARCHAR[]))""",
+            [day, day, sorted(work.FROZEN)],
+        )
+        if _count(
+            db, "(SELECT source_ts_code FROM ds_alias GROUP BY ALL HAVING count(*)>1)"
+        ):
+            raise ValueError("同日源代码身份不唯一")
+        self.conflicts = [
+            r[0]
+            for r in db.execute("""SELECT ts_code FROM ds_codes c
+            ANTI JOIN ds_alias a ON a.latest_ts_code=c.ts_code ORDER BY ts_code""").fetchall()
+        ]
+        self.aliases = dict(
+            db.execute("""SELECT latest_ts_code,list(source_ts_code ORDER BY source_ts_code)
+            FROM ds_alias GROUP BY latest_ts_code ORDER BY latest_ts_code""").fetchall()
+        )
+        self.reference = work.digest(
+            [
+                self.aliases,
+                self.conflicts,
+                db.execute(
+                    "SELECT list(ts_code ORDER BY ts_code) FROM ds_tradable"
+                ).fetchone()[0],
+            ]
+        )
+        db.execute(
+            f"CREATE OR REPLACE TEMP TABLE stk_mins_price_corrections AS {producer._price_corrections_values_sql(day)}"
+        )
+        work.unchanged(self.snapshots)
+        self.ready = True
+
+    def _load_raw(self, freq, path):
+        db = self.db
+        table = f"ds_native_{freq}"
+        db.execute(f"""CREATE OR REPLACE TEMP TABLE {table} AS SELECT r.* FROM {_read(path)} r
+            SEMI JOIN ds_alias a ON a.source_ts_code=r.ts_code""")
+        if _count(db, table):
+            inspect_relation(db, table, freq, self.day)
+        return table
+
+    def _one_minute(self, versions):
+        path = paths.raw_stk_mins_path(self.batch.lake, 1, self.day)
+        if self.one is None:
+            self.one = work.io._identity(path)
+            if self.one:
+                self._load_raw(1, path)
+        versions[str(path)] = self.one
+        if not self.one:
+            self.db.execute(
+                "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
+            )
+            return
+        if self.one_ready:
+            return
+        _base(self.db, self.day, "ds_native_1", "one_minute", True)
+        self.one_ready = True
+        self.db.execute(
+            """CREATE OR REPLACE TEMP TABLE one_minute_filtered AS
+             SELECT * FROM one_minute_filtered WHERE trade_time::TIME IN (SELECT unnest(?::TIME[]))""",
+            [sorted(source.expected_clocks(1))],
+        )
+
+    def build(self, freq, cancel, *, pages=(), aggregate=False):
+        if freq not in recovery.FREQS:
+            raise ValueError("不支持该分钟周期")
+        db, day = self.db, self.day
+        cancel()
+        token = work.digest(
+            {
+                "day": day,
+                "entry": self.entry,
+                "freq": freq,
+                "aggregate": aggregate,
+                "pages": pages,
+                "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
+            }
+        )
+        folder = self.directory / str(freq) / token
+        state = folder / "result.json"
+        if state.exists():
+            result = work.read_json(state)
+            if result["input"] != token:
+                raise ValueError("分钟范围已变")
+            work.unchanged(result["versions"])
+            if any(
+                work.io._identity(Path(p)) != v for p, v in result["snapshots"].items()
+            ):
+                self._references()
+                if result["reference"] != self.reference:
+                    raise ValueError("当日有效身份、上市区间或停牌已变化")
+            return dict(result, skipped=True)
+        versions = {}
+        result = {
+            "day": day,
+            "freq": freq,
+            "input": token,
+            "frozen": self.entry["frozen"],
+            "versions": versions,
+            "snapshots": {},
+            "added": {},
+            "missing": {},
+            "conflicts": [],
+            "candidates": {},
+            "pending": 0,
+            "rows": 0,
+        }
+        result.update(pages=list(pages), aggregate=aggregate)
+
+        def finish(status):
+            work.unchanged({**versions, **result["snapshots"]})
+            result.update(
+                status=status,
+                pending=sum(map(len, result["missing"].values()))
+                + len(result["conflicts"])
+                + int(status in ("missing_silver", "missing_raw")),
+                file_bytes=sum(v[2] for v in versions.values() if v),
+            )
+            work.checkpoint(state, result)
+            return result
+
+        if not set(self.entry["impact"]["codes"]) - work.FROZEN:
+            return finish("frozen_only")
+        self._references()
+        versions.update(self.sources)
+        result.update(
+            aliases=self.aliases,
+            reference=self.reference,
+            snapshots=self.snapshots,
+            conflicts=self.conflicts,
+        )
+        if not self.aliases:
+            return finish("conflict")
+        target = paths.silver_stk_mins_path(self.batch.lake, freq, day)
+        versions[str(target)] = before = work.io._identity(target)
+        if not before:
+            return finish("missing_silver")
+        db.execute(
+            f"CREATE OR REPLACE TEMP TABLE ds_old AS SELECT * FROM {_read(target)}"
+        )
+        old = _silver_checks(db, "ds_old", day, freq)
+        db.execute(
+            """CREATE OR REPLACE TEMP TABLE ds_gaps AS
+            SELECT ts_code,trade_time FROM (SELECT DISTINCT latest_ts_code ts_code FROM ds_alias)
+            CROSS JOIN (SELECT ?::DATE + unnest(?::TIME[]) trade_time)
+            ANTI JOIN ds_old USING(ts_code,trade_time)""",
+            [day, sorted(source.expected_clocks(freq))],
+        )
+        result.update(old=old, missing=_group(db, "ds_gaps"))
+        if not result["missing"]:
+            return finish("conflict" if self.conflicts else "covered")
+        result["prod_empty_known"] = day == "2025-04-07"
+        result["bse_unresolved"] = day == "2024-11-28" and any(
+            k.endswith(".BJ") for k in result["missing"]
+        )
+        cancel()
+        raw = paths.raw_stk_mins_path(self.batch.lake, freq, day)
+        versions[str(raw)] = work.io._identity(raw)
+        if not versions[str(raw)]:
+            return finish("missing_raw")
+        if freq == 1 and self.one and not pages:
+            if versions[str(raw)] != self.one:
+                raise ValueError("一分钟来源换版")
+            native = "ds_native_1"
+        elif pages or (freq != 1 and aggregate):
+            db.execute(
+                f"CREATE OR REPLACE TEMP TABLE ds_raw_old AS SELECT * FROM {_read(raw)}"
+            )
+            inspect_relation(db, "ds_raw_old", freq, day)
+            native = f"ds_native_{freq}"
+            db.execute(f"""CREATE OR REPLACE TEMP TABLE {native} AS SELECT * FROM ds_raw_old r
+                SEMI JOIN ds_alias a ON r.ts_code=a.source_ts_code""")
+        else:
+            native = self._load_raw(freq, raw)
+        if freq == 1:
+            self.one = versions[str(raw)]
+            self.one_ready = False
+        if pages or (freq != 1 and aggregate):
+            db.execute(
+                "CREATE OR REPLACE TEMP TABLE ds_raw_add AS SELECT * FROM ds_raw_old WHERE false"
+            )
+            if pages:
+                self._include_pages(native, pages, versions, result, cancel)
+            if freq != 1 and aggregate:
+                self._one_minute(versions)
+                if self.one:
+                    self._aggregate(native, result)
+            if _count(db, "ds_raw_add"):
+                cancel()
+                native = self._raw_candidate(folder, native, versions, result)
+        _base(db, day, native, "target", freq == 1)
+        if freq != 1 and not aggregate:
+            self.one_ready = False
+            db.execute(
+                "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
+            )
+        counts = _finish(db, freq)
+        db.execute("""CREATE OR REPLACE TEMP TABLE ds_add AS SELECT r.* FROM silver_final_rows r
+            SEMI JOIN ds_gaps USING(ts_code,trade_time)""")
+        added = _count(db, "ds_add")
+        result.update(
+            added=_group(db, "ds_add"),
+            rows=added,
+            normalization=counts,
+            missing=_group(
+                db, "(SELECT * FROM ds_gaps ANTI JOIN ds_add USING(ts_code,trade_time))"
+            ),
+        )
+        if added:
+            cancel()
+            db.execute(
+                "CREATE OR REPLACE TEMP VIEW ds_final AS SELECT * FROM ds_old UNION ALL SELECT * FROM ds_add"
+            )
+            candidate = _decode(db, folder / "silver", "ds_final")
+            if _silver_checks(db, "ds_decoded", day, freq) != old + added:
+                raise ValueError("分钟候选增量不符")
+            if _count(
+                db,
+                "ds_add WHERE ts_code IN ("
+                + ",".join(map(sql.duckdb_string, work.FROZEN))
+                + ")",
+            ):
+                raise ValueError("冻结股不得变更")
+            result["checks"] = dict.fromkeys(SILVER_STK_MINS_CHECK_NAMES, 0)
+            result["candidates"]["silver"] = str(candidate)
+            versions[str(candidate)] = work.files.required_version(candidate)
+            result["silver_sha256"] = work.io._digest(candidate)
+        if result["missing"] or self.conflicts:
+            result["prod_empty_known"] = day == "2025-04-07"
+            result["bse_unresolved"] = day == "2024-11-28" and any(
+                k.endswith(".BJ") for k in result["missing"]
+            )
+            return finish("partial" if added else "unresolved")
+        return finish("candidate")
+
+    def _aggregate(self, native, result):
+        from orchestrator.defs.bootstrap.stk_mins_gap_aggregation import (
+            calculate_missing_windows,
+        )
+
+        db = self.db
+        freq = result["freq"]
+        db.execute(
+            """CREATE OR REPLACE TEMP TABLE one AS SELECT n.*,a.latest_ts_code
+            FROM ds_native_1 n JOIN ds_alias a ON n.ts_code=a.source_ts_code
+            WHERE n.trade_time::TIME IN (SELECT unnest(?::TIME[]))""",
+            [sorted(source.expected_clocks(1))],
+        )
+        db.execute(
+            f"""CREATE OR REPLACE TEMP TABLE missing AS
+            WITH complete AS (SELECT latest_ts_code,min(ts_code) one_code FROM one
+                GROUP BY latest_ts_code HAVING count(DISTINCT ts_code)=1
+                AND count(*)=count(DISTINCT trade_time) AND count(*)=?
+                AND countif({core_bad()} OR NOT isfinite(amount) OR (vol=0 AND amount<>0))=0),
+            known AS (SELECT a.latest_ts_code,r.trade_time FROM
+                (SELECT * FROM {native} UNION ALL SELECT * FROM ds_raw_add) r
+                JOIN ds_alias a ON a.source_ts_code=r.ts_code)
+            SELECT g.ts_code AS scope_id,g.ts_code AS latest_ts_code,c.one_code,{freq} AS freq,g.trade_time
+            FROM ds_gaps g JOIN complete c ON c.latest_ts_code=g.ts_code
+            ANTI JOIN known k ON k.latest_ts_code=g.ts_code AND k.trade_time=g.trade_time""",
+            [len(source.expected_clocks(1))],
+        )
+        if not _count(db, "missing"):
+            return
+        for table in ("calculated", "additions"):
+            db.execute(f"DROP TABLE IF EXISTS temp.{table}")
+        calculate_missing_windows(db)
+        db.execute("INSERT INTO ds_raw_add SELECT * FROM additions")
+        result["derived"] = _group(db, "additions")
+        result["parents"] = dict(
+            db.execute("""SELECT ts_code,list(strftime(trade_time,'%H:%M:%S') ORDER BY trade_time)
+           FROM one SEMI JOIN missing m ON m.one_code=one.ts_code AND ((m.trade_time::TIME=TIME '09:30:00'
+           AND one.trade_time=m.trade_time) OR (m.trade_time::TIME<>TIME '09:30:00'
+           AND one.trade_time>m.trade_time-m.freq*INTERVAL '1 minute' AND one.trade_time<=m.trade_time))
+           GROUP BY ts_code""").fetchall()
+        )
+
+    def _include_pages(self, native, pages, versions, result, cancel):
+        db = self.db
+        freq = result["freq"]
+        cancel()
+        for page in pages:
+            path = Path(page["path"])
+            codes = page["sources"] if "sources" in page else [page["source"]]
+            if (
+                not set(codes) <= {a for group in self.aliases.values() for a in group}
+                or page["freq"] != freq
+            ):
+                raise ValueError("源页范围错误")
+            versions[str(path)] = work.files.required_version(path)
+            if work.io._digest(path) != page["sha256"]:
+                raise ValueError("源页摘要不符")
+        inputs = []
+        for page in pages:
+            codes = page["sources"] if "sources" in page else [page["source"]]
+            inputs.append(
+                "SELECT * FROM "
+                + _read(Path(page["path"]))
+                + " WHERE ts_code IN ("
+                + ",".join(map(sql.duckdb_string, codes))
+                + ")"
+            )
+        db.execute(f"""CREATE OR REPLACE TEMP TABLE ds_from_page AS
+            SELECT DISTINCT r.*,a.latest_ts_code FROM ({" UNION ALL ".join(inputs)}) r
+            JOIN ds_alias a ON r.ts_code=a.source_ts_code JOIN ds_gaps g
+            ON g.ts_code=a.latest_ts_code AND g.trade_time=r.trade_time
+            WHERE r.freq={freq} AND NOT EXISTS(SELECT 1 FROM {native} n JOIN ds_alias b
+                ON n.ts_code=b.source_ts_code WHERE a.latest_ts_code=b.latest_ts_code AND n.trade_time=r.trade_time)""")
+        if not _count(db, "ds_from_page"):
+            return
+        if _count(
+            db,
+            """(SELECT latest_ts_code,trade_time FROM ds_from_page GROUP BY ALL
+            HAVING count(DISTINCT(open,high,low,close,vol,amount,vwap,exchange))>1)""",
+        ):
+            raise ValueError("有效来源别名冲突")
+        db.execute("""CREATE OR REPLACE TEMP TABLE ds_raw_add AS SELECT * EXCLUDE(latest_ts_code)
+            FROM ds_from_page QUALIFY row_number() OVER(PARTITION BY latest_ts_code,trade_time ORDER BY ts_code)=1""")
+
+    def _raw_candidate(self, folder, native, versions, result):
+        db, freq = self.db, result["freq"]
+        inspect_relation(db, "ds_raw_add", freq, self.day)
+        db.execute(
+            "CREATE OR REPLACE TEMP VIEW ds_raw_final AS SELECT * FROM ds_raw_old UNION ALL SELECT * FROM ds_raw_add"
+        )
+        candidate = _decode(db, folder / "raw", "ds_raw_final")
+        result["raw_checks"] = inspect_relation(db, "ds_decoded", freq, self.day)
+        result["raw_added"] = _group(db, "ds_raw_add")
+        result["candidates"]["raw"] = str(candidate)
+        versions[str(candidate)] = work.files.required_version(candidate)
+        result["raw_sha256"] = work.io._digest(candidate)
+        db.execute(
+            f"CREATE OR REPLACE TEMP TABLE ds_combined AS SELECT * FROM {native} UNION ALL SELECT * FROM ds_raw_add"
+        )
+        return "ds_combined"
+
+
+def windows(result):
+    """Only uncovered keys. Re-plan after applying each earlier source or alias."""
+    if result["status"] not in ("partial", "unresolved"):
+        return []
+    day = result["day"]
+    return [
+        {
+            "day": day,
+            "code": code,
+            "freq": result["freq"],
+            "clocks": keys,
+            "aliases": result["aliases"][code],
+            "input": result["input"],
+            "prod_empty_known": result["prod_empty_known"],
+            "fields": list(recovery.COLUMNS),
+            "contract": source.SOURCE_RESPONSE_CONTRACT,
+            "page_limit": recovery.BUDGET["page_limit"],
+            "max_pages": recovery.BUDGET["max_pages"],
+        }
+        for code, keys in result["missing"].items()
+    ]
+
+
+class PageCache:
+    """Use the existing bounded request and page protocol without its historic inventory."""
+
+    def __init__(self, batch):
+        self.root = batch.directory / "source"
+        self.budget = dict(recovery.BUDGET)
+        self.hash = work.digest(
+            {
+                "operation": batch.operation,
+                "parent": work.PARENT_SHA,
+                "fields": recovery.COLUMNS,
+                "contract": source.SOURCE_RESPONSE_CONTRACT,
+                "budget": self.budget,
+            }
+        )
+
+    def db(self):
+        return recovery.connection(self.root, budget=self.budget)
+
+    def state(self, kind, key):
+        path = recovery.bounded_path(self.root / kind / (key + ".json"), self.root)
+        if not path.exists():
+            return None
+        data = work.read_json(path)
+        if data["plan_hash"] != self.hash:
+            raise ValueError("来源合同已变")
+        if kind == "pages":
+            self._verify(data)
+        return data
+
+    def _verify(self, page):
+        path = recovery.bounded_path(Path(page["path"]), self.root)
+        if (
+            tuple(page.get("observed_columns", ())) != recovery.COLUMNS
+            or page.get("response_contract") != source.SOURCE_RESPONSE_CONTRACT
+            or page["raw_sha256"] != work.io._digest(path.with_name("response.json"))
+            or page["sha256"] != work.io._digest(path)
+        ):
+            raise ValueError("分钟源页或响应合同不符")
+
+    def checkpoint(self, kind, key, **values):
+        if kind == "pages":
+            values["sha256"] = work.io._digest(Path(values["path"]))
+        record = dict(plan_hash=self.hash, **values)
+        work.checkpoint(
+            recovery.bounded_path(self.root / kind / (key + ".json"), self.root), record
+        )
+        return record
+
+    def fetch(self, result, window, alias, confirmation, provider, cancelled, report):
+        if (
+            window not in windows(result)
+            or alias not in window["aliases"]
+            or alias in work.FROZEN
+        ):
+            raise ValueError("不在已核实缺项内")
+        work.require_confirmation({"window": window, "alias": alias}, confirmation)
+        work.unchanged({**result["versions"], **result["snapshots"]})
+        cache = source.SourceCache(self, provider, cancelled=cancelled, progress=report)
+        day = window["day"]
+        files = cache.request(alias, window["freq"], day, day)
+        pages = []
+        for index, name in enumerate(files):
+            page = self.state("pages", Path(name).parent.name)
+            request = {
+                "ts_code": alias,
+                "freq": f"{window['freq']}min",
+                "start_date": day + " 09:00:00",
+                "end_date": day + " 19:00:00",
+                "limit": window["page_limit"],
+                "offset": index * window["page_limit"],
+            }
+            if (
+                page["request"] != request
+                or page["path"] != name
+                or (index == len(files) - 1) != (page["rows"] < window["page_limit"])
+            ):
+                raise ValueError("分钟缓存分页不连续")
+            pages.append(
+                {
+                    "source": alias,
+                    "freq": window["freq"],
+                    "path": name,
+                    "sha256": page["sha256"],
+                    "rows": page["rows"],
+                }
+            )
+        return pages
+
+
+def prod_pages(
+    db, batch, result, resource, confirmation, cancel, *, source_version=None
+):
+    """A named cursor streams one approved window. Resume after the last sealed key."""
+    from orchestrator.defs.prod_db.stk_mins import (
+        PROD_STK_MINS_SOURCE_COLUMNS,
+        build_prod_stk_mins_remote_query,
+    )
+
+    requests = windows(result)
+    if not requests or result["day"] == "2025-04-07":
+        return []
+    if not source_version:
+        raise ValueError("需确认生产分钟来源版本")
+    work.require_confirmation(
+        {"windows": requests, "source_version": source_version}, confirmation
+    )
+    work.unchanged({**result["versions"], **result["snapshots"]})
+    day, freq = result["day"], result["freq"]
+    aliases = sorted({a for w in requests for a in w["aliases"]})
+    if work.FROZEN.intersection(aliases):
+        raise ValueError("冻结股来源不可请求")
+    directory = batch.directory / day / "prod_source" / confirmation
+    receipt = directory / "pages.json"
+    state = (
+        work.read_json(receipt)
+        if receipt.exists()
+        else {
+            "source_version": source_version,
+            "versions": {},
+            "pages": [],
+            "after": None,
+            "exhausted": False,
+        }
+    )
+    work.unchanged(state["versions"])
+    if state["exhausted"]:
+        return state["pages"]
+    size = max(len(w["clocks"]) for w in requests)
+    query = build_prod_stk_mins_remote_query(
+        stock_codes=aliases,
+        freq=freq,
+        start_datetime=day + " 09:30:00",
+        end_datetime=day + " 15:00:01",
+    )
+    scoped = (
+        """SELECT r.* FROM ("""
+        + query
+        + """) r JOIN
+        jsonb_to_recordset(%s::jsonb) AS g(aliases text[],clocks time[])
+        ON r.ts_code=ANY(g.aliases) AND r.trade_time::time=ANY(g.clocks)"""
+    )
+    params = [json.dumps(requests)]
+    if state["after"]:
+        scoped += " WHERE (r.ts_code,r.trade_time)>(%s,%s::timestamp)"
+        params.extend(state["after"])
+    scoped += " ORDER BY r.freq,r.trade_time::date,r.ts_code,r.trade_time"
+    directory.mkdir(parents=True, exist_ok=True)
+    select = ", ".join(
+        f'unnest(?::{recovery.TYPES[k]}[]) AS "{k}"'
+        for k in PROD_STK_MINS_SOURCE_COLUMNS
+    )
+    cancel()
+    with (
+        resource.connect_readonly_transaction() as conn,
+        conn.cursor(name="stock_minute_gaps") as cursor,
+    ):
+        cursor.execute(scoped, tuple(params))
+        carry = []
+        while True:
+            cancel()
+            rows = cursor.fetchmany(size)
+            if carry and rows and carry[0][:3] == rows[0][:3]:
+                raise ValueError("生产来源跨批重复主键")
+            # Retain the tail until the next key or EOF proves that it is complete.
+            block = carry + rows
+            if len(rows) == size:
+                if len(block) > 1 and block[-1][:3] == block[-2][:3]:
+                    raise ValueError("生产来源批尾重复主键")
+                carry = block[-1:]
+                block = block[:-1]
+            else:
+                carry = []
+                state["exhausted"] = True
+            if block:
+                db.execute(
+                    "CREATE OR REPLACE TEMP TABLE prod_stk_mins_source AS SELECT "
+                    + select,
+                    [list(col) for col in zip(*block, strict=True)],
+                )
+                path = directory / f"page-{len(state['pages'])}.parquet"
+                db.execute(
+                    sql.copy_query_to_parquet(
+                        producer._prod_db_raw_stk_mins_output_sql(freq=freq), path
+                    )
+                )
+                inspect_relation(db, _read(path), freq, day)
+                state["versions"][str(path)] = work.files.required_version(path)
+                state["pages"].append(
+                    {
+                        "sources": aliases,
+                        "freq": freq,
+                        "path": str(path),
+                        "sha256": work.io._digest(path),
+                        "rows": len(block),
+                    }
+                )
+                state["after"] = [block[-1][0], str(block[-1][2])]
+            work.checkpoint(receipt, state)
+            cancel()
+            if state["exhausted"]:
+                return state["pages"]

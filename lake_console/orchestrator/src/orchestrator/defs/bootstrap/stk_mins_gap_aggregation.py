@@ -31,6 +31,33 @@ from orchestrator.defs.bootstrap.stk_mins_gap_recovery import (
 from orchestrator.defs.bootstrap.stk_mins_gap_recovery_raw import fingerprint
 
 
+def calculate_missing_windows(c):
+    """Aggregate only the validated missing keys in the current connection."""
+    # Filter by missing keys before grouping; never compute unrequested target periods.
+    c.execute("""CREATE TEMP TABLE calculated AS SELECT m.scope_id,m.latest_ts_code,m.one_code AS ts_code,
+        m.freq::INTEGER AS freq,m.trade_time,arg_min(o.open,o.trade_time)::DOUBLE AS open,
+        arg_max(o.close,o.trade_time)::DOUBLE AS close,max(o.high)::DOUBLE AS high,min(o.low)::DOUBLE AS low,
+        sum(o.vol)::BIGINT AS vol,sum(o.amount)::DOUBLE AS amount,count(*) input_rows
+        FROM missing m JOIN one o ON o.ts_code=m.one_code AND o.latest_ts_code=m.latest_ts_code
+        AND ((strftime(m.trade_time,'%H:%M:%S')='09:30:00' AND o.trade_time=m.trade_time)
+        OR (strftime(m.trade_time,'%H:%M:%S')<>'09:30:00' AND o.trade_time>m.trade_time-m.freq*INTERVAL '1 minute' AND o.trade_time<=m.trade_time))
+        GROUP BY m.scope_id,m.latest_ts_code,m.one_code,m.freq,m.trade_time""")
+    expected = c.execute("SELECT count(*) FROM missing").fetchone()[0]
+    count, bad = c.execute("""SELECT count(*),count(*) FILTER(WHERE input_rows<>
+        CASE WHEN strftime(trade_time,'%H:%M:%S')='09:30:00' THEN 1 ELSE freq END) FROM calculated""").fetchone()
+    if count != expected or bad:
+        raise ValueError("Calculated keys/windows differ from frozen missing keys")
+    c.execute("""CREATE TEMP TABLE additions AS SELECT ts_code,freq,trade_time,open,close,high,low,vol,amount,
+        CASE WHEN ends_with(ts_code,'.SH') THEN 'SSE' WHEN ends_with(ts_code,'.SZ') THEN 'SZSE'
+        WHEN ends_with(ts_code,'.BJ') THEN 'BSE' ELSE NULL END::VARCHAR AS exchange,
+        CASE WHEN vol>0 THEN amount/vol ELSE close END::DOUBLE AS vwap FROM calculated""")
+    if c.execute(
+        f"SELECT count(*) FROM additions WHERE {core_bad()} OR NOT isfinite(amount) OR NOT isfinite(vwap) OR exchange IS NULL"
+    ).fetchone()[0]:
+        raise ValueError("Invalid calculated values or identity")
+    return expected
+
+
 def build_date(plan_path, day, *, cancelled=lambda: False):
     """One bounded date is independently committed and safe to replay after exit."""
     check_unit(5, day)
@@ -100,28 +127,7 @@ def build_date(plan_path, day, *, cancelled=lambda: False):
             raise ValueError(
                 "Selected stock day lacks a valid complete 241-point 1min input"
             )
-        # Filter by missing keys before grouping; never compute unrequested target periods.
-        c.execute("""CREATE TABLE calculated AS SELECT m.scope_id,m.latest_ts_code,m.one_code AS ts_code,
-            m.freq::INTEGER AS freq,m.trade_time,arg_min(o.open,o.trade_time)::DOUBLE AS open,
-            arg_max(o.close,o.trade_time)::DOUBLE AS close,max(o.high)::DOUBLE AS high,min(o.low)::DOUBLE AS low,
-            sum(o.vol)::BIGINT AS vol,sum(o.amount)::DOUBLE AS amount,count(*) input_rows
-            FROM missing m JOIN one o ON o.ts_code=m.one_code AND o.latest_ts_code=m.latest_ts_code
-            AND ((strftime(m.trade_time,'%H:%M:%S')='09:30:00' AND o.trade_time=m.trade_time)
-            OR (strftime(m.trade_time,'%H:%M:%S')<>'09:30:00' AND o.trade_time>m.trade_time-m.freq*INTERVAL '1 minute' AND o.trade_time<=m.trade_time))
-            GROUP BY m.scope_id,m.latest_ts_code,m.one_code,m.freq,m.trade_time""")
-        expected = c.execute("SELECT count(*) FROM missing").fetchone()[0]
-        count, bad = c.execute("""SELECT count(*),count(*) FILTER(WHERE input_rows<>
-            CASE WHEN strftime(trade_time,'%H:%M:%S')='09:30:00' THEN 1 ELSE freq END) FROM calculated""").fetchone()
-        if count != expected or bad:
-            raise ValueError("Calculated keys/windows differ from frozen missing keys")
-        c.execute("""CREATE TABLE additions AS SELECT ts_code,freq,trade_time,open,close,high,low,vol,amount,
-            CASE WHEN ends_with(ts_code,'.SH') THEN 'SSE' WHEN ends_with(ts_code,'.SZ') THEN 'SZSE'
-            WHEN ends_with(ts_code,'.BJ') THEN 'BSE' ELSE NULL END::VARCHAR AS exchange,
-            CASE WHEN vol>0 THEN amount/vol ELSE close END::DOUBLE AS vwap FROM calculated""")
-        if c.execute(
-            f"SELECT count(*) FROM additions WHERE {core_bad()} OR NOT isfinite(amount) OR NOT isfinite(vwap) OR exchange IS NULL"
-        ).fetchone()[0]:
-            raise ValueError("Invalid calculated values or identity")
+        expected = calculate_missing_windows(c)
         if c.execute(
             """SELECT count(*) FROM calculated a JOIN read_parquet(?,hive_partitioning=false) n USING(scope_id,trade_time)""",
             [str(base / "existing.parquet")],
