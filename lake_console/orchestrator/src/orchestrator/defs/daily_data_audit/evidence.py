@@ -152,7 +152,7 @@ def load_publication_evidence(connection, targets, day, observed_at):
     return _load_publication_evidence(connection, _publication_targets(targets), day, cutoff)
 
 
-def _load_publication_evidence(connection, keys, day, cutoff):
+def _load_publication_evidence(connection, keys, day, cutoff, *, new_runless_checks=()):
     if not keys:
         return {}
     midnight, snapshot_cutoff = _audit_day_bounds(day)
@@ -196,7 +196,22 @@ def _load_publication_evidence(connection, keys, day, cutoff):
     materializations = sa.select(
         scoped.c.asset_key, scoped.c.partition, Events.c.id, Events.c.event
     ).select_from(scoped.outerjoin(Events, Events.c.id == last_event))
+    if new_runless_checks:
+        # Runless evaluations use run_id='', which can be inserted only once
+        # per (asset, check, partition). Detect this before replacing a file,
+        # including older checks no longer bound to the latest materialization.
+        occupied = sa.select(Checks.c.check_name).where(
+            Checks.c.asset_key == scoped.c.asset_key,
+            Checks.c.partition == scoped.c.partition,
+            Checks.c.run_id == "",
+            sa.tuple_(Checks.c.asset_key, Checks.c.check_name).in_(
+                [(key.asset_key.to_string(), key.name) for key in new_runless_checks]
+            ),
+        ).correlate(scoped).limit(1).scalar_subquery()
+        materializations = materializations.add_columns(occupied.label("occupied"))
     for row in connection.execute(materializations).mappings():
+        if row.get("occupied") is not None:
+            raise ValueError(f"{row['asset_key']} {row['partition']} 既有无任务编号检查占用登记位置 {row['occupied']}")
         target = keys[row["asset_key"], row["partition"]]
         record = (
             None
@@ -216,6 +231,7 @@ def load_partition_evidence(
     observed_at: datetime,
     *,
     require_unambiguous_checks: bool = False,
+    new_runless_checks: tuple[dg.AssetCheckKey, ...] = (),
 ) -> dict[tuple[str, str | None], DeliveryEvidence]:
     """Two reads across the exact asset/partition pairs. No reads of asset files."""
     storage = instance.event_log_storage
@@ -226,7 +242,7 @@ def load_partition_evidence(
         return {}
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
     with storage.index_connection() as connection:
-        evidence = _load_publication_evidence(connection, keys, day, cutoff)
+        evidence = _load_publication_evidence(connection, keys, day, cutoff, new_runless_checks=new_runless_checks)
         check_scope = [
             (
                 key,

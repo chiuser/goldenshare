@@ -31,6 +31,10 @@ def _stock_partition_key_allowed_result(
         context.instance.get_dynamic_partitions(cn_a_stock_trade_days.name)
     )
 
+    return stock_partition_result(partition_key, registered_keys, today)
+
+
+def stock_partition_result(partition_key, registered_keys, today):
     is_registered = partition_key in registered_keys
     is_not_before_start = partition_key >= STOCK_TRADE_DAY_MIN_DATE
     is_not_future = partition_key <= today

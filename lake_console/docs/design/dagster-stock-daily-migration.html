@@ -273,7 +273,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration / 2026-05-21</p>
     <h1>Stock Daily 历史迁移设计</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复方案（待评审）</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复方案（已开发，未补数）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档单独记录 <code>daily</code> 从旧湖迁移到新湖的历史口径。它不是当前日常生产入口说明，也不是新 asset/check metadata 的通用模板。
       当前活跃入口以 <code>raw_stock_daily_update_job / silver_stock_daily_update_job</code>、<code>raw_suspend_d_update_job / silver_suspend_d_update_job</code> 和 topology 文档为准。它不是一个孤立数据集迁移，
@@ -283,7 +283,7 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 股票日线历史修复 · 方案待评审，尚未实施</p>
+    <p class="muted">2026-12-12 · 股票日线历史修复 · 已完成开发和隔离验证，未正式补数</p>
     <h2>恢复退市股票在实际交易期间的日线</h2>
     <p class="lead">从现有 Raw 恢复 241 只股票的 439,856 条行情。只处理清单中的 2,989 个交易日，保留已有行情原值。先解决交易状态判断，再以连续三个交易日验证发布和续跑，优先补齐同花顺历史研究所需的日期。</p>
     <p>本节与<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-repair">本次详细设计</a>共同约束后续修复。原迁移记录中的“3,004 个日期已交付”指分区覆盖，不能据此判定每只股票齐备。12 月 4 日的单日恢复已经结束。本节以下旧章的当前上市过滤、历史迁移入口和执行记录仅供追溯。</p>
@@ -325,7 +325,7 @@
       <li><strong>处理更早的 2,391 日。</strong> 2014-01-02 至 2023-10-31 计 418,754 条。先覆盖早期暂停上市和中弘股份的代表日，复用已完成进度。两段总数相加即全范围，样本不得重复累计。</li>
     </ol>
     <p>采用既有历史直写补录模式。分批、逐日发布，只读当天必要输入，候选、回执和异常证据留在正式 Lake 外。每个变化日只做一次完整业务计算，发布时验证文件内容，登记与最终验收复用同一份结果。处理中断后从未完成步骤继续。设计预算及额外读取条件见<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-cost">读取和恢复预算</a>。</p>
-    <p><strong>本轮止于方案和详细设计。</strong> 后续代码、正式文件写入、事件登记及下游发布按各自确认范围执行。上次审计授权已用于那次核查，不是下一次全量读取的许可。即使只读，若确需另做全量审计，也须先证明局部证据不能回答问题，列明范围、开销并另获批准。</p>
+    <p><strong>本轮止于开发和隔离验证。</strong> 已按清单限定新增键，验证了逐日替换、中断续跑和独立登记。隔离实例发现已有同分区、同名且无任务编号的检查可能阻止重复登记，文件替换前须按所选日期排除这种冲突。<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-developed">实现与验证记录</a>列明各阶段的检查。正式清单准备、分批预览、文件写入、事件登记及下游发布均未执行。上次审计授权已用于那次核查，不是下一次全量读取的许可。即使只读，若确需另做全量审计，也须先证明局部证据不能回答问题，列明范围、开销并另获批准。</p>
 
     <h3 id="daily-history-effects">4. 下游影响和验收顺序</h3>
     <table>

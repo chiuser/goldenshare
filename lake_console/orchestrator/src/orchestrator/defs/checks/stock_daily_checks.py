@@ -9,6 +9,7 @@ from orchestrator.defs.assets.stock_daily import (
     raw_tushare_stock_daily,
     silver_stock_daily,
 )
+from orchestrator.defs.assets.stock_identity_map import silver_stock_identity_map
 from orchestrator.defs.assets.stock_lifecycle import silver_stock_lifecycle
 from orchestrator.defs.assets.suspend_d import silver_stock_suspend_daily
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
@@ -28,14 +29,32 @@ from orchestrator.defs.paths import (
     raw_stock_daily_path,
     silver_stock_basic_path,
     silver_stock_daily_path,
+    silver_stock_identity_map_path,
     silver_stock_lifecycle_path,
     silver_stock_suspend_daily_path,
 )
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.metadata import CheckScope, build_check_metadata
+from orchestrator.defs.stock_daily_universe import stock_daily_universe
 from orchestrator.defs.stock_trading_universe import stock_trading_universe_ctes
 
 STOCK_DAILY_COLUMNS = tuple(STOCK_DAILY_SILVER_REQUIRED_COLUMNS)
+
+
+DAILY_PRICE_ERROR = """high < low
+ OR open < 0
+ OR high < 0
+ OR low < 0
+ OR close < 0
+ OR pre_close < 0
+ OR open > high
+ OR open < low
+ OR close > high
+ OR close < low"""
+DAILY_NULL_ERROR = """ts_code IS NULL
+ OR trim(ts_code) = ''
+ OR trade_date IS NULL
+ OR pct_chg IS NULL"""
 
 
 def _current_cny_stock_lifecycle_select(silver_stock_basic_path: Path) -> str:
@@ -544,20 +563,14 @@ def silver_stock_daily_required_columns_non_null(
             f"""
             SELECT count(*) AS null_count
             FROM {read_parquet(path, hive_partitioning=False)}
-            WHERE ts_code IS NULL
-               OR trim(ts_code) = ''
-               OR trade_date IS NULL
-               OR pct_chg IS NULL
+            WHERE {DAILY_NULL_ERROR}
             """
         ).fetchone()[0]
         rows = connection.execute(
             f"""
             SELECT ts_code, trade_date, pct_chg
             FROM {read_parquet(path, hive_partitioning=False)}
-            WHERE ts_code IS NULL
-               OR trim(ts_code) = ''
-               OR trade_date IS NULL
-               OR pct_chg IS NULL
+            WHERE {DAILY_NULL_ERROR}
             LIMIT 10
             """
         ).fetchall()
@@ -804,32 +817,14 @@ def silver_stock_daily_price_sanity(
             f"""
             SELECT count(*) AS anomaly_count
             FROM {read_parquet(path, hive_partitioning=False)}
-            WHERE high < low
-               OR open < 0
-               OR high < 0
-               OR low < 0
-               OR close < 0
-               OR pre_close < 0
-               OR open > high
-               OR open < low
-               OR close > high
-               OR close < low
+            WHERE {DAILY_PRICE_ERROR}
             """
         ).fetchone()[0]
         rows = connection.execute(
             f"""
             SELECT ts_code, trade_date, open, high, low, close, pre_close
             FROM {read_parquet(path, hive_partitioning=False)}
-            WHERE high < low
-               OR open < 0
-               OR high < 0
-               OR low < 0
-               OR close < 0
-               OR pre_close < 0
-               OR open > high
-               OR open < low
-               OR close > high
-               OR close < low
+            WHERE {DAILY_PRICE_ERROR}
             LIMIT 10
             """
         ).fetchall()
@@ -909,14 +904,44 @@ def _expected_tradable_universe_metadata(
     suspend_path: Path,
     daily_code_set_sql: str,
 ) -> dict[str, Any]:
-    universe_cte = f"""
-    WITH {stock_trading_universe_ctes(
+    universe = stock_trading_universe_ctes(
         trade_date=partition_key,
         lifecycle_sql=stock_lifecycle_sql,
         suspend_path=suspend_path,
         listed_filter=f"DATE '{partition_key}' >= DATE '{STOCK_DAILY_MIN_TRADE_DATE}' "
         f"AND (NOT ends_with(ts_code, '.BJ') OR DATE '{partition_key}' >= DATE '{BJ_MARKET_OPEN_DATE}')",
-    )},
+    )
+    return universe_metadata(
+        connection, partition_key, daily_path, stock_lifecycle_path, suspend_path, daily_code_set_sql, universe,
+    )
+
+
+def _silver_universe_metadata(connection, context, root, daily_path, lifecycle_path, suspend_path):
+    day = context.partition_key
+    connection.execute(f"CREATE TEMP TABLE daily_stops AS SELECT * FROM {read_parquet(suspend_path, hive_partitioning=False)}")
+
+    def identity_sql():
+        from orchestrator.defs.sensors.readiness import (
+            silver_stock_identity_map_ready_for_trade_date,
+        )
+
+        if not silver_stock_identity_map_ready_for_trade_date(context.instance, day).ready:
+            raise ValueError(f"{day} 股票身份映射未就绪")
+        return f"SELECT * FROM {read_parquet(silver_stock_identity_map_path(root), hive_partitioning=False)}"
+
+    diagnostics = {}
+    universe = stock_daily_universe(
+        connection, day, silver_cny_stock_lifecycle_select(lifecycle_path), "daily_stops", identity_sql,
+        diagnostics=diagnostics,
+    )
+    return diagnostics | universe_metadata(
+        connection, day, daily_path, lifecycle_path, suspend_path, _silver_daily_code_set_sql(daily_path, day), universe,
+    )
+
+
+def universe_metadata(connection, partition_key, daily_path, stock_lifecycle_path, suspend_path, daily_code_set_sql, universe):
+    universe_cte = f"""
+    WITH {universe},
     daily AS (
       {daily_code_set_sql}
     ),
@@ -933,65 +958,26 @@ def _expected_tradable_universe_metadata(
       WHERE expected.ts_code IS NULL
     )
     """
-    counts = connection.execute(
-        f"""
+    (
+        listed_count, full_day_suspend_count, intraday_suspend_count, expected_count,
+        daily_count, unexplained_missing_count, unexplained_extra_count,
+        missing_rows, extra_rows, full_day_suspend_rows, intraday_suspend_rows,
+    ) = connection.execute(f"""
         {universe_cte}
         SELECT
-          (SELECT count(*) FROM listed) AS listed_count,
-          (SELECT count(*) FROM full_day_suspended) AS full_day_suspend_count,
-          (SELECT count(*) FROM intraday_suspended) AS intraday_suspend_count,
-          (SELECT count(*) FROM expected) AS expected_count,
-          (SELECT count(*) FROM daily) AS daily_count,
-          (SELECT count(*) FROM missing) AS unexplained_missing_count,
-          (SELECT count(*) FROM extra) AS unexplained_extra_count
-        """
-    ).fetchone()
-    missing_rows = connection.execute(
-        f"""
-        {universe_cte}
-        SELECT ts_code
-        FROM missing
-        ORDER BY ts_code
-        LIMIT 20
-        """
-    ).fetchall()
-    extra_rows = connection.execute(
-        f"""
-        {universe_cte}
-        SELECT ts_code
-        FROM extra
-        ORDER BY ts_code
-        LIMIT 20
-        """
-    ).fetchall()
-    full_day_suspend_rows = connection.execute(
-        f"""
-        {universe_cte}
-        SELECT ts_code
-        FROM full_day_suspended
-        ORDER BY ts_code
-        LIMIT 20
-        """
-    ).fetchall()
-    intraday_suspend_rows = connection.execute(
-        f"""
-        {universe_cte}
-        SELECT ts_code, suspend_type, suspend_timing
-        FROM intraday_suspended
-        ORDER BY ts_code, suspend_timing
-        LIMIT 20
-        """
-    ).fetchall()
-
-    (
-        listed_count,
-        full_day_suspend_count,
-        intraday_suspend_count,
-        expected_count,
-        daily_count,
-        unexplained_missing_count,
-        unexplained_extra_count,
-    ) = counts
+          (SELECT count(*) FROM listed),
+          (SELECT count(*) FROM full_day_suspended),
+          (SELECT count(*) FROM intraday_suspended),
+          (SELECT count(*) FROM expected),
+          (SELECT count(*) FROM daily),
+          (SELECT count(*) FROM missing),
+          (SELECT count(*) FROM extra),
+          ARRAY(SELECT ts_code FROM missing ORDER BY ts_code LIMIT 20),
+          ARRAY(SELECT ts_code FROM extra ORDER BY ts_code LIMIT 20),
+          ARRAY(SELECT ts_code FROM full_day_suspended ORDER BY ts_code LIMIT 20),
+          ARRAY(SELECT row(ts_code, suspend_type, suspend_timing) FROM intraday_suspended
+                ORDER BY ts_code, suspend_timing LIMIT 20)
+    """).fetchone()
     summary = (
         "通过：股票日线代码覆盖与应交易股票集合一致。"
         if unexplained_missing_count == 0 and unexplained_extra_count == 0
@@ -1028,9 +1014,9 @@ def _expected_tradable_universe_metadata(
         "diff_count": int(daily_count - expected_count),
         "unexplained_missing_count": int(unexplained_missing_count),
         "unexplained_extra_count": int(unexplained_extra_count),
-        "missing_sample_ts_codes": [row[0] for row in missing_rows],
-        "extra_sample_ts_codes": [row[0] for row in extra_rows],
-        "full_day_suspend_sample_ts_codes": [row[0] for row in full_day_suspend_rows],
+        "missing_sample_ts_codes": missing_rows,
+        "extra_sample_ts_codes": extra_rows,
+        "full_day_suspend_sample_ts_codes": full_day_suspend_rows,
         "intraday_suspend_sample_rows": _sample_dicts(
             ["ts_code", "suspend_type", "suspend_timing"], intraday_suspend_rows
         ),
@@ -1136,14 +1122,8 @@ def silver_stock_daily_row_count_matches_expected_tradable_count(
             return _missing_file_result(path)
 
     with connect_configured_duckdb() as connection:
-        metadata = _expected_tradable_universe_metadata(
-            connection,
-            partition_key=partition_key,
-            daily_path=daily_path,
-            stock_lifecycle_path=lifecycle_path,
-            stock_lifecycle_sql=silver_cny_stock_lifecycle_select(lifecycle_path),
-            suspend_path=suspend_path,
-            daily_code_set_sql=_silver_daily_code_set_sql(daily_path, partition_key),
+        metadata = _silver_universe_metadata(
+            connection, context, lake_root.root(), daily_path, lifecycle_path, suspend_path,
         )
 
     return _warn_result(
@@ -1170,14 +1150,8 @@ def silver_stock_daily_covers_expected_tradable_universe(
             return _missing_file_result(path)
 
     with connect_configured_duckdb() as connection:
-        metadata = _expected_tradable_universe_metadata(
-            connection,
-            partition_key=partition_key,
-            daily_path=daily_path,
-            stock_lifecycle_path=lifecycle_path,
-            stock_lifecycle_sql=silver_cny_stock_lifecycle_select(lifecycle_path),
-            suspend_path=suspend_path,
-            daily_code_set_sql=_silver_daily_code_set_sql(daily_path, partition_key),
+        metadata = _silver_universe_metadata(
+            connection, context, lake_root.root(), daily_path, lifecycle_path, suspend_path,
         )
 
     return dg.AssetCheckResult(
@@ -1420,7 +1394,7 @@ def _silver_stock_daily_lifecycle_coverage_check(
 
 @dg.asset_check(
     asset=silver_stock_daily,
-    additional_deps=[silver_stock_lifecycle, silver_stock_suspend_daily],
+    additional_deps=[silver_stock_lifecycle, silver_stock_suspend_daily, silver_stock_identity_map],
     blocking=True,
 )
 def silver_stock_daily_tradable_universe_check(

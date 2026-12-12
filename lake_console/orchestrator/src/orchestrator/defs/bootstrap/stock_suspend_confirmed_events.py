@@ -122,6 +122,13 @@ def verify_confirmed_instance(instance, *, plan):
 def open_confirmed_event_instance(*, plan):
     """Existing local PG storage only; no get/from_ref, DDL, logs or launchers."""
     publication._verify_plan(plan)
+    with existing_event_instance(plan=plan) as instance:
+        yield instance
+
+
+@contextmanager
+def existing_event_instance(*, plan):
+    """Share only the validated local storage connection with offline repairs."""
     url, artifact_root, config_evidence = _instance_configuration(plan)
     # Build inert descriptors from the validated bytes. Do not reread the YAML
     # through from_dir: a changed custom class could be imported before recheck.

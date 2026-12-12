@@ -209,7 +209,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration LLD / 2026-05-21</p>
     <h1>Stock Daily 历史迁移 Low Level Design</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复详细设计（待评审）</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复详细设计（已开发，未补数）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档把 <code>dagster-stock-daily-migration.html</code> 中已经拍板的历史迁移设计落成技术实现方案。
       它是历史 bootstrap 记录，不是当前日常生产入口说明；当前 Tushare API 更新、sensor、run contract 和 metadata helper 口径以 Phase 2 收口文档、topology 和 run contract governance 为准。
@@ -220,9 +220,9 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 股票日线历史修复 LLD · 待评审，未开发、未运行</p>
+    <p class="muted">2026-12-12 · 股票日线历史修复 LLD · 已完成开发和隔离验证，未正式执行</p>
     <h2>股票日线历史修复详细设计</h2>
-    <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。以下“拟”指后续开发。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
+    <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。第 1 至 7 节保留获准的设计口径，实际开发和隔离验收见<a href="#daily-history-developed">第 8 节</a>。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
     <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a></p>
 
     <h3 id="daily-history-input">1. 入口、证据与不可越过的边界</h3>
@@ -367,7 +367,35 @@
       </tbody>
     </table>
     <p><strong>最小真实验收。</strong> 获准后对三日只执行一次完整修复，先文件后事件。先在一个日期的安全边界中断，按回执恢复并处理剩余日期；只用已有证据核对重复请求不会再写。按月扩大时将 2025-04-30、2025-06-10、2014-01-02、2018-08-28 等纳入所属批次首次验收。若仅部分批准，输出完成范围和剩余清单，不宣布全部完成。</p>
-    <p><strong>收口。</strong> 对同一基线，实际新增和已等价确认的键互斥，合并后与 01 一致；旧行情无删除或改值，六项检查及绑定证据逐日齐全。分别交付文件结果、事件结果、下游待核范围、性能实测及异常处理。计划、证据、运行结果回写本节，按批准范围处理专项工具和工作目录。长期保留正式检查及交易状态依据，临时工具没有日常入口。当前仅完成设计，未启动任何任务。</p>
+    <p><strong>收口。</strong> 对同一基线，实际新增和已等价确认的键互斥，合并后与 01 一致；旧行情无删除或改值，六项检查及绑定证据逐日齐全。分别交付文件结果、事件结果、下游待核范围、性能实测及异常处理。计划、证据、运行结果回写本节，按批准范围处理专项工具和工作目录。长期保留正式检查及交易状态依据，临时工具没有日常入口。尚未启动正式任务。</p>
+
+    <h3 id="daily-history-developed">8. 开发核对与正式执行前的边界</h3>
+    <p>2026-12-12 按设计提交 <code>e514d7298</code> 复核并开发。以下是代码与隔离样本的结果，历史行情基线仍沿用第一次审计。未打开原始审计压缩包或正式行情文件，未连接正式实例，未准备正式计划、补数、登记事件或启动下游。</p>
+    <table>
+      <thead><tr><th>目标与落点</th><th>已验证的行为</th></tr></thead>
+      <tbody>
+        <tr><td>股票日线交易状态<br><code>corrections/stock_daily_trading.py</code><br><code>stock_daily_universe.py</code></td><td>事实版本 <code>2026-12-12.1</code>。33 只股票 34 段公告起止和两条单日依据逐项留有来源。例见<a href="https://www.szse.cn/disclosure/notice/general/t20070521_499821.html">聚友网络暂停上市公告</a>和<a href="https://static.cninfo.com.cn/finalpage/2014-01-10/63471125.PDF#page=1">恢复上市公告</a>。按 04 的首末受影响交易日核对区间，用合成正常股票验证 2014-01-02、2018-08-28 的集合。只有当日出现相关旧代码全日停牌、旧代码不能直接匹配且目标处于有效期才查身份映射。保留交易事实版本、适用暂停区间及特殊处理前的原始标记。Raw、周月线和同花顺资金流继续用原口径。</td></tr>
+        <tr><td>按清单恢复<br><code>bootstrap/stock_daily_history_plan.py</code><br><code>bootstrap/stock_daily_history_checks.py</code></td><td>只在准备阶段校准 01 至 03，原包连同 04、05 存在正式 Lake 外。按月保存日期、原行数、重算行数和新增代码。日期与股票代码唯一，现有全列行是新结果的子集，新增代码双向一致，候选物理类型及全列多重集合一致，六项检查均通过才能发布。缺目标、同数错股、改原值、部分恢复、冲突重复、坏候选均停止。完全等价文件不替换，不登记为本次产出，该日另核来源。</td></tr>
+        <tr><td>发布与续跑<br><code>bootstrap/stock_daily_history_files.py</code><br><code>io/stock_silver_publication.py</code></td><td>沿用同一目标的写锁、同文件系统替换及回执。候选解码前后核对文件版本，只在同一持锁调用复用刚验证的摘要。已验证候选恢复不重算，替换后中断仅核对目标。执行中快照换版时以当日有效名单和所需身份行判断，旧尝试保留。进度保存中断从发布回执恢复。重复提交完成批次不解码行情、不覆盖旧回执。</td></tr>
+        <tr><td>登记与影响<br><code>bootstrap/stock_daily_history_events.py</code><br><code>daily_data_audit/evidence.py</code></td><td>指定分区批量读取物化和检查，严格校验只由修复入口启用。保留期导致的上游缺证据明确记为未知，已有上游失败不放行。事件中断后检查真实物化 ID、版本和六项绑定，缺项才写。每个变化日的发布回执保存旧版、新版、摘要，<code>result.downstream</code> 保存实际新增代码、涨跌平、收益分桶、零成交量和北交所集合竞价待查代码。按日期和代码定位分钟覆盖、股票前复权日线的上一条及后续首条行情需求。未读取其他数据集来推测前后交易日或实际缺失数。</td></tr>
+      </tbody>
+    </table>
+    <p><strong>事件登记冲突必须先排除。</strong> 隔离实例复现了同一资产、检查名、分区和空任务编号重复插入时的唯一约束错误。分区已有旧物化并不妨碍追加物化，但旧的同分区无任务编号检查可能占用登记位置。文件预览和提交前复核在原分批物化查询中一并匹配这六个检查的占用情况，包含被后来物化遮住的旧记录，不增加逐日查询。命中则在替换文件前指出日期和检查，暂停所选批次。普通任务检查和其他日期不占用该位置。正式实例是否存在冲突尚未核实。禁止删除事件、伪造任务编号或无分区登记绕过。冲突日期如需调整登记方式，先单独评审。</p>
+    <h4>按阶段执行</h4>
+    <p>模块 <code>orchestrator.defs.bootstrap.stock_daily_history</code> 只接受固定正式根和本机已配置的 PostgreSQL。执行标识使用 <code>--operation</code>，<code>--storage</code> 指定经核实、无密码的本机存储身份。沿用停复牌登记模块对现有存储的验证及禁用自动建表的连接方式，不借用停复牌计划。下列动作相互独立，命令参数不代替管理员授权。</p>
+    <ol>
+      <li><code>prepare</code> 须用 <code>--confirm</code> 指定第 1 节的压缩包摘要。返回 <code>plan.json</code> 对应的计划摘要。后续动作使用同一执行标识和 <code>--plan</code>，执行中不得替换清单或规则版本。</li>
+      <li>默认 <code>preview</code>。用 <code>--dates</code> 逐项列出同月清单内的获准交易日，试点为 2025-04-03、2025-04-07、2025-04-08。先核实正式工作区代码、同日写者、限流及可能外发的自动化。仅在获准后用 <code>publish</code> 提交同一范围，传入本次预览的 <code>--confirm</code> 摘要和 <code>--environment-reviewed</code>。文件阶段不登记事件。</li>
+      <li>文件核对后单独执行 <code>preview-events</code>。再次批准后才可用 <code>register</code> 和对应事件预览摘要、环境核实标记登记，按月读回并对三日及异常样本检查 Silver 就绪。<code>events-日期.json</code> 记录意图和实际结果，<code>verified.json</code> 记录已验收分区与物化 ID。写入结果不确定且查不到凭据时停止。中断后重新预览剩余动作，不重复登记已成功的项。</li>
+      <li><code>summary</code> 只对照计划、分月清单、发布回执、事件验收记录及目标版本，报告已发布、待查来源、未完成、已验收数量。三日全部验收前不得扩大，优先日期验收完成前不得发布更早日期。文件发布成功不等于 Raw 与 Silver 同时就绪，也不证明下游已更新。</li>
+    </ol>
+    <h4>隔离验收记录</h4>
+    <p><code>tests/test_stock_daily_history.py</code> 和 <code>tests/test_stock_daily_history_universe.py</code> 共 49 项通过。使用合成行情、临时文件、真实项目 DuckDB 连接和本地临时 Dagster 实例。基础信息新鲜度与正式 PostgreSQL 连接由隔离替身代替。04 样本保留原有区间边界，05 的普通反例取已知代码和合成同类股票。未用正式数据重跑上次审计。</p>
+    <ul>
+      <li>三日合成行情从 16,101 行增加到 16,176 行，逐日各增加 25 行，读回 3 个物化和 18 项检查。每个构建日装载三个源关系、解码一次候选。独立用例确认正常候选与正式目标各算一次字节摘要，已完成日重入不重算。隔离运行一次用时 1.18 秒，含合成数据生成、预览、发布、登记、验收及重入。</li>
+      <li>独立的 23 个日期合成批次在第一次进度保存时中断，续跑合计 92 次解码、161 条事件、一次生命周期装载。该测试单日只用 3 条 Raw 行，实测一次 2.51 秒。另用 2,989 个合成日期、241 个代码、439,856 个键校准和拆分计划，测试一次 0.66 秒，含生成合成包。这些数字只描述隔离测试，不能推算正式读写耗时。</li>
+      <li>股票日线原检查、逐文件发布器、股票日线调度、日常审计证据、周月线、同花顺资金流和停复牌登记回归均通过。原停复牌隔离回归程序漏列当前资源导入链，按实际导入清单补齐限定的 Python 源码文件，保留正式数据和网络隔离。共享查询与并行的逾期提醒修改有交集，已回归默认查询和提醒取证。静态检查和临时实例通过均不代表正式运行获准。</li>
+    </ul>
   </section>
 
   <section>

@@ -78,7 +78,7 @@ def _writer_lock(namespace: Path):
 
 
 def publish_stock_silver_file(
-    *, lake_root, asset, partition, operation_id, source_paths, build, validate
+    *, lake_root, asset, partition, operation_id, source_paths, build, validate, history=None
 ) -> dict:
     """Build, validate and atomically promote one file, resuming the same Dagster run."""
     root = Path(lake_root).absolute()
@@ -111,26 +111,52 @@ def publish_stock_silver_file(
             "Stock Silver publication requires a Dagster operation identity"
         )
 
+    if history is not None and asset != "silver_stock_daily":
+        raise ValueError("Historical repairs only support stock daily files")
+    directory = stock_silver_directory(staging, asset, target, operation_id)
+    return _publish(target, directory.parent, directory, tuple(source_paths), build, validate, history)
+
+
+def stock_silver_directory(staging, asset, target, operation_id):
     target_key = hashlib.sha256(str(target).encode()).hexdigest()
     operation_key = hashlib.sha256(operation_id.encode()).hexdigest()
     namespace = staging / "stock_silver" / asset / f"target={target_key}"
-    directory = namespace / f"run_id={operation_key}"
-    return _publish(target, namespace, directory, tuple(source_paths), build, validate)
+    return namespace / f"run_id={operation_key}"
 
 
-def _publish(target, namespace, directory, source_paths, build, validate):
+def _publish(target, namespace, directory, source_paths, build, validate, history=None):
     with _writer_lock(namespace):
         _check_path(directory)
         directory.mkdir(exist_ok=True)
         receipt_path = directory / "receipt.json"
         _check_path(receipt_path)
+        before = _identity(target)
+        receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else None
+        if history is not None:
+            if before is None:
+                raise FileNotFoundError(target)
+            if receipt:
+                completed = history.completed(receipt, target, before)
+                if completed:
+                    if receipt["status"] == "promoting":
+                        _sync_directory(target.parent)
+                        receipt.update(status="promoted", after=before)
+                        _save_receipt(receipt_path, receipt)
+                    return receipt["result"]
+                if receipt["before"] != before:
+                    raise ValueError("Stock Silver publication target changed")
+                source_paths = history.resume_paths(source_paths, receipt)
         sources = {str(path): _identity(path) for path in source_paths}
         if not sources or any(value is None for value in sources.values()):
             raise FileNotFoundError("Stock Silver publication source missing")
-        before = _identity(target)
-        receipt = (
-            json.loads(receipt_path.read_text()) if receipt_path.exists() else None
-        )
+        if history is not None and history.preview_versions:
+            actual = {str(target): before, **sources}
+            if any(actual.get(p) != v for p, v in history.preview_versions.items()):
+                raise ValueError("Stock Silver inputs changed since preview")
+        if history is not None and receipt and receipt["sources"] != sources:
+            history.compare_projection(receipt, sources)
+            _save_receipt(directory / f"superseded-{uuid4().hex}.json", receipt)
+            receipt = None
         if receipt is not None:
             if receipt["sources"] != sources or receipt["target"] != str(target):
                 raise ValueError("Stock Silver publication inputs changed")
@@ -147,7 +173,8 @@ def _publish(target, namespace, directory, source_paths, build, validate):
             if receipt["status"] == "promoted" or receipt["before"] != before:
                 raise ValueError("Stock Silver publication target changed")
 
-        if receipt is None or receipt["status"] == "building":
+        fresh = receipt is None or receipt["status"] == "building"
+        if fresh:
             if shutil.disk_usage(directory).free < sum(
                 item[2] for item in sources.values()
             ):
@@ -166,14 +193,28 @@ def _publish(target, namespace, directory, source_paths, build, validate):
                 "candidate": str(candidate),
                 "status": "building",
             }
+            if history is not None:
+                receipt["history"] = history.prepare(sources)
             _save_receipt(receipt_path, receipt)
             result = build(candidate)
-            validate(candidate)
+            if history is None or not result["equivalent"]:
+                validate(candidate)
+            if history is not None:
+                history.freeze_sources(receipt)
+                if result["equivalent"]:
+                    if (_identity(target) != before or
+                            any(_identity(Path(p)) != v for p, v in sources.items())):
+                        raise ValueError("Equivalent file or input changed")
+                    receipt.update(status="equivalent", result=result, after=before)
+                    _save_receipt(receipt_path, receipt)
+                    return result
+            if history is not None and _identity(candidate) != history.candidate_version:
+                raise ValueError("Stock Silver candidate changed after validation")
             with candidate.open("rb") as stream:
                 os.fsync(stream.fileno())
             receipt.update(
                 status="validated",
-                candidate_identity=_identity(candidate),
+                candidate_identity=history.candidate_version if history is not None else _identity(candidate),
                 sha256=_digest(candidate),
                 result=result,
             )
@@ -187,10 +228,10 @@ def _publish(target, namespace, directory, source_paths, build, validate):
         _check_path(candidate)
         if (
             _identity(candidate) != receipt["candidate_identity"]
-            or _digest(candidate) != receipt["sha256"]
+            or ((history is None or not fresh) and _digest(candidate) != receipt["sha256"])
         ):
             raise ValueError("Stock Silver candidate changed or disappeared")
-        if {str(path): _identity(path) for path in source_paths} != sources:
+        if history is None and any(_identity(Path(p)) != v for p, v in sources.items()):
             raise ValueError("Stock Silver publication inputs changed")
         if _identity(target) != receipt["before"]:
             raise ValueError("Stock Silver publication target changed")
@@ -198,10 +239,18 @@ def _publish(target, namespace, directory, source_paths, build, validate):
             raise OSError("Stock Silver candidate and target must share a filesystem")
         receipt["status"] = "promoting"
         _save_receipt(receipt_path, receipt)
+        if history is not None:
+            history.before_replace(receipt)
+            if _identity(candidate) != receipt["candidate_identity"] or _identity(target) != before:
+                raise ValueError("Stock Silver publication candidate or target changed")
         os.replace(candidate, target)
         _sync_directory(target.parent)
         if _digest(target) != receipt["sha256"]:
             raise ValueError("Stock Silver publication readback mismatch")
+        if history is not None:
+            receipt["after"] = _identity(target)
+            if receipt["after"] is None or receipt["after"][:4] != receipt["candidate_identity"][:4]:
+                raise ValueError("Stock Silver publication identity mismatch")
         receipt["status"] = "promoted"
         _save_receipt(receipt_path, receipt)
         return receipt["result"]

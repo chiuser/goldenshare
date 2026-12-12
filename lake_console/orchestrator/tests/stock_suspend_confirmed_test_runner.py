@@ -265,6 +265,55 @@ REGRESSION_SUITES = {
 }
 
 
+# Exact transitive Python imports of resources and the bootstrap event adapter.
+# No dataset, credentials, executable or network access is granted here.
+BOOTSTRAP_IMPORTS = (
+    "defs/confirmed_business_facts.py",
+    "defs/run_contracts/adj_factor.py",
+    "defs/run_contracts/limit_list_d.py",
+    "defs/run_contracts/major_index_quantitative_structure.py",
+    "defs/run_contracts/stk_factor_pro.py",
+    "defs/run_contracts/stk_limit.py",
+    "tushare_download/__init__.py",
+    "tushare_download/configuration.py",
+    "tushare_download/contract_registry.py",
+    "tushare_download/contracts/__init__.py",
+    "tushare_download/contracts/cctv_news.py",
+    "tushare_download/contracts/daily_info.py",
+    "tushare_download/contracts/dc_board_review.py",
+    "tushare_download/contracts/etf_share_size.py",
+    "tushare_download/contracts/index_daily_basic.py",
+    "tushare_download/contracts/index_monthly.py",
+    "tushare_download/contracts/index_weekly.py",
+    "tushare_download/contracts/index_weight.py",
+    "tushare_download/contracts/limit_list_d.py",
+    "tushare_download/contracts/major_news.py",
+    "tushare_download/contracts/margin.py",
+    "tushare_download/contracts/margin_detail.py",
+    "tushare_download/contracts/moneyflow_ths.py",
+    "tushare_download/contracts/news.py",
+    "tushare_download/contracts/stk_factor_pro.py",
+    "tushare_download/contracts/stk_limit.py",
+    "tushare_download/contracts/sz_daily_info.py",
+    "tushare_download/contracts/top10_floatholders.py",
+    "tushare_download/dataset_transport_mapping.py",
+    "tushare_download/download_api.py",
+    "tushare_download/download_errors.py",
+    "tushare_download/download_models.py",
+    "tushare_download/download_progress.py",
+    "tushare_download/download_session.py",
+    "tushare_download/page_download.py",
+    "tushare_download/request_builder.py",
+    "tushare_download/retry_policy.py",
+    "tushare_download/source_contract.py",
+    "tushare_download/source_transport.py",
+    "tushare_download/task_input.py",
+    "tushare_download/unit_memory.py",
+    "tushare_download/unit_output.py",
+    "tushare_download/unit_planner.py",
+)
+
+
 def source_files_for_scope(scope: str) -> tuple[str, ...]:
     if scope == "root-guard":
         return RESOURCE_SOURCE_FILES
@@ -272,7 +321,7 @@ def source_files_for_scope(scope: str) -> tuple[str, ...]:
         # Governance discovers all definitions; source reads need no per-file registry.
         return ()
     additions = {"isolation": (), "adapter": ADAPTER_SOURCE_FILES,
-                 "regression": tuple(dict.fromkeys(MERGE_SOURCE_FILES + ADAPTER_SOURCE_FILES + WRITER_SOURCE_FILES + INTEGRATION_SOURCE_FILES + (
+                 "regression": tuple(dict.fromkeys(BOOTSTRAP_IMPORTS + MERGE_SOURCE_FILES + ADAPTER_SOURCE_FILES + WRITER_SOURCE_FILES + INTEGRATION_SOURCE_FILES + (
                      "defs/bootstrap/__init__.py", "defs/bootstrap/stock_suspend_confirmed.py",
                      "defs/bootstrap/stock_suspend_confirmed_cli.py",
                      "defs/bootstrap/stock_suspend_confirmed_events.py",

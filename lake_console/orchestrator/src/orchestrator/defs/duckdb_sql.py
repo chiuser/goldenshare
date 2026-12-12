@@ -216,6 +216,10 @@ WHERE list_status = 'L'
 
 
 def stock_daily_normalized_select(raw_path: Path) -> str:
+    return stock_daily_normalized_relation(read_parquet(raw_path, hive_partitioning=False))
+
+
+def stock_daily_normalized_relation(relation: str) -> str:
     return f"""
 SELECT
   ts_code,
@@ -229,7 +233,7 @@ SELECT
   CAST(pct_chg AS DOUBLE) AS pct_chg,
   CAST(vol AS DOUBLE) AS vol,
   CAST(amount AS DOUBLE) AS amount
-FROM {read_parquet(raw_path, hive_partitioning=False)}
+FROM {relation}
 """
 
 
@@ -304,16 +308,22 @@ WHERE is_cny_stock
 
 
 def silver_stock_daily_select(raw_path: Path, stock_lifecycle_path: Path) -> str:
+    return stock_daily_from_relations(
+        stock_daily_normalized_select(raw_path), silver_cny_stock_lifecycle_select(stock_lifecycle_path)
+    )
+
+
+def stock_daily_from_relations(normalized_sql: str, lifecycle_sql: str) -> str:
     return f"""
 WITH normalized AS (
-  {stock_daily_normalized_select(raw_path)}
+  {normalized_sql}
 ),
 deduped AS (
   SELECT DISTINCT *
   FROM normalized
 ),
 stock_lifecycle AS (
-  {silver_cny_stock_lifecycle_select(stock_lifecycle_path)}
+  {lifecycle_sql}
 )
 SELECT deduped.*
 FROM deduped
@@ -620,6 +630,12 @@ WHERE trade_date = {partition_date}
 
 
 def stock_return_distribution_select(silver_stock_daily_path: Path, partition_key: str) -> str:
+    return stock_return_distribution_relation(
+        read_parquet(silver_stock_daily_path, hive_partitioning=False), partition_key
+    )
+
+
+def stock_return_distribution_relation(relation: str, partition_key: str) -> str:
     partition_date = f"DATE {duckdb_string(partition_key)}"
     down_gt_10 = "COALESCE(SUM(CASE WHEN pct_chg < -10 THEN 1 ELSE 0 END), 0)"
     down_7_10 = "COALESCE(SUM(CASE WHEN pct_chg >= -10 AND pct_chg < -7 THEN 1 ELSE 0 END), 0)"
@@ -648,7 +664,7 @@ SELECT
   CAST({up_7_10} AS BIGINT) AS up_7_10_count,
   CAST({up_gt_10} AS BIGINT) AS up_gt_10_count,
   CAST({total_count} AS BIGINT) AS total_count
-FROM {read_parquet(silver_stock_daily_path, hive_partitioning=False)}
+FROM {relation}
 WHERE trade_date = {partition_date}
 """
 
