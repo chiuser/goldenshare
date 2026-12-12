@@ -1,10 +1,10 @@
 # DG 同花顺板块日线行情低层设计 v1
 
-2026-12-12 M5 历史文件和 DG 登记已通过终验，待 M6 日更交接 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 M6 已启用日更，12 月 14、15 日自动交付待验收 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 资产与调用链
 
-正式 DG 已加载同花顺板块日线行情的两层资产与单日作业，两个传感器仍停止。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
+正式 DG 已加载同花顺板块日线行情的两层资产与单日作业，分区登记和日更传感器均已启用。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
 
 | 位置 | 职责 |
 | --- | --- |
@@ -149,7 +149,7 @@
 
 全仓治理仍有未通过项。增量检查登记缺少既有 15 个资产，均不含本次新增的两项。运行合同静态检查在股票分钟线 15:00 过滤断言处停止，断言只查 `_create_silver_stk_mins_base_tables`，当前过滤已移至它调用的 `_create_silver_stk_mins_base_relations`。这不能证明分钟线漏滤。后续批次未运行。既有直接连接 DuckDB 和增量登记问题仍按[板块成分方案](dagster-ths-member-onboarding-plan-v1.md#三个数据集开发完成后处理的治理问题)跟踪，未调整无关实现和断言。
 
-正式环境只读查询显示，列表和成分的四个传感器、每日审计计划与刷新传感器运行中。两个日线资产均未加载。本次未操作正式分区、作业、事件或数据文件，未执行 M5 历史取数和 M6 日更交接。
+正式环境只读查询显示，列表和成分的四个传感器、每日审计计划与刷新传感器运行中。M4 验收时两个日线资产均未加载。当时未操作正式分区、作业、事件或数据文件，未执行 M5 历史取数和 M6 日更交接。
 
 ## 历史初始化执行与验收
 
@@ -261,4 +261,47 @@ env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldensha
 
 用已有只读实例调用[日更交付判断](../../orchestrator/src/orchestrator/defs/sensors/ths_daily_sensor.py)与[每日审计证据读取](../../orchestrator/src/orchestrator/defs/daily_data_audit/evidence.py)。2020-01-02 与 2026-12-11 的两层均为 `ready`。审计读取到首日上述两条物化、末日 8691996 和 8691997 及各自成功检查。两日均在交接前，按实际配置不要求日更。未改写历史审计报告。
 
-终验时正式 DG 已加载日线资产和作业，分区及日更传感器均为 `STOPPED`。列表与成分的四个传感器、每日审计计划及刷新传感器均为 `RUNNING`。本次未发起重载、执行作业或变更调度。M5 验收通过。下一开市日 2026-12-14，M6 仍须设置日更首日、启用两项传感器并验证真实自动采集和次日审计。
+终验时正式 DG 已加载日线资产和作业，分区及日更传感器均为 `STOPPED`。列表与成分的四个传感器、每日审计计划及刷新传感器均为 `RUNNING`。M5 未发起重载、执行作业或变更调度。M5 验收通过。下一开市日 2026-12-14，M6 仍须设置日更首日、启用两项传感器并验证真实自动采集和次日审计。
+
+## M6 日更交接与验收
+
+### 2026-12-12 实施前审计
+
+从 2026-12-14 开始自动登记和更新同花顺板块日线行情。M5 终验已通过。只读核对正式 Silver 上交所日历，12 月 11 日开市，12、13 日休市，14、15 日开市。12 月 11 日两层文件在位，14、15 日没有对应目录。正式分区、两层物化与成功检查各有 1,683 个日期，均无历史末日以后的登记。三个目标目录同设备可写，移动盘当时可用 2,644,723,464 KiB。
+
+CodeGraph 的 explore、impact、callers 与 callees 覆盖两个传感器和测试，另查实际代码补齐动态引用和审计消费者。按照 [Dagster 传感器说明](https://docs.dagster.io/guides/automate/sensors)、本机 1.13.26 GraphQL 定义和[列表启用流程](dagster-ths-index-onboarding-low-level-design-v1.md#L119)执行。
+
+- 唯一配置变化为[运行合同](../../orchestrator/src/orchestrator/defs/run_contracts/ths_daily.py)的 `FIRST_DAY` 从 `None` 设为 `date(2026, 12, 14)`。配置随源码保存，重载生效。保留 `RELEASE_TIME` 为上海时间 21:00。传感器默认仍为 `STOPPED`，运行状态由正式 DG 实例持久化，在界面查看状态与每次评估原因。
+- [分区与日更](../../orchestrator/src/orchestrator/defs/sensors/ths_daily_sensor.py)共用首日。日前直接跳过，之后按上交所开市日判断，21:00 前日更跳过。只处理最早未完成日期。已有运行或部分交付时从原运行核查恢复。重复评估沿用同一日期运行键。[历史入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)拒绝截止日进入日更范围。
+- [审计目标](../../orchestrator/src/orchestrator/defs/daily_data_audit/registry.py)经 `THS_TRADE_DAY_CONTRACTS` 读取同一首日。[每日汇总和迟到刷新](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py)、[告警](../../orchestrator/src/orchestrator/defs/daily_data_audit/alert_candidates.py)及通知按该目标判断。沿用已有计划，历史和休市日不要求交付。不修改定义拓扑、路径、下载参数、文件、检查规则、列表与成分、Prod、API 或前端。
+
+| 步骤 | 用量与验收 |
+| --- | --- |
+| 重载及启用 | 一次位置重载，分两次启用传感器。周末首日前两项评估均不读日历或行情，不发请求，不增分区或作业。实际耗时看评估记录。 |
+| 开市日评估 | 沿用第 4 节和 M4 窗口实测。每轮最多取最近 10 个已交接开市日的分区与交付状态，最多新增 2 个专属分区，日更每轮最多申请 1 个日期。检查与物化按批读取，最多核对 20 个文件版本。 |
+| 单日写入及恢复 | 不按市场或板块展开。以 12 月 11 日为例，一页、一次请求、每层 1,872 行，隔离回放两份文件合计 376,864 字节。M5 实际每天一页。沿用第 2、4、5 节的满页、重试、候选校验、逐文件原子替换及检查点，失败后仅缺可用 Raw 时重新下载。现有单日 DuckDB 扫描和比对不增加，不启用溢写。 |
+| 终验 | 14、15 日分别只读核对一个日期的运行、两份文件、两条物化和两条检查，15 日另查 14 日两项审计结果。不回源，不重扫历史。真实 21:00 返回量、耗时和是否已发布以当天证据为准。 |
+
+### 执行顺序与中断处理
+
+[日线测试](../../orchestrator/tests/test_ths_daily.py)在临时实例用真实首日配置、模拟采集时钟与响应，按已核实日历验证交接前跳过、14 和 15 日分区、21:00 前后、两层交付、重复评估及零点审计。保留模拟未交接、失败不重发和历史越界反例。再回归列表、成分、历史与审计，并在隔离进程验证全部定义。
+
+管理员已批准隔离回归通过且无运行冲突后重载一次，再仅启用下列两项。工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，本机 Web 与守护进程的 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。重载会读取整个 `orchestrator`，含已告知的市场宽度检查和分钟行情缓存改动，不重启服务。先核对工作区、活动任务与守护进程。逐条执行，每步单独读回。
+
+```sh
+curl -fsS -H 'Content-Type: application/json' --data-binary '{"query":"mutation { reloadRepositoryLocation(repositoryLocationName:\"orchestrator\") { __typename ... on WorkspaceLocationEntry { name loadStatus updatedTimestamp locationOrLoadError { __typename } } } }"}' http://127.0.0.1:3000/graphql
+curl -fsS -H 'Content-Type: application/json' --data-binary '{"query":"mutation { startSensor(sensorSelector:{repositoryLocationName:\"orchestrator\",repositoryName:\"__repository__\",sensorName:\"ths_daily_trade_day_partition_sensor\"}) { __typename ... on Sensor { name sensorState { status } } } }"}' http://127.0.0.1:3000/graphql
+curl -fsS -H 'Content-Type: application/json' --data-binary '{"query":"mutation { startSensor(sensorSelector:{repositoryLocationName:\"orchestrator\",repositoryName:\"__repository__\",sensorName:\"raw_ths_daily_update_job_sensor\"}) { __typename ... on Sensor { name sensorState { status } } } }"}' http://127.0.0.1:3000/graphql
+```
+
+重载返回 `LOADED` 后查单日作业、两层资产与阻断检查、两个传感器状态。每次启动只操作一个传感器，核对名称及 `RUNNING` 后继续。失败或返回不明确先停止，读回实际状态，保留已有分区、运行与文件，仅继续尚未完成且仍获准的步骤。不得盲目重复重载或手动执行作业。正式启用后验证首次自动评估跳过且未写入业务数据。启用成功与交易日交付成功分开记录。
+
+### 2026-12-12 启用结果
+
+首次运行新用例时，原配置 `FIRST_DAY=None` 未通过首日断言。设为 12 月 14 日后通过。隔离实例复用 12 月 11 日的两条行情样本，仅调整交易日，模拟 14、15 日各一次单页请求。验证登记只选当日，分区未登记及 20:59:59 不申请运行，21:00 选择当日，两层成功后不重发。两天的检查和审计读回均为已更新、覆盖齐备。保留未配置首日的独立反例。共 163 项关联测试通过，Ruff 致命错误基线及修改文件检查通过。完整定义在隔离进程加载通过，日线单日作业仍只包括两个资产和两个阻断检查。
+
+正式 Web 与守护进程指向同一本机实例。重载前无排队、启动中、运行中或取消中的作业。同期另有分钟行情历史补录入口改动，未注册自动任务，本次未调用。上海时间 22:54:52 重载一次，正式位置返回 `LOADED`，单日作业、两层资产及阻断检查均可见。完成分区登记和日更传感器的逐项启用后，读回均为 `RUNNING`。列表、成分的四项传感器、零点每日审计计划及刷新传感器仍在运行。
+
+分区登记和日更分别于 22:55:13、22:55:22 首次自动评估，均因未到交接日跳过。按评估起止时间差分别约 174 和 198 毫秒，含守护进程调度开销，不能推断开市日采集耗时。未发起日线作业。交接后复核，分区仍为 1,683 个，两层物化、成功检查各 1,683 条，12 月 12 日至 15 日未生成行情文件。未手工注册分区、执行作业或修改历史数据及报告。
+
+已安排上海时间 12 月 14、15 日各 21:30 只读核验一次，15 日同时核对 14 日的每日审计。沿用列表和成分首两日验收的半小时间隔，核验时间不改变次日零点到期规则。两次核验后结束。真实开市日触发、上游到齐及次日审计结果待核实。

@@ -159,7 +159,8 @@ def lake(tmp_path, monkeypatch):
         ('SSE',date '2020-01-01',false),('SSE',date '2020-01-02',true),
         ('SSE',date '2026-10-05',false),('SSE',date '2026-10-27',true),
         ('SSE',date '2026-12-11',true),('SSE',date '2026-12-12',false),
-        ('SSE',date '2026-12-14',true)) t(exchange,trade_date,is_open)""").write_parquet(
+        ('SSE',date '2026-12-13',false),('SSE',date '2026-12-14',true),
+        ('SSE',date '2026-12-15',true)) t(exchange,trade_date,is_open)""").write_parquet(
             str(cal)
         )
     return root
@@ -325,11 +326,77 @@ def test_resume_rename_and_silver_only(lake, monkeypatch):
         publish(lake, raw=info)
 
 
+def test_daily_handover_and_next_open_day(lake, monkeypatch, tmp_path):
+    # M5 ends on Friday, Dec 11. Replay its A/HK sample on the next two
+    # SSE open dates without overriding the configured start or release time.
+    def reply(req, _):
+        return [(r[0], dict(req.params)["trade_date"], *r[2:]) for r in (A, HK)]
+
+    calls = client(monkeypatch, reply)
+    defs = isolated_definitions(lake)
+    job = defs.resolve_job_def("raw_ths_daily_update_job")
+    assert contract.FIRST_DAY == date(2026, 12, 14)
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        ctx = SimpleNamespace(
+            instance=instance, resources=SimpleNamespace(**defs.resources)
+        )
+        for at in (AT, AT + timedelta(days=1), AT + timedelta(days=2)):
+            assert not evaluate_ths_daily(
+                ctx, at, register=True
+            ).dynamic_partitions_requests
+            assert not evaluate_ths_daily(ctx, at).run_requests
+        assert not any(t.requires_update for t in targets())
+        for day in (14, 15):
+            at = datetime(2026, 12, day, 21, tzinfo=contract.SHANGHAI)
+            key = at.date().isoformat()
+            early = at - timedelta(seconds=1)
+            (registration,) = evaluate_ths_daily(
+                ctx, early, register=True
+            ).dynamic_partitions_requests
+            assert registration.partitions_def_name == "cn_a_ths_daily_trade_days"
+            assert list(registration.partition_keys) == [key]
+            assert not evaluate_ths_daily(ctx, at).run_requests
+            instance.add_dynamic_partitions(registration.partitions_def_name, [key])
+            assert not evaluate_ths_daily(ctx, early).run_requests
+            (request,) = evaluate_ths_daily(ctx, at).run_requests
+            assert request.partition_key == key
+            assert request.run_key == f"raw_ths_daily:{key}"
+
+            calendar = {at.date(): True}
+            due = tuple(
+                t
+                for t in registry.targets_for_day(at.date(), calendar)
+                if t.asset_key in KEYS
+            )
+            midnight = datetime(2026, 12, day + 1, tzinfo=contract.SHANGHAI)
+            assert {t.asset_key for t in due} == KEYS
+            assert all(t.requires_update and t.deadline_at == midnight for t in due)
+            result = job.execute_in_process(instance=instance, partition_key=key)
+            assert result.success
+            assert "已交付" in str(evaluate_ths_daily(ctx, at).skip_reason)
+            observed = max(midnight, datetime.now(contract.SHANGHAI))
+            evidence = load_evidence(instance, due, at.date(), observed)
+            report = make_summary(at.date(), observed, due, evidence)
+            assert len(report["rows"]) == 2
+            assert all(
+                row["update"]["status"] == "updated"
+                and row["completeness"]["status"] == "complete"
+                for row in report["rows"]
+            )
+            assert not select_daily_audit_alerts(report, calendar)
+    assert [dict(call.params) for call in calls] == [
+        {"trade_date": "20261214", "limit": 3000, "offset": 0},
+        {"trade_date": "20261215", "limit": 3000, "offset": 0},
+    ]
+
+
 def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
     defs = isolated_definitions(lake)
     dg.Definitions.validate_loadable(defs)
     assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
-    assert contract.FIRST_DAY is None
+    monkeypatch.setattr(contract, "FIRST_DAY", None)
     assert len(targets()) == 2 and not any(t.requires_update for t in targets())
     for asset, check in (
         (raw_tushare_ths_daily, raw_tushare_ths_daily_partition_contract_check),
@@ -351,8 +418,6 @@ def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
             return evaluate_ths_daily(ctx, at, register=register)
 
         assert evaluate(register=True).skip_reason and evaluate().skip_reason
-        monkeypatch.setattr(contract, "FIRST_DAY", date(2026, 12, 14))
-        assert evaluate().skip_reason and not any(t.requires_update for t in targets())
         monkeypatch.setattr(contract, "FIRST_DAY", DATE)
         assert all(t.requires_update and t.exact_as_of for t in targets())
         assert not any(t.requires_update for t in targets(False))

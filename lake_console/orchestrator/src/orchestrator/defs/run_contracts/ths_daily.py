@@ -1,4 +1,4 @@
-"""Daily market-wide THS quotes. The regular start is set only at handover."""
+"""Daily market-wide THS quotes on SSE trading days."""
 
 from datetime import date, time
 from zoneinfo import ZoneInfo
@@ -27,5 +27,5 @@ RAW_CONTRACT = "tushare_ths_daily_raw_by_trade_date"
 SILVER_CONTRACT = "standardized_ths_daily_by_trade_date"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HISTORY_START = date(2020, 1, 2)
-FIRST_DAY: date | None = None
+FIRST_DAY: date | None = date(2026, 12, 14)
 RELEASE_TIME = time(21)
