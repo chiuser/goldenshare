@@ -6,6 +6,8 @@
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
+**盘中名单扩至 16 只的增量待评审。** 此前 14 只采集和留存记录保留在本文。扩容的固定名单、按交易日生效、发送前校验、Redis 读写和采集定向验收，以[监控方案 §8](../ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-realtime-watchlist-expansion)及[监控 LLD §10](../ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-lld)为准。沿用原 `rt_etf_min` 的一批 `1MIN` 请求、补取、截止和留存。
+
 ## 1. 交付范围和现有代码
 
 从[固定名单](/Users/congming/github/goldenshare/config/wealth/major-etf-monitor-codes.json)取沪市 9 只、深市 5 只。五个周期分别请求 Tushare 最新一根已闭合分钟 K 线。Redis 按北京时间保留当日和前两个自然日，休市日照常计入。交易日 D 的数据固定在 D 加三天的北京时间 00:00 到期，例如 12 月 4 日的数据于 12 月 7 日 00:00 到期。重试和更新沿用同一到期时刻。
