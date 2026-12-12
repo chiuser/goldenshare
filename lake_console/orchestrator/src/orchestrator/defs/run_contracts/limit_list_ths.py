@@ -37,5 +37,5 @@ RAW_CONTRACT = "tushare_limit_list_ths_raw_by_trade_date"
 SILVER_CONTRACT = "standardized_limit_list_ths_by_trade_date"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HISTORY_START = date(2023, 11, 1)
-FIRST_DAY: date | None = None
+FIRST_DAY: date | None = date(2026, 12, 14)
 RELEASE_TIME = time(19, 30)

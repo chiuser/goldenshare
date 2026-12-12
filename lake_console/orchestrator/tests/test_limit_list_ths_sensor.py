@@ -40,7 +40,16 @@ from orchestrator.defs.sensors.limit_list_ths_sensor import (
     limit_list_ths_trade_day_partition_sensor,
     raw_limit_list_ths_update_job_sensor,
 )
-from tests.limit_list_ths_support import AT, DATE, DAY, KEYS, client, make_lake
+from tests.limit_list_ths_support import (
+    AT,
+    DATE,
+    DAY,
+    KEYS,
+    KINDS,
+    client,
+    make_lake,
+    sample,
+)
 
 lake = pytest.fixture(make_lake)
 
@@ -76,11 +85,92 @@ def targets(open_day=True):
     )
 
 
+def test_handover_and_first_two_open_days(lake, monkeypatch, tmp_path):
+    # Replay the Dec 11 sample on the next two SSE open days. Only the
+    # trade date and dates of non-null timestamps are moved for this test.
+    def reply(req, index):
+        day = dict(req.params)["trade_date"]
+        stamp = date.fromisoformat(day).isoformat()
+        return [
+            (day, *row[1:10], *(v and stamp + v[10:] for v in row[10:14]), *row[14:])
+            for row in sample(req, index)
+        ]
+
+    assert contract.FIRST_DAY == date(2026, 12, 14)
+    calls = client(monkeypatch, reply)
+    defs = isolated_definitions(lake)
+    job = defs.resolve_job_def("raw_limit_list_ths_update_job")
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        ctx = SimpleNamespace(
+            instance=instance, resources=SimpleNamespace(**defs.resources)
+        )
+
+        def evaluate(at, *, register=False):
+            return evaluate_limit_list_ths(ctx, at, register=register)
+
+        assert not any(t.requires_update for t in targets())
+        for day in (11, 12, 13):
+            at = datetime(2026, 12, day, 19, 30, tzinfo=contract.SHANGHAI)
+            assert not evaluate(at, register=True).dynamic_partitions_requests
+            assert not evaluate(at).run_requests
+
+        for day in (14, 15):
+            at = datetime(2026, 12, day, 19, 30, tzinfo=contract.SHANGHAI)
+            key = at.date().isoformat()
+            early = at - timedelta(seconds=1)
+            (registration,) = evaluate(early, register=True).dynamic_partitions_requests
+            assert registration.partitions_def_name == "cn_a_limit_list_ths_trade_days"
+            assert list(registration.partition_keys) == [key]
+            assert not evaluate(at).run_requests
+            instance.add_dynamic_partitions(registration.partitions_def_name, [key])
+            assert not evaluate(early).run_requests
+            (request,) = evaluate(at).run_requests
+            assert request.partition_key == key
+            assert request.run_key == f"raw_limit_list_ths:{key}"
+
+            calendar = {at.date(): True}
+            due = tuple(
+                t
+                for t in registry.targets_for_day(at.date(), calendar)
+                if t.asset_key in KEYS
+            )
+            midnight = datetime(2026, 12, day + 1, tzinfo=contract.SHANGHAI)
+            assert {t.asset_key for t in due} == KEYS
+            assert all(
+                t.requires_update
+                and t.exact_as_of
+                and t.partition == key
+                and t.expected_date == at.date()
+                and t.deadline_at == midnight
+                for t in due
+            )
+            result = job.execute_in_process(instance=instance, partition_key=key)
+            assert result.success
+            assert "已交付" in str(evaluate(at).skip_reason)
+            observed = max(midnight, datetime.now(contract.SHANGHAI))
+            evidence = load_evidence(instance, due, at.date(), observed)
+            report = make_summary(at.date(), observed, due, evidence)
+            assert len(report["rows"]) == 2
+            assert all(
+                row["update"]["status"] == "updated"
+                and row["completeness"]["status"] == "complete"
+                for row in report["rows"]
+            )
+            assert not select_daily_audit_alerts(report, calendar)
+    assert [dict(call.params) for call in calls] == [
+        {"trade_date": day, "limit_type": kind, "limit": 4000, "offset": 0}
+        for day in ("20261214", "20261215")
+        for kind in KINDS
+    ]
+
+
 def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
     defs = isolated_definitions(lake)
     dg.Definitions.validate_loadable(defs)
     assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
-    assert contract.FIRST_DAY is None
+    monkeypatch.setattr(contract, "FIRST_DAY", None)
     assert len(targets()) == 2 and not any(t.requires_update for t in targets())
     for asset, check in (
         (
