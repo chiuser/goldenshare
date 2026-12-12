@@ -932,3 +932,7 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 ## 19. 数据审计飞书提醒的接入关系
 
 提醒读取本 LLD 第 3 节约定的正式日报，沿用第 17 节的业务日适用范围。提醒的触发、投递记录、页面契约、性能预算和验收统一见[飞书提醒专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)。
+
+## 20. 同花顺板块列表
+
+[列表低层设计](dagster-ths-index-onboarding-low-level-design-v1.md)的两层共用 `registry.THS_INDEX_ASSETS`，按首日与交易日选择日期分区并启用 `exact_as_of`。保留 `evidence.py` 按分区与业务日期筛选的外连接，查到目标但未找到物化时，`summary._row` 保留按次日零点计算的状态。查不到目标证据时仍为无法确认。不能将两层加入无分区的 `DAILY_SNAPSHOTS`，该路径允许事件时刻替代实际采集日。复用同版检查与既有刷新查询，常规、迟到刷新、中断后重查均只增加两项当日目标，不增加回源、读湖或额外历史查询。验证到期前后、错误采集日、同版成功、旧版检查、缺少检查和迟到交付。

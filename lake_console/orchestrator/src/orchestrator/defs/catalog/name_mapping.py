@@ -24,6 +24,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "major_news": "新闻通讯",
         "news": "新闻快讯",
         "stk_limit": "每日涨跌停价格",
+        "ths_index": "同花顺板块列表",
         "limit_list_d": "每日涨跌停名单",
         "top10_floatholders": "前十大流通股东",
         "stock_top10_floatholders": "前十大流通股东 Silver",

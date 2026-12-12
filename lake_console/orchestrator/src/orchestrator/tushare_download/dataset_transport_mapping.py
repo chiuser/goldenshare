@@ -50,6 +50,7 @@ class DatasetTransportMapping:
 # Dataset onboarding owns source evidence; this binding never selects an SDK fallback.
 BINDINGS = (
     TransportBinding(dataset_id="stk_limit", source_api_name="stk_limit"),
+    TransportBinding(dataset_id="ths_index", source_api_name="ths_index"),
     TransportBinding(dataset_id="limit_list_d", source_api_name="limit_list_d"),
     TransportBinding(dataset_id="cctv_news", source_api_name="cctv_news"),
     TransportBinding(dataset_id="major_news", source_api_name="major_news"),

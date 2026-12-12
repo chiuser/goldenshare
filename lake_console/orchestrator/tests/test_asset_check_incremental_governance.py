@@ -803,6 +803,16 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         readiness=True,
         retention_allowed=True,
     ),
+    "raw_tushare_ths_index": _rules(
+        ("raw_tushare_ths_index_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="ths-index-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
+    "silver_ths_index": _rules(
+        ("silver_ths_index_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="ths-index-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
     # Board sensors use their dedicated batch lake-readiness helpers rather
     # than the shared AssetReadinessSpec registry.
     "raw_tushare_dc_index": _rules(

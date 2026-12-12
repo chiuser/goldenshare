@@ -342,6 +342,14 @@ def raw_stk_limit_path(root: Path, partition_key: str) -> Path:
     return lake_path(root, RAW, "tushare", "stk_limit", f"trade_date={partition_key}", "part-000.parquet")
 
 
+def raw_ths_index_path(root: Path, partition_key: str) -> Path:
+    return lake_path(root, RAW, "board", "ths_index", f"snapshot_date={partition_key}", "part-000.parquet")
+
+
+def silver_ths_index_path(root: Path, partition_key: str) -> Path:
+    return lake_path(root, SILVER, "board", "ths_index", f"snapshot_date={partition_key}", "part-000.parquet")
+
+
 def raw_limit_list_d_path(root: Path, partition_key: str) -> Path:
     return lake_path(root, RAW, "tushare", "limit_list_d", f"trade_date={partition_key}", "part-000.parquet")
 

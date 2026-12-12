@@ -144,6 +144,8 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/clickhouse_market_breadth_continuity_sensor.py:prod_clickhouse_market_breadth_continuity_sensor",
         "sensors/cn_a_trade_day_sensor.py:cn_a_trade_day_sensor",
         "sensors/dc_board_partition_sensor.py:dc_daily_trade_day_partition_sensor",
+        "sensors/ths_index_sensor.py:ths_index_trade_day_partition_sensor",
+        "sensors/ths_index_sensor.py:raw_ths_index_update_job_sensor",
         "sensors/dc_board_partition_sensor.py:dc_index_trade_day_partition_sensor",
         "sensors/dc_board_partition_sensor.py:dc_member_trade_day_partition_sensor",
         "sensors/dc_board_sensor.py:raw_tushare_dc_daily_update_job_sensor",
@@ -3170,6 +3172,7 @@ def use_nested_resource(context):
                                     "daily_basic_sensor.py",
                                     "raw_tushare_margin_update_job_sensor.py",
                                     "raw_tushare_margin_detail_update_job_sensor.py",
+                                    "ths_index_sensor.py",  # Read the one existing job partition.
                                 }
                             )
                         ):

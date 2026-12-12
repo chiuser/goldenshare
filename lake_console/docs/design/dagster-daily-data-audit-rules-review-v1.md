@@ -495,3 +495,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 ### 6.3 暂缓接入前十大流通股东
 
 前十大流通股东 Raw（`raw_tushare_top10_floatholders`）和 Silver（`silver_stock_top10_floatholders`）自 2026-12-02 业务日起暂时移出日报明细、计数及取证。两层业务更新独立沿用现有流程，已经保存的日报按原记录查看。恢复审计时再确认适用业务日和审计依据。
+
+## 7. 同花顺板块列表
+
+`raw_tushare_ths_index` 与 `silver_ths_index` 的[更新规则](dagster-ths-index-onboarding-low-level-design-v1.md)按采集日分区和实际采集日判断。首日未确定时不要求交付。Raw 核对源请求完整、六列结构与代码唯一，Silver 与绑定的 Raw 逐列核对。各层只有对应本次物化及同版文件的阻断检查通过，才记为齐备。

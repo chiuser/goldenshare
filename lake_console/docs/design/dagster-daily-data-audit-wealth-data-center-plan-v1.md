@@ -213,3 +213,7 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 ## 9. 数据审计飞书提醒
 
 正式日报提供更新、齐备和业务日适用范围。提醒的触发、合并、恢复和处理入口统一由[飞书提醒专项方案](dagster-daily-data-audit-feishu-notification-plan-v1.md)与[专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)维护。先修正深交所官网证券类别统计 Raw 的应更判定，再验收日报和通知一致。
+
+## 10. 同花顺板块列表
+
+[同花顺板块列表](dagster-ths-index-onboarding-plan-v1.md)的 Raw 与 Silver 从上线指定的首个应交付日起按上交所开市日分别审计。当天分区和实际采集日期必须同时满足。查询正常但无当日交付时，次日上海时间零点前为尚未到期，此后为超期。没有可用查询结果时保留无法确认。板块数量变化和空成分个数不触发缺失提醒。
