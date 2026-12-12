@@ -85,6 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     correct_trade = commands.add_parser(CORRECT_TRADE, help="更正或恢复已登记的成交证据。")
     revoke_trade = commands.add_parser(REVOKE_TRADE, help="撤销已登记的成交证据。")
     record.add_argument("--date", type=date.fromisoformat, required=True)
+    record.add_argument("--recheck-code", type=validate_etf_code, help="只复核并登记原在线报告中因快照时间待核实的一只深市基金。")
     for command in (record, correct_trade):
         command.add_argument("--report", type=Path, required=True)
     for command in (correct_trade, revoke_trade):
@@ -223,8 +224,10 @@ def _write_trade_observation(day, code, evidence, *, expected_revision=None) -> 
     return {"ts_code": code, "fact_id": fact.fact_id, "revision": fact.revision, "status": status}
 
 
-def _record_trades(args) -> tuple[list[dict], int]:
-    observations = read_fund_trade_report(args.report, args.date)
+def _record_trades(args, lake_root: Path) -> tuple[list[dict], int]:
+    observations = read_fund_trade_report(
+        args.report, args.date, lake_root=lake_root, recheck_code=args.recheck_code,
+    )
     result = []
     for code, entries in observations.items():
         try:
@@ -240,7 +243,7 @@ def _record_trades(args) -> tuple[list[dict], int]:
     return result, 0
 
 
-def _change_trade(args) -> dict:
+def _change_trade(args, lake_root: Path) -> dict:
     fact_id = str(args.fact_id)
     if args.command == REVOKE_TRADE:
         with connect_confirmed_facts(writable=True) as db:
@@ -254,7 +257,7 @@ def _change_trade(args) -> dict:
         raise ConfirmedFactsError("找不到待更正的成交证据。")
     day = current.effective_from.astimezone(SHANGHAI).date()
     code = current.subject_key
-    observation = read_fund_trade_report(args.report, day).get(code)
+    observation = read_fund_trade_report(args.report, day, lake_root=lake_root).get(code)
     if observation is None or fund_trade_fact_id(day, code) != fact_id:
         raise ConfirmedFactsError("更正报告没有该笔同日同代码的有效成交证据。")
     return _write_trade_observation(day, code, observation, expected_revision=args.expected_revision)
@@ -280,9 +283,9 @@ def main(
         elif args.command == "fund-status":
             result = _fund_status(args, lake_root)
         elif args.command == RECORD_TRADES:
-            result, exit_code = _record_trades(args)
+            result, exit_code = _record_trades(args, lake_root)
         elif args.command in {CORRECT_TRADE, REVOKE_TRADE}:
-            result = _change_trade(args)
+            result = _change_trade(args, lake_root)
         else:
             result = _modify(args)
     except (ValueError, OSError) as error:

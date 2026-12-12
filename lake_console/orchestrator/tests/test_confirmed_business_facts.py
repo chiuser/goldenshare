@@ -5,6 +5,7 @@ import os
 import secrets
 import subprocess
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,7 @@ from orchestrator.defs.confirmed_business_facts import (
     list_fact_history,
     read_fact_revisions,
     read_latest_fund_trade_facts,
+    record_fund_trade_fact,
     register_fact,
     resolve_fund_status,
     revoke_fact,
@@ -253,6 +255,7 @@ def test_full_day_suspension_expires_on_resumption_and_can_be_revoked(registry, 
 
 
 def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publication, tmp_path, monkeypatch, capsys):
+    instance, lake, _, report_check, raw_id, silver_id = fund_publication
     monkeypatch.setattr(
         "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
     )
@@ -269,15 +272,19 @@ def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publica
 
     with monkeypatch.context() as patch:
         patch.setattr(confirmed_business_facts_cli, "_write_trade_observation", fail_second)
-        assert main(commands) == 1
+        assert main(commands, lake_root=lake) == 1
         assert [entry["status"] for entry in json.loads(capsys.readouterr().out)] == ["confirm", "failed"]
-    assert main(commands) == 0
+    assert main(commands, lake_root=lake) == 0
     saved = {entry["ts_code"]: entry for entry in json.loads(capsys.readouterr().out)}
     assert {code: value["status"] for code, value in saved.items()} == {SSE: "confirm", SZSE: "reused"}
-    assert main(commands) == 0
+    assert main(commands, lake_root=lake) == 0
     assert [entry["status"] for entry in json.loads(capsys.readouterr().out)] == ["reused", "reused"]
+    with connect_confirmed_facts() as db:
+        evidence = deepcopy(read_latest_fund_trade_facts(db, TRADE_DAY, [SZSE])[SZSE].evidence)
+    evidence[-1]["close_proof"]["fund_basic_names"]["reference_fingerprint"] = "0" * 64
+    with connect_confirmed_facts(writable=True) as db, pytest.raises(ConfirmedFactsError, match="版本已变化"):
+        record_fund_trade_fact(db, day=TRADE_DAY, code=SZSE, evidence=evidence)
 
-    instance, lake, _, report_check, raw_id, silver_id = fund_publication
     for key, names in ((RAW, RAW_FUND_DAILY_CHECKS), (SILVER, SILVER_ETF_DAILY_BLOCKING_CHECKS)):
         for name in names:
             report_check(
@@ -347,18 +354,18 @@ def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publica
     assert value["silver"]["samples"] == [{"ts_code": SSE, "reason_code": "trade_evidence_revoked"}]
     assert daily_summary([SILVER])[SILVER]["completeness"]["status"] == "pending"
 
-    assert main(commands) == 1
+    assert main(commands, lake_root=lake) == 1
     assert json.loads(capsys.readouterr().out)[-1]["status"] == "failed"
     with pytest.raises(SystemExit):
         main([
             "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "1",
             "--report", str(output / "report.json"),
-        ])
+        ], lake_root=lake)
     assert "版本已变化" in capsys.readouterr().err
     assert main([
         "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "2",
         "--report", str(output / "report.json"),
-    ]) == 0
+    ], lake_root=lake) == 0
     assert json.loads(capsys.readouterr().out)["revision"] == 3
     with connect_confirmed_facts() as db:
         records = read_latest_fund_trade_facts(db, TRADE_DAY, [SSE, SZSE])
@@ -379,7 +386,7 @@ def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publica
     assert main([
         "correct-fund-trade-observation", "--fact-id", fact_id, "--expected-revision", "3",
         "--report", str(correction / "report.json"),
-    ]) == 0
+    ], lake_root=lake) == 0
     assert json.loads(capsys.readouterr().out)["revision"] == 4
     result = job.execute_in_process(instance=instance, partition_key=TRADE_PARTITION)
     evaluation, = result.get_asset_check_evaluations()

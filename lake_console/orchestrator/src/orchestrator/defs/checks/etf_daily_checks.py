@@ -723,6 +723,7 @@ def _verify_daily_coverage(
     return evaluate_fund_daily_coverage(
         coverage, date.fromisoformat(partition), raw_record.storage_id,
         silver_record.storage_id, read_facts,
+        basic_reference_fingerprint=reference.reference_fingerprint,
     )
 
 

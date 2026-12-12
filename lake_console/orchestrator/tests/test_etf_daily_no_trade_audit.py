@@ -20,9 +20,11 @@ from orchestrator.defs.fund_daily_exchange_evidence import (
     SSE_DAYK,
     SZSE_REPORT,
     SZSE_SNAPSHOT,
+    FundBasicNames,
     ReceivedResponse,
     classify_response,
     exchange_request,
+    registered_trade_status,
 )
 from orchestrator.defs.io.etf_daily_raw_writer import (
     FUND_DAILY_RAW_SPEC,
@@ -91,7 +93,8 @@ def publication(tmp_path, monkeypatch):
     ref = write_basic_reference(
         lake_root=lake,
         staging_root=staging,
-        rows=[basic_row(code) for code in (SSE, SZSE, "510300.SH")],
+        rows=[basic_row(SSE), basic_row(SZSE) | {"extname": "港股精选(LOF)"}, basic_row("510300.SH")],
+        eligibility_as_of=DAY,
     )
     raw_path = write_raw_fixture(
         lake_root=lake,
@@ -219,6 +222,7 @@ def _response(
     amount=0,
     report_volume="0.00",
     report_amount="0.00",
+    snapshot_name="港股精选LOF",
 ):
     """Match the retained 501222.SH, 160322.SZ and 159919.SZ response shapes."""
     code = request.ts_code[:6]
@@ -250,7 +254,7 @@ def _response(
             "code": "0",
             "data": {
                 "code": code,
-                "name": "港股精选LOF",
+                "name": snapshot_name,
                 "amount": amount,
                 "volume": volume,
                 "now": None,
@@ -322,12 +326,14 @@ def test_formal_report_replays_original_receipts_and_rejects_changes(publication
         "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
     )
     output = tmp_path / "capture"
-    report = _audit(publication, output, fetch=lambda request, timeout: _response(request))
+    report = _audit(publication, output, fetch=lambda request, timeout: _response(request, snapshot_name="港股精选"))
     assert report["run_status"] == "complete"
     path = output / "report.json"
-    facts = read_fund_trade_report(path, DAY)
+    facts = read_fund_trade_report(path, DAY, lake_root=publication[1])
     assert {key: len(items) for key, items in facts.items()} == {SSE: 1, SZSE: 2}
     assert all(entry["trade_status"] == "no_trade" for items in facts.values() for entry in items)
+    assert facts[SZSE][1]["source_fields"]["name"]["value"] == "港股精选"
+    assert facts[SZSE][1]["close_proof"]["fund_basic_names"]["extname"] == "港股精选(LOF)"
 
     _audit(publication, tmp_path / "replayed", replay=output)
     with pytest.raises(ConfirmedFactsError, match="在线报告"):
@@ -342,12 +348,58 @@ def test_formal_report_replays_original_receipts_and_rejects_changes(publication
         modified["candidates"][0]["evidence"][0][field] = value
         path.write_text(json.dumps(modified))
         with pytest.raises(ConfirmedFactsError):
-            read_fund_trade_report(path, DAY)
+            read_fund_trade_report(path, DAY, lake_root=publication[1])
     modified = json.loads(original)
     modified["counts"]["raw"]["confirmed_missing"] = 1
     path.write_text(json.dumps(modified))
     with pytest.raises(ConfirmedFactsError, match="计数"):
-        read_fund_trade_report(path, DAY)
+        read_fund_trade_report(path, DAY, lake_root=publication[1])
+
+
+def test_recheck_one_retained_online_candidate(publication, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
+    )
+    with monkeypatch.context() as old_capture:
+        old_capture.setattr(
+            "orchestrator.maintenance.etf_daily_no_trade_inputs.read_fund_basic_names",
+            lambda *args: {},
+        )
+        report = _audit(publication, tmp_path / "archive", fetch=lambda request, _: _response(
+            request, snapshot_name="港股精选"
+        ))
+    original = tmp_path / "archive" / "report.json"
+    original_bytes = original.read_bytes()
+    root = publication[1]
+    assert report["counts"]["unverified"] == 1
+    assert set(read_fund_trade_report(original, DAY, lake_root=root)) == {SSE}
+
+    selected = read_fund_trade_report(original, DAY, lake_root=root, recheck_code=SZSE)
+    reference = report["inputs"]["basic_reference"]["reference_fingerprint"]
+    assert set(selected) == {SZSE}
+    assert registered_trade_status(selected[SZSE], DAY, SZSE, basic_reference_fingerprint=reference) == "no_trade"
+    assert registered_trade_status(selected[SZSE], DAY, SZSE, basic_reference_fingerprint="0" * 64) is None
+    assert selected[SZSE][-1]["source_fields"]["name"]["value"] == "港股精选"
+    assert original.read_bytes() == original_bytes
+    with pytest.raises(ConfirmedFactsError, match="共同缺少"):
+        read_fund_trade_report(original, DAY, lake_root=root, recheck_code="159915.SZ")
+    publication[2].touch()
+    with pytest.raises(ConfirmedFactsError, match="版本发生变化"):
+        read_fund_trade_report(original, DAY, lake_root=root, recheck_code=SZSE)
+
+
+@pytest.mark.parametrize(("names", "market_time", "status"), [
+    (("定开债券型证券投资基金(LOF)-A", None, None), "15:00:00", "no_trade"),
+    (("双债增利基金", None, "双债增利债券(LOF)-A"), "15:00:00", "no_trade"),
+    (("沪深300交易型开放式指数证券投资基金", "测试XYLOF", None), "15:00:00", "unverified"),
+    ((None, None, None), "15:30:00", "no_trade"),
+    (("定开债券型证券投资基金(LOF)-A", None, None), "14:59:00", "unverified"),
+])
+def test_snapshot_close_uses_frozen_basic_names(names, market_time, status):
+    request = exchange_request(SZSE_SNAPSHOT, SZSE, DAY, 0)
+    actual = classify_response(request, _response(request, market_time=market_time), {},
+                               basic_names=FundBasicNames("1" * 64, *names))
+    assert actual.status == status
 
 
 def test_resume_reuses_saved_receipts_and_only_requests_the_interrupted_source(

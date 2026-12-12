@@ -15,7 +15,7 @@ from orchestrator.defs.io.etf_daily_silver_writer import EtfDailyCoverageAudit
 from orchestrator.defs.run_contracts.etf_daily import ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT
 
 
-def _classify_trade_fact(day, code, fact) -> tuple[str | None, str]:
+def _classify_trade_fact(day, code, fact, basic_reference_fingerprint) -> tuple[str | None, str]:
     if fact is None:
         return None, "no_trade_evidence"
     midnight = datetime.combine(day, time.min, tzinfo=SHANGHAI)
@@ -31,7 +31,9 @@ def _classify_trade_fact(day, code, fact) -> tuple[str | None, str]:
         return None, "invalid_trade_evidence"
     if fact.action == "revoke":
         return None, "trade_evidence_revoked"
-    status = registered_trade_status(fact.evidence, day, code)
+    status = registered_trade_status(
+        fact.evidence, day, code, basic_reference_fingerprint=basic_reference_fingerprint,
+    )
     return status, "invalid_trade_evidence"
 
 
@@ -41,6 +43,8 @@ def evaluate_fund_daily_coverage(
     raw_id: int,
     silver_id: int,
     read_facts,
+    *,
+    basic_reference_fingerprint: str | None = None,
 ) -> dict:
     raw, silver = set(coverage.raw_missing_codes), set(coverage.silver_missing_codes)
     candidates = sorted(raw & silver)
@@ -56,7 +60,7 @@ def evaluate_fund_daily_coverage(
     zero_count = 0
     for code in candidates:
         fact = facts.get(code)
-        status, reason = _classify_trade_fact(day, code, fact)
+        status, reason = _classify_trade_fact(day, code, fact, basic_reference_fingerprint)
         if status is None:
             pending.append(
                 (

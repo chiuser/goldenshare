@@ -182,7 +182,7 @@ class EvidenceJournal:
         response = _target_response(root, entry)
         return (response, entry) if response is not None else None
 
-    def read(self, request: ExchangeRequest) -> tuple[Finding, dict | None]:
+    def read(self, request: ExchangeRequest, *, basic_names=None) -> tuple[Finding, dict | None]:
         recovered = self._recover(request)
         if recovered is not None:
             response, entry = recovered
@@ -194,10 +194,10 @@ class EvidenceJournal:
                     f"replay-{request.source}-{request.ts_code}",
                     entry["request_params"],
                 )
-            return classify_response(request, response, evidence), evidence
+            return classify_response(request, response, evidence, basic_names=basic_names), evidence
         if self.replay:
             return Finding("unverified", "retained_evidence_unavailable"), None
-        return self._request(request)
+        return self._request(request, basic_names=basic_names)
 
     def _save_capture(
         self,
@@ -226,7 +226,7 @@ class EvidenceJournal:
         _write_json(self.root / f"responses/{stem}.json", evidence)
         return evidence
 
-    def _request(self, request: ExchangeRequest) -> tuple[Finding, dict | None]:
+    def _request(self, request: ExchangeRequest, *, basic_names=None) -> tuple[Finding, dict | None]:
         run = self.report["requests"]["runs"][-1]
         used = len(self.attempts) - run["previous_attempts"]
         if used >= run["planned_upper_bound"]:
@@ -255,7 +255,7 @@ class EvidenceJournal:
         evidence = self._save_capture(request, response, stem, request.params)
         attempt["status"] = "received"
         self._checkpoint()
-        return classify_response(request, response, evidence), evidence
+        return classify_response(request, response, evidence, basic_names=basic_names), evidence
 
     def planned_requests(self, candidates: list[str], day: date, lookback: int) -> dict:
         plan = dict.fromkeys((SSE_DAYK, SZSE_REPORT, SZSE_SNAPSHOT), 0)
@@ -285,14 +285,14 @@ class EvidenceJournal:
 
 
 def _inspect_candidate(
-    journal: EvidenceJournal, ts_code: str, day: date, lookback: int
+    journal: EvidenceJournal, ts_code: str, day: date, lookback: int, *, basic_names=None
 ) -> dict:
     source = SSE_DAYK if ts_code.endswith(".SH") else SZSE_REPORT
     finding, primary = journal.read(exchange_request(source, ts_code, day, lookback))
     evidence = [primary] if primary is not None else []
     if finding.reason == "needs_exact_szse_snapshot":
         finding, snapshot = journal.read(
-            exchange_request(SZSE_SNAPSHOT, ts_code, day, lookback)
+            exchange_request(SZSE_SNAPSHOT, ts_code, day, lookback), basic_names=basic_names
         )
         if snapshot is not None:
             evidence.append(snapshot)
@@ -451,7 +451,9 @@ def run_audit(
     _write_json(output / PARTIAL, report)
     results = []
     for ts_code in inputs.candidates:
-        results.append(_inspect_candidate(journal, ts_code, day, lookback))
+        results.append(_inspect_candidate(
+            journal, ts_code, day, lookback, basic_names=inputs.fund_basic_names.get(ts_code)
+        ))
         report["candidates"] = results
         _write_json(output / PARTIAL, report)
     try:

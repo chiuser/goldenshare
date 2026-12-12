@@ -16,14 +16,26 @@ from orchestrator.defs.fund_daily_exchange_evidence import (
     SZSE_REPORT,
     SZSE_SNAPSHOT,
     Finding,
+    FundBasicNames,
     classify_response,
     exchange_request,
     registered_trade_status,
 )
+from orchestrator.defs.io.etf_daily_raw_writer import FUND_DAILY_RAW_SPEC
+from orchestrator.defs.io.etf_daily_silver_writer import (
+    FUND_DAILY_SILVER_SPEC,
+    validate_etf_daily_basic_reference,
+)
+from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
 from orchestrator.defs.run_contracts.etf_basic import EtfBasicSilverSnapshotReference
 from orchestrator.maintenance.etf_daily_no_trade_audit import (
     _matches_request,
     _target_response,
+)
+from orchestrator.maintenance.etf_daily_no_trade_inputs import (
+    AuditDuckDB,
+    assert_file_versions,
+    read_fund_basic_names,
 )
 
 
@@ -33,7 +45,10 @@ def _codes(values: list[str]) -> set[str]:
     return {validate_etf_code(value) for value in values}
 
 
-def _read_capture(root: Path, day: date, code: str, entry: dict, attempt: dict):
+def _read_capture(
+    root: Path, day: date, code: str, entry: dict, attempt: dict,
+    basic_names: FundBasicNames | None, *, recheck: bool,
+):
     source = entry["source"]
     lookback = -entry["request_params"]["begin"] if source == SSE_DAYK else 0
     request = exchange_request(source, code, day, lookback)
@@ -72,7 +87,8 @@ def _read_capture(root: Path, day: date, code: str, entry: dict, attempt: dict):
         "source_fields": {},
         "official_date_or_time": None,
     }
-    finding = classify_response(request, response, recalculated)
+    archived_names = basic_names if "fund_basic_names" in entry["close_proof"] else None
+    finding = classify_response(request, response, recalculated, basic_names=archived_names)
     if any(
         recalculated[key] != entry[key]
         for key in (
@@ -82,10 +98,17 @@ def _read_capture(root: Path, day: date, code: str, entry: dict, attempt: dict):
         )
     ):
         raise ValueError("交易所原值或收市依据与报告不一致")
+    if recheck and source == SZSE_SNAPSHOT:
+        if basic_names is None or finding.reason != "snapshot_before_close":
+            raise ValueError("原快照不是因收市时间待核实的深市候选")
+        finding = classify_response(request, response, recalculated, basic_names=basic_names)
     return finding, recalculated
 
 
-def _candidate_evidence(root, day, item, attempts, report_hash) -> tuple[dict, ...]:
+def _candidate_evidence(
+    root, day, item, attempts, report_hash,
+    basic_names: FundBasicNames | None = None, *, recheck: bool = False,
+) -> tuple[dict, ...]:
     code = item["ts_code"]
     source = SSE_DAYK if code.endswith(".SH") else SZSE_REPORT
     entries = item["evidence"]
@@ -96,12 +119,14 @@ def _candidate_evidence(root, day, item, attempts, report_hash) -> tuple[dict, .
         if index >= len(expected_sources) or entry["source"] != expected_sources[index]:
             raise ValueError("交易所响应顺序与收市证据要求不一致")
         finding, evidence = _read_capture(
-            root, day, code, entry, attempts[entry["source"]]
+            root, day, code, entry, attempts[entry["source"]], basic_names, recheck=recheck
         )
         verified.append(evidence)
         if finding.reason == "needs_exact_szse_snapshot":
             expected_sources.append(SZSE_SNAPSHOT)
-    if finding.status != item["status"]:
+    if recheck and finding.status != "no_trade":
+        raise ValueError("按原回执与基金基础信息复核后仍不能确认零成交")
+    if not recheck and finding.status != item["status"]:
         raise ValueError("交易所成交结论与原响应不一致")
     if finding.status == "unverified":
         available = {
@@ -112,7 +137,7 @@ def _candidate_evidence(root, day, item, attempts, report_hash) -> tuple[dict, .
         if available != {entry["source"] for entry in verified}:
             raise ValueError("待核实记录缺少已经收到的响应")
         return ()
-    if finding.reason != item["reason_code"]:
+    if not recheck and finding.reason != item["reason_code"]:
         raise ValueError("交易所成交原因与原响应不一致")
     result = tuple(
         {
@@ -123,7 +148,10 @@ def _candidate_evidence(root, day, item, attempts, report_hash) -> tuple[dict, .
         | {"trade_status": finding.status, "report_sha256": report_hash}
         for entry in verified
     )
-    if registered_trade_status(result, day, code) != finding.status:
+    if registered_trade_status(
+        result, day, code,
+        basic_reference_fingerprint=basic_names.reference_fingerprint if basic_names else None,
+    ) != finding.status:
         raise ValueError("登记所需的收市证据不完整")
     return result
 
@@ -161,7 +189,7 @@ def _validate_counts(report: dict, raw: set[str], silver: set[str]) -> None:
             raise ValueError("两层覆盖计数不一致")
 
 
-def _validate_inputs(inputs: dict) -> None:
+def _validate_inputs(inputs: dict) -> EtfBasicSilverSnapshotReference:
     if not all(
         type(inputs[name]) is int and inputs[name] > 0
         for name in (
@@ -184,9 +212,12 @@ def _validate_inputs(inputs: dict) -> None:
         reference.silver_uri,
     }:
         raise ValueError("报告缺少两份行情和冻结名单的文件身份")
+    return reference
 
 
-def read_fund_trade_report(path: Path, day: date) -> dict[str, tuple[dict, ...]]:
+def read_fund_trade_report(
+    path: Path, day: date, *, lake_root: Path = Path(DEFAULT_LAKE_ROOT), recheck_code: str | None = None,
+) -> dict[str, tuple[dict, ...]]:
     """Return validated observations only after checking the entire report."""
     try:
         body = path.read_bytes()
@@ -198,7 +229,8 @@ def read_fund_trade_report(path: Path, day: date) -> dict[str, tuple[dict, ...]]
             or report["requests"]["mode"] != "online"
         ):
             raise ValueError("需要与目标日匹配、保留原请求记录的完整在线报告")
-        _validate_inputs(report["inputs"])
+        inputs = report["inputs"]
+        reference = _validate_inputs(inputs)
         raw, silver = (
             _codes(report[f"{layer}_missing_codes"]) for layer in ("raw", "silver")
         )
@@ -222,12 +254,45 @@ def read_fund_trade_report(path: Path, day: date) -> dict[str, tuple[dict, ...]]
             received[source] = attempt
         report_hash = hashlib.sha256(body).hexdigest()
         root = path.resolve().parent
+        name_codes = {
+            item["ts_code"] for item in candidates
+            if any("fund_basic_names" in entry["close_proof"] for entry in item["evidence"])
+        }
+        if recheck_code is not None:
+            if recheck_code not in shared or not recheck_code.endswith(".SZ"):
+                raise ValueError("复核证券必须是原报告中两层共同缺少的深市证券")
+            if reference.eligibility_as_of != day.isoformat():
+                raise ValueError("单证券复核必须使用目标日冻结的基金基础信息")
+            name_codes.add(recheck_code)
+        names = {}
+        if name_codes:
+            for label, spec in (("raw", FUND_DAILY_RAW_SPEC), ("silver", FUND_DAILY_SILVER_SPEC)):
+                if Path(inputs[f"{label}_path"]) != spec.target_path_builder(lake_root, day.isoformat()):
+                    raise ValueError("报告未绑定目标日的正式日线文件")
+            assert_file_versions(inputs)
+            duck = AuditDuckDB(root)
+            validate_etf_daily_basic_reference(
+                lake_root_path=lake_root, duckdb_resource=duck, basic_reference=reference,
+            )
+            with duck.connect() as db:
+                names = read_fund_basic_names(db, reference, name_codes)
         checked = {
             item["ts_code"]: _candidate_evidence(
-                root, day, item, attempts.get(item["ts_code"], {}), report_hash
+                root, day, item, attempts.get(item["ts_code"], {}), report_hash,
+                names.get(item["ts_code"]),
             )
             for item in candidates
         }
+        if recheck_code is not None:
+            (selected,) = [item for item in candidates if item["ts_code"] == recheck_code]
+            if selected["status"] != "unverified" or selected["reason_code"] != "snapshot_before_close":
+                raise ValueError("原报告未将目标证券标为快照时间待核实")
+            checked = {recheck_code: _candidate_evidence(
+                root, day, selected, attempts[recheck_code], report_hash,
+                names[recheck_code], recheck=True,
+            )}
+        if name_codes:
+            assert_file_versions(inputs)
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ConfirmedFactsError(f"成交证据报告核验失败。{exc}") from exc
     return {code: evidence for code, evidence in checked.items() if evidence}

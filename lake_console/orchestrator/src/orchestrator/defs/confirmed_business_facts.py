@@ -467,9 +467,19 @@ def revoke_fact(
 
 def _same_trade_evidence(current: FactRevision, entries: tuple[dict, ...]) -> bool:
     fields = ("source", "trade_status", "official_date_or_time", "source_fields")
-    return current.action != "revoke" and all(isinstance(entry, dict) for entry in current.evidence) and [
-        tuple(entry.get(field) for field in fields) for entry in current.evidence
-    ] == [tuple(entry.get(field) for field in fields) for entry in entries]
+    if current.action == "revoke" or len(current.evidence) != len(entries):
+        return False
+    for previous, incoming in zip(current.evidence, entries, strict=True):
+        if not isinstance(previous, dict) or any(
+            previous.get(field) != incoming.get(field) for field in fields
+        ):
+            return False
+        previous_names = previous.get("close_proof", {}).get("fund_basic_names")
+        if previous_names is not None and previous_names != incoming.get("close_proof", {}).get(
+            "fund_basic_names"
+        ):
+            return False
+    return True
 
 
 def record_fund_trade_fact(

@@ -21,6 +21,7 @@ from orchestrator.defs.duckdb_connection import (
     connect_configured_duckdb,
 )
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.fund_daily_exchange_evidence import FundBasicNames
 from orchestrator.defs.io.etf_daily_raw_writer import (
     FUND_DAILY_RAW_SPEC,
     audit_etf_daily_raw_relation,
@@ -54,6 +55,7 @@ class CoverageInputError(ValueError):
 class AuditInputs:
     identity: dict
     coverage: EtfDailyCoverageAudit
+    fund_basic_names: dict[str, FundBasicNames]
 
     @property
     def candidates(self) -> list[str]:
@@ -232,6 +234,24 @@ class AuditDuckDB:
         )
 
 
+def read_fund_basic_names(db, reference: EtfBasicSilverSnapshotReference, candidates) -> dict[str, FundBasicNames]:
+    codes = sorted(code for code in candidates if code.endswith(".SZ"))
+    if not codes:
+        return {}
+    rows = db.execute(
+        """SELECT ts_code, cname, csname, extname
+           FROM read_parquet(?, hive_partitioning=false)
+           WHERE ts_code IN (SELECT unnest(?::VARCHAR[]))""",
+        [reference.silver_uri, codes],
+    ).fetchall()
+    if sorted(row[0] for row in rows) != codes:
+        raise CoverageInputError("冻结的基金基础信息未覆盖本次深市候选。")
+    return {
+        code: FundBasicNames(reference.reference_fingerprint, cname, csname, extname)
+        for code, cname, csname, extname in rows
+    }
+
+
 def read_coverage(
     instance,
     day: date,
@@ -289,6 +309,9 @@ def read_coverage(
             full_day_suspended_codes=codes,
             include_missing_codes=True,
         )
+        names = read_fund_basic_names(
+            db, reference, set(coverage.raw_missing_codes) & set(coverage.silver_missing_codes)
+        )
     if baseline != (
         coverage.expected_code_count,
         coverage.raw_matching_code_count,
@@ -297,7 +320,7 @@ def read_coverage(
     ):
         raise CoverageInputError("同版文件重算的扣除前计数与覆盖 Check 不一致。")
     assert_file_versions(identity)
-    return AuditInputs(identity, coverage)
+    return AuditInputs(identity, coverage, names)
 
 
 def assert_file_versions(identity: dict) -> None:
