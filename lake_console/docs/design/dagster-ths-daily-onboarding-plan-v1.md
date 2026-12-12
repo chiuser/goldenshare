@@ -1,6 +1,6 @@
 # DG 同花顺板块日线行情接入方案 v1
 
-2026-12-12 M5 历史入口已完成隔离验证，正式写入和日更交接待执行 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 M5 历史文件和 DG 登记已通过终验，待 M6 日更交接 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 交付目标
 
@@ -59,7 +59,7 @@
 
 ### M4 开发结果与后续交接
 
-已实现单日作业、两层检查、两个传感器和每日审计。按最近 10 个已交接开市日批查分区与交付，先处理最早缺日，未完成时不跳到后一天。隔离作业回放同一批真实返回，两层读回均与 1,872 行样本一致。正式 DG 尚未加载这两个日线资产，日更首日未设置。
+已实现单日作业、两层检查、两个传感器和每日审计。按最近 10 个已交接开市日批查分区与交付，先处理最早缺日，未完成时不跳到后一天。隔离作业回放同一批真实返回，两层读回均与 1,872 行样本一致。M4 验收时正式 DG 尚未加载这两个日线资产，日更首日未设置。
 
 M5 先核对拟补截止日、应有日期、已有文件和开销，分开验收历史文件与事件。M6 在历史与日更日期衔接后再启用，核实晚间实际到齐、首次自动交付及次日审计。
 
@@ -71,4 +71,12 @@ M5 先核对拟补截止日、应有日期、已有文件和开销，分开验�
 
 ### M5 预演与隔离结果
 
-2026-12-12 已实现[历史文件入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)和[登记入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history_events.py)。正式环境只读预演确认拟补 1,683 个开市日，3,366 份应有文件均未生成，无冲突。临时实例完成单日真实响应回放和模拟月度验证，见[隔离验证记录](dagster-ths-daily-onboarding-low-level-design-v1.md#历史初始化隔离结果)。历史文件尚未正式写入，未登记事件。
+2026-12-12 已实现[历史文件入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)和[登记入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history_events.py)。正式环境只读预演确认拟补 1,683 个开市日，3,366 份应有文件均未生成，无冲突。临时实例完成单日真实响应回放和模拟月度验证，见[隔离验证记录](dagster-ths-daily-onboarding-low-level-design-v1.md#历史初始化隔离结果)。此轮预演时尚未写入历史文件或登记事件。
+
+### 2026-12-12 历史文件和正式 DG 登记验收
+
+已通过公共下载组件取得 2020-01-02 至 2026-12-11 的 1,683 个 A 股开市日行情。Raw 和 Silver 共 3,366 份正式文件，每层 2,537,143 行。逐月读回的日期集合与交易日历一致，两层的 16 列核对通过。
+
+验收范围为 Tushare 当日返回的全部板块。按 12 月 11 日同花顺板块列表归类，10 月 30 日至 12 月 11 日连续 31 个 A 股开市日有 A 股和港股板块行情，均未匹配到美股板块。使用历史数据时不能据此假设境外行情齐全。详见[历史文件验收及源端覆盖范围](dagster-ths-daily-onboarding-low-level-design-v1.md#L211)。
+
+两阶段登记已完成。正式 DG 的 1,683 个分区、3,366 条物化及 3,366 条成功检查全部通过[终验](dagster-ths-daily-onboarding-low-level-design-v1.md#L249)。日更和每日审计的读回入口均能识别首末日交付。日线资产及作业已加载，两个日线传感器保持停止。下一步由 M6 从 2026-12-14 起交接日更，验证当晚采集和次日审计。

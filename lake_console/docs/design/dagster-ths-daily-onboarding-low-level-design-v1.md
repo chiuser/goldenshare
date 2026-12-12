@@ -1,10 +1,10 @@
 # DG 同花顺板块日线行情低层设计 v1
 
-2026-12-12 M5 历史入口已完成隔离验证，正式写入和日更交接待执行 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 M5 历史文件和 DG 登记已通过终验，待 M6 日更交接 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 资产与调用链
 
-同花顺板块日线行情已在代码中注册，正式 DG 尚未加载。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
+正式 DG 已加载同花顺板块日线行情的两层资产与单日作业，两个传感器仍停止。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
 
 | 位置 | 职责 |
 | --- | --- |
@@ -179,7 +179,7 @@ CodeGraph 和当前代码核对了 [日更](../../orchestrator/src/orchestrator/
 
 ### 首轮文件预演与拟执行命令
 
-2026-12-12 使用 `plan --end 2026-12-11` 读回 1,683 个开市日、3,366 个应有路径，已有 0、冲突 0，预演可用 2,709,094,596,608 字节。首日目标分别是 `/Volumes/datasource/data_lake/raw/board/ths_daily/trade_date=2020-01-02/part-000.parquet` 和 `/Volumes/datasource/data_lake/silver/board/ths_daily/trade_date=2020-01-02/part-000.parquet`。只允许使用公共组件请求官方 Tushare 连接。以下为待批准的文件命令，工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，不加载 Dagster 实例或仓库完整环境。仅将已有 Tushare token 传入本次子进程，不在日志中显示凭据。
+2026-12-12 使用 `plan --end 2026-12-11` 读回 1,683 个开市日、3,366 个应有路径，已有 0、冲突 0，预演可用 2,709,094,596,608 字节。首日目标分别是 `/Volumes/datasource/data_lake/raw/board/ths_daily/trade_date=2020-01-02/part-000.parquet` 和 `/Volumes/datasource/data_lake/silver/board/ths_daily/trade_date=2020-01-02/part-000.parquet`。只允许使用公共组件请求官方 Tushare 连接。以下为当时待批准的文件命令，工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，不加载 Dagster 实例或仓库完整环境。仅将已有 Tushare token 传入本次子进程，不在日志中显示凭据。
 
 ```sh
 env -u DAGSTER_HOME -u TUSHARE_BASE_URL .venv/bin/python3 -I -B -c 'import os,runpy; from dotenv import dotenv_values; os.environ["TUSHARE_TOKEN"]=dotenv_values("../../.env",interpolate=False)["TUSHARE_TOKEN"]; runpy.run_module("orchestrator.defs.bootstrap.ths_daily_history",run_name="__main__")' publish --end 2026-12-11 --first --apply 43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84
@@ -206,4 +206,59 @@ env -u DAGSTER_HOME -u TUSHARE_BASE_URL .venv/bin/python3 -I -B -c 'import os,ru
 
 单日取 M4 留存的 MCP 真实样本，保留原始 16 列，用真实下载组件替换网络传输，逐层对账各 29,952 个值无差异。容量验证仅把同一份 1,872 行输入改为 23 个交易日，合计每层 43,056 行，46 个文件共 8,667,872 字节。日期取 2020 年 7 月工作日，未声称复原该月真实行情。两批共模拟 24 次请求，复跑未增加请求。首末日的两层交付均能被日更判断识别。结束时 DuckDB 临时存储计数为零。使用临时 SQLite 实例，未计真实网络、正式磁盘和 PostgreSQL 耗时。
 
-关联回归 278 项通过，含 5 项历史入口专项。验证清单变化与未批准写入、日历缺口、首日替换后中断、跨月复跑、额外休市日分区、物化后检查前中断、拒绝错版、每日审计读回。故意修改 Silver 收盘点位并重算摘要，月度校验仍拒绝登记。完整月复跑测试在调用单日发布时直接失败，证明已完成月份走批量验收。正式执行前仍需确认写入窗口、移动盘挂载、目标写权限和空间。正式事件预演须等文件齐备并获准读回后进行。
+关联回归 278 项通过，含 5 项历史入口专项。验证清单变化与未批准写入、日历缺口、首日替换后中断、跨月复跑、额外休市日分区、物化后检查前中断、拒绝错版、每日审计读回。故意修改 Silver 收盘点位并重算摘要，月度校验仍拒绝登记。完整月复跑测试在调用单日发布时直接失败，证明已完成月份走批量验收。隔离验收时尚需确认写入窗口、移动盘挂载、目标写权限和空间，待文件齐备并获准读回后再预演正式事件。
+
+### 2026-12-12 正式历史文件验收和事件预演
+
+管理员确认 2020-01-02 至 2026-12-11 的首日试写、按月继续和全范围读回后，按提交 `a01a81208` 的历史入口执行。执行前已确认正式移动盘挂载、目标与暂存同设备且可写、预演路径无冲突，正式 DG 尚未加载日线作业。计划标识为 `43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84`。首日一页共 1,053 行，两层读回 16,848 个字段值一致。保留 883434.TI 及 94 个空换手率。首日通过后继续剩余 1,682 日。
+
+| 年度 | 开市日 | 每层行数 |
+| --- | ---: | ---: |
+| 2020 | 243 | 260,136 |
+| 2021 | 243 | 280,259 |
+| 2022 | 242 | 346,045 |
+| 2023 | 242 | 385,204 |
+| 2024 | 242 | 421,147 |
+| 2025 | 243 | 365,495 |
+| 2026 至 12 月 11 日 | 228 | 478,857 |
+| 合计 | 1,683 | 2,537,143 |
+
+公共下载组件共 1,683 次请求，零重试，每日一页，最少 678 行，最多 2,499 行。首日命令按月计时 0.277 秒，后续 84 批含月验收累计 825.220 秒。正式 Raw 和 Silver 各 1,683 份文件，分别 254,656,356 和 254,615,964 字节。3,366 个逐文件检查点，暂存无剩余候选 Parquet。独立执行全范围 `audit`，逐月计时合计 2.615 秒，逐月日期数与行数全部匹配。上交所日历、冻结日期、实际两层路径和预演事件逐键一致。此前 Prod 缺失的 2026-10-27 两层各 1,877 行。2026-05-08 两层各 1,973 行，比当时 Prod 样本多 740 行。
+
+正式 DG 事件预演已完成。以 `lake_console/orchestrator` 为工作目录，使用正式元数据库的只读连接批查。84 个月计时合计 3.313 秒。应补 1,683 个专属分区、3,366 条物化、3,366 条阻断检查结果，预演无重复或错版。完整命令如下，第一条为预演，后面三条已通过分阶段审批并执行。
+
+```sh
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history events --end 2026-12-11 --all-months
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history events --end 2026-12-11 --first --apply 43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history events --end 2026-12-11 --all-months --apply 43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history verify --end 2026-12-11 --all-months
+```
+
+先补 2020-01-02 一个分区及两层各一次物化和一次检查，核对同一正式实例的分区、物化编号、检查绑定及文件版本。通过后按月补余下 1,682 个分区、3,364 条物化及 3,364 条检查。登记和终验各按月重新读回 3,366 个文件的摘要、结构与字段，单轮文件约 509 MB。无 Tushare 请求和行情文件改写。中断后按原命令只补未完成项。错误记录不得删除，另行处理。此阶段不启用日更或改写既有审计报告。
+
+### 源端返回的市场范围
+
+以下按 2026-12-11 同花顺板块列表的市场字段匹配同花顺板块日线行情代码。该列表是当前快照，不能据此推断历史每天应有多少板块。日期齐备、两层一致和每个市场都有行情是三个独立判断。
+
+- 2020-04-09 的 1,066 行在次日降至 678 行。4 月 9、10、13、14 日均匹配到相同的 553 个 A 股板块。4 月 10 日未出现的 176 个美股板块在 13 日恢复，202 个港股板块在 14 日恢复。日期与[纽交所休市安排](https://ir.theice.com/press/news-details/2019/NYSE-Group-Announces-2020-2021-and-2022-Holiday-and-Early-Closings-Calendar/default.aspx)和[港交所休市安排](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2019/cc_SEHK_CT_044_2019.pdf)吻合。4 月 9 日有 135 行无法用当前列表归类，保留原数据。
+- 2025 年 2 月至 12 月的 225 个 A 股开市日均匹配到 A 股板块，有 38 日未匹配到美股板块，其中周五占 32 日。2 月 20、24 日各 1,533 行，21 日的 1,262 个代码与相邻两日剔除 271 个美股板块后相同。21 日不在[纽交所休市表](https://ir.theice.com/press/news-details/2024/NYSE-Group-Announces-2025-2026-and-2027-Holiday-and-Early-Closings-Calendar/default.aspx)中。另经 Tushare MCP 单独查询 `861001.TI` 的 2 月 20 至 24 日区间，仅返回 20、24 日。这一次抽查不计入历史下载请求。该代码在源端单查也没有 21 日记录，其他日期和代码缺席的具体原因尚未确定。
+- 2026 年截至 12 月 11 日的 228 个 A 股开市日均匹配到 A 股板块，有 77 日未匹配到美股板块。10 月 29 日匹配到 512 个美股板块，10 月 30 日及 11 月至 12 月 11 日的 30 个开市日合计连续 31 日只匹配到 A 股和港股板块。12 月 11 日共 1,872 行，其中 A 股 1,596 行、港股 276 行。
+
+继续按已确认范围接收每个 A 股开市日返回的全部市场数据。不凭当前列表补造历史记录，不将境外代码缺席作为阻断条件。每日审计沿用交付文件与同版检查的口径，不能证明源端境外板块逐日完整。
+
+### 2026-12-12 正式 DG 登记和终验
+
+管理员分别批准首日登记和首日验收通过后的分月登记、全范围终验。登记沿用上面的计划标识，不调用源接口。首日登记后另用 `verify --end 2026-12-11 --first` 只读复核，确认两层检查分别绑定物化编号 8685284、8685285，再执行分月登记。
+
+| 执行范围 | 新增分区 | 新增物化 | 新增检查 | 批次累计用时 |
+| --- | ---: | ---: | ---: | ---: |
+| 2020-01-02 试登记 | 1 | 2 | 2 | 0.164 秒 |
+| 首日只读复核 | 0 | 0 | 0 | 0.167 秒 |
+| 84 个月复用首日，登记其余日期 | 1,682 | 3,364 | 3,364 | 131.731 秒 |
+| 全范围只读终验 | 0 | 0 | 0 | 4.454 秒 |
+
+首月登记用时 1.102 秒，已计入分月累计用时。预演清单与两次实际登记按日期、层逐项相同，首日未重复登记。终验再次按月检查全部文件和事件，84 个月的日期数与每层行数均与文件验收一致，无待补、重复或错版。独立只读 SQL 核对正式实例，专属分区 1,683 个。Raw 和 Silver 各有 1,683 条物化、1,683 条成功检查，逐条按资产、分区和物化编号关联，分别匹配 1,683 天。
+
+用已有只读实例调用[日更交付判断](../../orchestrator/src/orchestrator/defs/sensors/ths_daily_sensor.py)与[每日审计证据读取](../../orchestrator/src/orchestrator/defs/daily_data_audit/evidence.py)。2020-01-02 与 2026-12-11 的两层均为 `ready`。审计读取到首日上述两条物化、末日 8691996 和 8691997 及各自成功检查。两日均在交接前，按实际配置不要求日更。未改写历史审计报告。
+
+终验时正式 DG 已加载日线资产和作业，分区及日更传感器均为 `STOPPED`。列表与成分的四个传感器、每日审计计划及刷新传感器均为 `RUNNING`。本次未发起重载、执行作业或变更调度。M5 验收通过。下一开市日 2026-12-14，M6 仍须设置日更首日、启用两项传感器并验证真实自动采集和次日审计。
