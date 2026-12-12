@@ -6,7 +6,6 @@ import unittest
 import dagster as dg
 
 import orchestrator.defs.checks as checks_pkg
-from orchestrator.defs.assets.stk_limit import raw_tushare_stk_limit, silver_stk_limit
 from orchestrator.defs.assets.adj_factor import (
     ADJ_FACTOR_COLUMNS,
     ADJ_FACTOR_RAW_COLUMN_TYPES,
@@ -15,21 +14,12 @@ from orchestrator.defs.assets.adj_factor import (
     silver_adj_factor,
 )
 from orchestrator.defs.assets.anns_d import raw_tushare_anns_d
-from orchestrator.defs.assets.cctv_news import silver_cctv_news
-from orchestrator.defs.assets.ths_index import raw_tushare_ths_index, silver_ths_index
-from orchestrator.defs.assets.ths_daily import raw_tushare_ths_daily, silver_ths_daily
-from orchestrator.defs.assets.ths_member import raw_tushare_ths_member, silver_ths_member
-from orchestrator.defs.assets.limit_list_d import (
-    raw_tushare_limit_list_d,
-    silver_limit_list_d,
-)
-from orchestrator.defs.assets.major_news import silver_major_news
-from orchestrator.defs.assets.news import silver_news
 from orchestrator.defs.assets.calendar import (
     TRADE_CALENDAR_RAW_COLUMN_TYPES,
     raw_tushare_trade_calendar,
     silver_trade_calendar,
 )
+from orchestrator.defs.assets.cctv_news import silver_cctv_news
 from orchestrator.defs.assets.clickhouse_serving import (
     CLICKHOUSE_MARKET_BREADTH_COLUMNS,
     ch_share_fact_market_breadth_daily,
@@ -37,11 +27,13 @@ from orchestrator.defs.assets.clickhouse_serving import (
 )
 from orchestrator.defs.assets.daily_basic import raw_tushare_daily_basic
 from orchestrator.defs.assets.daily_info import raw_tushare_daily_info
+from orchestrator.defs.assets.dc_concept_classification import (
+    silver_dc_concept_classification,
+)
 from orchestrator.defs.assets.dc_daily_technical_serving import (
     ch_dc_daily_technical,
     prod_ch_dc_daily_technical,
 )
-from orchestrator.defs.assets.dc_concept_classification import silver_dc_concept_classification
 from orchestrator.defs.assets.dc_industry_hierarchy import silver_dc_industry_hierarchy
 from orchestrator.defs.assets.etf_basic import raw_tushare_etf_basic, silver_etf_basic
 from orchestrator.defs.assets.etf_daily import (
@@ -80,6 +72,14 @@ from orchestrator.defs.assets.index_period import (
 )
 from orchestrator.defs.assets.index_weight import raw_tushare_index_weight
 from orchestrator.defs.assets.lake_root_health import lake_root_health
+from orchestrator.defs.assets.limit_list_d import (
+    raw_tushare_limit_list_d,
+    silver_limit_list_d,
+)
+from orchestrator.defs.assets.limit_list_ths import (
+    raw_tushare_limit_list_ths,
+    silver_limit_list_ths,
+)
 from orchestrator.defs.assets.major_index_mins_gold import GOLD_MAJOR_INDEX_MINS_ASSETS
 from orchestrator.defs.assets.major_index_mins_raw import RAW_MAJOR_INDEX_MINS_ASSETS
 from orchestrator.defs.assets.major_index_mins_silver import (
@@ -91,6 +91,7 @@ from orchestrator.defs.assets.major_index_nineturn import (
 from orchestrator.defs.assets.major_index_quantitative_structure import (
     gold_major_index_quantitative_structure,
 )
+from orchestrator.defs.assets.major_news import silver_major_news
 from orchestrator.defs.assets.margin import raw_tushare_margin
 from orchestrator.defs.assets.margin_detail import raw_tushare_margin_detail
 from orchestrator.defs.assets.market_breadth import (
@@ -136,11 +137,13 @@ from orchestrator.defs.assets.namechange import (
     raw_tushare_namechange,
     silver_namechange,
 )
+from orchestrator.defs.assets.news import silver_news
 from orchestrator.defs.assets.qfq_nineturn import (
     GOLD_STK_MINS_QFQ_NINETURN_ASSETS,
     gold_stock_daily_qfq_nineturn,
 )
 from orchestrator.defs.assets.stk_factor_pro import stk_factor_pro
+from orchestrator.defs.assets.stk_limit import raw_tushare_stk_limit, silver_stk_limit
 from orchestrator.defs.assets.stk_mins import (
     GOLD_STK_MINS_QFQ_COLUMNS,
     STK_MINS_RAW_COLUMN_TYPES,
@@ -209,6 +212,12 @@ from orchestrator.defs.assets.suspend_d import (
     silver_stock_suspend_daily,
 )
 from orchestrator.defs.assets.sz_daily_info import raw_tushare_sz_daily_info
+from orchestrator.defs.assets.ths_daily import raw_tushare_ths_daily, silver_ths_daily
+from orchestrator.defs.assets.ths_index import raw_tushare_ths_index, silver_ths_index
+from orchestrator.defs.assets.ths_member import (
+    raw_tushare_ths_member,
+    silver_ths_member,
+)
 from orchestrator.defs.assets.top10_floatholders import raw_tushare_top10_floatholders
 from orchestrator.defs.assets.top10_floatholders_silver import (
     silver_stock_top10_floatholders,
@@ -386,9 +395,11 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_stk_limit,
     raw_tushare_ths_index,
     raw_tushare_ths_daily,
+    raw_tushare_limit_list_ths,
     raw_tushare_ths_member,
     silver_ths_index,
     silver_ths_daily,
+    silver_limit_list_ths,
     silver_ths_member,
     raw_tushare_limit_list_d,
     silver_limit_list_d,

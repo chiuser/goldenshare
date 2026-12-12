@@ -22,7 +22,12 @@ from orchestrator.defs.index_weight_contract import (
 from orchestrator.defs.margin_contract import MARGIN_DAILY_START, MARGIN_PROBE_END
 from orchestrator.defs.margin_detail_contract import MARGIN_DETAIL_DAILY_START
 from orchestrator.defs.paths import silver_trade_calendar_path
-from orchestrator.defs.run_contracts import ths_daily, ths_index, ths_member
+from orchestrator.defs.run_contracts import (
+    limit_list_ths,
+    ths_daily,
+    ths_index,
+    ths_member,
+)
 from orchestrator.defs.run_contracts.index_period import (
     INDEX_MONTHLY,
     INDEX_WEEKLY,
@@ -67,7 +72,7 @@ ETF_SHARE_SIZE = "raw_tushare_etf_share_size"
 MARGIN_DAILY_ASSETS = frozenset({"raw_tushare_margin", "raw_tushare_margin_detail"})
 THS_TRADE_DAY_CONTRACTS = {
     asset: contract
-    for contract in (ths_daily, ths_index, ths_member)
+    for contract in (limit_list_ths, ths_daily, ths_index, ths_member)
     for asset in (contract.RAW_ASSET, contract.SILVER_ASSET)
 }
 NEW_DAILY_STARTS: dict[str, date | None] = {

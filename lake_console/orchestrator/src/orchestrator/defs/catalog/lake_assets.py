@@ -77,9 +77,6 @@ from orchestrator.defs.paths import (
     gold_stock_return_distribution_path,
     gold_wealth_market_turnover_path,
     lake_path_template,
-    silver_cctv_news_path,
-    silver_major_news_path,
-    silver_news_path,
     raw_adj_factor_path,
     raw_anns_d_path,
     raw_daily_basic_path,
@@ -101,12 +98,15 @@ from orchestrator.defs.paths import (
     raw_index_monthly_path,
     raw_index_weekly_path,
     raw_index_weight_path,
+    raw_limit_list_d_path,
+    raw_limit_list_ths_path,
     raw_major_index_mins_path,
     raw_margin_detail_path,
     raw_margin_path,
     raw_moneyflow_path,
     raw_namechange_path,
     raw_stk_factor_pro_path,
+    raw_stk_limit_path,
     raw_stk_mins_path,
     raw_stk_nineturn_path,
     raw_stk_period_bar_adj_week_path,
@@ -115,12 +115,16 @@ from orchestrator.defs.paths import (
     raw_suspend_d_path,
     raw_sz_daily_info_path,
     raw_szse_security_category_statistics_path,
+    raw_ths_daily_path,
+    raw_ths_index_path,
+    raw_ths_member_path,
     raw_top10_floatholders_path,
     raw_trade_calendar_path,
     silver_adj_factor_path,
+    silver_cctv_news_path,
+    silver_dc_concept_classification_path,
     silver_dc_daily_path,
     silver_dc_index_path,
-    silver_dc_concept_classification_path,
     silver_dc_industry_hierarchy_path,
     silver_dc_member_path,
     silver_etf_adj_factor_path,
@@ -134,9 +138,14 @@ from orchestrator.defs.paths import (
     silver_index_mins_path,
     silver_index_monthly_path,
     silver_index_weekly_path,
+    silver_limit_list_d_path,
+    silver_limit_list_ths_path,
     silver_major_index_mins_path,
+    silver_major_news_path,
     silver_moneyflow_path,
     silver_namechange_path,
+    silver_news_path,
+    silver_stk_limit_path,
     silver_stk_mins_path,
     silver_stock_basic_path,
     silver_stock_daily_path,
@@ -147,7 +156,17 @@ from orchestrator.defs.paths import (
     silver_stock_suspend_confirmed_path,
     silver_stock_suspend_daily_path,
     silver_stock_top10_floatholders_path,
+    silver_ths_daily_path,
+    silver_ths_index_path,
+    silver_ths_member_path,
     silver_trade_calendar_path,
+)
+from orchestrator.defs.run_contracts import (
+    limit_list_d,
+    limit_list_ths,
+    ths_daily,
+    ths_index,
+    ths_member,
 )
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     CH_DC_DAILY_TECHNICAL_SERVING_SCHEMA,
@@ -176,9 +195,6 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     PROD_CORE_STOCK_DAILY_QFQ_NINETURN_SCHEMA,
     PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA,
     RAW_ANNS_D_SCHEMA,
-    SILVER_CCTV_NEWS_SCHEMA,
-    SILVER_MAJOR_NEWS_SCHEMA,
-    SILVER_NEWS_SCHEMA,
     RAW_DAILY_BASIC_SCHEMA,
     RAW_ETF_MINS_SCHEMA,
     RAW_ETF_SHARE_SIZE_SCHEMA,
@@ -202,6 +218,8 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_TUSHARE_FUND_DAILY_SCHEMA,
     RAW_TUSHARE_IDX_FACTOR_PRO_SCHEMA,
     RAW_TUSHARE_INDEX_BASIC_SCHEMA,
+    RAW_TUSHARE_LIMIT_LIST_D_SCHEMA,
+    RAW_TUSHARE_LIMIT_LIST_THS_SCHEMA,
     RAW_TUSHARE_MONEYFLOW_CNT_THS_SCHEMA,
     RAW_TUSHARE_MONEYFLOW_DC_SCHEMA,
     RAW_TUSHARE_MONEYFLOW_IND_DC_SCHEMA,
@@ -211,15 +229,20 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_TUSHARE_MONEYFLOW_THS_SCHEMA,
     RAW_TUSHARE_NAMECHANGE_SCHEMA,
     RAW_TUSHARE_STK_FACTOR_PRO_SCHEMA,
+    RAW_TUSHARE_STK_LIMIT_SCHEMA,
     RAW_TUSHARE_STK_NINETURN_SCHEMA,
     RAW_TUSHARE_STOCK_BASIC_SCHEMA,
     RAW_TUSHARE_STOCK_DAILY_SCHEMA,
     RAW_TUSHARE_STOCK_SUSPEND_DAILY_SCHEMA,
+    RAW_TUSHARE_THS_DAILY_SCHEMA,
+    RAW_TUSHARE_THS_INDEX_SCHEMA,
+    RAW_TUSHARE_THS_MEMBER_SCHEMA,
     RAW_TUSHARE_TRADE_CALENDAR_SCHEMA,
     SILVER_ADJ_FACTOR_SCHEMA,
+    SILVER_CCTV_NEWS_SCHEMA,
+    SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA,
     SILVER_DC_DAILY_SCHEMA,
     SILVER_DC_INDEX_SCHEMA,
-    SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA,
     SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA,
     SILVER_DC_MEMBER_SCHEMA,
     SILVER_ETF_ADJ_FACTOR_SCHEMA,
@@ -233,7 +256,10 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_INDEX_MINS_SCHEMA,
     SILVER_INDEX_MONTHLY_SCHEMA,
     SILVER_INDEX_WEEKLY_SCHEMA,
+    SILVER_LIMIT_LIST_D_SCHEMA,
+    SILVER_LIMIT_LIST_THS_SCHEMA,
     SILVER_MAJOR_INDEX_MINS_SCHEMA,
+    SILVER_MAJOR_NEWS_SCHEMA,
     SILVER_MONEYFLOW_CNT_THS_SCHEMA,
     SILVER_MONEYFLOW_DC_SCHEMA,
     SILVER_MONEYFLOW_IND_DC_SCHEMA,
@@ -242,6 +268,8 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_MONEYFLOW_SCHEMA,
     SILVER_MONEYFLOW_THS_SCHEMA,
     SILVER_NAMECHANGE_SCHEMA,
+    SILVER_NEWS_SCHEMA,
+    SILVER_STK_LIMIT_SCHEMA,
     SILVER_STK_MINS_SCHEMA,
     SILVER_STOCK_BASIC_SCHEMA,
     SILVER_STOCK_DAILY_SCHEMA,
@@ -252,9 +280,17 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_STOCK_SUSPEND_CONFIRMED_SCHEMA,
     SILVER_STOCK_SUSPEND_DAILY_SCHEMA,
     SILVER_STOCK_TOP10_FLOATHOLDERS_SCHEMA,
+    SILVER_THS_DAILY_SCHEMA,
+    SILVER_THS_INDEX_SCHEMA,
+    SILVER_THS_MEMBER_SCHEMA,
     SILVER_TRADE_CALENDAR_SCHEMA,
 )
 from orchestrator.defs.run_contracts.asset_tags import AssetLayer, DataDomain
+from orchestrator.defs.run_contracts.cctv_news import (
+    CCTV_NEWS_ASSET,
+    CCTV_NEWS_CHECK,
+    CCTV_NEWS_CONTRACT_NAME,
+)
 from orchestrator.defs.run_contracts.column_schema import ColumnContract
 from orchestrator.defs.run_contracts.dc_board import (
     DC_DAILY_REQUEST_POLICY_NAME,
@@ -321,64 +357,12 @@ from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_CONTRACT,
     STRUCTURE_DATASET,
 )
-from orchestrator.defs.run_contracts.cctv_news import (
-    CCTV_NEWS_ASSET,
-    CCTV_NEWS_CHECK,
-    CCTV_NEWS_CONTRACT_NAME,
-)
-from orchestrator.defs.run_contracts.metadata import SourceSystem
-from orchestrator.defs.paths import (
-    raw_limit_list_d_path, raw_stk_limit_path, silver_limit_list_d_path, silver_stk_limit_path,
-)
-from orchestrator.defs.run_contracts.asset_column_schemas import (
-    RAW_TUSHARE_LIMIT_LIST_D_SCHEMA,
-    RAW_TUSHARE_STK_LIMIT_SCHEMA,
-    SILVER_LIMIT_LIST_D_SCHEMA,
-    SILVER_STK_LIMIT_SCHEMA,
-)
-from orchestrator.defs.paths import raw_ths_daily_path, silver_ths_daily_path
-from orchestrator.defs.paths import raw_ths_index_path, silver_ths_index_path
-from orchestrator.defs.paths import raw_ths_member_path, silver_ths_member_path
-from orchestrator.defs.run_contracts import ths_daily
-from orchestrator.defs.run_contracts import ths_index
-from orchestrator.defs.run_contracts import ths_member
-from orchestrator.defs.run_contracts.asset_column_schemas import (
-    RAW_TUSHARE_THS_DAILY_SCHEMA,
-    RAW_TUSHARE_THS_INDEX_SCHEMA,
-    RAW_TUSHARE_THS_MEMBER_SCHEMA,
-    SILVER_THS_DAILY_SCHEMA,
-    SILVER_THS_INDEX_SCHEMA,
-    SILVER_THS_MEMBER_SCHEMA,
-)
-from orchestrator.tushare_download.contracts.ths_daily import THS_DAILY_SOURCE_DOC
-from orchestrator.tushare_download.contracts.ths_index import THS_INDEX_SOURCE_DOC
-from orchestrator.tushare_download.contracts.ths_member import THS_MEMBER_SOURCE_DOC
-from orchestrator.defs.run_contracts import limit_list_d
-from orchestrator.defs.run_contracts.stk_limit import (
-    RAW_ASSET as STK_LIMIT_RAW,
-    RAW_CHECK as STK_LIMIT_RAW_CHECK,
-    RAW_CONTRACT as STK_LIMIT_RAW_CONTRACT,
-    SILVER_ASSET as STK_LIMIT_SILVER,
-    SILVER_CHECK as STK_LIMIT_SILVER_CHECK,
-    SILVER_CONTRACT as STK_LIMIT_SILVER_CONTRACT,
-)
-from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_SOURCE_DOC
-from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_SOURCE_DOC
 from orchestrator.defs.run_contracts.major_news import (
     MAJOR_NEWS_ASSET,
     MAJOR_NEWS_CHECK,
     MAJOR_NEWS_CONTRACT_NAME,
 )
-from orchestrator.defs.run_contracts.news import NEWS_ASSET, NEWS_CHECK, NEWS_CONTRACT_NAME
-from orchestrator.tushare_download.contracts.cctv_news import (
-    CCTV_NEWS_DATASET,
-    CCTV_NEWS_SOURCE_DOC,
-)
-from orchestrator.tushare_download.contracts.major_news import (
-    MAJOR_NEWS_DATASET,
-    MAJOR_NEWS_SOURCE_DOC,
-)
-from orchestrator.tushare_download.contracts.news import NEWS_DATASET, NEWS_SOURCE_DOC
+from orchestrator.defs.run_contracts.metadata import SourceSystem
 from orchestrator.defs.run_contracts.moneyflow import (
     MONEYFLOW_CNT_THS_RAW_CHECK,
     MONEYFLOW_CNT_THS_SILVER_CHECK,
@@ -395,11 +379,34 @@ from orchestrator.defs.run_contracts.moneyflow import (
     MONEYFLOW_THS_RAW_CHECK,
     MONEYFLOW_THS_SILVER_CHECK,
 )
+from orchestrator.defs.run_contracts.news import (
+    NEWS_ASSET,
+    NEWS_CHECK,
+    NEWS_CONTRACT_NAME,
+)
 from orchestrator.defs.run_contracts.stk_factor_pro import (
     STK_FACTOR_PRO_RAW_ASSET_KEY,
     STK_FACTOR_PRO_RAW_CHECK_NAME,
     STK_FACTOR_PRO_SILVER_ASSET_KEY,
     STK_FACTOR_PRO_SILVER_CHECK_NAME,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    RAW_ASSET as STK_LIMIT_RAW,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    RAW_CHECK as STK_LIMIT_RAW_CHECK,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    RAW_CONTRACT as STK_LIMIT_RAW_CONTRACT,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    SILVER_ASSET as STK_LIMIT_SILVER,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    SILVER_CHECK as STK_LIMIT_SILVER_CHECK,
+)
+from orchestrator.defs.run_contracts.stk_limit import (
+    SILVER_CONTRACT as STK_LIMIT_SILVER_CONTRACT,
 )
 from orchestrator.defs.run_contracts.stock_weekly import (
     StockWeeklySource,
@@ -434,6 +441,10 @@ from orchestrator.defs.szse_security_category_statistics_contract import (
     SZSE_STATISTICS_DATASET,
     SZSE_STATISTICS_SOURCE_DOC,
 )
+from orchestrator.tushare_download.contracts.cctv_news import (
+    CCTV_NEWS_DATASET,
+    CCTV_NEWS_SOURCE_DOC,
+)
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_DATASET,
     ETF_SHARE_SIZE_SOURCE_DOC,
@@ -442,6 +453,19 @@ from orchestrator.tushare_download.contracts.index_daily_basic import (
     INDEX_DAILY_BASIC_SOURCE_DOC,
 )
 from orchestrator.tushare_download.contracts.index_weight import INDEX_WEIGHT_SOURCE_DOC
+from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_SOURCE_DOC
+from orchestrator.tushare_download.contracts.limit_list_ths import (
+    LIMIT_LIST_THS_SOURCE_DOC,
+)
+from orchestrator.tushare_download.contracts.major_news import (
+    MAJOR_NEWS_DATASET,
+    MAJOR_NEWS_SOURCE_DOC,
+)
+from orchestrator.tushare_download.contracts.news import NEWS_DATASET, NEWS_SOURCE_DOC
+from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_SOURCE_DOC
+from orchestrator.tushare_download.contracts.ths_daily import THS_DAILY_SOURCE_DOC
+from orchestrator.tushare_download.contracts.ths_index import THS_INDEX_SOURCE_DOC
+from orchestrator.tushare_download.contracts.ths_member import THS_MEMBER_SOURCE_DOC
 from orchestrator.tushare_download.contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_DATASET,
     TOP10_FLOAT_HOLDERS_SOURCE_DOC,
@@ -560,6 +584,8 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_SILVER_THS_MEMBER = "trade_date_partition_silver_ths_member"
     TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D = "trade_date_partition_raw_limit_list_d"
     TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D = "trade_date_partition_silver_limit_list_d"
+    TRADE_DATE_PARTITION_RAW_LIMIT_LIST_THS = "trade_date_partition_raw_limit_list_ths"
+    TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_THS = "trade_date_partition_silver_limit_list_ths"
     TRADE_DATE_PARTITION_RAW_ADJ_FACTOR = "trade_date_partition_raw_adj_factor"
     TRADE_DATE_PARTITION_SILVER_ADJ_FACTOR = "trade_date_partition_silver_adj_factor"
     TRADE_DATE_PARTITION_GOLD_STOCK_DAILY_QFQ = (
@@ -1360,6 +1386,16 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModel.TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D,
         PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.SILVER,
         "limit_list_d", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_LIMIT_LIST_THS,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.RAW,
+        "limit_list_ths", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_THS,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.SILVER,
+        "limit_list_ths", "trade_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_SILVER_STK_LIMIT,
@@ -2948,6 +2984,29 @@ LAKE_ASSET_CATALOG = (
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="只读同日 Raw，转换交易日期并逐列核对。",
+    ),
+    _tushare_raw_entry(
+        asset_key=limit_list_ths.RAW_ASSET, dataset_id="limit_list_ths",
+        data_domain=DataDomain.QUOTE_DATA, group_name="quote",
+        data_contract=limit_list_ths.RAW_CONTRACT, column_schema=RAW_TUSHARE_LIMIT_LIST_THS_SCHEMA,
+        path_template=lake_path_template(raw_limit_list_ths_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_LIMIT_LIST_THS,
+        source_api="limit_list_ths", source_doc=LIMIT_LIST_THS_SOURCE_DOC,
+        blocking_check_names=(limit_list_ths.RAW_CHECK,), batch_grain="trade_date",
+        bootstrap_sources=(IngestionSource.TUSHARE_API,),
+        source_request_policy="BY_POINT trade_date, five limit_type units, limit 4000",
+        performance_notes="按开市日分五类取数，每类独立翻满页。",
+    ),
+    _derived_entry(
+        asset_key=limit_list_ths.SILVER_ASSET, dataset_id="limit_list_ths", layer=AssetLayer.SILVER,
+        data_domain=DataDomain.QUOTE_DATA, group_name="quote",
+        data_contract=limit_list_ths.SILVER_CONTRACT, column_schema=SILVER_LIMIT_LIST_THS_SCHEMA,
+        path_template=lake_path_template(silver_limit_list_ths_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_THS,
+        blocking_check_names=(limit_list_ths.SILVER_CHECK,), batch_grain="trade_date",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
+        notes="只读同日 Raw，转换交易日和四个涨跌停时刻，保留同股多榜。",
     ),
     _tushare_raw_entry(
         asset_key=ths_index.RAW_ASSET, dataset_id="ths_index",

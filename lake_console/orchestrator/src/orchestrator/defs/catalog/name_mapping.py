@@ -25,6 +25,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "news": "新闻快讯",
         "stk_limit": "每日涨跌停价格",
         "ths_daily": "同花顺板块日线行情",
+        "limit_list_ths": "同花顺涨跌停榜单",
         "ths_index": "同花顺板块列表",
         "ths_member": "同花顺板块成分",
         "limit_list_d": "每日涨跌停名单",

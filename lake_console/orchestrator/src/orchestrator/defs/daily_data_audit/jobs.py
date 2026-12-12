@@ -71,6 +71,7 @@ from orchestrator.defs.daily_data_audit.summary import (
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.io.index_weight_raw import index_weight_runs_in_flight
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, gold_stock_daily_qfq_path
+from orchestrator.defs.run_contracts import limit_list_ths
 from orchestrator.defs.run_contracts.run_keys import (
     build_asset_update_run_key,
     build_batch_id,
@@ -166,6 +167,8 @@ def generate_data_audit_summary(
     targets = targets_for_day(day, calendar)
     active_keys = {target.asset_key for target in targets}
     changed = active_keys.intersection(config.changed_asset_keys) if previous else set()
+    if changed.intersection((limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET)):
+        changed.update((limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET))
     if config.use_board_history and previous:
         changed.add(RAW_CLASSIFICATION)
     for silver, raw in ETF_DAILY_INPUTS.items():

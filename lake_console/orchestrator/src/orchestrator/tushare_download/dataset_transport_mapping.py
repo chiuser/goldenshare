@@ -54,6 +54,7 @@ BINDINGS = (
     TransportBinding(dataset_id="ths_index", source_api_name="ths_index"),
     TransportBinding(dataset_id="ths_member", source_api_name="ths_member"),
     TransportBinding(dataset_id="limit_list_d", source_api_name="limit_list_d"),
+    TransportBinding(dataset_id="limit_list_ths", source_api_name="limit_list_ths"),
     TransportBinding(dataset_id="cctv_news", source_api_name="cctv_news"),
     TransportBinding(dataset_id="major_news", source_api_name="major_news"),
     TransportBinding(dataset_id="news", source_api_name="news"),

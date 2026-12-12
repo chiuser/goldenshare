@@ -146,9 +146,11 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/dc_board_partition_sensor.py:dc_daily_trade_day_partition_sensor",
         "sensors/ths_index_sensor.py:ths_index_trade_day_partition_sensor",
         "sensors/ths_daily_sensor.py:ths_daily_trade_day_partition_sensor",
+        "sensors/limit_list_ths_sensor.py:limit_list_ths_trade_day_partition_sensor",
         "sensors/ths_member_sensor.py:ths_member_trade_day_partition_sensor",
         "sensors/ths_index_sensor.py:raw_ths_index_update_job_sensor",
         "sensors/ths_daily_sensor.py:raw_ths_daily_update_job_sensor",
+        "sensors/limit_list_ths_sensor.py:raw_limit_list_ths_update_job_sensor",
         "sensors/ths_member_sensor.py:raw_ths_member_update_job_sensor",
         "sensors/dc_board_partition_sensor.py:dc_index_trade_day_partition_sensor",
         "sensors/dc_board_partition_sensor.py:dc_member_trade_day_partition_sensor",
@@ -3187,6 +3189,7 @@ def use_nested_resource(context):
                                     "raw_tushare_margin_detail_update_job_sensor.py",
                                     "ths_index_sensor.py",  # Read the one existing job partition.
                                     "ths_daily_sensor.py",  # Read the one existing job partition.
+                                    "limit_list_ths_sensor.py",  # Read the one existing job partition.
                                 }
                             )
                         ):

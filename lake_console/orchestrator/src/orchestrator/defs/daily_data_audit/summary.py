@@ -1,11 +1,13 @@
 import json
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from orchestrator.defs.anns_d_contract import ANNOUNCEMENT_ASSET
 from orchestrator.defs.catalog.lake_assets import (
     RAW_NAMECHANGE_CHECKS,
     SILVER_STOCK_DAILY_CHECKS,
 )
+from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.daily_data_audit.evidence import (
     SHANGHAI,
     DeliveryEvidence,
@@ -23,6 +25,7 @@ from orchestrator.defs.daily_data_audit.registry import (
 )
 from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
+from orchestrator.defs.run_contracts import limit_list_ths
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
     CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET,
 )
@@ -1501,6 +1504,32 @@ def _macd_kdj_coverage(row, target, evidence, indicator, source):
     )
 
 
+def _limit_list_ths_versions(rows, evidence, recalculated):
+    raw, silver = limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET
+    for key in (raw, silver):
+        if key not in recalculated or key not in rows:
+            continue
+        result = rows[key]["completeness"]
+        if result["status"] != "complete":
+            continue
+        details = materialization_fields(evidence[key])
+        try:
+            current = stat_version(Path(details["target"]))
+        except OSError:
+            current = None
+        if not current or current != details["audit_file_version"]:
+            result.update(status="pending", reason=_reason(
+                "manual_review", "同花顺涨跌停榜单文件不可用或与通过检查时的版本不同"
+            ))
+        elif key == silver:
+            if raw not in rows or rows[raw]["completeness"]["status"] != "complete":
+                result.update(status="pending", reason=_reason("not_verified", "同日 Raw 尚未核实"))
+            elif rows[key]["version"]["inputs"] != [
+                _versioned_input(raw, rows[raw]["version"]["target_version"])
+            ]:
+                result.update(status="pending", reason=_reason("manual_review", "同日 Raw 版本不匹配"))
+
+
 def make_summary(
     day,
     observed_at,
@@ -1537,6 +1566,7 @@ def make_summary(
                     built[key], target, day, observed_at, index_weight_evidence, index_weight_in_flight,
                 )
     recalculated = set(changed) if prior_rows else set(built)
+    _limit_list_ths_versions(built, evidence, recalculated)
     for key, raw_keys in STOCK_MINUTE_SILVER_INPUTS.items():
         if key in built and key in recalculated:
             _stock_minute_silver(

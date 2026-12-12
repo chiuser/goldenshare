@@ -105,6 +105,7 @@ from orchestrator.defs.run_contracts.top10_floatholders_silver import (
     SILVER_TOP10_FLOATHOLDERS_CHECK,
 )
 from orchestrator.defs.sensors import (
+    limit_list_ths_sensor,
     ths_daily_sensor,
     ths_index_sensor,
     ths_member_sensor,
@@ -828,6 +829,16 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         category=KEEP_BLOCKING_DAGSTER, phase="ths-daily-onboarding",
         readiness=True, retention_allowed=False,
     ),
+    "raw_tushare_limit_list_ths": _rules(
+        ("raw_tushare_limit_list_ths_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="limit-list-ths-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
+    "silver_limit_list_ths": _rules(
+        ("silver_limit_list_ths_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="limit-list-ths-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
     "raw_tushare_ths_member": _rules(
         ("raw_tushare_ths_member_partition_contract_check",),
         category=KEEP_BLOCKING_DAGSTER, phase="ths-member-onboarding",
@@ -1195,6 +1206,7 @@ def _readiness_check_pairs() -> set[tuple[str, str]]:
     # The daily sensor binds its keys in LAYERS. Both snapshot sensors pass
     # their contract to evaluate_snapshot, which queries the two layer checks.
     pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in ths_daily_sensor.LAYERS)
+    pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in limit_list_ths_sensor.LAYERS)
     for sensor in (ths_index_sensor, ths_member_sensor):
         source = sensor.contract
         pairs.add((source.RAW_ASSET, source.RAW_CHECK))

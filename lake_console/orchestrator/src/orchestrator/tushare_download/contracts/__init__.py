@@ -12,6 +12,7 @@ from .index_monthly import INDEX_MONTHLY_CONTRACT
 from .index_weekly import INDEX_WEEKLY_CONTRACT
 from .index_weight import INDEX_WEIGHT_CONTRACT
 from .limit_list_d import LIMIT_LIST_D_CONTRACT
+from .limit_list_ths import LIMIT_LIST_THS_CONTRACT
 from .major_news import MAJOR_NEWS_CONTRACT
 from .margin import MARGIN_CONTRACT
 from .margin_detail import MARGIN_DETAIL_CONTRACT, MARGIN_DETAIL_HISTORY_CONTRACT
@@ -31,6 +32,7 @@ CONTRACTS = (
     THS_INDEX_CONTRACT,
     THS_MEMBER_CONTRACT,
     LIMIT_LIST_D_CONTRACT,
+    LIMIT_LIST_THS_CONTRACT,
     CCTV_NEWS_CONTRACT,
     MAJOR_NEWS_CONTRACT,
     NEWS_CONTRACT,

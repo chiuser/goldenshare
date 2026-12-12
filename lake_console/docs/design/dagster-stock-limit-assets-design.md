@@ -2,6 +2,8 @@
 
 状态：保留资产族接入设计与历史调研。旧湖初始化路线已撤回。
 
+2026-12-13 · M9 的[同花顺涨跌停榜单专项方案](dagster-limit-list-ths-onboarding-plan-v1.md)和[低层设计](dagster-limit-list-ths-onboarding-low-level-design-v1.md)已通过，开发和隔离验收已完成。通过 DG 公共下载组件按交易日和五类榜单直接取数，正式写入和日更尚未启动。本文中该接口的 Prod 日更、按三个市场分拆为 15 路、查询辅助键及覆盖规则仅保留为历史依据。连板天梯和最强板块统计另议自主计算，本轮不新增这两个源接口。
+
 2026-12-04 专项评审入口：每日涨跌停价格和每日涨跌停名单分别以[每日涨跌停价格专项方案](dagster-stk-limit-onboarding-plan-v1.md)和[每日涨跌停名单专项方案](dagster-limit-list-d-onboarding-plan-v1.md)讨论。下文关于这两项的 Prod 日常来源、字段投影、名单按交易所分批、零行规则和 sensor 意见均为历史口径。其余四项仍按本文原有状态追溯。
 
 更新时间：2026-09-05（M5 清退纠偏；未重新请求 Tushare 或读取生产数据）

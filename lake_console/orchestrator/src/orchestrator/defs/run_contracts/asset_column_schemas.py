@@ -1,8 +1,12 @@
 """Stable column schema contracts for Dagster asset definitions."""
 
 from orchestrator.defs.daily_basic_contract import DAILY_BASIC_COLUMN_SPECS
-from orchestrator.defs.run_contracts.stk_limit import RAW_TYPES as STK_LIMIT_RAW_TYPES
-from orchestrator.defs.run_contracts.stk_limit import SILVER_TYPES as STK_LIMIT_SILVER_TYPES
+from orchestrator.defs.run_contracts import (
+    limit_list_ths,
+    ths_daily,
+    ths_index,
+    ths_member,
+)
 from orchestrator.defs.run_contracts.column_schema import ColumnContract
 from orchestrator.defs.run_contracts.etf_daily import (
     FUND_ADJ_RAW_COLUMN_TYPES,
@@ -17,11 +21,12 @@ from orchestrator.defs.run_contracts.idx_factor_pro import (
     IDX_FACTOR_PRO_SILVER_COLUMN_TYPES,
     IDX_FACTOR_PRO_SOURCE_COLUMNS,
 )
-from orchestrator.defs.run_contracts import ths_daily
-from orchestrator.defs.run_contracts import ths_index
-from orchestrator.defs.run_contracts import ths_member
-from orchestrator.defs.run_contracts.limit_list_d import RAW_TYPES as LIMIT_LIST_D_RAW_TYPES
-from orchestrator.defs.run_contracts.limit_list_d import SILVER_TYPES as LIMIT_LIST_D_SILVER_TYPES
+from orchestrator.defs.run_contracts.limit_list_d import (
+    RAW_TYPES as LIMIT_LIST_D_RAW_TYPES,
+)
+from orchestrator.defs.run_contracts.limit_list_d import (
+    SILVER_TYPES as LIMIT_LIST_D_SILVER_TYPES,
+)
 from orchestrator.defs.run_contracts.major_index_mins_technical import (
     GOLD_MAJOR_INDEX_MINS_TECHNICAL_COLUMN_SPECS,
     GOLD_MAJOR_INDEX_MINS_TECHNICAL_STATE_COLUMN_SPECS,
@@ -30,12 +35,14 @@ from orchestrator.defs.run_contracts.stk_factor_pro import (
     STK_FACTOR_PRO_RAW_COLUMN_TYPES,
     STK_FACTOR_PRO_SILVER_COLUMN_TYPES,
 )
+from orchestrator.defs.run_contracts.stk_limit import RAW_TYPES as STK_LIMIT_RAW_TYPES
+from orchestrator.defs.run_contracts.stk_limit import (
+    SILVER_TYPES as STK_LIMIT_SILVER_TYPES,
+)
 from orchestrator.defs.run_contracts.stock_weekly import (
     StockWeeklySource,
     weekly_column_specs,
 )
-from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_CONTRACT
-from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_CONTRACT
 from orchestrator.tushare_download.contracts.etf_share_size import (
     ETF_SHARE_SIZE_CONTRACT,
 )
@@ -45,9 +52,11 @@ from orchestrator.tushare_download.contracts.index_daily_basic import (
 from orchestrator.tushare_download.contracts.index_weekly import (
     SOURCE_FIELDS as INDEX_PERIOD_SOURCE_FIELDS,
 )
+from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_CONTRACT
 from orchestrator.tushare_download.contracts.stk_factor_pro import (
     STK_FACTOR_PRO_CONTRACT,
 )
+from orchestrator.tushare_download.contracts.stk_limit import STK_LIMIT_CONTRACT
 from orchestrator.tushare_download.contracts.top10_floatholders import (
     TOP10_FLOAT_HOLDERS_CONTRACT,
 )
@@ -1354,6 +1363,14 @@ RAW_TUSHARE_THS_DAILY_SCHEMA = tuple(
 SILVER_THS_DAILY_SCHEMA = tuple(
     ColumnContract(field.name, kind, field.description)
     for field, kind in zip(ths_daily.THS_DAILY_CONTRACT.fields, ths_daily.SILVER_TYPES, strict=True)
+)
+RAW_TUSHARE_LIMIT_LIST_THS_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(limit_list_ths.LIMIT_LIST_THS_CONTRACT.fields, limit_list_ths.RAW_TYPES, strict=True)
+)
+SILVER_LIMIT_LIST_THS_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(limit_list_ths.LIMIT_LIST_THS_CONTRACT.fields, limit_list_ths.SILVER_TYPES, strict=True)
 )
 RAW_TUSHARE_THS_INDEX_SCHEMA = tuple(
     ColumnContract(field.name, kind, field.description)
