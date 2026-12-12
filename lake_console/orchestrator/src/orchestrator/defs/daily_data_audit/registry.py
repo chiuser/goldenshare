@@ -26,6 +26,10 @@ from orchestrator.defs.run_contracts.index_period import (
 )
 from orchestrator.defs.run_contracts.stock_period import period_for as stock_period_for
 from orchestrator.defs.sensors.index_weight_sensor import INDEX_WEIGHT_UPDATE_DAYS
+from orchestrator.defs.sz_daily_info_contract import SZ_DAILY_INFO_ASSET
+from orchestrator.defs.szse_security_category_statistics_contract import (
+    SZSE_STATISTICS_ASSET,
+)
 
 AUDIT_PAUSE_PERIODS: dict[str, tuple[date, date | None]] = dict.fromkeys(
     {
@@ -63,7 +67,7 @@ NEW_DAILY_STARTS: dict[str, date | None] = {
     "raw_tushare_margin": date.fromisoformat(MARGIN_DAILY_START),
     "raw_tushare_margin_detail": date.fromisoformat(MARGIN_DETAIL_DAILY_START),
     "raw_tushare_index_daily_basic": date(2026, 12, 2),
-    "raw_tushare_sz_daily_info": None,
+    SZ_DAILY_INFO_ASSET: date(2026, 12, 2),
 }
 
 OUTSIDE_LOCAL = {
@@ -246,6 +250,8 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
                 None,
                 None,
             )
+        elif key == SZSE_STATISTICS_ASSET:
+            excluded, due, frequency = "仅按需补录", False, "按需补录"
         elif key in INTERNATIONAL_INDEX:
             excluded, due = "国际指数日线审计纳入二期", None
         elif key == INDEX_WEIGHT_ASSET:

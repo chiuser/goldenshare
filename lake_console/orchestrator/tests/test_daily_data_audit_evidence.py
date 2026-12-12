@@ -1325,6 +1325,52 @@ def test_shenzhen_retains_approved_historical_gap_until_delivery(tmp_path):
         assert repaired["completeness"]["status"] == "complete"
 
 
+def test_shenzhen_market_daily_audit_starts_on_december_2(tmp_path):
+    # The dataset LLD records 2026-12-02 as the approved first automated business day.
+    key = "raw_tushare_sz_daily_info"
+    start = date(2026, 12, 2)
+    prior = date(2026, 12, 1)
+    deadline = datetime(2026, 12, 3, tzinfo=SHANGHAI)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        def report_row(day, observed_at, *, evidence_read=True):
+            target = tuple(t for t in targets_for_day(day, {prior: True, start: True}) if t.asset_key == key)
+            evidence = load_evidence(instance, target, day, observed_at) if evidence_read else {}
+            return make_summary(day, observed_at, target, evidence)["rows"][0]
+
+        assert report_row(prior, deadline)["update"]["status"] == "not_required"
+        assert report_row(start, deadline - timedelta(seconds=1))["update"]["status"] == "not_due"
+        overdue = report_row(start, deadline)["update"]
+        assert overdue["status"] == "overdue"
+        assert overdue["deadline_at"] == "2026-12-03T00:00:00+08:00"
+        assert report_row(start, deadline, evidence_read=False)["update"]["status"] == "unknown"
+
+        checks = _targets(start)[key].check_names
+        _materialize(
+            instance, key=key, partition=start.isoformat(), digest=DIGEST,
+            checks=[(name, True) for name in checks],
+        )
+        delivered = report_row(start, datetime.now(SHANGHAI))
+        assert delivered["update"]["status"] == "updated"
+        assert delivered["completeness"]["status"] == "complete"
+
+
+def test_szse_manual_statistics_are_not_due_in_daily_audit(tmp_path):
+    # This asset has a manual repair date set and no daily job. 12/11 was falsely overdue.
+    key = "raw_szse_security_category_statistics"
+    day = date(2026, 12, 11)
+    observed_at = datetime(2026, 12, 12, 12, 17, tzinfo=SHANGHAI)
+    targets = tuple(t for t in targets_for_day(day, {day: True}) if t.asset_key == key)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        evidence = load_evidence(instance, targets, day, observed_at)
+        row, = make_summary(day, observed_at, targets, evidence)["rows"]
+    assert row["scope"]["partition_key"] == "2026-12-11"
+    assert row["scope"]["frequency"] == "按需补录"
+    assert row["update"]["status"] == "not_required"
+    assert row["update"]["deadline_at"] is None
+    assert row["completeness"]["status"] == "not_applicable"
+    assert row["completeness"]["reason"]["message"] == "仅按需补录"
+
+
 def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_path, monkeypatch):
     day = date(2026, 12, 4)
     calendar = {day + timedelta(days=i): i in (0, 3) for i in range(4)}
