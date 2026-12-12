@@ -9,12 +9,18 @@ from orchestrator.defs.assets.dc_concept_classification import (
 )
 from orchestrator.defs.io.dc_concept_classification_publication import (
     check_published_classification,
+    classification_snapshot_schema,
 )
 from orchestrator.defs.paths import silver_dc_concept_classification_path
 from orchestrator.defs.resources import LakeRootResource
-from orchestrator.defs.run_contracts.metadata import CheckScope, build_check_metadata
+from orchestrator.defs.run_contracts.metadata import (
+    OBSERVED_COLUMNS_METADATA_KEY,
+    CheckScope,
+    build_check_metadata,
+)
 from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
     classification_version,
+    industry_tag_metadata,
 )
 
 
@@ -43,11 +49,20 @@ def silver_dc_concept_classification_core_check(
         metadata = materialization.metadata
         version = classification_version(metadata["goldenshare/baseline_version"].value)
         file_sha256 = metadata["goldenshare/target_file_sha256"].value
+        observed_columns = [
+            column.name for column in classification_snapshot_schema(version)
+        ]
+        tags_metadata = industry_tag_metadata(version)
         if (
             metadata["dagster/uri"].value != str(target)
             or metadata["goldenshare/content_sha256"].value != version.content_sha256
             or metadata["goldenshare/code_reference_trade_date"].value
             != version.reference_date.isoformat()
+            or metadata[OBSERVED_COLUMNS_METADATA_KEY].value != observed_columns
+            or any(
+                metadata[f"goldenshare/{key}"].value != value
+                for key, value in tags_metadata.items()
+            )
         ):
             raise ValueError("本次物化记录与批准版本或正式板块映射路径不符")
         check_published_classification(
@@ -78,6 +93,8 @@ def silver_dc_concept_classification_core_check(
                 "board_type_counts": dict(version.type_counts),
                 "content_sha256": version.content_sha256,
                 "target_file_sha256": file_sha256,
+                OBSERVED_COLUMNS_METADATA_KEY: observed_columns,
+                **tags_metadata,
             },
         ),
     )

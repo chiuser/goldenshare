@@ -17,6 +17,7 @@ from orchestrator.defs.run_contracts.idx_factor_pro import (
     IDX_FACTOR_PRO_SILVER_COLUMN_TYPES,
     IDX_FACTOR_PRO_SOURCE_COLUMNS,
 )
+from orchestrator.defs.run_contracts import ths_index
 from orchestrator.defs.run_contracts.limit_list_d import RAW_TYPES as LIMIT_LIST_D_RAW_TYPES
 from orchestrator.defs.run_contracts.limit_list_d import SILVER_TYPES as LIMIT_LIST_D_SILVER_TYPES
 from orchestrator.defs.run_contracts.major_index_mins_technical import (
@@ -958,12 +959,24 @@ SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA = (
     ColumnContract("code_reference_trade_date", "DATE", "补齐 BK 代码所用 dc_index 交易日"),
 )
 
-SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA = (
+SILVER_DC_CONCEPT_CLASSIFICATION_V1_SCHEMA = (
     ColumnContract("ts_code", "VARCHAR", "东方财富板块 BK 代码"),
     ColumnContract("name", "VARCHAR", "参考交易日的东方财富板块名称"),
     ColumnContract("board_type", "VARCHAR", "映射分类，允许概念板块、风格板块、特殊板块"),
     ColumnContract("baseline_version", "VARCHAR", "批准的板块映射版本"),
     ColumnContract("code_reference_trade_date", "DATE", "核对代码和名称所用 dc_index 交易日"),
+)
+
+_DC_CONCEPT_INDUSTRY_TAG_LIST_TYPE = (
+    "STRUCT(industry_ts_code VARCHAR, industry_name VARCHAR, member_stock_count INTEGER, "
+    "member_share_percent DECIMAL(5,2), is_reference BOOLEAN)[]"
+)
+SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA = (
+    *SILVER_DC_CONCEPT_CLASSIFICATION_V1_SCHEMA,
+    ColumnContract("industry_tag_reference_trade_date", "DATE", "概念行业标签测算成分的交易日"),
+    ColumnContract("industry_tag_member_stock_count", "INTEGER", "概念当日沪深 A 股去重成分数，两级占比共用"),
+    ColumnContract("industry_level_2_tags", _DC_CONCEPT_INDUSTRY_TAG_LIST_TYPE, "二级行业达标标签及补充参考项"),
+    ColumnContract("industry_level_3_tags", _DC_CONCEPT_INDUSTRY_TAG_LIST_TYPE, "三级行业达标标签，无达标项为空列表"),
 )
 
 PROD_CORE_WEALTH_SECTOR_HIERARCHY_SCHEMA = (
@@ -1331,6 +1344,16 @@ SILVER_MONEYFLOW_IND_DC_SCHEMA = tuple(
     if column.name == "trade_date" else column
     for column in RAW_TUSHARE_MONEYFLOW_IND_DC_SCHEMA
 )
+
+RAW_TUSHARE_THS_INDEX_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_index.THS_INDEX_CONTRACT.fields, ths_index.RAW_TYPES, strict=True)
+)
+SILVER_THS_INDEX_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_index.THS_INDEX_CONTRACT.fields, ths_index.SILVER_TYPES, strict=True)
+)
+
 
 RAW_TUSHARE_LIMIT_LIST_D_SCHEMA = tuple(
     ColumnContract(field.name, kind, field.description)

@@ -3,6 +3,7 @@
 import dagster as dg
 
 from orchestrator.defs.io.dc_concept_classification_publication import (
+    classification_snapshot_schema,
     publish_classification_snapshot,
 )
 from orchestrator.defs.paths import (
@@ -26,6 +27,7 @@ from orchestrator.defs.run_contracts.metadata import (
 )
 from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
     classification_version,
+    industry_tag_metadata,
 )
 
 DC_CONCEPT_CLASSIFICATION_JOB = "silver_dc_concept_classification_update_job"
@@ -51,7 +53,7 @@ class DcConceptClassificationConfig(dg.Config):
         ),
         extra_metadata={"code_reference_asset": "silver_dc_index"},
     ),
-    description="按批准版本维护东方财富概念、风格与特殊板块的 BK 代码映射。",
+    description="按批准版本维护东方财富概念、风格与特殊板块映射及概念行业标签。",
 )
 def silver_dc_concept_classification(
     context: dg.AssetExecutionContext,
@@ -80,7 +82,7 @@ def silver_dc_concept_classification(
             uri=result.target_path,
             row_count=version.row_count,
             observed_columns=[
-                column.name for column in SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA
+                column.name for column in classification_snapshot_schema(version)
             ],
             extra_metadata={
                 "baseline_version": version.version,
@@ -93,6 +95,7 @@ def silver_dc_concept_classification(
                 "content_sha256": version.content_sha256,
                 "target_file_sha256": result.target_file_sha256,
                 "result_status": "published" if result.written else "verified_existing",
+                **industry_tag_metadata(version),
             },
         )
     )

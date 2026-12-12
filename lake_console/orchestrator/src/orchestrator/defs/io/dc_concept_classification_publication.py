@@ -28,23 +28,29 @@ from orchestrator.defs.paths import (
 )
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA,
+    SILVER_DC_CONCEPT_CLASSIFICATION_V1_SCHEMA,
     SILVER_DC_INDEX_SCHEMA,
+    ColumnContract,
 )
 from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
+    INDUSTRY_TAG_FIELDS,
     ClassificationRow,
     ClassificationVersion,
+    ConceptMemberCount,
+    IndustryTagRow,
+    IndustryTagVersion,
     canonical_sha256,
     classification_version,
+    industry_tag_metadata,
     load_classification_seed,
+    load_industry_tag_seed,
     validate_classification,
     validate_code_names,
+    validate_industry_tags,
 )
 
 _REFERENCE_COLUMNS = ("trade_date", "idx_type", "ts_code", "name")
 _REFERENCE_TYPES = {column.name: column.type for column in SILVER_DC_INDEX_SCHEMA}
-_SNAPSHOT_SCHEMA = [
-    (column.name, column.type) for column in SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,25 +175,78 @@ def _validate_snapshot(
     path: Path,
     versions: Sequence[ClassificationVersion],
 ) -> ClassificationVersion:
-    schema = connection.execute(describe_parquet_query(path)).fetchall()
-    if [(row[0], row[1]) for row in schema] != _SNAPSHOT_SCHEMA:
+    schema = [
+        (row[0], row[1])
+        for row in connection.execute(describe_parquet_query(path)).fetchall()
+    ]
+    matching_versions = [
+        version
+        for version in versions
+        if schema
+        == [
+            (column.name, column.type)
+            for column in classification_snapshot_schema(version)
+        ]
+    ]
+    if not matching_versions:
         raise ValueError(f"板块映射 Parquet 的物理字段与合同不符 {path.name}")
     relation = read_parquet(path, hive_partitioning=False)
+    projection = ", ".join(column for column, _ in schema)
     rows = connection.execute(
-        f"SELECT * FROM {relation} LIMIT ?",
-        [max(spec.row_count for spec in versions) + 1],
+        f"SELECT {projection} FROM {relation} LIMIT ?",
+        [max(spec.row_count for spec in matching_versions) + 1],
     ).fetchall()
     if not rows:
         raise ValueError("板块映射 Parquet 为空")
-    version = next((spec for spec in versions if spec.version == rows[0][3]), None)
+    version = next(
+        (spec for spec in matching_versions if spec.version == rows[0][3]), None
+    )
     if version is None or any(
-        row[3:] != (version.version, version.reference_date) for row in rows
+        row[3:5] != (version.version, version.reference_date) for row in rows
     ):
         raise ValueError("板块映射 Parquet 的版本或参考交易日不属于本次允许的版本")
     validate_classification(
         [row[:3] for row in rows], version, source="板块映射 Parquet"
     )
+    if version.industry_tags is not None:
+        _validate_snapshot_tags(rows, version.industry_tags)
     return version
+
+
+def classification_snapshot_schema(
+    version: ClassificationVersion,
+) -> tuple[ColumnContract, ...]:
+    if version.industry_tags is None:
+        return SILVER_DC_CONCEPT_CLASSIFICATION_V1_SCHEMA
+    return SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA
+
+
+def _validate_snapshot_tags(rows: Sequence[tuple], spec: IndustryTagVersion) -> None:
+    concepts = set()
+    counts = []
+    tags = []
+    for code, _, board_type, _, _, reference_date, count, level_2, level_3 in rows:
+        if board_type != "概念板块":
+            if (reference_date, count, level_2, level_3) != (None, None, None, None):
+                raise ValueError(f"风格或特殊板块的行业标签字段必须为空 {code}")
+            continue
+        if reference_date != spec.reference_date or level_2 is None or level_3 is None:
+            raise ValueError(f"概念标签参考交易日或列表无效 {code}")
+        concepts.add(code)
+        counts.append((code, count))
+        for level, entries in ((2, level_2), (3, level_3)):
+            sort_keys = []
+            if len(tags) + len(entries) > spec.tag_count:
+                raise ValueError("板块映射 Parquet 超出批准的行业标签数量")
+            for entry in entries:
+                if entry is None or any(value is None for value in entry.values()):
+                    raise ValueError(f"板块映射 Parquet 含空行业标签元素 {code}")
+                values = tuple(entry[field] for field in INDUSTRY_TAG_FIELDS)
+                sort_keys.append((-values[2], values[0]))
+                tags.append((code, level, *values))
+            if sort_keys != sorted(sort_keys):
+                raise ValueError(f"行业标签顺序不符 {code} {level}")
+    validate_industry_tags(concepts, spec, counts, tags)
 
 
 def _write_candidate(
@@ -195,17 +254,62 @@ def _write_candidate(
     path: Path,
     version: ClassificationVersion,
     seed: Sequence[ClassificationRow],
+    industry_tags: tuple[list[ConceptMemberCount], list[IndustryTagRow]] | None = None,
 ) -> None:
     select = """
         SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::VARCHAR[]) AS name,
                unnest(?::VARCHAR[]) AS board_type, ?::VARCHAR AS baseline_version,
                ?::DATE AS code_reference_trade_date
-        ORDER BY ts_code
     """
     columns = [list(column) for column in zip(*seed, strict=True)]
+    params = [*columns, version.version, version.reference_date]
+    if industry_tags is not None:
+        member_counts, tags = industry_tags
+        list_type = SILVER_DC_CONCEPT_CLASSIFICATION_SCHEMA[-1].type
+        select = f"""
+            WITH classification AS ({select}),
+            counts AS (
+                SELECT unnest(?::VARCHAR[]) AS ts_code,
+                       unnest(?::INTEGER[]) AS member_stock_count
+            ),
+            tags AS (
+                SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::INTEGER[]) AS industry_level,
+                       unnest(?::VARCHAR[]) AS industry_ts_code,
+                       unnest(?::VARCHAR[]) AS industry_name,
+                       unnest(?::INTEGER[]) AS member_stock_count,
+                       unnest(?::DECIMAL(5,2)[]) AS member_share_percent,
+                       unnest(?::BOOLEAN[]) AS is_reference
+            ),
+            grouped AS (
+                SELECT ts_code, industry_level,
+                       list(struct_pack(
+                           industry_ts_code := industry_ts_code, industry_name := industry_name,
+                           member_stock_count := member_stock_count, member_share_percent := member_share_percent,
+                           is_reference := is_reference
+                       ) ORDER BY member_stock_count DESC, industry_ts_code) AS items
+                FROM tags GROUP BY ts_code, industry_level
+            )
+            SELECT c.ts_code, c.name, c.board_type, c.baseline_version, c.code_reference_trade_date,
+                   CASE WHEN c.board_type = '概念板块' THEN ?::DATE END AS industry_tag_reference_trade_date,
+                   n.member_stock_count AS industry_tag_member_stock_count,
+                   level_2.items AS industry_level_2_tags,
+                   CASE WHEN c.board_type = '概念板块'
+                        THEN coalesce(level_3.items, []::{list_type}) END AS industry_level_3_tags
+            FROM classification c
+            LEFT JOIN counts n USING (ts_code)
+            LEFT JOIN grouped level_2 ON level_2.ts_code = c.ts_code AND level_2.industry_level = 2
+            LEFT JOIN grouped level_3 ON level_3.ts_code = c.ts_code AND level_3.industry_level = 3
+        """
+        params.extend(
+            [
+                *[list(column) for column in zip(*member_counts, strict=True)],
+                *[list(column) for column in zip(*tags, strict=True)],
+                version.industry_tags.reference_date,
+            ]
+        )
     connection.execute(
-        copy_query_to_parquet(select, path),
-        [*columns, version.version, version.reference_date],
+        copy_query_to_parquet(select + " ORDER BY ts_code", path),
+        params,
     )
 
 
@@ -213,6 +317,11 @@ def publish_classification_snapshot(
     root: Path, run_id: str, version: ClassificationVersion
 ) -> ClassificationPublication:
     seed = load_classification_seed(version)
+    if version.industry_tags is not None:
+        concepts = {code for code, _, board_type in seed if board_type == "概念板块"}
+        industry_tags = load_industry_tag_seed(version.industry_tags, concepts)
+    else:
+        industry_tags = None
     run_dir = dc_concept_classification_run_dir(root, run_id)
     staging_root = run_dir.parent.parent
     target = silver_dc_concept_classification_path(root)
@@ -253,6 +362,7 @@ def publish_classification_snapshot(
         "content_sha256": version.content_sha256,
         "target_path": str(target),
         "prior_target_identity": prior_identity,
+        **industry_tag_metadata(version),
     }
     with connect_configured_duckdb(
         _connection_settings(run_dir), temp_policy="existing_no_spill"
@@ -279,7 +389,7 @@ def publish_classification_snapshot(
 
         state["candidate_path"] = str(candidate)
         _write_checkpoint(checkpoint, state, "building_candidate")
-        _write_candidate(conn, candidate, version, seed)
+        _write_candidate(conn, candidate, version, seed, industry_tags)
         candidate_identity = _file_identity(candidate)
         _validate_snapshot(conn, candidate, [version])
 
