@@ -1,0 +1,83 @@
+# DG 同花顺板块日线行情低层设计 v1
+
+2026-12-12 评审稿 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+
+## 1. 拟新增的资产与调用链
+
+本稿用于评审同花顺板块日线行情的独立接入，尚未注册资产。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
+
+| 位置 | 拟实现的职责 |
+| --- | --- |
+| [下载合同](../../orchestrator/src/orchestrator/tushare_download/contracts/limit_list_d.py)同目录 `ths_daily.py`、`contracts/__init__.py`、`dataset_transport_mapping.py` | 登记 `ths_daily`、固定字段和模式，绑定 `http_pro`。沿用现有连接配置和重试策略，不切换 SDK |
+| [资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py)、`defs/run_contracts/ths_daily.py`、`defs/paths.py` | 在 `board` 组、`QUOTE_DATA` 域登记 `raw_tushare_ths_daily` 和 `silver_ths_daily`，逐层登记来源、列、键、分区模型、检查、性能说明 |
+| `defs/partitions.py` 和 [板块分区注册参考](../../orchestrator/src/orchestrator/defs/sensors/dc_board_partition_sensor.py) | 独立动态分区 `cn_a_ths_daily_trade_days`，用交易日历注册范围内的 ISO 日期。分区存在只证明该日期已登记 |
+| `defs/{assets,io,jobs}/ths_daily.py`、`defs/checks/ths_daily_checks.py`、`defs/sensors/ths_daily_sensor.py`、`definitions.py` | 前置为上交所开市日历 `silver_trade_calendar`。`raw_ths_daily_update_job` 只更新目标日两层。各层资产名加 `_partition_contract_check`，与资产使用相同分区，Raw 检查通过后再生成 Silver |
+
+正式文件拟为 `/Volumes/datasource/data_lake/{raw,silver}/board/ths_daily/trade_date=YYYY-MM-DD/part-000.parquet`。每层每天一个文件。`trade_date` 在文件中保留源交易日，按层核对类型。用 `hive_partitioning=false` 验证实际列。
+
+## 2. 请求和数据合同
+
+按上海时间从 2020-01-01 起选取上交所开市日。首个日期 `2020-01-02` 经[正式日历路径](../../orchestrator/src/orchestrator/defs/paths.py)对应的 Silver 日历核对。历史、恢复和日更都执行相同下限。日期由[单元规划](../../orchestrator/src/orchestrator/tushare_download/unit_planner.py)按 `BY_POINT` 展开，[请求构造](../../orchestrator/src/orchestrator/tushare_download/request_builder.py)转换为 `trade_date=YYYYMMDD`。不传板块代码、市场或起止日期，不查询上一个交易日补昨收。
+
+2026-12-12 只读核验中，无业务参数时返回跨日 3,000 行，只传 881109.TI 返回 3,000 行。单日和区间支持源端取数。默认仅 12 列，显式追加总市值、流通市值、市盈率和市净率后为 16 列。额外请求成交额、名称、市场、分类等仍只有 16 列，不补造其他列。官方单次最多 3,000 行，拟用策略 2，从 0 按 3,000 递增，无可靠总数时以短页或空页结束。当前 MCP 样本未核实该接口偏移参数。定稿前须在直连通道用已知完整单日与缩小页长的多页结果对照，证明偏移与终止行为。若不支持，满页不得按完整交付，先重新评审。
+
+| 业务含义与字段 | 输入 | Raw → Silver 候选类型 | 说明 |
+| --- | --- | --- | --- |
+| 板块代码 `ts_code` | 字符串 | VARCHAR → VARCHAR | 必填，不改后缀 |
+| 交易日 `trade_date` | 日期文本 | VARCHAR → DATE | 必填，YYYYMMDD，逐行对应目标日 |
+| 开盘 `open`、最高 `high`、最低 `low`、收盘 `close` | 数值 | DECIMAL(24,6) → 同型 | 点位 |
+| 昨收 `pre_close`、平均价 `avg_price`、涨跌点位 `change` | 数值 | DECIMAL(24,6) → 同型 | 保留源值，首日不另算 |
+| 涨跌幅 `pct_change`、换手率 `turnover_rate` | 数值 | DECIMAL(18,6) → 同型 | 百分数，不除以 100 |
+| 成交量 `vol` | 数值 | DECIMAL(30,4) → 同型 | 手 |
+| 总市值 `total_mv`、流通市值 `float_mv` | 数值 | DECIMAL(30,4) → 同型 | 元 |
+| 滚动市盈率 `pe_ttm`、市净率 `pb_mrq` | 数值 | DECIMAL(18,6) → 同型 | 倍数 |
+
+日期与板块代码组成唯一键。数值均可空，NULL 与零不同。宽度依据[已用的行情模型](../../../src/foundation/models/raw/raw_ths_daily.py)提出，定稿前用 HTTP 实际返回的整数和小数验证两层无损读回。不得静默舍入。若不够，先核对具体字段和样本再修订宽度。
+
+## 3. 历史文件与登记分开验收
+
+大量日期按[直写历史文件的入口](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_d_history.py)组织，拟在同目录设 `ths_daily_history.py` 和 `ths_daily_history_events.py`。复用单日字段、文件、校验和写入实现。源为 Tushare，Prod 连接及 SQL 均为零。按月控制批次，逐日持久化，避免每个历史日期发一个 Dagster 作业。
+
+1. **文件预演。** 冻结批准的历史截止日 H，取日历区间内实际开市日集合。列出两层路径、冲突、可用空间及样本成本。总行数以各日完整响应之和为准，不能把最近一天乘以历史天数。确认日期与空间后另行批准首日写入。
+2. **首日与批次。** 首日核对字段、重复、实际日期、行数、16 列原值和类型。通过后在获准月份内日序处理，每次保留一个交易日的响应。按日记录请求和重试、行数、候选校验、提交版本、完成及未决日期。满页未闭合或整日为空保留该日期待核，不发空文件。页和日期交界检查取消。
+3. **文件验收。** 按月对照应有分区集合、两层实际文件及清单。批量核对物理类型、键、行数、日期和版本，定位具体差异日。冲突文件原地保留，按核准范围只修复异常日。未通过的批次不进入事件阶段。
+4. **事件登记。** 参照[历史事件入口](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_d_history_events.py)，另行预演缺少的分区、物化及分区检查事件。核准后先做首日读回，再按月份登记已验证版本。按资产、日期、文件版本和检查名核对已有事实，按批记录进度，恢复时跳过匹配事实。错版先查证，不删除旧事件，不为缺失文件登记通过。最后按集合批量比对缺失、多余和错版，不逐日反复查询所有事件。
+
+## 4. 日更与用量
+
+按[官方发布时间](https://tushare.pro/document/2?doc_id=260)，19 点 20 分和 21 点更新。拟选第二次更新后发起，实际到齐时间待确认。窗口内整日为空记待发布，到期仍未交付交由每日审计处理。Raw 校验完整页、日期、字段、行数及唯一键。Silver 核对同一日 Raw 版本、全部键和 16 列转换结果。无独立的历史应有板块清单，检查只证明当前响应的交付完整性，不证明源端每只板块都已发布。
+
+截至 2026-12-11 的日历样本有 1,683 个开市日，分布于 84 个自然月。每个交易日一页且无重试时，计划 1,683 次请求。若全部成功，每层 1,683 个文件，共 3,366 份文件。每文件一次物化和一次分区检查，合计应有 3,366 条物化及 3,366 条检查结果。实际补登扣除已核实的同版事实。日更通常一次请求、两份文件、两次检查。
+
+恢复读取批次清单和对应文件版本。若仍有 K 个没有可用 Raw 的交易日，同样假设下需 K 次请求。仅缺 Silver 或登记事件无需再回源。最终文件验收按月覆盖全部 3,366 个预期文件，事件验收对照两类各 3,366 条预期事实。不得把逐步读回次数算成独立行情数。采用[下载器单元预算](../../orchestrator/src/orchestrator/tushare_download/configuration.py#L47)，不把多月行情同时缓存在内存中。
+
+## 5. 调度、交付和恢复
+
+历史起点为 2020-01-02，日更从批准的历史末日后首个开市日接手。可按交易日重取缺口，传感器只检查已交接的近期窗口。拟设 `raw_ths_daily_update_job_sensor` 和分区注册传感器，初始均为 STOPPED。参照[现有日更判断](../../orchestrator/src/orchestrator/defs/sensors/limit_list_d_sensor.py#L105)，只查目标日期、上游、两层交付状态和已有运行。已完成则跳过，部分交付或已有失败运行则指向该日恢复。通过 `build_asset_update_run_key` 以 `raw_ths_daily` 和日期生成运行键，`build_run_request` 绑定分区。游标说明目标日和触发或跳过原因，不充当完成证明。
+
+按[性能治理](dagster-data-pipeline-performance-governance.md)把每次运行的候选文件单独存入 `/Volumes/datasource/data_lake_staging`。提交前核对实际字段、分区、键、行数及下述业务条件。同一文件系统逐文件 `os.replace()`，逐文件记录路径、版本、计数和完成状态。两层分别提交。中断后先对照实际文件和记录，已替换但没记账的先验文件，仅恢复未完成部分。已通过的 Raw 可供 Silver 重做，检查或事件缺失单独处理。显示中文数据集名、日期、当前阶段、进度、请求及重试数、耗时、输入输出行数和失败位置。
+
+## 6. 每日审计与证据
+
+[目标选择](../../orchestrator/src/orchestrator/defs/daily_data_audit/registry.py#L229)为两层指定首日、开市日、目标分区和到期时间。沿用交易日次日上海时间零点汇总及[迟到刷新](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py#L388)。以文件内交易日核实对应分区，历史登记和常规提醒按交接日分开。同步核对现有[每日审计设计](dagster-daily-data-audit-low-level-design-v1.md)、告警筛选与展示。
+
+按[分区检查](https://docs.dagster.io/guides/test/asset-checks)定义阻断检查，使用 `build_check_metadata` 记录检查范围和结果。检查对照文件与物化版本，Silver 记录对应 Raw 版本。[汇总](../../orchestrator/src/orchestrator/defs/daily_data_audit/summary.py#L1055)分别核对更新和覆盖。`audit_file_version` 和 `audit_coverage.file_version` 必须对应同版文件，所需检查通过且覆盖有效才能认定齐备。未到期显示等待，已确认缺失与证据不足分开。每日审计复用生产检查，不回源或逐日重扫历史。
+
+## 7. 最小验收与未决项
+
+- 日历边界样本应排除 2019-12-31、2020-01-01 和内地休市的 2026-10-05，首个请求是 2020-01-02。保留消费板块 883434.TI 的上市日前行情及空换手率。使用 2026-12-11 同时包含 A 股和港股的样本，证明不会按当前目录或成分删行。
+- 用 2026-10-27 的源样本验证即使 Prod 当日缺失也能获取。覆盖默认缺四列、错日、重复键、满页截断、后续空页、正常零值和精度越界。非目标交易日不请求。
+- 验证 Raw 已提交而 Silver 失败、提交后记账前中断、重复登记和旧版证据。核实日更从 H 后首个开市日接手，迟到交付刷新，休市日不发缺日告警。
+
+### 验证时记录的用量和证据
+
+| 核对项 | 依据与方法 |
+| --- | --- |
+| 行情采集 | 一个开市日取一次全部板块，不按市场和板块展开。首日样本 1,053 行，末日样本 1,872 行，按各自响应原样保留。对账按交易日和代码匹配，扫描范围限当日，历史终验按月 |
+| 每日审计输入 | Raw 提供当日请求和终页证据，Silver 绑定 Raw 版本。覆盖单位为当次响应中的交易日与板块代码组合 |
+| 下载与写入 | 检查 `UnitResult.observed_field_sets`、`termination.all_scopes_complete` 和实际行数。用 DuckDB 按分区批量比对并写 Parquet。暂存按本次实际批次大小和未完成分区测量，不能直接套用内存上限 |
+| 内存和临时空间 | 复用[连接配置](../../orchestrator/src/orchestrator/defs/duckdb_connection.py#L12)。默认内存 16GB、4 线程，临时目录 `/Volumes/datasource/.goldenshare_duckdb_tmp` 上限 512GB。它们是连接配置，实际占用和可用空间另测。隔离验证只用独立临时资源 |
+
+[生产覆盖证据](../../orchestrator/src/orchestrator/defs/daily_data_audit/summary.py#L1055)在 `audit_coverage` 中提供 `status`、`file_version`、`rule_version` 和 `inputs`。状态使用 `complete`、`gap`、`pending`。现有通用汇总会展示输入版本，不能假定它已自动校验这些新增资产的上游版本。由本次生产检查核对实际输入和输出，使用同版检查结果做日审计。
+
+正式开发前把实测结果补回本稿并复审。用隔离环境按源响应、归一化、写入、读回顺序核对行数、字段、空值和差异，记录各阶段耗时、实际 SQL 与连接次数、DuckDB 内存与临时空间、进程峰值和文件平均及最大字节数。当前没有这些实测，不设固定耗时或文件阈值。若容量或执行时间不能满足交付窗口，先复核批次与取数方法。正式写湖、登记分区和事件、启用调度分阶段另行确认。
