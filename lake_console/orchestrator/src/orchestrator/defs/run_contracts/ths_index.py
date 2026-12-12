@@ -17,4 +17,4 @@ SILVER_CONTRACT = "standardized_ths_index_by_snapshot_date"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 RELEASE_TIME = time(9, 30)
 # 首次应交付日由上线计划指定，不能由首个成功事件推断。
-FIRST_DAY: date | None = None
+FIRST_DAY: date | None = date(2026, 12, 14)

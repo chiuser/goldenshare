@@ -17,6 +17,9 @@ from orchestrator.defs.checks.ths_member_checks import (
     raw_tushare_ths_member_partition_contract_check,
     silver_ths_member_partition_contract_check,
 )
+from orchestrator.defs.daily_data_audit.alert_candidates import (
+    select_daily_audit_alerts,
+)
 from orchestrator.defs.daily_data_audit.evidence import (
     find_audit_changes,
     load_evidence,
@@ -39,6 +42,7 @@ from orchestrator.defs.paths import (
 from orchestrator.defs.resources import DuckDBResource
 from orchestrator.defs.run_contracts import ths_index as listing
 from orchestrator.defs.run_contracts import ths_member as contract
+from orchestrator.defs.sensors import ths_index_sensor, ths_member_sensor
 from orchestrator.defs.sensors.ths_member_sensor import (
     evaluate_ths_member,
     raw_ths_member_update_job_sensor,
@@ -82,6 +86,12 @@ MARKET = [
     ("X.TI", *FIRST[1:]),
 ]
 EMPTY = ["700320.TI", "Z.TI"]
+SNAPSHOT_KEYS = {
+    "raw_tushare_ths_index",
+    "silver_ths_index",
+    "raw_tushare_ths_member",
+    "silver_ths_member",
+}
 
 
 def client(monkeypatch, answer):
@@ -306,6 +316,121 @@ def definitions(root):
         ],
         resources=base.resources,
     )
+
+
+def test_morning_launch_and_next_open_day(member_lake, monkeypatch, tmp_path):
+    # Use the configured contract values, including FIRST_DAY. Only the clock,
+    # transport, local storage and Dagster instance are isolated.
+    calls, _ = client(monkeypatch, reply)
+    defs = definitions(member_lake)
+    repo = defs.get_repository_def()
+    at = datetime(2026, 12, 11, 9, 30, tzinfo=listing.SHANGHAI)
+    for module in (ths_index, download, ths_index_sensor, ths_member_sensor):
+        monkeypatch.setattr(module, "now", lambda: at)
+    register = (
+        ths_index_sensor.ths_index_trade_day_partition_sensor,
+        ths_member_trade_day_partition_sensor,
+    )
+    index_job = ths_index_sensor.raw_ths_index_update_job_sensor
+    member_job = raw_ths_member_update_job_sensor
+
+    def tick(sensor):
+        with (
+            dg.partition_loading_context(dynamic_partitions_store=instance),
+            dg.build_sensor_context(
+                instance=instance, repository_def=repo, resources=defs.resources
+            ) as context,
+        ):
+            return sensor.evaluate_tick(context)
+
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        for day, opened in ((11, True), (19, False)):
+            at = at.replace(day=day)
+            assert all(not tick(s).dynamic_partitions_requests for s in register)
+            targets = targets_for_day(at.date(), {at.date(): opened})
+            assert not any(
+                t.requires_update for t in targets if t.asset_key in SNAPSHOT_KEYS
+            )
+
+        for day in (14, 15):
+            start = len(calls)
+            at = at.replace(day=day, hour=9, minute=10)
+            business_day = at.date()
+            partition = business_day.isoformat()
+            calendar = {business_day: True}
+            for sensor, name in zip(register, ("index", "member"), strict=True):
+                [request] = tick(sensor).dynamic_partitions_requests
+                assert request.partitions_def_name == f"cn_a_ths_{name}_trade_days"
+                assert request.partition_keys == [partition]
+                instance.add_dynamic_partitions(
+                    request.partitions_def_name, [partition]
+                )
+                assert not tick(sensor).dynamic_partitions_requests
+            assert not tick(member_job).run_requests
+            at = at.replace(minute=29, second=59)
+            assert not tick(index_job).run_requests
+            at = at.replace(minute=30, second=0)
+            assert not tick(member_job).run_requests  # yesterday's list cannot qualify
+            assert len(calls) == start
+            for sensor, name in ((index_job, "index"), (member_job, "member")):
+                [request] = tick(sensor).run_requests
+                assert request.run_key == f"raw_ths_{name}:{partition}"
+                assert request.partition_key == partition
+                job = defs.resolve_job_def(f"raw_ths_{name}_update_job")
+                assert job.execute_in_process(
+                    instance=instance, partition_key=partition
+                ).success
+
+            at = at.replace(hour=21, minute=20)
+            assert (
+                not tick(index_job).run_requests and not tick(member_job).run_requests
+            )
+            assert [r.api_name for r in calls[start:]] == [
+                "ths_index",
+                "ths_member",
+                "ths_member",
+                "ths_member",
+            ]
+            targets = tuple(
+                t
+                for t in targets_for_day(business_day, calendar)
+                if t.asset_key in SNAPSHOT_KEYS
+            )
+            midnight = at.replace(hour=0, minute=0) + timedelta(days=1)
+            assert {
+                t.asset_key for t in targets if t.deadline_at == midnight
+            } == SNAPSHOT_KEYS
+            observed = max(datetime.now(listing.SHANGHAI), midnight)
+            evidence = load_evidence(instance, targets, business_day, observed)
+            report = make_summary(business_day, observed, targets, evidence)
+            assert {r["scope"]["asset_key"] for r in report["rows"]} == SNAPSHOT_KEYS
+            for row in report["rows"]:
+                assert row["scope"]["as_of_date"] == partition
+                assert row["update"]["status"] == "updated"
+                assert row["completeness"]["status"] == "complete"
+            assert not select_daily_audit_alerts(report, calendar)
+
+
+def test_first_morning_missing_deliveries_are_due_at_midnight(tmp_path):
+    first = date(2026, 12, 14)
+    assert listing.FIRST_DAY == contract.FIRST_DAY == first
+    midnight = datetime(2026, 12, 15, tzinfo=listing.SHANGHAI)
+    calendar = {first: True}
+    targets = tuple(
+        t for t in targets_for_day(first, calendar) if t.asset_key in SNAPSHOT_KEYS
+    )
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        evidence = load_evidence(instance, targets, first, midnight)
+        before = make_summary(first, midnight - timedelta(seconds=1), targets, evidence)
+        assert not select_daily_audit_alerts(before, calendar)
+        due = make_summary(first, midnight, targets, evidence)
+        assert select_daily_audit_alerts(due, calendar) == {
+            key: "overdue" for key in SNAPSHOT_KEYS
+        }
 
 
 def test_same_day_dependency_delivery_and_daily_audit(

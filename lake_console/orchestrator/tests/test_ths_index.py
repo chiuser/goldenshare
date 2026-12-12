@@ -168,8 +168,12 @@ def lake(tmp_path, monkeypatch):
     path = silver_trade_calendar_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with DuckDBResource().connect() as db:
+        # SSE Silver calendar projection verified on 2026-12-12.
         db.sql("""SELECT * FROM (VALUES ('SSE',DATE '2026-12-11',true),
-                 ('SSE',DATE '2026-12-12',false)) t(exchange,trade_date,is_open)""").write_parquet(
+                 ('SSE',DATE '2026-12-12',false),
+                 ('SSE',DATE '2026-12-14',true),
+                 ('SSE',DATE '2026-12-15',true),
+                 ('SSE',DATE '2026-12-19',false)) t(exchange,trade_date,is_open)""").write_parquet(
             str(path)
         )
     return root

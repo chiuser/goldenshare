@@ -97,3 +97,48 @@ Raw 检查记录一次请求的返回量、各市场及分类计数、空成分�
 复核使用 CodeGraph 的 `explore`、`callees`、`callers`、`impact`，并在同步后核对索引状态。工具没有找到资产目录列表函数的调用者，已从源码追到每日目标选择、事件查询、汇总、刷新、通知筛选及其测试。目录和字段登记进入既有发现流程，未改 Prod、对外 API 或前端。首轮普通测试没有加载受保护的停牌测试支持模块，资产治理结果以仓库专用隔离启动器复测为准。全项目 Ruff 的语法和未定义名称检查通过，新增文件的 Ruff 检查通过。资产目录、列定义和资产治理测试三个已有文件仍有与 HEAD 相同的导入排序提示。
 
 成分接入后，[列表传感器](../../orchestrator/src/orchestrator/defs/sensors/ths_index_sensor.py)的单日判断和[文件提升](../../orchestrator/src/orchestrator/defs/io/ths_index.py)供两项快照共用。列表仍独立运行，使用 `index_topic / partition / partition_registration` 和 `index_topic / raw_silver / asset_update`。列表与成分首日分别由各自合同指定。
+
+## M3 首次应交付日和早间调度
+
+本步只将[列表合同](../../orchestrator/src/orchestrator/defs/run_contracts/ths_index.py)的 `FIRST_DAY` 从未启用时的 `None` 设为 2026-12-14。与[成分合同](dagster-ths-member-onboarding-low-level-design-v1.md)分别配置，使用相同的下一开市日。上海 09:30 保持不变。管理员接受在真实开市日观察源端延迟和缺失，取消事前早晚对账。早间快照只表示采集时点看到的内容。
+
+- 2026-12-12 开发前只读核实正式 DG 上交所 Silver 日历，12 月 11 日开市，12、13 日休市，14、15 日开市。两个作业无运行记录，四个资产都带阻断检查，分区数均为零。两层板块目录及暂存目录同设备，两个数据集均无已有目录。四个传感器停止，每日汇总及刷新已运行。
+- CodeGraph 的 explore、callers、callees、impact 和源码核查覆盖两个调度入口、资产、每日审计与告警。分区登记、作业申请、资产执行和 [每日目标选择](../../orchestrator/src/orchestrator/defs/daily_data_audit/registry.py)都读取同一首日。无新配置项，不改源合同、Prod、API 或前端。默认 STOPPED 保持不变。首日配置随部署生效，**停止采集不会暂停已生效的每日考核**。首日未交付按缺失处理，不推迟日期掩盖缺口。
+- 复用第 4 至 6 节。开市日只登记当天一个分区。到时在当日分区、日历、交付与已有运行检查通过后，发起一个作业、一次列表请求，生成两份文件和两项检查。失败按原运行检查点恢复。完整材料可用时不重取，否则仅当日可重新采集。最终只查当日两层文件和对应检查，隔离耗时依据见开发后独立复核，不推算实际到齐时刻。
+- 验收使用[隔离测试](../../orchestrator/tests/test_ths_member.py)和[列表专项](../../orchestrator/tests/test_ths_index.py)。按已核验日历构造临时输入，使用真实首日配置、独立 Dagster 实例、模拟时间与传输。覆盖首次应交付日之前、休市、09:30 前后、同日重复触发、次日零点审计和下一开市日。正式启用后另核对实际运行，不用模拟结果替代。
+- 正式发布另行确认。重载 `orchestrator` 会加载该位置的全部工作区代码，须复核同期变更和目标实例。两项均获准写湖和调度后，先启用列表与成分的分区登记，再启用列表与成分的日更传感器。不手工补登历史分区，不增设晚间任务。启用中断先读回各传感器状态，只继续未完成项。有异常时先核对当日运行和已写文件，不重复发起、不删除已交付记录。
+
+### M3 隔离验收和正式操作范围
+
+2026-12-12 已完成首日配置和隔离验收。配置前新增的两项回归分别暴露了首日不登记、截止后不告警。配置后连同列表、成分、午夜汇总、迟到刷新、告警选择、公共下载和每日涨跌停名单共 112 项定向测试通过。修改的 Python 文件通过 Ruff 检查和格式检查。四个传感器保持默认停止。实际开市日到齐时间、正式运行及正式日报待验。
+
+使用 12 月 11、12、14、15、19 日正式 Silver 日历的上交所投影作为隔离输入。11 日开市但早于首日，19 日休市，均不登记。14、15 日通过 [Dagster 传感器测试入口](https://docs.dagster.io/guides/automate/sensors/testing-sensors)分别生成当日分区和运行请求，在临时实例执行。09:29:59 列表不发起作业，09:30 允许发起。不要求整点完成。当天成功后 21:20 再检查未出现第二次采集。若早间停机且当日从未运行，恢复后仍可在当日首次采集。
+
+管理员已于 2026-12-12 19:48:39（上海时间）重载。19:50 只读核实 `orchestrator` 为 LOADED，两个作业和四项阻断检查可见。四个传感器仍为 STOPPED，两个作业无运行记录，四项资产均无已登记分区或物化记录。正式 Lake 的两层板块目录下均无列表或成分目录。尚未到首次应交付日，正式采集和调度待启用。
+
+以下保留重载和启用步骤，当前无需重复重载。工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，本机正式实例目标为 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，GraphQL 入口为 `http://127.0.0.1:3000/graphql`。先核对服务实际使用的实例、工作区改动、日历、路径、同设备和权限。第一步只在获准后重载新首日配置，确认位置为 LOADED，两个作业和四个检查可见且四个传感器仍停止。重载失败即停，不重启服务。
+
+```bash
+curl -fsS -H 'Content-Type: application/json' \
+  --data-binary '{"query":"mutation { reloadRepositoryLocation(repositoryLocationName: \"orchestrator\") { __typename } }"}' \
+  http://127.0.0.1:3000/graphql
+```
+
+第二步须已获准登记分区、启用调度和按日写入两项数据集。仅调用下列四个传感器，每次检查结果为 Sensor 且状态为 RUNNING，再继续下一项。出现错误或结果不明确先只读核实，停止后续操作。由传感器提交正式作业，使用公共下载组件和原有暂存、正式路径，不另外手工触发。
+
+```bash
+start_ths_sensor() {
+  curl -fsS -H 'Content-Type: application/json' \
+    --data-binary "$(jq -nc --arg name "$1" '{
+      query:"mutation($s: SensorSelector!) { startSensor(sensorSelector:$s) { __typename ... on Sensor { name sensorState { status } } } }",
+      variables:{s:{repositoryLocationName:"orchestrator",repositoryName:"__repository__",sensorName:$name}}
+    }')" http://127.0.0.1:3000/graphql |
+    jq -e --arg name "$1" 'select(.errors == null) | .data.startSensor |
+      select(.__typename == "Sensor" and .name == $name and .sensorState.status == "RUNNING")'
+}
+
+start_ths_sensor ths_index_trade_day_partition_sensor &&
+start_ths_sensor ths_member_trade_day_partition_sensor &&
+start_ths_sensor raw_ths_index_update_job_sensor &&
+start_ths_sensor raw_ths_member_update_job_sensor
+```
