@@ -189,3 +189,25 @@ env -u DAGSTER_HOME -u TUSHARE_TOKEN -u TUSHARE_BASE_URL .venv/bin/python3 -I -B
 - 首日发布后继续 38 个月，按月计时合计 1,267.085 秒。连同首日 1.913 秒，共 1,268.998 秒，约 21 分 9 秒。独立全范围审核的 38 个月内计时合计 0.923 秒，不含进程启动、首次目录核对和日历校验，不代表冷缓存耗时。未将文件大小当作物理 I/O。
 - 额外按股票和交易日抽查两层。2026-05-15 金富科技仅在炸板池，05-18 在涨停池、连扳池均标注“3天2板”。12-08 的 `002542.SZ`、`600735.SH` 在涨停池，`603828.SH` 在炸板池。12-11 的 `000721.SZ` 保留两榜。01-05 的 `002076.SZ` 仍未出现，与方案记载的源端缺项一致，没有用价格推断分类。
 - 复跑下载合同、文件与历史测试 30 项通过。正式 DG 使用 PostgreSQL 只读事务核对，结束时本榜单作业运行、分区、资产键和检查记录仍为 0。未启动调度、重载、登记事件或改写日报，未操作 Prod。第 6 节的正式事件数量仍为计划值，M9.4 需另行批准。
+
+## 10. M9.4 正式登记与验收
+
+**范围与依据。** 以第 9 节冻结的计划为准，目标是为正式 DG 补齐 2023-11-01 至 2026-12-11 的同花顺涨跌停榜单历史登记。复核 [execute](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_ths_history.py)、[event_batch](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_ths_history_events.py) 和[实例选择](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)，相关实现沿用 `7d6d16b38`。日期、列或合同变化导致计划不符即停。预检有 1,512 份正式文件，无遗漏或冲突。首日只读预演两层各 86 行，待登记 1 个分区、2 条物化和 2 条检查。初查未发现相同历史进程或活动运行，本榜单的分区、物化、检查均为 0。
+
+**执行边界。** 在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 使用本项目虚拟环境。正式实例为 `/Users/congming/.goldenshare/dagster_home`，使用本机 PostgreSQL 的 `goldenshare_dagster`。预演和终验通过只读连接读取，只有带 `--apply` 的两条命令使用正式 Dagster 实例写入。仅登记 `cn_a_limit_list_ths_trade_days` 以及 `raw_tushare_limit_list_ths`、`silver_limit_list_ths` 的物化与检查，历史结果将在 DG 中可见。只读正式湖、暂存计划和检查点，不下载、不写行情、不改 Prod、日报、作业或传感器。以下命令按授权阶段执行，全范围预演无冲突才登记首日，首日独立验证通过才分月继续。
+
+```sh
+env -u DAGSTER_HOME -u TUSHARE_TOKEN -u TUSHARE_BASE_URL .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history plan --end 2026-12-11
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history events --end 2026-12-11 --first
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history events --end 2026-12-11 --all-months
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history events --end 2026-12-11 --first --apply 2000e59fab75ed16bb11f161b8f88a12dfccaa9f8d9022b985111eed37852c59
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history verify --end 2026-12-11 --first
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history events --end 2026-12-11 --all-months --apply 2000e59fab75ed16bb11f161b8f88a12dfccaa9f8d9022b985111eed37852c59
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.limit_list_ths_history verify --end 2026-12-11 --all-months
+```
+
+**读回与成本。** 每轮按 38 个月串行核对，每月最多 23 日、46 份文件。沿用单个配置好的 DuckDB 连接，禁止溢写。按月核对文件摘要、列和类型、业务键、分类数量、两层内容及 Silver 使用的 Raw 版本，批量读取该月已有分区、物化和检查。全范围预演、登记、终验各覆盖 1,512 份文件，按第 9 节文件大小合计 3 × 26,806,393 = 80,419,179 字节。首日预演、首日登记、首日独立验收、分月登记前复核各另计 2 份文件，共 4 × 22,257 = 89,028 字节。这是按文件大小折算的覆盖量，不能作为物理磁盘读量。另计日历、目录、检查点、摘要核对及事件查询。中断后按同一计划续跑，完整重走分月入口每次另计一轮和一次首日复核，单月复核只读该月的两层文件及首日。
+
+**验收条件。** 先运行隔离历史测试，覆盖中断续跑、失败检查、跨版本绑定和多余分区。正式执行前确认没有并发写入。按月仅补缺项，先分区、再物化、再检查，每步读回。分区越界、版本冲突、检查失败、重复或错绑即停，保留已登记事实。按原计划复核后可继续未完成项，不删改事件。最终用独立只读命令核实每月均无待补项、两层各 138,912 行，并以 PostgreSQL 只读查询交叉核对分区数、物化数、检查成功数及其对应日期、资产和物化 ID。
+
+**执行前核验。** 2026-12-13 复跑 `tests/test_limit_list_ths_history.py`，9 项通过。隔离实例模拟只写完物化便中断，恢复时只补检查，再执行没有待补项。测试还核对了每日审计对正确绑定及 Silver 引用旧 Raw 的不同判断。编排项目 Ruff 致命错误检查、两个历史模块及相关测试的默认检查通过。正式库以只读事务复查 2023-11-01，分区数 0，尚无物化和检查记录。以上覆盖隔离测试与首日预演，全范围预演和正式登记尚待授权。
