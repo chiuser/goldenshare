@@ -8,6 +8,7 @@ from src.biz.queries.wealth.market.date_windows import months_before
 from src.biz.queries.wealth.market.major_etf_monitor.major_etf_net_subscription_query import (
     query_net_subscription,
 )
+from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
 from src.biz.schemas.wealth.market.major_etf_monitor import (
     MajorEtfMonitorResponseDto,
     MajorEtfQuoteDto,
@@ -18,7 +19,7 @@ from src.foundation.clients.local_lake.etf_daily_reader import (
     EtfDailyReadError,
     remaining_etf_read_seconds,
 )
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_major_etf_daily_watchlist
 
 _logger = logging.getLogger(__name__)
 _REQUEST_SECONDS = 5
@@ -26,7 +27,7 @@ _DAILY_COLUMNS = {"trade_date": "DATE", "ts_code": "VARCHAR", "amount": "DOUBLE"
 _BASIC_COLUMNS = {"ts_code": "VARCHAR", "csname": "VARCHAR", "extname": "VARCHAR", "cname": "VARCHAR"}
 
 
-_WATCH_CODES = load_major_etf_watchlist()
+_WATCH_CODES = load_major_etf_daily_watchlist()
 
 _MONITOR_SQL = """
 WITH watchlist AS (
@@ -105,10 +106,10 @@ def query_major_etf_monitor(
     result = MajorEtfMonitorResponseDto(
         status="ready" if trade_date is not None or subscription.status == "ready" else "empty",
         tradeDate=trade_date,
-        oneMonthStartDate=months_before(trade_date, 1) if trade_date is not None else None,
         trend=trend,
         quotes=quotes,
         netSubscription=subscription,
+        **(major_etf_window_starts(trade_date) if trade_date is not None else {}),
     )
     _logger.debug(
         "主要ETF（国家队）监测响应 request_id=%s 行情日=%s 份额日=%s 耗时_ms=%.1f",
@@ -129,7 +130,7 @@ def _read_market(
         if not files:
             return None, [], [], False
         trade_date = max(files)
-        start = months_before(trade_date, 3)
+        start = months_before(trade_date, 12)
         days = sorted(day for day in files if day >= start)
         paths = [str(files[day]) for day in days]
 

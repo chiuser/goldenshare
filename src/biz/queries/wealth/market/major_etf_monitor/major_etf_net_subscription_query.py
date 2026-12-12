@@ -5,13 +5,13 @@ from decimal import Decimal
 import logging
 from time import monotonic
 
-from src.biz.queries.wealth.market.date_windows import months_before
 from src.biz.queries.wealth.market.major_etf_monitor import share_unit_events
+from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
 from src.biz.schemas.wealth.market.major_etf_monitor import (
-    NetSubscriptionDayDto,
     NetSubscriptionDto,
     NetSubscriptionLatestDto,
     NetSubscriptionMissingReason,
+    NetSubscriptionTrendPointDto,
 )
 from src.foundation.clients.local_lake.etf_daily_reader import (
     EtfDailyLakeReader,
@@ -38,6 +38,8 @@ WITH watchlist AS (
     SELECT unnest(?::DATE[]) AS trade_day, unnest(?::DATE[]) AS previous_day
 ), confirmed_changes AS (
     SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::DATE[]) AS trade_day
+), bounds AS (
+    SELECT ?::DATE AS one_start, ?::DATE AS three_start, ?::DATE AS six_start
 ), observations AS MATERIALIZED (
     SELECT file_day, ts_code, count(*) AS row_count,
            count(*) FILTER (
@@ -83,27 +85,49 @@ WITH watchlist AS (
            count(*) FILTER (WHERE share_delta < 0) AS redemptions,
            count(*) FILTER (WHERE share_delta = 0) AS unchanged
     FROM amounts GROUP BY trade_day
+), cumulative AS (
+    SELECT daily.*,
+           CASE WHEN trade_day >= one_start AND count(amount_wan) OVER one_month = count(*) OVER one_month
+                THEN sum(amount_wan) OVER one_month END AS cumulative_one,
+           CASE WHEN trade_day >= three_start AND count(amount_wan) OVER three_months = count(*) OVER three_months
+                THEN sum(amount_wan) OVER three_months END AS cumulative_three,
+           CASE WHEN trade_day >= six_start AND count(amount_wan) OVER six_months = count(*) OVER six_months
+                THEN sum(amount_wan) OVER six_months END AS cumulative_six,
+           CASE WHEN count(amount_wan) OVER one_year = count(*) OVER one_year
+                THEN sum(amount_wan) OVER one_year END AS cumulative_year
+    FROM daily CROSS JOIN bounds
+    WINDOW
+        one_month AS (PARTITION BY trade_day >= one_start ORDER BY trade_day ROWS UNBOUNDED PRECEDING),
+        three_months AS (PARTITION BY trade_day >= three_start ORDER BY trade_day ROWS UNBOUNDED PRECEDING),
+        six_months AS (PARTITION BY trade_day >= six_start ORDER BY trade_day ROWS UNBOUNDED PRECEDING),
+        one_year AS (ORDER BY trade_day ROWS UNBOUNDED PRECEDING)
 ), recent AS (
-    SELECT amount_wan FROM daily ORDER BY trade_day DESC LIMIT 5
+    SELECT amount_wan, row_number() OVER (ORDER BY trade_day DESC) AS ordinal
+    FROM daily ORDER BY trade_day DESC LIMIT 20
+), recent_totals AS (
+    SELECT count(amount_wan) FILTER (WHERE ordinal <= 5) AS five_count,
+           CASE WHEN five_count = 5 THEN sum(amount_wan) FILTER (WHERE ordinal <= 5) END AS five_amount,
+           count(amount_wan) AS twenty_count,
+           CASE WHEN twenty_count = 20 THEN sum(amount_wan) END AS twenty_amount
+    FROM recent
 )
 SELECT (
     SELECT list(struct_pack(
         tradeDate := trade_day, amount_wan := amount_wan, amountCoverageCount := amount_coverage,
         shareChangeCoverageCount := share_coverage, subscriptionCount := subscriptions,
-        redemptionCount := redemptions, unchangedCount := unchanged
-    ) ORDER BY trade_day) FROM daily
+        redemptionCount := redemptions, unchangedCount := unchanged,
+        cumulative_one := cumulative_one, cumulative_three := cumulative_three,
+        cumulative_six := cumulative_six, cumulative_year := cumulative_year
+    ) ORDER BY trade_day) FROM cumulative
 ), (
     SELECT list(struct_pack(ts_code := ts_code, amount_wan := amount_wan, reason := missing_reason))
     FROM amounts WHERE trade_day = (SELECT max(trade_day) FROM calendar)
-), (
-    SELECT CASE WHEN count(amount_wan) = 5 THEN sum(amount_wan) END FROM recent
-), (
-    SELECT count(amount_wan) FROM recent
-), (
+), five_amount, five_count, twenty_amount, twenty_count, (
     SELECT count(*) FILTER (WHERE row_count > 1) FROM observations
 ), (
     SELECT count(*) FILTER (WHERE wrong_dates > 0) FROM observations
 )
+FROM recent_totals
 """
 
 
@@ -140,7 +164,8 @@ def query_net_subscription(
         if not files:
             return NetSubscriptionDto(status="empty"), {}
         share_day = max(files)
-        start = months_before(share_day, 3)
+        starts = major_etf_window_starts(share_day)
+        start = starts["oneYearStartDate"]
         listing_ms = (monotonic() - started_at) * 1000
 
         stage = "ETF 份额交易日历核对"
@@ -157,11 +182,12 @@ def query_net_subscription(
             for event in share_unit_events.CONFIRMED_SHARE_UNIT_CHANGES
             if event.ts_code in codes and start <= event.share_unit_change_trade_date <= share_day
         })
-        [(points, amounts, five, five_count, duplicate_keys, wrong_date_keys)] = reader.query_parquet(
+        [(points, amounts, five, five_count, twenty, twenty_count, duplicate_keys, wrong_date_keys)] = reader.query_parquet(
             _SHARE_SQL,
             [
                 list(codes), paths, input_days, actual_days, previous_days,
-                [code for code, _ in events], [day for _, day in events], paths,
+                [code for code, _ in events], [day for _, day in events],
+                starts["oneMonthStartDate"], starts["threeMonthStartDate"], starts["sixMonthStartDate"], paths,
             ],
             columns_by_file={files[day]: _SHARE_COLUMNS for day in input_days},
             deadline=deadline,
@@ -175,16 +201,27 @@ def query_net_subscription(
         stage = "ETF 份额响应"
         trend = []
         for point in points:
-            amount_wan = point.pop("amount_wan")
-            trend.append(NetSubscriptionDayDto(**point, netSubscriptionAmountYuan=_to_yuan(amount_wan)))
+            point["netSubscriptionAmountYuan"] = _to_yuan(point.pop("amount_wan"))
+            one = _to_yuan(point.pop("cumulative_one"))
+            three = _to_yuan(point.pop("cumulative_three"))
+            six = _to_yuan(point.pop("cumulative_six"))
+            year = _to_yuan(point.pop("cumulative_year"))
+            trend.append(NetSubscriptionTrendPointDto(
+                **point,
+                oneMonthCumulativeNetSubscriptionAmountYuan=one,
+                threeMonthCumulativeNetSubscriptionAmountYuan=three,
+                sixMonthCumulativeNetSubscriptionAmountYuan=six,
+                oneYearCumulativeNetSubscriptionAmountYuan=year,
+            ))
         latest = NetSubscriptionLatestDto(
-            **trend[-1].model_dump(),
+            **points[-1],
             fiveTradeDayNetSubscriptionAmountYuan=_to_yuan(five),
             fiveTradeDayCoverageCount=five_count,
+            twentyTradeDayNetSubscriptionAmountYuan=_to_yuan(twenty),
+            twentyTradeDayCoverageCount=twenty_count,
         )
         result = NetSubscriptionDto(
-            status="ready", shareTradeDate=share_day, oneMonthStartDate=months_before(share_day, 1),
-            trend=trend, latest=latest,
+            status="ready", shareTradeDate=share_day, trend=trend, latest=latest, **starts,
         )
         latest_amounts = {row["ts_code"]: (_to_yuan(row["amount_wan"]), row["reason"]) for row in amounts}
         remaining_etf_read_seconds(deadline)

@@ -15,6 +15,7 @@ from src.app.dependencies import get_db_session
 from src.app.exceptions import install_exception_handlers
 from src.app.web.middleware import RequestIdMiddleware
 from src.biz.queries.wealth.market.major_etf_monitor import share_unit_events
+from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
 from src.foundation.clients.local_lake import etf_daily_reader
 from src.foundation.clients.local_lake.reference_data_reader import LakeTradeCalendarReader
 from src.foundation.config.settings import Settings, get_settings
@@ -22,16 +23,27 @@ from src.foundation.config.settings import Settings, get_settings
 _PATH = "/api/v1/wealth/market/major-etf-monitor"
 _TODAY = date(2026, 3, 31)
 _START = date(2025, 12, 31)
+_YEAR_START = date(2025, 3, 31)
+_YEAR_SEED = date(2025, 3, 28)
 _CODES = (
-    "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH", "510500.SH", "512500.SH",
-    "512100.SH", "159845.SZ", "560010.SH", "159629.SZ", "159915.SZ", "159977.SZ", "588000.SH",
+    "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH", "510180.SH", "510500.SH", "512500.SH",
+    "512100.SH", "159845.SZ", "560010.SH", "159629.SZ", "159915.SZ", "159977.SZ", "588000.SH", "588080.SH",
 )
 _OUTSIDER = "511360.SH"
 _SNAPSHOT = "a" * 64
-_EMPTY_NET = {"status": "empty", "shareTradeDate": None, "oneMonthStartDate": None, "trend": [], "latest": None}
+_WINDOWS = {
+    "oneMonthStartDate": "2026-02-28", "threeMonthStartDate": "2025-12-31",
+    "sixMonthStartDate": "2025-09-30", "oneYearStartDate": "2025-03-31",
+}
+_EMPTY_WINDOWS = dict.fromkeys(_WINDOWS)
+_CUMULATIVE_KEYS = (
+    "oneMonthCumulativeNetSubscriptionAmountYuan", "threeMonthCumulativeNetSubscriptionAmountYuan",
+    "sixMonthCumulativeNetSubscriptionAmountYuan", "oneYearCumulativeNetSubscriptionAmountYuan",
+)
+_EMPTY_NET = {"status": "empty", "shareTradeDate": None, **_EMPTY_WINDOWS, "trend": [], "latest": None}
 _NO_SHARE = {"netSubscriptionAmountYuan": None, "netSubscriptionMissingReason": None}
 _EMPTY = {
-    "status": "empty", "tradeDate": None, "oneMonthStartDate": None, "trend": [], "quotes": [],
+    "status": "empty", "tradeDate": None, **_EMPTY_WINDOWS, "watchlistCount": 16, "trend": [], "quotes": [],
     "netSubscription": _EMPTY_NET,
 }
 _UNAVAILABLE = "MAJOR_ETF_MONITOR_SOURCE_UNAVAILABLE"
@@ -111,6 +123,7 @@ def lake(tmp_path):
         (_CODES[3], " ", None, ""),
         (_OUTSIDER, "名单外", None, None),
     ])
+    _write_daily(_daily_path(root, _YEAR_START), _YEAR_START, _rows(_CODES, amount=150))
     _write_daily(_daily_path(root, _START), _START, [*_rows(reversed(_CODES)), *_rows([_OUTSIDER], amount=10**9)])
     partial_day = date(2026, 1, 5)
     _write_daily(_daily_path(root, partial_day), partial_day, _rows(_CODES[:-1]))
@@ -119,7 +132,7 @@ def lake(tmp_path):
     zero_day = date(2026, 3, 2)
     _write_daily(_daily_path(root, zero_day), zero_day, _rows(_CODES, amount=0))
     _write_daily(current, _TODAY, [*_rows([_OUTSIDER], amount=10**9), *reversed(_latest_rows())])
-    for day in [date(2025, 12, 30), date(2026, 4, 1)]:
+    for day in [_YEAR_SEED, date(2026, 4, 1)]:
         # These files would fail even schema inspection if they entered the query.
         path = _daily_path(root, day)
         path.parent.mkdir(parents=True)
@@ -239,14 +252,15 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     data = response.json()
     assert data == {
-        "status": "ready", "tradeDate": "2026-03-31", "oneMonthStartDate": "2026-02-28",
+        "status": "ready", "tradeDate": "2026-03-31", **_WINDOWS, "watchlistCount": 16,
         "netSubscription": _EMPTY_NET,
         "trend": [
-            {"tradeDate": "2025-12-31", "amountYuan": 1_400_000.0},
+            {"tradeDate": "2025-03-31", "amountYuan": 2_400_000.0},
+            {"tradeDate": "2025-12-31", "amountYuan": 1_600_000.0},
             {"tradeDate": "2026-01-05", "amountYuan": None},
             {"tradeDate": "2026-02-27", "amountYuan": None},
             {"tradeDate": "2026-03-02", "amountYuan": 0.0},
-            {"tradeDate": "2026-03-31", "amountYuan": 1_434_500.0},
+            {"tradeDate": "2026-03-31", "amountYuan": 1_634_500.0},
         ],
         "quotes": [
             {"tsCode": _CODES[0], "name": "沪深300ETF", "closePrice": 4.125, "priceChangePct": -0.28,
@@ -261,12 +275,12 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
         ],
     }
     assert request_api.requests == [{"day": "2026-03-31"}]
-    days = [date(2025, 12, 31), date(2026, 1, 5), date(2026, 2, 27), date(2026, 3, 2), _TODAY]
+    days = [_YEAR_START, _START, date(2026, 1, 5), date(2026, 2, 27), date(2026, 3, 2), _TODAY]
     assert request_api.reads == [(*(_daily_path(lake.root, day) for day in days), lake.basic)]
     assert request_api.calendar_reads == []
 
 
-def test_partial_latest_keeps_all_14_rows_and_does_not_report_a_partial_sum(request_api, lake):
+def test_partial_latest_keeps_all_16_rows_and_does_not_report_a_partial_sum(request_api, lake):
     _write_daily(lake.current, _TODAY, _latest_rows()[1:])
     data = request_api.client.get(_PATH).json()
     assert data["status"] == "ready" and data["tradeDate"] == "2026-03-31"
@@ -283,9 +297,9 @@ def test_latest_with_no_matches_preserves_history_without_backdating_quotes(requ
     _write_daily(lake.current, _TODAY, _rows([_OUTSIDER]))
     data = request_api.client.get(_PATH).json()
     assert data["status"] == "ready" and data["tradeDate"] == "2026-03-31" and data["quotes"] == []
-    assert data["trend"][0] == {"tradeDate": "2025-12-31", "amountYuan": 1_400_000.0}
+    assert data["trend"][0] == {"tradeDate": "2025-03-31", "amountYuan": 2_400_000.0}
     assert data["trend"][-1] == {"tradeDate": "2026-03-31", "amountYuan": None}
-    for day in (_START, date(2026, 3, 2)):
+    for day in (_YEAR_START, _START, date(2026, 3, 2)):
         _daily_path(lake.root, day).unlink()
     assert request_api.client.get(_PATH).json() == _EMPTY
 
@@ -319,7 +333,7 @@ def test_bad_quote_columns_of_other_etfs_and_historical_prices_do_not_block(requ
     _write_daily(_daily_path(lake.root, _START), _START, [(code, None, None, 100) for code in _CODES])
     _write_daily(lake.current, _TODAY, [*_latest_rows(), (_OUTSIDER, None, None, -1)])
     result = request_api.client.get(_PATH)
-    assert result.status_code == 200 and result.json()["trend"][0]["amountYuan"] == 1_400_000.0
+    assert result.status_code == 200 and result.json()["trend"][1]["amountYuan"] == 1_600_000.0
 
 
 def test_duplicate_target_name_and_dg_reference_errors_are_reported_and_retry_recovers(request_api, lake, caplog):
@@ -388,8 +402,8 @@ _TEST_SHARE_DAYS = tuple(date(2026, 3, day) for day in (24, 25, 26, 27, 30, 31))
 @pytest.fixture
 def share_history(lake):
     days = []
-    start = date(2025, 12, 30)
-    previous = date(2025, 12, 29)
+    start = _YEAR_SEED
+    previous = date(2025, 3, 27)
     for offset in range((_TODAY - start).days + 1):
         day = start + timedelta(days=offset)
         # Weekday fixture with an explicit New Year's closure.
@@ -407,7 +421,7 @@ def share_history(lake):
         ]
         inputs[day] = rows
         _write_shares(_share_path(lake.root, day), [*reversed(rows), (raw_date, _OUTSIDER, 10_000 * (i + 1), 1000)])
-    for excluded in (date(2025, 12, 28), date(2026, 3, 29), date(2026, 4, 1)):
+    for excluded in (date(2025, 3, 27), date(2026, 3, 29), date(2026, 4, 1)):
         path = _share_path(lake.root, excluded)
         path.parent.mkdir(parents=True)
         path.write_text("out of range or closed day")
@@ -418,29 +432,99 @@ def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, sha
     data = request_api.client.get(_PATH).json()
     net = data["netSubscription"]
     assert data["tradeDate"] == net["shareTradeDate"] == "2026-03-31"
-    assert net["status"] == "ready" and net["oneMonthStartDate"] == "2026-02-28"
-    assert data["oneMonthStartDate"] == "2026-02-28"
+    assert net["status"] == "ready"
+    assert {key: net[key] for key in _WINDOWS} == {key: data[key] for key in _WINDOWS} == _WINDOWS
     assert [point["tradeDate"] for point in net["trend"]] == [
-        row[1].isoformat() for row in share_history.calendar if row[2] and row[1] >= _START
+        row[1].isoformat() for row in share_history.calendar if row[2] and row[1] >= _YEAR_START
     ]
     assert len(net["trend"]) < len(share_history.calendar)
     assert net["trend"][-6]["netSubscriptionAmountYuan"] is None
     assert net["latest"] == {
         "tradeDate": "2026-03-31", "netSubscriptionAmountYuan": 60_000.0,
-        "amountCoverageCount": 14, "shareChangeCoverageCount": 14, "subscriptionCount": 1, "redemptionCount": 1,
-        "unchangedCount": 12, "fiveTradeDayNetSubscriptionAmountYuan": 300_000.0, "fiveTradeDayCoverageCount": 5,
+        "amountCoverageCount": 16, "shareChangeCoverageCount": 16, "subscriptionCount": 1, "redemptionCount": 1,
+        "unchangedCount": 14, "fiveTradeDayNetSubscriptionAmountYuan": 300_000.0, "fiveTradeDayCoverageCount": 5,
+        "twentyTradeDayNetSubscriptionAmountYuan": None, "twentyTradeDayCoverageCount": 5,
     }
     assert net["trend"][-5] == {
-        key: value for key, value in net["latest"].items() if not key.startswith("fiveTradeDay")
-    } | {"tradeDate": "2026-03-25"}
+        key: value for key, value in net["latest"].items() if not key.startswith(("fiveTradeDay", "twentyTradeDay"))
+    } | {"tradeDate": "2026-03-25", **dict.fromkeys(_CUMULATIVE_KEYS)}
     assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
-    assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 12)]
-    assert [row["netSubscriptionMissingReason"] for row in data["quotes"]] == [None] * 14
+    assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 14)]
+    assert [row["netSubscriptionMissingReason"] for row in data["quotes"]] == [None] * 16
     assert request_api.reads[-1] == tuple(_share_path(lake.root, day) for day in _TEST_SHARE_DAYS)
     assert request_api.requests == [{"day": "2026-03-31"}]
     [calendar] = request_api.calendar_reads
-    assert (calendar["exchange"], calendar["start"], calendar["end"]) == ("SSE", _START, _TODAY)
+    assert (calendar["exchange"], calendar["start"], calendar["end"]) == ("SSE", _YEAR_START, _TODAY)
     assert calendar["timeout_seconds"] <= 5
+
+
+def test_year_window_clamps_leap_day_in_previous_year():
+    assert major_etf_window_starts(date(2024, 2, 29)) == {
+        "oneMonthStartDate": date(2024, 1, 29),
+        "threeMonthStartDate": date(2023, 11, 29),
+        "sixMonthStartDate": date(2023, 8, 29),
+        "oneYearStartDate": date(2023, 2, 28),
+    }
+
+
+def test_four_cumulative_windows_and_twenty_day_summary(request_api, lake, share_history):
+    march = [day for _, day, opened, _ in share_history.calendar if opened and day.year == 2026 and day.month == 3]
+    six_month_start = date(2025, 9, 30)
+    open_days = [_YEAR_SEED, _YEAR_START, six_month_start, _START, date(2026, 2, 27), *march]
+    previous = date(2025, 3, 27)
+    calendar = []
+    for _, day, _, _ in share_history.calendar:
+        opened = day in open_days
+        calendar.append(("SSE", day, opened, previous))
+        if opened:
+            previous = day
+    _write_calendar(lake.root, calendar)
+
+    # Only one ETF gains a share unit per open day at NAV 1. The last day is flat.
+    inputs = {}
+    for i, day in enumerate(open_days):
+        share = 100 + i - (day == _TODAY)
+        rows = [(day.strftime("%Y%m%d"), code, share if n == 0 else 100, 1) for n, code in enumerate(_CODES)]
+        inputs[day] = rows
+        _write_shares(_share_path(lake.root, day), rows)
+
+    def read_net():
+        response = request_api.client.get(_PATH)
+        assert response.status_code == 200
+        return response.json()["netSubscription"]
+
+    def cumulative(point):
+        return [point[key] for key in _CUMULATIVE_KEYS]
+
+    net = read_net()
+    assert cumulative(net["trend"][0]) == [None, None, None, 10_000]
+    assert cumulative(net["trend"][1]) == [None, None, 10_000, 20_000]
+    assert cumulative(net["trend"][2]) == [None, 10_000, 20_000, 30_000]
+    assert cumulative(net["trend"][4]) == [10_000, 30_000, 40_000, 50_000]
+    assert cumulative(net["trend"][-1]) == [210_000, 230_000, 240_000, 250_000]
+    assert net["latest"]["netSubscriptionAmountYuan"] == 0
+    assert net["latest"]["fiveTradeDayNetSubscriptionAmountYuan"] == 40_000
+    assert net["latest"]["twentyTradeDayNetSubscriptionAmountYuan"] == 190_000
+    assert net["latest"]["twentyTradeDayCoverageCount"] == 20
+
+    def mask_nav(day):
+        first, *remaining = inputs[day]
+        _write_shares(_share_path(lake.root, day), [(*first[:3], None), *remaining])
+
+    mask_nav(six_month_start)
+    net = read_net()
+    assert net["trend"][1]["netSubscriptionAmountYuan"] is None
+    assert net["trend"][2]["netSubscriptionAmountYuan"] == 10_000
+    assert cumulative(net["trend"][-1]) == [210_000, 230_000, None, None]
+    assert net["latest"]["twentyTradeDayNetSubscriptionAmountYuan"] == 190_000
+
+    mask_nav(date(2026, 3, 16))
+    net = read_net()
+    assert cumulative(net["trend"][-1]) == [None, None, None, None]
+    assert net["latest"]["netSubscriptionAmountYuan"] == 0
+    assert net["latest"]["fiveTradeDayNetSubscriptionAmountYuan"] == 40_000
+    assert net["latest"]["twentyTradeDayNetSubscriptionAmountYuan"] is None
+    assert net["latest"]["twentyTradeDayCoverageCount"] == 19
 
 
 @pytest.mark.parametrize("later", ["quote", "share"])
@@ -451,8 +535,6 @@ def test_quote_and_share_dates_are_independent(request_api, lake, share_history,
         latest_quote = date(2026, 3, 30)
         earlier = _daily_path(lake.root, latest_quote)
         _write_daily(earlier, latest_quote, _latest_rows())
-        # This fixture file is in range when the quote date moves one day earlier.
-        _write_daily(_daily_path(lake.root, date(2025, 12, 30)), date(2025, 12, 30), _rows(_CODES))
         lake.current.unlink()
         request_api.reference.update(day=latest_quote.isoformat(), daily=str(earlier))
     result = request_api.client.get(_PATH)
@@ -460,7 +542,9 @@ def test_quote_and_share_dates_are_independent(request_api, lake, share_history,
     data = result.json()
     assert data["tradeDate"] == ("2026-03-31" if later == "quote" else "2026-03-30")
     assert data["netSubscription"]["shareTradeDate"] == ("2026-03-30" if later == "quote" else "2026-03-31")
-    assert len(data["quotes"]) == 14
+    assert len(data["quotes"]) == 16
+    assert data["oneYearStartDate"] == ("2025-03-31" if later == "quote" else "2025-03-30")
+    assert data["netSubscription"]["oneYearStartDate"] == ("2025-03-30" if later == "quote" else "2025-03-31")
 
 
 @pytest.mark.parametrize("keep_snapshot", [False, True])
@@ -482,9 +566,9 @@ def test_share_only_returns_fixed_quotes_and_existing_names_if_available(request
 
 
 @pytest.mark.parametrize(("fault", "reason", "direction_coverage"), [
-    ("missing", "shareUnavailable", 13), ("duplicate", "shareUnavailable", 13),
-    ("bad_date", "shareUnavailable", 13), ("date_mismatch", "shareUnavailable", 13),
-    ("zero_share", "shareUnavailable", 13), ("missing_nav", "navUnavailable", 14), ("zero_nav", "navUnavailable", 14),
+    ("missing", "shareUnavailable", 15), ("duplicate", "shareUnavailable", 15),
+    ("bad_date", "shareUnavailable", 15), ("date_mismatch", "shareUnavailable", 15),
+    ("zero_share", "shareUnavailable", 15), ("missing_nav", "navUnavailable", 16), ("zero_nav", "navUnavailable", 16),
 ])
 def test_invalid_one_share_row_keeps_latest_day_and_masks_totals(
     request_api, lake, share_history, caplog, fault, reason, direction_coverage,
@@ -503,7 +587,7 @@ def test_invalid_one_share_row_keeps_latest_day_and_masks_totals(
     data = request_api.client.get(_PATH).json()
     net = data["netSubscription"]
     assert net["status"] == "ready" and net["shareTradeDate"] == _TODAY.isoformat()
-    assert net["latest"]["amountCoverageCount"] == 13
+    assert net["latest"]["amountCoverageCount"] == 15
     assert net["latest"]["shareChangeCoverageCount"] == direction_coverage
     assert net["latest"]["netSubscriptionAmountYuan"] is None
     assert net["latest"]["fiveTradeDayNetSubscriptionAmountYuan"] is None
@@ -553,26 +637,27 @@ def test_prior_nav_not_required_and_true_zero_is_not_missing(request_api, lake, 
     day, code, _, _ = share_history.inputs[latest][0]
     _write_shares(_share_path(lake.root, latest), [(day, code, pshare + 1, 2), *share_history.inputs[latest][1:]])
     data = request_api.client.get(_PATH).json()
-    assert data["netSubscription"]["latest"]["amountCoverageCount"] == 14
+    assert data["netSubscription"]["latest"]["amountCoverageCount"] == 16
     assert data["netSubscription"]["latest"]["netSubscriptionAmountYuan"] == 0
     assert data["netSubscription"]["latest"]["fiveTradeDayCoverageCount"] == 4
     assert data["quotes"][0]["netSubscriptionAmountYuan"] == 20_000.0
 
 
 def test_first_open_date_reads_its_seed_and_small_nonzero_amount_keeps_direction(request_api, lake, share_history):
-    seed = date(2025, 12, 30)
+    seed = _YEAR_SEED
     _write_shares(_share_path(lake.root, seed), [(seed.strftime("%Y%m%d"), code, 100, 2) for code in _CODES])
-    _write_shares(_share_path(lake.root, _START), [
-        (_START.strftime("%Y%m%d"), code, "100.000001" if i == 0 else 100, 2)
+    _write_shares(_share_path(lake.root, _YEAR_START), [
+        (_YEAR_START.strftime("%Y%m%d"), code, "100.000001" if i == 0 else 100, 2)
         for i, code in enumerate(_CODES)
     ])
     net = request_api.client.get(_PATH).json()["netSubscription"]
     assert net["trend"][0] == {
-        "tradeDate": _START.isoformat(), "netSubscriptionAmountYuan": 0.02,
-        "amountCoverageCount": 14, "shareChangeCoverageCount": 14, "subscriptionCount": 1,
-        "redemptionCount": 0, "unchangedCount": 13,
+        "tradeDate": _YEAR_START.isoformat(), "netSubscriptionAmountYuan": 0.02,
+        "amountCoverageCount": 16, "shareChangeCoverageCount": 16, "subscriptionCount": 1,
+        "redemptionCount": 0, "unchangedCount": 15,
+        **dict.fromkeys(_CUMULATIVE_KEYS[:-1]), "oneYearCumulativeNetSubscriptionAmountYuan": 0.02,
     }
-    assert request_api.reads[-1][:2] == (_share_path(lake.root, seed), _share_path(lake.root, _START))
+    assert request_api.reads[-1][:2] == (_share_path(lake.root, seed), _share_path(lake.root, _YEAR_START))
 
 
 def test_share_deadline_does_not_discard_successful_quote_query(request_api, monkeypatch):
@@ -602,7 +687,7 @@ def test_confirmed_event_affects_only_the_cross_unit_comparison(request_api, lak
     net = data["netSubscription"]
     masked = net["trend"][-2]
     assert masked["netSubscriptionAmountYuan"] is None
-    assert masked["amountCoverageCount"] == masked["shareChangeCoverageCount"] == 13
+    assert masked["amountCoverageCount"] == masked["shareChangeCoverageCount"] == 15
     assert masked["subscriptionCount"] == 0
     assert net["latest"]["netSubscriptionAmountYuan"] == 0.0
     assert net["latest"]["fiveTradeDayCoverageCount"] == 4
