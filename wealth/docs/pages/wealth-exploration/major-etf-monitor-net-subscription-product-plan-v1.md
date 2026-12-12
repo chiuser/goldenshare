@@ -2,7 +2,7 @@
 
 **2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
-**2026-12-12，四档桌面版已通过阶段二独立审计，待整体本机验收。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)，接口对账和桌面验证见 [LLD §14.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-1-audit) 与 [§14.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-2-audit)。§1–6 保留首版已验收口径。
+**2026-12-12，管理员确认四档桌面版整体验收通过，本轮需求收尾。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)，接口对账和桌面验证见 [LLD §14.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-1-audit) 与 [§14.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-2-audit)，验收结论见 [§14.10](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-3-acceptance)。§1–6 保留首版已验收口径。
 
 ## 1. 目标和范围
 
@@ -92,7 +92,7 @@
 | 缺数 | 区间内首次缺单日合计时，折线在前一个有效交易日结束，当日及其后的区间累计显示「—」。后续已恢复的单日柱继续画。图例旁注明首次缺数日期和最后可累计日期。若首日即缺，显示「区间累计缺数」并留空整条线。切换到起点在缺数日之后的短区间时，从短区间的首日正常累计。有效的零继续参与计算。 |
 | 指标卡 | 近 20 个交易日累计取截至份额数据日的最近 20 个 SSE 开市日。全部日合计有效时才显示累计，有缺数时显示「—」和有效天数。有效零计入天数。近 5 个交易日同样取其固定日数。 |
 | 右表排序 | 默认按 16 只日线名单顺序。可对涨跌幅、成交额、估算净申购额按原值排序，同列依次降序、升序、恢复默认。缺值始终置后，同值沿用名单顺序。日期选择、图表区间和排序各自独立。 |
-| 数据与接口 | `major-etf-monitor` 当前最多返回 3 个月。本增量拟把一次本地请求的最大窗口扩到 1 年，由服务端从同一批每日合计生成四个区间的累计，切换时直接使用已有响应。无新增数据集、源请求、DG 写入或 Prod 连接。是否沿用一次请求由现有 5 秒时限下的真实页面验收决定。 |
+| 数据与接口 | `major-etf-monitor` 的单次本地请求覆盖最长 1 年。服务端从同一批每日合计生成四个区间的累计，切换直接使用已有响应。实际本机联调达到 5 秒时限。无新增数据集、源请求、DG 写入或 Prod 连接。 |
 
 例如第一天净申购 10 亿元，第二天净赎回 3 亿元，第三天缺数，第四天净申购 5 亿元。累计读数是 `+10、+7、—、—` 亿元，第四天仍有 `+5` 亿元的单日柱。
 
@@ -102,4 +102,4 @@
 
 1. 阶段一交付本机后端和 API。按 [累计折线 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-cumulative-lld) 先确认实现、消费者与读取预算，再开发。独立复算真实 DG 的四档首日、末日及共同日期、20 日摘要、覆盖和缺数，实测最长窗口的本机 API。对账完成并经管理员确认后交接前端。
 2. 阶段二交付已确认的桌面 Figma。对齐 16 只覆盖、四档、双轴、卡片和排序，并验证切换零新增请求。
-3. 阶段三用本机页面和真实 DG 完整验收。核对页面首载、两类数据日、异常和缺数展示，管理员验收后收尾。
+3. 阶段三本机页面整体验收通过，管理员已确认。已确认范围内无剩余开发任务。 [验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-3-acceptance)

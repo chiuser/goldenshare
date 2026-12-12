@@ -1,10 +1,10 @@
 # 财势探查｜主要ETF（国家队）净申赎监测 LLD v1
 
-**本机桌面页和 API 已验收。每日自动筛查已通过开发审计，待正式 DG 接续验证。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。本机验收见[§10](#major-etf-net-subscription-page-acceptance)，筛查开发审计见[§12](#major-etf-share-unit-screening-audit)。
+**首版桌面页、API 及正式 DG 每日自动筛查接续均已验收。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。首版本机验收见[§10](#major-etf-net-subscription-page-acceptance)，正式筛查接续验收见[§13.1](#major-etf-share-unit-screening-formal-acceptance)。
 
 **2026-12-12，Figma 与阶段一开发边界已确认。** [§14](#major-etf-net-subscription-cumulative-lld)定义新增接口字段、实现与验收。§1–13 描述首版及其验收记录。
 
-**阶段一与阶段二均已通过独立审计。** API 对账和耗时见 [§14.7](#major-etf-four-ranges-phase-1-audit)，桌面交互及真实浏览器确认见 [§14.9](#major-etf-four-ranges-phase-2-audit)。阶段三待整体本机验收。
+**四档桌面版已通过阶段三整体验收。** API 对账和耗时见 [§14.7](#major-etf-four-ranges-phase-1-audit)，桌面交互及真实浏览器确认见 [§14.9](#major-etf-four-ranges-phase-2-audit)，管理员验收及收尾见 [§14.10](#major-etf-four-ranges-phase-3-acceptance)。
 
 ## 1. 代码落点和读写边界
 
@@ -429,3 +429,11 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 | 请求、构建与回归 | 两个真实样本各访问一次日线监测、全市场 ETF 和分钟成交额接口，均为 HTTP 200。切档、排序、悬停和键盘读数零新增请求。修正累计线样式后，浏览器复核计算样式为金色，提示框完整显示。最终两次从页面导航到监测区可读约 0.97、0.38 秒，无控制台错误。类型检查和默认、`local-dg` 构建通过。Wealth 全量回归 197 个文件、1,818 项通过。 |
 
 本阶段交付范围达成。阶段三使用本机页面做整体验收。
+
+<a id="major-etf-four-ranges-phase-3-acceptance"></a>
+
+### 14.10 阶段三整体验收及收尾
+
+2026-12-12，管理员确认本机页面整体验收通过。本轮收尾覆盖 `310e91a3d` 的日线监测后端与 API，以及 `ed24cc49e` 的四档桌面前端。数据对账、请求次数、耗时和缺数样本以 §14.7、§14.9 的独立审计为准。
+
+已交付 16 只 ETF 的日线行情与净申赎、1 个月／3 个月／6 个月／1 年、区间累计折线、20 日摘要和三列行情排序。日线模块只读 DG 本地数据。盘中实时采集、分钟成交额异动和 DG 每日份额筛查的配置范围仍为原 14 只。已确认范围内无剩余开发任务。
