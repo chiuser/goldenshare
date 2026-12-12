@@ -2,7 +2,7 @@
 
 **本机桌面页和 API 已验收。每日自动筛查已通过开发审计，待正式 DG 接续验证。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。本机验收见[§10](#major-etf-net-subscription-page-acceptance)，筛查开发审计见[§12](#major-etf-share-unit-screening-audit)。
 
-**2026-12-12，区间累计折线待评审。** [§14](#major-etf-net-subscription-cumulative-lld)定义新增接口字段、实现与验收。§1–13 描述首版及其验收记录。
+**2026-12-12，区间累计折线及 6 个月、1 年选项的 Figma 已确认，开发待开工审计和确认。** [§14](#major-etf-net-subscription-cumulative-lld)定义新增接口字段、实现与验收。§1–13 描述首版及其验收记录。
 
 ## 1. 代码落点和读写边界
 
@@ -317,24 +317,26 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 
 <a id="major-etf-net-subscription-cumulative-lld"></a>
 
-## 14. 区间累计净申赎折线 LLD（待评审）
+## 14. 区间累计净申赎折线与四档区间 LLD
 
 ### 14.1 范围和当前实现
 
-实现[方案 §7](./major-etf-monitor-net-subscription-product-plan-v1.md#major-etf-net-subscription-cumulative-plan)的桌面累计折线。复用现有本机 `GET /api/v1/wealth/market/major-etf-monitor`、鉴权、环境开关、DG 正式读取路径与错误语义。只用现有 ETF 份额规模、ETF 日线、ETF 基础信息与沪深 A 股交易日历的页面读链。累计只消费份额链已经形成的每日合计，不加文件、数据集、日历查询、源请求、写入或 Prod 连接。行情、份额日和上游筛查继续用各自现有逻辑。16 只评审稿是视觉基准。名单扩容与累计字段是独立变更，累计分母继承日合计在同一响应中的有效名单。
+实现[方案 §7](./major-etf-monitor-net-subscription-product-plan-v1.md#major-etf-net-subscription-cumulative-plan)的桌面累计折线和四档区间。复用现有本机 `GET /api/v1/wealth/market/major-etf-monitor`、鉴权、环境开关、DG 正式读取路径与错误语义。只用现有 ETF 份额规模、ETF 日线、ETF 基础信息与沪深 A 股交易日历。扩大一次查询的窗口，累计只使用同一查询已算出的每日合计。无新增数据集、查询次数、源请求、写入或 Prod 连接。行情与份额继续各取自己的最新数据日。16 只评审稿是视觉基准，累计分母继承同一响应中日合计的名单。
 
-用 CodeGraph `codegraph_explore` 并按当前文件核对，`query_major_etf_monitor` 调用 `query_net_subscription`，由 `_SHARE_SQL` 生成自然月窗口内逐日完整合计，缺数日也有一行。服务端 `NetSubscriptionDayDto` 当前同时被 `trend` 和 `latest` 复用。Wealth 的 `fetchMajorEtfMonitor` 通过原接口取回整个窗口，`MajorEtfNetSubscription` 截取可见交易日，`MajorEtfNetSubscriptionPlot` 按日期画柱和显示提示。当前没有区间累计字段，也没有专用累计数据源。
+用 CodeGraph `codegraph_explore` 并按当前文件核对，`query_major_etf_monitor` 先用 `_read_market` 读取 3 个月 ETF 日线，再由 `query_net_subscription` 读 3 个月 ETF 份额规模及前一开市日。`_SHARE_SQL` 生成逐日完整合计，缺数日也有一行。`fetchMajorEtfMonitor` 取回整个窗口，`MajorEtfTurnoverChart` 与 `MajorEtfNetSubscription` 只支持 1／3 个月切换，`MajorEtfNetSubscriptionPlot` 按日期画柱和显示提示。当前没有区间累计字段或专用累计数据源。
 
 ### 14.2 服务端计算与契约
 
-- 在 `src/biz/queries/wealth/market/major_etf_monitor/major_etf_net_subscription_query.py` 的 `_SHARE_SQL` 中，沿用 `daily` 的开市日和未舍入的 `amount_wan`。`query_net_subscription` 复用 `months_before(share_day, 1)` 生成截点，同时用于 SQL 和 `oneMonthStartDate`。在同一次查询中增加窗口累计，按 `trade_day` 升序，窗口行范围为起点到当前行，沿用 DuckDB 十进制金额。两个区间都包含各自的首日金额。
-- 3 个月累加完整 `daily`。1 个月只计 `trade_day >= oneMonthStartDate` 的行，在此日期之前一律返回 `null`。分别比较区间前缀内的开市日数与有金额的开市日数，完全相等时取和，否则返回 `null`。SQL 的 `SUM` 会跳过空值，所以必须同时检查两种计数。`0` 计为有金额。完成合计后复用 `_to_yuan` 转为元，显示时才转为亿元并保留两位小数。
-- 在 `src/biz/schemas/wealth/market/major_etf_monitor.py` 增加 `NetSubscriptionTrendPointDto`，继承现有日类型并仅用于 `netSubscription.trend[]`。两个字段均随每个趋势点返回，类型为 `FiniteFloat | None`，单位为元。`latest` 仍用原日字段及原摘要字段，从当日基础字段构造，累计折线字段只在趋势点中出现。根 `trend[]` 仍是成交额序列。空数据、份额不可读时 `netSubscription.trend=[]`。
+1. `major_etf_monitor_query.py` 的 `_read_market` 和 `major_etf_net_subscription_query.py` 的 `query_net_subscription` 各复用 `months_before(as_of, months)`，从本序列的数据日倒推 1、3、6、12 个自然月。以 12 个月闭区间为读取范围，份额从首个开市日之前再取一个开市日的份额值。ETF 日线按原分区序列，ETF 份额规模按 SSE 开市日保留缺位。根对象和 `netSubscription` 各返回自己的 `oneMonthStartDate`、`threeMonthStartDate`、`sixMonthStartDate`、`oneYearStartDate`。当相应序列没有数据日时，这四个日期均为 `null`。
+2. 在 `_SHARE_SQL` 沿用 `daily` 开市日和未舍入的 `amount_wan`。按 `trade_day` 升序，在同一次查询中计算四组区间前缀。1 年从 `daily` 首日起累加，较短区间只计 `trade_day >= 对应截点` 的交易日，在截点前返回 `null`。每个区间分别比较截至当日的开市日数与有金额的开市日数，两数相等时取和。任一开市日缺合计则该点及后续累计为 `null`。`0` 计为有金额。使用 DuckDB 十进制金额，完成后以 `_to_yuan` 转为元，显示时才转亿元并保留两位小数。
+3. 在 `src/biz/schemas/wealth/market/major_etf_monitor.py` 增加 `NetSubscriptionTrendPointDto`，继承现有日类型并仅用于 `netSubscription.trend[]`。四个累计字段均随每个趋势点返回，类型为 `FiniteFloat | None`，单位为元。`latest` 仍由基础日期与日金额字段及原摘要字段生成。根 `trend[]` 仍为成交额序列。空数据、份额不可读时 `netSubscription.trend=[]`。
 
 | 新字段 | 每个趋势点的含义 |
 | --- | --- |
 | `oneMonthCumulativeNetSubscriptionAmountYuan` | 从最近 1 个自然月闭区间的首个开市日到该点的净申赎合计。该点在区间外、该日缺合计或区间内此前有缺数时为 `null`。 |
-| `threeMonthCumulativeNetSubscriptionAmountYuan` | 从最近 3 个自然月闭区间的首个开市日到该点的净申赎合计。该日缺合计或区间内此前有缺数时为 `null`。 |
+| `threeMonthCumulativeNetSubscriptionAmountYuan` | 从最近 3 个自然月闭区间的首个开市日到该点的净申赎合计。区间外、该日或区间内此前缺合计时为 `null`。 |
+| `sixMonthCumulativeNetSubscriptionAmountYuan` | 从最近 6 个自然月闭区间的首个开市日到该点的净申赎合计。区间外、该日或区间内此前缺合计时为 `null`。 |
+| `oneYearCumulativeNetSubscriptionAmountYuan` | 从最近 12 个自然月闭区间的首个开市日到该点的净申赎合计。该日或区间内此前缺合计时为 `null`。 |
 
 可手算的契约样例，表内单位为亿元。第 4 日是 1 个月窗口的第一天，五天都在 3 个月窗口内。
 
@@ -348,8 +350,8 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 
 ### 14.3 渲染与交互
 
-1. `majorEtfMonitorApi.ts` 将 `NetSubscription.trend` 对齐服务端专用趋势点类型。`MajorEtfNetSubscription.tsx` 保留现有 1 个月截取，按当前区间将服务端对应累计字段交给 `MajorEtfNetSubscriptionPlot.tsx`。客户端只选序列、计算绘图坐标、定位断点文案和格式化，使用 `formatNetSubscription` 与 `yuanToYi`。已有摘要及右表从原有数据位置取值。
-2. 下方图例显示「单日（左轴）」与「区间累计（右轴）」。用同一开市日位置画红绿单日柱和金色累计线。左轴沿用完整 3 个月单日金额的轴域。右轴从该区间可用累计值取域，并与左轴对齐零线。左右轴都用亿元，右轴预留数字标签空间，上方成交额的绘图区独立。
+1. `majorEtfMonitorApi.ts` 对齐日期及趋势点类型。`MajorEtfTurnoverChart.tsx` 复用 `RangeSwitch` 显示 1 个月／3 个月／6 个月／1 年，默认 1 个月，两张图分别按响应中的对应日期截取。`MajorEtfNetSubscription.tsx` 将该档累计字段交给 `MajorEtfNetSubscriptionPlot.tsx`。客户端只选择序列、计算坐标、定位断点和格式化。两图维持每日粒度，6 个月、1 年的横轴用 `YY-MM` 在有限宽度下区分跨年日期，提示继续用 `YYYY-MM-DD`。已有摘要及右表沿用自身数据。
+2. 下方图例显示「单日（左轴）」与「区间累计（右轴）」。用同一开市日位置画红绿单日柱和金色累计线。1 个月、3 个月共享最近 3 个月的单日轴域。6 个月、1 年各自使用所选区间的单日值定域。右轴从该区间可用累计值取域，并与左轴对齐零线。左右轴都用亿元，右轴预留数字标签，上方成交额轴独立。
 3. 右轴以左轴零刻度两侧的等距网格为基准。分别以累计最大正值除以零线上方格数、最大负值绝对值除以零线下方格数，取所需刻度步长中的较大值，再沿用现有的圆整刻度策略向上取值。某侧无格时跳过该侧，所有累计为零或无累计值时使用可读的含零刻度，数据缺失由文案表达。右轴刻度、零线位置及折线路径使用同一份比例，零线在同一像素位置。
 4. 折线只画第一个缺值之前的完整前缀，只有一个有效点时画点。每日柱继续由当日金额决定，缺柱仍保留日期位置。图例旁提示首个缺数日和末个有效累计日，首日缺数时显示「区间累计缺数」。在已有悬停、点击及方向键读数中增加同日「区间累计」，用「—」区分缺数。无有效读数日时沿用当前空状态。切换区间保留仍在范围内的已选日期，清掉当前悬停及越界日期，日期仍在时读数按新累计口径刷新。表头、排序、表体滚动和摘要不由选中日期驱动。
 5. 沿用净申赎图的坐标轴、图例和提示使用的样式 token。常态、区间切换、缺数与悬停示意见[方案 §7](./major-etf-monitor-net-subscription-product-plan-v1.md#major-etf-net-subscription-cumulative-plan)。评审原型给出末端日期示范读数，正式页面支持每个可见开市日。
@@ -358,20 +360,22 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 
 | 环节 | 约束与验证 |
 | --- | --- |
-| 初始请求与读取 | 保持一次本机模块请求、原正式 DG 数据读取范围及 §5 的服务端与客户端时限。累计在现有最多 93 个日期位置形成的 `daily` 结果上完成。上限来自现有三自然月闭区间，实际只含开市日。不会把 93 天放宽为额外的份额文件读取范围。 |
-| 计算、传输与绘图 | 同一次 SQL 对每日合计形成两组前缀，每点新增两个可空数字，最多 `93 × 2 = 186` 个字段值。接口合并返回，切换新增请求为 0。单次可见折线最多 93 点。以上为结构上限，实际耗时和响应字节在验收按同一份 DG 快照记录。 |
+| 初始请求与读取 | 仍为一次本机模块请求，沿用 §5 的服务端和客户端 5 秒时限。12 自然月跨闰日最多相差 366 天，含两端最多 367 个日期位置。ETF 日线至多 367 个日分区、1 次同日引用与 1 份 ETF 基础信息快照，ETF 份额规模加首日之前一个开市日，至多 368 个 Raw 日分区。16 只对应至多 5,872 个行情对象日、5,888 个份额对象日。上限按完整业务键推导，物理扫描行数和字节另测。 |
+| 计算、传输与绘图 | 同一次 SQL 对每日合计形成四组前缀，每点新增四个可空数字，最多 `367 × 4 = 1,468` 个累计字段值。单次可见折线至多 367 点，四档切换新增请求为 0。响应字段与绘图点数是上限，实际开市日数和响应字节按真实窗口验收。 |
 | 中断与重试 | 沿用原超时、取消、局部不可读及手动重试。每次重试是一次原范围请求，基于当次份额数据重算，无中间状态或补数。页面退出后重新打开时重复一次原请求，不续算旧区间。 |
 | 验收及回退 | 验收另计一次有界本地 DG 独立对账、一次真实页面 API 请求及零新增请求的区间往返。方案变更、前后端或字段不匹配时，前后端同版本回退到原柱图和契约，无数据库、文件、sensor 回退操作。 |
+
+2026-12-12 本机只读探查以 2026-12-11 行情日和份额数据日为截止，使用拟扩容的 16 只。6 个月读 125 份 ETF 日线和 126 份 ETF 份额规模，1 年读 243 份 ETF 日线和 244 份 ETF 份额规模，份额文件数均含第一个开市日的前值。两窗都只有 12 月 11 日因 `588080.SH` 当日单位净值不可用而缺整组合计。按 3、6、12 个月顺序试读，1 年 ETF 日线投影和覆盖统计用 113.0 毫秒，交易日历、份额校验和日合计用 172.0 毫秒，前置两类日分区枚举合计 235.3 毫秒。该次试读包含前面较短窗口形成的缓存，未走 ETF 基础信息引用、Web 鉴权、扩展后的 SQL、序列化或浏览器渲染。这个结果用于判断可行性，真实 API 和页面达到原 5 秒时限是开启长区间的验收条件。
 
 ### 14.5 验收与编码门禁增量
 
 | 对应通用条款 | 验收标准 |
 | --- | --- |
-| §2.1、§2.6、§2.8、§2.12 | Figma、方案 §7 和本节同轮确认，两项趋势字段在服务端与页面一致。§7 首版编码门禁矩阵继续适用，累计新增的核验按本表执行。增量通过评审后再改 API 及消费者。 |
-| §2.2、§2.3、§2.4、§2.10 | `tests/web/test_wealth_market_major_etf_monitor_api.py` 走本机真实 App 路由和隔离 DG 合同样本。验证 §14.2 字面值、真零、首日缺数、中途缺数后单日恢复、缺数早于 1 个月边界、稀疏日历与已确认拆分。空和失败沿用原响应，确认 `latest`、行情表和成交额字段未被累计值改写。只读本地实测确认文件查询数和范围与原页面链一致。 |
-| §2.5、§2.7、§2.9、§2.14、§2.15、§2.16 | `MajorEtfMonitor.test.tsx` 用两组不同的服务端累计读数验证客户端选序列，覆盖 1→3→1、日期提示、键盘、负累计、真零、首日缺数、缩短区间恢复、一个有效点。断言正负柱和折线两侧共用零线位置、累积断点之后无折线路径、两轴最长标签与日期不重叠、原摘要及右表仍可读和滚动。回归 `EtfActivityPage.test.tsx` 确认上方全市场模块独立。 |
-| §2.11、§2.13、§2.17、§2.18 | 不需要策略配置。累计右轴的负值例外见下。一次真实本机页面加载和有界 DG 对账，首尾及共同日期独立复算两种累计，复核两套日期、符号与落点，记录文件范围、响应大小、耗时和切换请求数。正常实数与受控缺数使用各自可复算的证据。 |
+| §2.1、§2.6、§2.8、§2.12 | Figma、方案 §7 和本节同轮确认。两类序列的四档截点、净申赎的四项累计字段在服务端与页面一致。§7 首版编码门禁矩阵继续适用。增量通过评审后再改 API 及消费者。 |
+| §2.2、§2.3、§2.4、§2.10 | `tests/web/test_wealth_market_major_etf_monitor_api.py` 走本机真实 App 路由和隔离 DG 合同样本。覆盖月末钳位、闰日、12 个月起点和前值、两类数据日错开。验证真零、首日缺数、中途缺数后单日恢复、较长窗口缺数但较短窗口仍可累计、稀疏日历和已确认拆分。空和失败沿用原响应，核对 `latest` 及成交额字段的原语义。同时断言超过 12 个月范围的业务数据文件未被打开。 |
+| §2.5、§2.7、§2.9、§2.14、§2.15、§2.16 | `MajorEtfMonitor.test.tsx` 用不同的服务端累计读数验证 1→3→6→1 年→1 个月、日期提示、跨年横轴、键盘、负累计、真零、首日缺数、缩短区间恢复、一个有效点及共享零线。断言断点之后无折线路径，轴标签不与日期重叠，切换请求数为 0，摘要及右表仍可读和滚动。回归 `EtfActivityPage.test.tsx` 确认上方全市场模块独立。 |
+| §2.11、§2.13、§2.17、§2.18 | 不需要策略配置。累计右轴的负值例外见下。真实本机页面加载和有界 DG 对账分别复核四档累计的首尾与共同日期，以及覆盖缺口。比较原三个月基线与首载最长窗口在冷、暖状态下的实际文件范围、分段耗时、响应大小和切换请求数。正常实数和受控缺数使用各自可复算的证据。 |
 
 **模块例外白名单（待评审）。** 仅限 ETF 动态页「主要ETF（国家队）监测」下方净申赎图的**区间累计右轴**。因净赎回可使整个区间累计为负，右轴允许负刻度，在负累计样本中断言折线正确落到共同零线下方、负值未裁切。成交额轴和其它模块继续按原合同绘制。 [通用清单 §2.13](../../system/module-delivery-checklist-v1.md#213-模块例外白名单与语义断言否决项)
 
-进入开发前核对两项接口字段的消费者、评审图中左右轴及缺数示例，以及上述累计负值例外。实现与验收尚待评审后执行。
+进入开发前核对四档日期和累计字段的消费者、左右轴、缺数和累计负值例外。若本机首载不能满足现有时限，先审计耗时环节，再同步评审加载方案。实现与验收尚待评审后执行。
