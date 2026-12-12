@@ -255,8 +255,9 @@ const viewStateMatrix = (Object.keys(payloadByView) as MatrixView[]).flatMap((vi
 
 describe("market-overview sector-overview V2 real api", () => {
   beforeEach(() => {
-    Object.keys(marketOverviewModuleSources).forEach((key) => {
-      marketOverviewModuleSources[key as keyof typeof marketOverviewModuleSources] = key === "sectors" ? "real" : "mock";
+    (Object.keys(marketOverviewModuleSources) as Array<keyof typeof marketOverviewModuleSources>).forEach((key) => {
+      if (key === "sectorMargin") marketOverviewModuleSources[key] = "disabled";
+      else marketOverviewModuleSources[key] = key === "sectors" ? "real" : "mock";
     });
   });
 

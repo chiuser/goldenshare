@@ -72,7 +72,8 @@ function urlText(input: RequestInfo | URL): string {
 describe("market overview stock search real API smoke", () => {
   beforeEach(() => {
     for (const key of Object.keys(marketOverviewModuleSources) as Array<keyof typeof marketOverviewModuleSources>) {
-      marketOverviewModuleSources[key] = "mock";
+      if (key === "sectorMargin") marketOverviewModuleSources[key] = "disabled";
+      else marketOverviewModuleSources[key] = "mock";
     }
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = urlText(input);

@@ -12,6 +12,7 @@ export interface MarketOverviewModuleSources {
   limitUp: ModuleSource;
   streakLadder: ModuleSource;
   sectors: ModuleSource;
+  sectorMargin: "real" | "disabled";
 }
 
 export const marketOverviewModuleSources: MarketOverviewModuleSources = {
@@ -26,4 +27,5 @@ export const marketOverviewModuleSources: MarketOverviewModuleSources = {
   limitUp: "real",
   streakLadder: "real",
   sectors: "real",
+  sectorMargin: "real",
 };

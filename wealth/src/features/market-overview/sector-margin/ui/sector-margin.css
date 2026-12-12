@@ -1,0 +1,164 @@
+.sector-margin-slot {
+  container: sector-margin / inline-size;
+  min-width: 0;
+  position: relative;
+}
+
+.panel.sector-margin-panel {
+  background: var(--cs-color-surface-panel);
+  display: flex;
+  flex-direction: column;
+  gap: var(--cs-space-8);
+  inset: 0;
+  min-height: 0;
+  padding: var(--cs-space-12);
+  position: absolute;
+}
+
+.sector-margin-panel > .section-header {
+  border-bottom: 1px solid var(--cs-color-border-subtle);
+  flex: none;
+  margin: 0;
+  padding-bottom: var(--cs-space-8);
+}
+
+.sector-margin-date,
+.sector-margin-delayed {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sector-margin-date {
+  color: var(--cs-color-text-secondary);
+}
+
+.sector-margin-delayed {
+  color: var(--cs-color-brand);
+}
+
+.sector-margin-toolbar {
+  align-items: center;
+  display: flex;
+  flex: none;
+  gap: var(--cs-space-12);
+}
+
+.sector-margin-lists {
+  display: grid;
+  flex: 1;
+  gap: var(--cs-space-12);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.sector-margin-list {
+  background: var(--cs-color-bg-panel-soft);
+  border: 1px solid var(--cs-color-border-subtle);
+  border-radius: var(--cs-radius-card);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  padding: var(--cs-space-8) var(--cs-space-12);
+}
+
+.sector-margin-list h3 {
+  font-size: 15px;
+  line-height: 1.35;
+  margin: 0 0 var(--cs-space-8);
+}
+
+.sector-margin-table {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+
+.sector-margin-head,
+.sector-margin-scroll {
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--cs-color-border-default) transparent;
+  scrollbar-width: thin;
+}
+
+.sector-margin-head {
+  border-bottom: 1px solid var(--cs-color-border-subtle);
+  color: var(--cs-color-text-secondary);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.sector-margin-scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sector-margin-row {
+  align-items: baseline;
+  column-gap: var(--cs-space-8);
+  display: grid;
+  font-size: 13px;
+  grid-template-columns: 3em minmax(0, 1fr) max-content;
+  line-height: 1.4;
+  padding-block: 2px;
+  padding-inline-end: calc(var(--cs-space-12) + var(--cs-space-8));
+}
+
+.sector-margin-head .sector-margin-row {
+  font-size: inherit;
+  grid-template-columns: 39px minmax(0, 1fr) max-content;
+}
+
+.sector-margin-list--concept .sector-margin-row {
+  grid-template-columns: 39px minmax(0, 1.2fr) minmax(0, 1fr) minmax(9ch, max-content);
+}
+
+.sector-margin-rank { color: var(--cs-color-text-muted); }
+.sector-margin-head .sector-margin-rank { color: inherit; }
+.sector-margin-name, .sector-margin-leader { overflow-wrap: anywhere; }
+.sector-margin-value { text-align: right; white-space: nowrap; }
+.sector-margin-value--financingBuy { color: var(--cs-color-market-up); }
+.sector-margin-value--securitiesLendingSell { color: var(--cs-color-market-down); }
+.sector-margin-narrow-label { display: none; }
+
+.sector-margin-leader a { color: var(--cs-color-info); }
+.sector-margin-leader a:hover { text-decoration: underline; }
+.sector-margin-leader a:focus-visible, .sector-margin-scroll:focus-visible {
+  outline: 1px solid var(--cs-color-info);
+  outline-offset: -1px;
+}
+
+.sector-margin-message {
+  align-items: center;
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  font-size: 13px;
+  gap: var(--cs-space-8);
+  justify-content: center;
+  min-height: 0;
+  flex: 1;
+}
+
+/* Match the existing overview error body's height while the left card is loading. */
+.market-margin-overview:has(+ .sector-margin-slot) > [role="status"] {
+  min-block-size: 197px;
+}
+
+/* Two columns need 36rem to fit both unit/value columns and the concept names. */
+@container sector-margin (width < 36rem) {
+  .sector-margin-lists {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: var(--cs-space-8);
+  }
+
+  .sector-margin-list--concept .sector-margin-row {
+    grid-template-columns: 39px minmax(0, 1fr) max-content;
+  }
+
+  .sector-margin-list--concept .sector-margin-name { grid-column: 2; }
+  .sector-margin-list--concept .sector-margin-value { grid-column: 3; grid-row: 1; }
+  .sector-margin-leader { grid-column: 2; grid-row: 2; }
+  .sector-margin-leader-label { display: none; }
+  .sector-margin-narrow-label { display: inline; }
+}

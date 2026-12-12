@@ -482,12 +482,14 @@ describe("MarketOverviewPage", () => {
   const originalNewsSource = marketOverviewModuleSources.news;
   const originalStreakLadderSource = marketOverviewModuleSources.streakLadder;
   const originalSectorsSource = marketOverviewModuleSources.sectors;
+  const originalSectorMarginSource = marketOverviewModuleSources.sectorMargin;
   beforeEach(() => {
     marketOverviewModuleSources.limitUp = "mock";
     marketOverviewModuleSources.moneyFlow = "mock";
     marketOverviewModuleSources.news = "mock";
     marketOverviewModuleSources.streakLadder = "mock";
     marketOverviewModuleSources.sectors = "mock";
+    marketOverviewModuleSources.sectorMargin = "disabled";
     mockSuccessfulMarketFetch();
   });
 
@@ -497,6 +499,7 @@ describe("MarketOverviewPage", () => {
     marketOverviewModuleSources.news = originalNewsSource;
     marketOverviewModuleSources.streakLadder = originalStreakLadderSource;
     marketOverviewModuleSources.sectors = originalSectorsSource;
+    marketOverviewModuleSources.sectorMargin = originalSectorMarginSource;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.useRealTimers();
@@ -566,6 +569,7 @@ describe("MarketOverviewPage", () => {
     const card = await screen.findByRole("region", { name: "沪深两融概览" });
     expect(card.parentElement).toHaveClass("row-two");
     expect(card.parentElement?.children).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([input]) => toUrlString(input).includes("/market/sector-margin"))).toBe(false);
     expect(card.parentElement?.previousElementSibling).toHaveClass("row-three");
     expect(card.parentElement?.nextElementSibling).toHaveClass("row-two");
     const date = await within(card).findByLabelText("两融数据日期");
@@ -588,12 +592,42 @@ describe("MarketOverviewPage", () => {
     expect(window.location.pathname + window.location.search).toBe("/wealth/exploration/market-margin?metric=lending");
   });
 
-  it("keeps the two-margin module and request out of the default build", async () => {
+  it("mounts the sector ranking beside the legacy local card and uses the page's stock route", async () => {
+    vi.stubEnv("MODE", "local-dg");
+    marketOverviewModuleSources.sectorMargin = "real";
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, options) => {
+      if (!toUrlString(input).endsWith("/market/sector-margin")) return fallback(input, options);
+      return Promise.resolve(responseJson({
+        status: "ready", targetTradeDate: "2026-12-09", dataTradeDate: "2026-12-09", requestId: "fixture",
+        industry: { financingBuy: [], securitiesLendingSell: [] },
+        concept: {
+          financingBuy: [{ rank: 1, boardCode: "BK0891.DC", boardName: "芯片概念", amountYuan: 30554298978,
+            leadingStockCode: "688256.SH", leadingStockName: "寒武纪" }],
+          securitiesLendingSell: [],
+        },
+      }));
+    });
+    render(<MarketOverviewPage />);
+    const overview = await screen.findByRole("region", { name: "沪深两融概览" });
+    const ranking = screen.getByRole("region", { name: "板块两融榜" });
+    expect(ranking.parentElement?.previousElementSibling).toBe(overview);
+    fireEvent.click(await within(ranking).findByRole("button", { name: "概念" }));
+    fireEvent.click(within(ranking).getByRole("link", { name: "寒武纪" }));
+    expect(window.location.pathname).toBe("/wealth/market/stock/688256.SH");
+    expect(fetchMock.mock.calls.filter(([input]) => toUrlString(input).endsWith("/market/sector-margin"))).toHaveLength(1);
+  });
+
+  it("keeps both two-margin modules and requests out of the default build", async () => {
     vi.stubEnv("MODE", "production");
+    marketOverviewModuleSources.sectorMargin = "real";
     render(<MarketOverviewPage />);
     await screen.findByText("截至收盘，A 股主要指数多数上涨。");
     expect(screen.queryByRole("region", { name: "沪深两融概览" })).not.toBeInTheDocument();
-    expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => toUrlString(input).includes("/market/market-margin"))).toBe(false);
+    expect(screen.queryByRole("region", { name: "板块两融榜" })).not.toBeInTheDocument();
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) =>
+      /\/market\/(market|sector)-margin/.test(toUrlString(input)))).toBe(false);
   });
 
   it("shows the real watchlist count and opens only its real route", async () => {

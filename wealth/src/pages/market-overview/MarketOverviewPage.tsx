@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { isMarketMarginEnabled } from "../../features/market-margin/model/marketMargin";
 import { MarketMarginOverview } from "../../features/market-margin/ui/MarketMarginOverview";
 import { marketOverviewModuleSources } from "../../features/market-overview/api/moduleSources";
+import { SectorMarginPanel } from "../../features/market-overview/sector-margin/ui/SectorMarginPanel";
 import { fetchMarketOverviewMock } from "../../features/market-overview/api/marketOverviewMockAdapter";
 import type { MarketOverview } from "../../features/market-overview/api/marketOverviewTypes";
 import { MarketBreadthPanel } from "../../features/market-overview/breadth/MarketBreadthPanel";
@@ -1060,6 +1061,9 @@ export function MarketOverviewPage({ search }: MarketOverviewPageProps) {
           </div>
           {isMarketMarginEnabled() && <div className="row-two">
             <MarketMarginOverview onOpenHistory={(metric) => navigateWealth(buildMarketMarginPath(metric))} />
+            {marketOverviewModuleSources.sectorMargin === "real" && (
+              <SectorMarginPanel stockDetailHref={buildStockDetailPath} onStockSelect={openStockDetail} />
+            )}
           </div>}
           <div className="row-two">
             <MarketMoneyFlowPanel

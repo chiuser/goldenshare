@@ -244,7 +244,9 @@ def _include_local_market_margin(target_router: APIRouter, settings: Settings) -
         return
 
     from src.biz.api.wealth.market import market_margin
+    from src.biz.api.wealth.market.sector_margin import router as sector_margin
     from src.foundation.clients.local_lake.market_margin_reader import MarketMarginLakeReader
+    from src.foundation.clients.local_lake.sector_margin_reader import SectorMarginLakeReader
 
     configured_root = settings.goldenshare_lake_root.strip()
     try:
@@ -255,6 +257,9 @@ def _include_local_market_margin(target_router: APIRouter, settings: Settings) -
         root = None
     target_router.include_router(market_margin.build_router(
         reader=MarketMarginLakeReader(root), auth_dependency=require_quote_access, error_factory=WebAppError,
+    ))
+    target_router.include_router(sector_margin.build_router(
+        reader=SectorMarginLakeReader(root), auth_dependency=require_quote_access, error_factory=WebAppError,
     ))
 
 
