@@ -1,6 +1,6 @@
 # DG 东财概念、风格与特殊板块映射低层设计 v1
 
-**2026-12-11，首版正式发布验收通过。** 本设计落实 [映射方案](./dagster-dc-concept-classification-plan-v1.md)。首版对 2026 年 12 月 9 日参考目录的 567 个板块发布一份独立分类快照。并发与恢复使用现有 Dagster 串行队列和同版完整作业重跑。**2026-12-12，概念行业标签 v2 开发和隔离验收通过，正式文件仍为 v1。** [升版设计](#9-概念行业标签升版) · [隔离验收结果](#96-开发与隔离验收结果)
+**2026-12-12，概念行业标签 v2 已正式发布，读回和核心检查通过。** 本设计落实 [映射方案](./dagster-dc-concept-classification-plan-v1.md)。正式文件保留首版 567 个 BK 代码及分类，并为 433 个概念增加两级行业标签。并发与恢复沿用现有 Dagster 串行队列和同版完整作业重跑。 [v1 发布验收](#8-首次正式发布) · [管理员隔离验收](#97-本轮验收与收尾) · [v2 正式发布](#98-正式-v2-切换)
 
 ## 1. 现有实现和本阶段改动
 
@@ -268,3 +268,38 @@ CodeGraph 核对了 `publish_classification_snapshot`、`_validate_snapshot`、`
 | 开销 | 隔离首次升版 0.468 秒，同版重跑 0.084 秒，独立读回 0.020 秒。输出 54,787 字节，摘要为 `50cc8fa83db64e057b6be468a8d3eb6ddf3b9b276a965ca864a40a4ab087aa30`。隔离进程峰值常驻内存 276,955,136 字节，含 Dagster 装载、两次作业及读回。 |
 | 检查范围 | 本资产与相关 schema、目录、检查注册共 46 项定向测试通过。扩大资产治理测试时，确认停牌确认测试须用其专用隔离启动器，另有 15 个其他资产的检查治理登记在变更前已与目录不同。这两项未计为通过。全仓 Ruff 致命错误基线通过，两个共享文件原有的导入排序告警与改动前一致。 |
 | 正式边界 | 正式文件与参考目录仅做有界只读核对，v1 文件仍为 10,503 字节且摘要未变。没有向正式 Lake、正式 staging 或正式 Dagster 实例写入。 |
+
+### 9.7 本轮验收与收尾
+
+2026-12-12，管理员确认本轮交付验收通过。开发和隔离验收已收尾，代码、版本数据及测试见提交 `e9ebd935f`，技术核对记录见 §9.6。
+
+本阶段范围为 v2 开发及隔离验收，正式 DG 当时仍为 v1。后续获批的正式数据切换见 §9.8。
+
+### 9.8 正式 v2 切换
+
+2026-12-12，管理员授权替换正式文件，并要求完成后提交本次文档修改。复用 §8 的本机正式 DG，工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，目标实例为 `/Users/congming/.goldenshare/dagster_home`，入口为 `127.0.0.1:3000/graphql`。只提交 `orchestrator / __repository__ / silver_dc_concept_classification_update_job` 的完整作业，`mode=default`，`ops.silver_dc_concept_classification.config.baseline_version=eastmoney_dc_concept_classification.cn_a.v2`。
+
+输入为三份批准 CSV、12 月 9 日东方财富板块目录和五列正式前序文件。写入限于本资产的正式 staging 运行目录、一份正式 Silver Parquet 及对应作业记录。现有队列一次运行一个作业。只有代码位置已加载九列合同、唯一阻塞检查和完整执行计划才提交。若仍加载旧定义，需要刷新单一代码位置 `orchestrator`。有并行修改时先等该位置代码稳定，避免将未完成的变更一起加载。
+
+以下命令在预检和恢复时分别执行，重载仅用于旧定义。提交回包不明确时先查同名作业，再决定是否重试。替换前失败保留 v1，替换后中断按 §9.4 同版重跑。管理员的验收结论见 §9.7，本节记录正式执行及技术读回。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+curl --fail-with-body -sS --connect-timeout 3 --max-time 30 http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-concept-v2.7YjtZN/preflight.json
+curl --fail-with-body -sS --connect-timeout 3 --max-time 30 http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-concept-v2.7YjtZN/reload.json
+curl --fail-with-body -sS --connect-timeout 3 --max-time 30 http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-concept-v2.7YjtZN/preflight.json
+curl --fail-with-body -sS --connect-timeout 3 --max-time 30 http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-concept-v2.7YjtZN/launch.json
+```
+
+首次预检读到 Dagster 1.13.26，队列健康且一次最多运行一个作业，当时无活动作业及 v2 运行。正式目标仍为 10,503 字节的合格 v1，参考目录摘要相符，Lake 与 staging 在同一设备，卷可用约 2.5 TiB。代码位置当时仍加载五列合同。
+
+预检期间，正式 DG 曾因 `orchestrator.defs.assets.ths_member` 导入失败而无法解析概念分类作业，当时暂停提交。等待期间代码位置恢复并加载了九列合同。编排端确认作业配置、两个执行步骤和单一阻塞检查。对应发布代码、版本 CSV 及合同与通过隔离验收的 `e9ebd935f` 一致。复核后通过原队列提交一次完整作业。
+
+正式运行从北京时间 **19:06:18** 执行到 **19:06:24**，耗时 **6.41 秒**，状态为 `SUCCESS`。 [正式运行](http://127.0.0.1:3000/runs/ccf11ed3-72b4-4a28-8850-ad29d839eec1)
+
+| 核对项 | 正式结果 |
+| --- | --- |
+| 正式文件 | `silver/board/dc_concept_classification/full/part-000.parquet` 读回九列，567 行、567 个唯一 BK 代码，概念／风格／特殊仍为 433／121／13。目录参考日为 2026-12-09，标签成分日为 2026-12-10。 |
+| 行业标签 | 433 个分母均匹配批准版本，共 2,977 条标签。二级 1,576 条达标、36 条补充参考，三级 1,365 条达标。33 个概念的三级列表为 `[]`，134 个风格和特殊板块的新增四列为 `NULL`。分类、分母和标签摘要均与 §9.3 一致。 |
+| 物化与检查 | 本次运行一条物化、一条阻塞检查。核心检查通过并核对 567 行，指向同次物化记录 `8663567`。 |
+| 替换与文件摘要 | 发布回执状态为 `published`，记载前序 v1 文件摘要。正式读回 54,787 字节，SHA-256 为 `50cc8fa83db64e057b6be468a8d3eb6ddf3b9b276a965ca864a40a4ab087aa30`，与候选、发布回执、物化及核心检查一致。12 月 9 日参考目录摘要保持一致。 |

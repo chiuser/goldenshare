@@ -1,6 +1,6 @@
 # DG 东财概念、风格与特殊板块映射方案 v1
 
-**2026-12-11，首版正式发布验收通过。** 首版使用 **2026 年 12 月 9 日**东方财富板块分类 Silver 中的 **567 个概念目录代码**。正式文件读回 **433 个概念板块、121 个风格板块、13 个特殊板块**，与批准映射逐行一致，同次核心检查通过。**2026-12-12，概念行业标签 v2 开发和隔离验收通过，正式文件仍为 v1。** [首次正式发布记录](./dagster-dc-concept-classification-low-level-design-v1.md#8-首次正式发布) · [升版隔离验收](./dagster-dc-concept-classification-low-level-design-v1.md#96-开发与隔离验收结果)
+**2026-12-12，概念行业标签 v2 已正式发布，读回和核心检查通过。** 正式文件保留 12 月 9 日参考目录的 567 个 BK 代码和 433／121／13 分类，为 433 个概念增加了 12 月 10 日成分口径的二级、三级行业标签。 [v1 发布记录](./dagster-dc-concept-classification-low-level-design-v1.md#8-首次正式发布) · [v2 发布记录](./dagster-dc-concept-classification-low-level-design-v1.md#98-正式-v2-切换)
 
 ## 1. 首版范围和分类依据
 
@@ -42,7 +42,7 @@
 
 ## 5. 概念行业标签扩展评估
 
-**2026-12-12，同资产升版已通过隔离验收。** `silver_dc_concept_classification` 仍一行一个板块 BK 代码。v2 延续首版 567 个代码及其分类，将 2026 年 12 月 10 日的二级、三级行业标签加到 433 个概念行。正式发布后，下游可按概念 BK 代码直接取标签、成分股数和占比。日榜首版的 377 个代码由已确认的产品名单管理。 [首页概念范围](../../../wealth/docs/pages/market-overview/sector-margin-product-plan-v1.md#3-首页概念榜首版基础集合) · [升版 LLD](./dagster-dc-concept-classification-low-level-design-v1.md#9-概念行业标签升版)
+**2026-12-12，同资产升版已正式发布。** `silver_dc_concept_classification` 仍一行一个板块 BK 代码。v2 延续首版 567 个代码及其分类，将 2026 年 12 月 10 日的二级、三级行业标签加到 433 个概念行。下游可按概念 BK 代码直接取标签、成分股数和占比。日榜首版的 377 个代码由已确认的产品名单管理。 [首页概念范围](../../../wealth/docs/pages/market-overview/sector-margin-product-plan-v1.md#3-首页概念榜首版基础集合) · [升版 LLD](./dagster-dc-concept-classification-low-level-design-v1.md#9-概念行业标签升版)
 
 保留现有五列和 `code_reference_trade_date = 2026-12-09` 的目录校验含义，结构化增加以下字段。两类标签列表按成分股数降序、同值按行业代码升序存储。
 
@@ -58,6 +58,6 @@
 
 **批准后的结果先固化，再发布。** 用 12 月 10 日东方财富板块成分、当天有效的沪深 A 股和东方财富行业层级 `eastmoney_dc_industry_hierarchy.cn_a.v1` 核算，逐项对照已审阅的 CSV。独立复算已对齐 433 个分母和全部 2,977 条标签。将概念分母和按行业 BK 代码展开的标签分别固化为版本文件，保存源日期、行业层级版本、规则和内容摘要。正式发布读取这些已核对的结果，后续消费直接读标签。标签调整时先指定新的成分日期重新核算并评审，再发新版本。 [结果摘要和核算方法](./dagster-dc-concept-classification-low-level-design-v1.md#93-版本输入与只读复核)
 
-**发布沿用同一个手动作业。** 正式 v1 文件为五列。升级作业先按 v1 合同核验前序文件，再对九列 v2 候选做完整校验和原子替换，阻塞检查按本次物化的版本读回。沿用已有 Dagster 队列和同版本完整重跑。仓库当前代码的引用集中在路径、资产目录、手动作业、文件发布、核心检查与治理测试。 [当前文件校验与输出](../../orchestrator/src/orchestrator/defs/io/dc_concept_classification_publication.py#L172) · [实现影响表](./dagster-dc-concept-classification-low-level-design-v1.md#92-实现影响)
+**发布沿用同一个手动作业。** 升级作业先按五列 v1 合同核验前序文件，再对九列 v2 候选做完整校验和原子替换，阻塞检查按本次物化的版本读回。沿用已有 Dagster 队列和同版本完整重跑。仓库当前代码的引用集中在路径、资产目录、手动作业、文件发布、核心检查与治理测试。 [当前文件校验与输出](../../orchestrator/src/orchestrator/defs/io/dc_concept_classification_publication.py#L173) · [实现影响表](./dagster-dc-concept-classification-low-level-design-v1.md#92-实现影响)
 
-**验收分两步。** 隔离验收验证从五列 v1 升到 v2、同版完整重跑、失败保留此前文件、全部 567 个 BK 代码及 433／121／13 分类、两个参考日期、具体标签值和空值语义。正式发布另行授权，读回核对 v2 和同一次物化的核心检查。 [升级与发布验收](./dagster-dc-concept-classification-low-level-design-v1.md#95-预算与验收)
+**正式切换已完成。** 管理员确认开发阶段的隔离验收通过并授权切换。正式作业完成后，读回核对了九列、567 个唯一 BK 代码、433／121／13 分类、两个参考日期和 2,977 条标签。正式文件、发布回执、同次物化和核心检查的文件摘要一致。 [技术读回记录](./dagster-dc-concept-classification-low-level-design-v1.md#98-正式-v2-切换) · [正式运行](http://127.0.0.1:3000/runs/ccf11ed3-72b4-4a28-8850-ad29d839eec1)
