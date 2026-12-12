@@ -349,6 +349,51 @@ def test_limit_up_summary_ready(app_client, db_session) -> None:
     assert "debugInfo" not in no_debug_payload or no_debug_payload["debugInfo"] is None
 
 
+def test_ths_multiple_pools_do_not_inflate_limit_counts_or_leader_rank(app_client, db_session) -> None:
+    _ensure_limit_up_tables(db_session)
+    day = date(2024, 10, 8)
+    # Selected fields from Tushare 355/356 on this date (§10.4). Only the grouping is synthetic.
+    stocks = [
+        ("002693.SZ", "双成药业", "HS", "10.02", "13天13板", 167371200),
+        ("300917.SZ", "特发服务", "GEM", "20", "4天4板", 0),
+        ("688090.SH", "瑞松科技", "STAR", "20", "2天2板", 0),
+        ("300027.SZ", "华谊兄弟", "GEM", "19.86", "2天2板", 0),
+    ]
+    db_session.add(TradeCalendar(exchange="SSE", trade_date=day, is_open=True))
+    db_session.add(LimitCptList(ts_code="TEST.TI", trade_date=day, name="测试组合", up_nums=1, rank="1"))
+    db_session.add(LimitStep(ts_code="002693.SZ", trade_date=day, nums="13", name="双成药业"))
+    for code, name, market, change, tag, amount in stocks:
+        db_session.add(ThsMember(ts_code="TEST.TI", con_code=code, con_name=name))
+        db_session.add(LimitListThs(
+            ts_code=code, name=name, trade_date=day, query_market=market, market_type=market,
+            query_limit_type="连扳池", limit_type="连扳池", tag=tag,
+            pct_chg=Decimal(change), limit_amount=Decimal(amount),
+        ))
+    db_session.add(LimitListThs(
+        ts_code="002693.SZ", trade_date=day, query_market="HS", market_type="HS",
+        query_limit_type="涨停池", limit_type="涨停池", pct_chg=Decimal("10.02"),
+        limit_amount=Decimal("167371200"),
+    ))
+    db_session.add(LimitListThs(
+        ts_code="300917.SZ", trade_date=day, query_market="GEM", market_type="GEM",
+        query_limit_type="炸板池", limit_type="炸板池", pct_chg=Decimal("20"), open_num=3,
+    ))
+    db_session.commit()
+
+    response = app_client.get("/api/v1/wealth/market/limit-up/summary", params={"tradeDate": day.isoformat()})
+    assert response.status_code == 200
+    result = response.json()["limitUp"]
+    cards = {card["key"]: card["value"] for card in result["summaryCards"]}
+    assert cards["limitUpCount"] == "1/0"
+    assert cards["brokenLimitCount"] == "1/0"
+    assert cards["streakCount"] == 1
+    leaders = result["todayStructure"]["leaderStocks"]["TEST.TI"]
+    assert [row["stockCode"] for row in leaders] == ["002693.SZ", "300917.SZ", "688090.SH"]
+    assert leaders[0]["sealedAmountDisplayText"] == "1.7亿"
+    assert leaders[1]["openTimes"] == 3
+    assert leaders[1]["sealedAmountDisplayText"] == "0"
+
+
 def test_limit_up_summary_partial_mapping_missing(app_client, db_session) -> None:
     _ensure_limit_up_tables(db_session)
     target_date = date(2026, 4, 28)

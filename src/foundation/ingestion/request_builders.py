@@ -804,7 +804,9 @@ def _limit_list_ths_params(request, anchor_date: date | None, enum_values: dict[
     if ts_code not in (None, ""):
         params["ts_code"] = str(ts_code).strip().upper()
     if limit_type not in (None, ""):
-        params["limit_type"] = str(limit_type).strip()
+        # Tushare 355 uses 扳 for the 连板池 filter. 板 silently returns no rows.
+        category = str(limit_type).strip()
+        params["limit_type"] = "连扳池" if category == "连板池" else category
     if market not in (None, ""):
         params["market"] = str(market).strip()
     return params

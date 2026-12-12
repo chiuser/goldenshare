@@ -8,8 +8,10 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from src.foundation.datasets.registry import get_dataset_definition
 from src.foundation.ingestion import DatasetActionRequest, DatasetActionResolver, DatasetTimeInput
 from src.foundation.ingestion.errors import IngestionValidationError
+from src.foundation.ingestion.source_client import DatasetSourceClient
 from src.foundation.models.core.trade_calendar import TradeCalendar
 
 
@@ -111,6 +113,80 @@ def test_limit_list_closed_day_range_remains_a_valid_empty_plan(resolver):
 
     assert plan.planning.unit_count == 0
     assert plan.units == ()
+
+
+def test_ths_default_schedule_uses_all_source_categories_and_markets(resolver):
+    plan = resolver.build_plan(
+        DatasetActionRequest(
+            dataset_key="limit_list_ths",
+            action="maintain",
+            time_input=DatasetTimeInput(mode="point", trade_date=date(2026, 5, 15)),
+            trigger_source="schedule",
+        )
+    )
+
+    # Tushare doc 355 uses 扳. The existing operations filter uses 板.
+    expected = set(product(("涨停池", "连扳池", "冲刺涨停", "炸板池", "跌停池"), ("HS", "GEM", "STAR")))
+    assert len(plan.units) == len({u.unit_id for u in plan.units}) == 15
+    assert {(u.request_params["limit_type"], u.request_params["market"]) for u in plan.units} == expected
+    assert all(u.request_params["trade_date"] == "20260515" for u in plan.units)
+    assert all(u.page_limit == 4000 and u.pagination_policy == "offset_limit" for u in plan.units)
+
+
+@pytest.mark.parametrize("trigger", ("manual", "retry"))
+def test_ths_selected_board_pool_keeps_intent_and_records_actual_request(resolver, mocker, trigger):
+    plan = resolver.build_plan(
+        DatasetActionRequest(
+            dataset_key="limit_list_ths",
+            action="maintain",
+            time_input=DatasetTimeInput(mode="point", trade_date=date(2026, 5, 15)),
+            filters={"limit_type": ["连板池"], "market": ["HS"], "ts_code": "600381.sh"},
+            trigger_source=trigger,
+        )
+    )
+    assert plan.filters["limit_type"] == ["连板池"]
+    (unit,) = plan.units
+    # Real HS sample from 2026-05-15 (§10.2). Only the network call is replaced.
+    row = {
+        "trade_date": "20260515", "ts_code": "600381.SH", "limit_type": "连扳池",
+        "market_type": "HS", "tag": "17天14板",
+    }
+    connector = mocker.patch("src.foundation.ingestion.source_client.create_source_connector").return_value
+    connector.call.return_value = [row.copy()]
+    definition = get_dataset_definition("limit_list_ths")
+    result = DatasetSourceClient().fetch(definition=definition, unit=unit)
+    connector.call.assert_called_once_with(
+        api_name="limit_list_ths",
+        params={
+            "trade_date": "20260515", "ts_code": "600381.SH", "limit_type": "连扳池",
+            "market": "HS", "limit": 4000, "offset": 0,
+        },
+        fields=definition.source.source_fields,
+    )
+    assert result.rows_raw == [{**row, "query_limit_type": "连扳池", "query_market": "HS"}]
+
+
+def test_ths_range_translates_only_selected_board_pool_and_skips_closed_days(resolver):
+    plan = resolver.build_plan(
+        _range_request(
+            dataset_key="limit_list_ths",
+            start_day=22,
+            filters={"limit_type": ["连板池", "炸板池"], "market": ["HS", "GEM"]},
+        )
+    )
+    assert len(plan.units) == 8
+    assert {
+        (u.request_params["trade_date"], u.request_params["limit_type"], u.request_params["market"])
+        for u in plan.units
+    } == set(product(("20261022", "20261023"), ("连扳池", "炸板池"), ("HS", "GEM")))
+    closed = resolver.build_plan(_range_request(dataset_key="limit_list_ths", start_day=24, end_day=25))
+    assert closed.units == ()
+
+
+def test_ths_source_spelling_is_not_an_additional_operations_filter(resolver):
+    with pytest.raises(IngestionValidationError) as exc_info:
+        resolver.build_plan(_range_request(dataset_key="limit_list_ths", filters={"limit_type": ["连扳池"]}))
+    assert exc_info.value.structured_error.error_code == "invalid_enum"
 
 
 def test_limit_list_source_filter_still_rejects_calendar_exchange_name(resolver):

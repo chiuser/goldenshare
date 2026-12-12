@@ -1,6 +1,6 @@
 # DatasetExecutionPlan 执行计划与可靠执行
 
-更新时间：2026-10-25（新增第 9 节区间维护修复方案与 LLD）。状态：现行模型与执行约束说明。原重构主案和 M-1～M8 索引中的有效规则归入本文；历史步骤不是当前实施计划。本文区分代码事实与尚须按需求验证的可靠性目标。
+2026-12-12 更新。第 1–8 节说明现行模型与执行约束，第 9 节保留每日涨跌停名单区间维护修复记录。[第 10 节](#prod-limit-list-ths-repair)记录同花顺涨跌停榜单漏采修复方案与 LLD，日常采集修正与历史回补分别验收。原重构主案和 M-1～M8 索引中的有效规则归入本文，历史步骤不作为当前实施计划。
 
 ## 1. 主链与职责
 
@@ -239,3 +239,116 @@ CodeGraph 已使用 `codegraph_search`、`codegraph_callers`、`codegraph_impact
 - 本轮只修改本主案、Foundation 一处日期查询及新增回归文件；未变更 contract、页面、配置值或依赖方向，未进行生产写入、历史状态修补、部署或补数。CodeGraph 影响面已记录于 9.2；本次规划修复无待确认的实现边界，生产应用和正式下载验收尚未执行。
 
 单元/隔离集成不替代正式下载验收；本次仅声称修复规划路径，生产发版与补数另行授权。
+
+<a id="prod-limit-list-ths-repair"></a>
+
+## 10. Prod 同花顺涨跌停榜单漏采连板记录的修复方案与 LLD
+
+2026-12-12，北京时间。**日常请求修复已完成本地开发和部署前专项验证，未部署。** 本次授权到本地开发及部署前验证为止。第 10.2 节保留修复前证据。运营枚举、日期模型、分页合同、执行计划结构、表结构和依赖方向不变。不部署、不启动生产任务、不改生产配置、不回补。
+
+### 10.1 目标与原实现依据
+
+让同花顺涨停名单（`limit_list_ths`，源文档名为“涨跌停榜单（同花顺）”）按实际选择的类别和市场下载。默认日更覆盖五类榜单，历史只补同花顺连板记录。已有四类的业务行和查询结果应保持原有语义。同一只股票当天可出现于多个榜单。
+
+| 依据 | 本次沿用或修正的内容 |
+| --- | --- |
+| Git `f656659ac` 的根 README「日频榜单类数据集接入模式」及该次实现 | 按交易日、显式字段、两张表保存，保留请求上下文。旧同步入口已退出。 |
+| Git `c6bb2ec45^:docs/ops/tushare-request-execution-policy-v1.md` 的 `limit_list_ths` 小节及[现行阅读入口](/Users/congming/github/goldenshare/docs/ops/tushare-request-execution-policy-v1.md) | 旧文档的“未传不补”已失效。当前省略筛选会展开默认值。历史 Raw 导出方案只涉及旧数据湖，不用于修复 Prod。 |
+| [登记簿 RISK-2026-04-25-002](/Users/congming/github/goldenshare/docs/governance/engineering-risk-register.md)及本主案第 3–5 节 | 上次处理的是全选时写入占位值。本次核对每个真实枚举能否取到应有数据。第 9 节修过的 `limit_list_d` 日历问题与本次根因不同。 |
+| [本地接口文档 0355](/Users/congming/github/goldenshare/docs/sources/tushare/股票数据/打板专题数据/0355_涨跌停榜单（同花顺）.md)、[Tushare 官方文档 355](https://tushare.pro/document/2?doc_id=355)、[Prod 数据集清单](/Users/congming/github/goldenshare/docs/datasets/dg-prod-dataset-inventory-2026-11-18.md) | 接口要求 `连扳池`，中间是提手旁的“扳”。本次范围仅含 Prod 这一项。未找到单独在维护的 Prod 接入说明，沿用本主案记录，保留原文档历史。 |
+
+### 10.2 已复现的错误和实际范围
+
+在本地 `483ab0bb8` 工作区用未绑定数据库的 Session 调用 `DatasetActionResolver.build_plan`，日期为 2026-05-15。默认生成 15 个单元，其中 3 个发 `连板池`。显式选 `连板池` 生成相同的 3 个请求，显式选正确的 `连扳池` 却报“榜单类型不在可选范围内”。只选主板涨停池正常生成 1 个请求。此步仅构造计划。
+
+再用 Tushare MCP 对三个日期分别以两种拼法按 HS、GEM、STAR 请求全部 24 个字段。错误拼法的 9 次请求均为 0 行。正确拼法按三市场合并，与同日只传 `连扳池`、不筛市场的结果按 24 列逐行比较，保留重复次数，三日均相同。下表 Prod 数量为只读查询所得，每张表单独计数。
+
+| 交易日 | Prod Raw / Serving 原有总行数 | 连扳池 HS / GEM / STAR 源行数 | 每张表该类别确认缺少 | 若其他四类保持不变，补后每表总行数 |
+| --- | ---: | ---: | ---: | ---: |
+| 2024-10-08 | 1,911 / 1,911 | 232 / 94 / 46 | 372 | 2,283 |
+| 2026-05-15 | 185 / 185 | 17 / 0 / 0 | 17 | 202 |
+| 2026-12-11 | 99 / 99 | 20 / 0 / 0 | 20 | 119 |
+
+三日合计每表少 409 行。用上述真实分市场结果在内存执行现有 `_annotate_rows` 和 `DatasetNormalizer.normalize`，请求参数按正确拼法直接传入，绕过尚未修正的输入校验。409 行全部通过，四列键无重复，日期和请求上下文相符，拒绝 0 行。未调用项目下载器、writer 或真实写库。2026-05-15 的五类组合请求也复现了 185 行与 202 行的差别，余下四类 185 行逐字段相同。合并请求仅用于对照。
+
+**历史范围。** 通过 `bash scripts/psql-remote.sh` 在只读事务内统计。两表各 118,990 行、756 个不同交易日。2023-11-01 至 2026-12-11 的 Prod SSE 日历有 1,137 个自然日、756 个开市日，每个开市日两表均有数据。两表中，请求类别或返回类别命中 `连板池` 的行数均为 0，命中 `连扳池` 也均为 0。请求类别与返回类别、请求市场与返回市场不一致的计数也为 0。无需改写旧主键。756 日是核对范围，不能推定每一天都应有连板记录，也不能由三个样本外推总缺行数。统计未读取全量业务明细，未验证其他四类历史逐行一致。
+
+**补充源证据。** 2023-11-01 单独请求 `连扳池` 得 14 行。仅传股票代码 `000721.SZ` 得 16 行默认涨停池。2026-12-10 至 11 日连扳池共 42 行，11 日与单日请求相符。无业务参数仅指定四列时返回 5,000 行，不能当作全集。5 月 15 日连扳池默认 18 列与显式 24 列共有值一致，再追加 `market/query_market/query_limit_type` 仍为 24 列。MCP 工具说明与本地源文档的单次上限不同，且工具未开放 `limit/offset`。保留项目每页 4,000 行设置，此阶段尚未验证真实翻页，项目连接器验证结果见第 10.8 节。
+
+### 10.3 日常采集怎么改
+
+**仅在同花顺榜单的请求构造函数做一次明确转换。** 运营和已有调用方仍选中文业务名称 `连板池`。这一项送到 Tushare 时必须写成 `连扳池`。只接受一种运营输入，只发一种源值，不试错重发。这样既修复默认日更，也修复手动单选、多选和旧任务按原意重试。若直接替换对外枚举，已保存的 `连板池` 输入会在生成请求之前被校验器拒绝，需另行迁移调用方，当前没有这种必要。
+
+| 所在步骤 | 现状与本次处理 |
+| --- | --- |
+| 运营输入和默认值 | [同花顺涨停名单定义](/Users/congming/github/goldenshare/src/foundation/datasets/definitions/market_equity.py#L1139)的 `input_model.filters` 和 `planning.enum_fanout_defaults` 都写 `连板池`。[校验器](/Users/congming/github/goldenshare/src/foundation/ingestion/validator.py#L206)补默认值、检查允许输入。保留五种业务名称，页面、API、CLI 不新增别名。仓库内只在 [constants.py](/Users/congming/github/goldenshare/src/foundation/ingestion/constants.py) 定义和导出 `ALL_LIMIT_LIST_THS_LIMIT_TYPES`，单改它不会影响计划。 |
+| 执行单元 | [Resolver](/Users/congming/github/goldenshare/src/foundation/ingestion/resolver.py)、[planner](/Users/congming/github/goldenshare/src/foundation/ingestion/unit_planner.py#L188)、[组合展开](/Users/congming/github/goldenshare/src/foundation/ingestion/plan_helpers.py#L25)按日、单一榜单、单一市场组合。单日使用指定日期，区间通过配置的交易日历取开市日，默认 SSE。业务意图和单元标识沿用原值。保留 `ts_code` 过滤，不新增对象池。 |
+| 唯一修改的运行代码 | [_limit_list_ths_params](/Users/congming/github/goldenshare/src/foundation/ingestion/request_builders.py#L797) 修复前只去掉空白，直接发送业务名称。修复后取出本单元的单值并去掉空白，将 `连板池` 精确转换为 `连扳池`，其他四类原样发送。保持 `trade_date=YYYYMMDD`、证券代码和 `market` 原规则。不修改通用展开器、抓取器、`limit_list_d` 的 `U/D/Z` 或其他榜单。 |
+| 请求和落表 | [源客户端](/Users/congming/github/goldenshare/src/foundation/ingestion/source_client.py#L630)从实际请求赋值 `query_limit_type=连扳池`、`query_market=HS/GEM/STAR` 中对应的一个值。`limit_type` 和 `market_type` 保留源返回值，不能用请求值覆盖或在归一化后改错字。若改用一次五类合并请求或省略市场，会丢失当前逐行的请求身份。 |
+| 两表写入 | [Raw 模型](/Users/congming/github/goldenshare/src/foundation/models/raw/raw_limit_list_ths.py)与 [Serving 模型](/Users/congming/github/goldenshare/src/foundation/models/core/limit_list_ths.py)的主键都是交易日期、证券代码、请求榜单类别、请求市场，即 `trade_date/ts_code/query_limit_type/query_market`。沿用 [writer](/Users/congming/github/goldenshare/src/foundation/ingestion/writer.py#L1666)、[DAO](/Users/congming/github/goldenshare/src/foundation/dao/base_dao.py#L26) 的主键 upsert 和 [executor](/Users/congming/github/goldenshare/src/foundation/ingestion/executor.py#L823) 单元提交。写入异常回滚当前单元，拒绝行须单列对账。重放可刷新技术时间戳，只比较业务值。不改表、不清表、不迁移旧行。 |
+
+**字段核对。** 按定义显式请求全部 24 列。交易日期由源字符串转 `DATE`，证券代码保留完整后缀。名称、返回类别、标签、状态、涨停原因、四个首次及最后涨跌停时间、返回市场按两表现有字符串列保存。打开次数为整数。价格、涨跌幅、封单量、封单额、换手率、实际流通、最大封单、近一年封板率、成交额、涨速、总市值按现有数值列精度核对。可空字段保留空值，零值不转空值。两列请求上下文是本地附加键。对账时先查源键重复，再比较 24 列和两个请求键，避免 DAO 按键覆盖后掩盖重复。
+
+### 10.4 谁会受到影响
+
+使用 CodeGraph 的 `codegraph_explore`、`codegraph_callers`、`codegraph_callees` 和 `codegraph_impact` 追踪入口、共用展开器和行情查询。图中请求函数没有直接调用方，实际是 [planner 根据定义动态查找函数](/Users/congming/github/goldenshare/src/foundation/ingestion/unit_planner.py#L439)，再由 [build_plan_units](/Users/congming/github/goldenshare/src/foundation/ingestion/plan_helpers.py#L108) 调用。已用第 10.2 节的实际单日计划复核。基础设施与子系统依赖方向不变。
+
+- **手动、自动、重试。** [手动动作](/Users/congming/github/goldenshare/src/ops/queries/manual_action_query_service.py#L457)和[目录](/Users/congming/github/goldenshare/src/ops/queries/catalog_query_service.py#L317)派生枚举，运营[手动页](/Users/congming/github/goldenshare/frontend/src/pages/ops-v21-task-manual-tab.tsx#L1141)与[自动页](/Users/congming/github/goldenshare/frontend/src/pages/ops-v21-task-auto-tab.tsx#L2462)使用这些选项。[日终工作流](/Users/congming/github/goldenshare/src/ops/action_catalog.py#L463)复用 `limit_list_ths.maintain`。[重试](/Users/congming/github/goldenshare/src/ops/services/task_run_service.py#L1348)读取原请求。审计时两条启用的日终调度均未显式配置 `limit_type`，未查到独立榜单调度。无需改调度参数。发版前复核在途任务，确保实际执行进程已加载新代码，旧计划不能当作新请求证据。
+- **日期与状态。** 现行 `trade_open_day/every_open_day`、`continuous_open_day`、`date_bucket` 继续按 `trade_date` 观测。其他四类有数据就能观察到日期。数据集卡片、状态快照重建、数据新鲜度和日期完整性审计不能证明连板类别完整。不改日历、时间控件、自动日期策略或历史 TaskRun 状态，不将某市场当天返回 0 行判为失败。
+- **行情页面。** [行情概览](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/summary/summary_metrics_query.py#L69)和[涨跌停历史](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/limit_up/limit_up_history_query.py#L59)按类别读取。[涨跌停汇总](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/limit_up/limit_up_summary_query.py#L142)按股票汇集各榜文字判断天地板、地天板，[板块领涨股详情](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/limit_up/limit_up_structure_query.py#L358)跨榜取非空字段。2024-10-08 的 372 条连板记录中仅 369 只同时在涨停池。特发服务同时在炸板池和连扳池，瑞松科技、华谊兄弟只在连扳池，已逐股向源端复查。不能从涨停池复制或拿天梯推算。用这三只和同日多榜样本检验归类、计数、封单额与排序，若有变化逐项说明来源。未核实到页面错误，不预先改查询。
+
+### 10.5 分步发布与历史回补
+
+1. **先验证请求和落表，再修日更。** 评审通过后只改第 10.3 节的函数和对应测试。按[数据集开发模板](/Users/congming/github/goldenshare/docs/templates/dataset-development-template.md)复核受影响字段、请求及验收项。先在隔离环境完成第 10.6 节前四项的专项验证。发版单独授权。上线后查首个已发布交易日的实际请求和双表读回，不能只看任务成功。记录修复生效的首个完整交易日，将审计日至生效前新增的开市日也纳入核对，避免漏掉交界日期。
+2. **再核历史范围。** 按第 10.2 节日期与生产日历确定候选日，逐日取得同花顺 `连扳池` 不分市场的源结果作独立对照，按返回市场和股票代码分组。批准历史核对范围后才能执行。源数据尚未发布、请求失败、疑似截断和已完整返回 0 行分别记录。分市场合计与对照不一致时复核单股、市场、返回时间和分页，不能自动改用其他榜单。若源出现现行三市场之外的数据，先核实范围，不静默丢弃。
+3. **只补缺少的类别。** 另获回补授权后复用现有 `limit_list_ths.maintain`。运营输入为单日、`limit_type=["连板池"]`，首次覆盖 `market=["HS","GEM","STAR"]`，不传证券代码。预览应为 3 个实际请求，榜单参数全是 `连扳池`。不得省略类别而重跑其他四类，不重跑整个日终工作流。不引入新 Worker、专用调度、跨库迁移或 DG 依赖。
+4. **先做代表日，再分批执行。** 选 2026-05-15 验证两个市场合法为空，选 2024-10-08 验证三个市场均有数据。记录两表写前、写后分类计数与受影响键的业务列差异。先做真实运行、在单元间取消、按读回结果续跑和幂等重放，核实已提交结果仍在。代表日验收后从剩余范围扣除已通过单元。若真实源已修订，以同次核实的源结果为准，保留历史样本差异说明。
+5. **停止与回退。** 下载错误、拒绝、源键冲突、两表不同步或其他类别变化时暂停后续批次，保留已提交数据和差异证据。已提交单元不靠回滚代码撤销。日更代码有问题时停止受影响操作，按发布流程回退并记录可能再次漏采的日期。任何删行、改键或修复额外数据均须单独评审授权。
+
+#### 历史任务的规模、恢复与未达条件
+
+| 项目 | 设计及验收要求 |
+| --- | --- |
+| 请求量 | 每个交易日日更仍为 5 类 × 3 市场 = 15 个单元。以现有 756 日全需核对、每个单元首请求即短页、没有重试为例，按市场采集 756 × 3 = 2,268 次。独立按日核对再需 756 次，合计 3,024 次。整榜重采仅采集就需 756 × 15 = 11,340 次，不采用。已核准跳过的单元据实扣减。 |
+| 分页与耗时 | [通用分页](/Users/congming/github/goldenshare/src/foundation/ingestion/source_client.py#L373)从 offset 0 开始，页长 4,000，短页结束。稳定结果下，每个请求组合返回 R 行需 ⌊R/4,000⌋ + 1 页，整页末尾含一次空页。重试另计。若同一进程用[默认限速](/Users/congming/github/goldenshare/src/foundation/config/settings.py#L35)每分钟 280 次、首请求立即发出，按[请求间隔](/Users/congming/github/goldenshare/src/foundation/clients/tushare_client.py#L40)推算，3,024 次首末发起至少相隔 (3,024 − 1) × 60 / 280 ≈ 648 秒。该值仅说明规模，生产配置、账号余量、网络、数据库和限流等待均需另测，不能承诺总耗时。 |
+| 内存与并发 | 按交易日分批，单个维护计划最多本日 3 个市场，沿用并发 1。通用 `buffer_all` 会合并一个单元的所有页，未配置单元总行数上限。4,000 是页长，无法据此保证内存上限。先用代表日和真实小页测量逐单元页数、响应大小、进程峰值内存、读写与取消延迟，结合执行环境可用资源评审批量预算。未证明能控制单元内存和中断开销前，不一次提交全区间。 |
+| 双表与中断 | 按日期、类别、市场单元提交。对已获准核验的范围，比较独立源样本与两表四列键、业务字段和拒绝结果。两表都匹配才计入已完成。中断后只向未完成或差异已查明的市场提交单日子集。合法空结果须有成功的完整源请求证据，证据丢失则重查，不能从库中 0 行推定成功。若出现仅库中有的键，upsert 无法清理，另做差异审计。 |
+| 续跑与最终开销 | 持久化核对结果按交易日和市场定位，区分源行数、双表一致行数、拒绝和未完成原因，不能只依赖进程内进度。每个待确认日重新获取对照时增加该日对照页数，每个待补市场增加其实际页数及重试。最终按日分别读回两表该类别并对账，756 日按每表每日一组为 1,512 组，另计其他类别写前写后计数。可复用已核实的同批源对照，若需重新获取，首请求均短页时另计 756 次。全范围明细读取须先明确目的、范围、列、方式和成本并另获批准。 |
+| 进度与取消 | TaskRun 与活动节点应显示阶段、日期、市场、完成量、失败量、总量、百分比、最后更新时间。每页及每个单元前后检查取消，取消后不取下一项。按根规则连续无可见进度不得超过 30 秒，无法估算时显示“暂无法估算”。业务提交与状态观察分离，成功、失败、取消终态一致。 |
+| 现有缺口 | [通用串行执行](/Users/congming/github/goldenshare/src/foundation/ingestion/executor.py#L563)在单元开始检查取消，本数据集没有传入财报专用控制对象。[通用重试](/Users/congming/github/goldenshare/src/foundation/ingestion/source_client.py#L620)在收到可重试的限流错误时可能直接休眠 65 秒。现有单元提交无法证明逐页取消、等待可中断、跨进程恢复或 30 秒内更新。批量回补前须实测并解决这些缺口，若需改共享执行器，先另审影响面。此项不扩大日更改动。 |
+
+### 10.6 回归与验收清单
+
+| 目标 | 实施时的验证方法 | 当前证据 |
+| --- | --- | --- |
+| 默认、单选、多选与旧请求 | 在 [resolver 测试](/Users/congming/github/goldenshare/tests/test_dataset_action_resolver.py)或同目录专项测试中使用独立字面预期。单日默认 15 个实际组合，逐个核对，连板 3 个均为提手旁。显式只选主板连板为 1 个。两类、两市场及两个开市日为 8 个。覆盖带证券代码、休市区间、非法值和旧任务重试。正常四类保持原值，任何源请求不得出现 `连板池` 或全选占位值。 | 修复前后已对比，见第 10.8 节。 |
+| 完整源响应 | 通过项目连接器用 2026-05-15 主板连扳池实测小页，与单次完整 17 行和三市场独立结果核对。稳定样本下将验证页长临时设为 17，预期 offset 0 和 17 分别返回 17 行和 0 行。再以小于 17 且不能整除的页长验证非空短页，核对 24 列和重复次数。仅限隔离验证，不改正式页长。 | MCP、项目连接器与分页对照通过，见第 10.8 节。 |
+| 真实写入与重放 | 隔离 PostgreSQL 使用真实表模型和源样本，核对源行、归一化行、拒绝行与原因、两表实际写入和提交后读回。注入第二张表写入失败验证本单元回滚。重放不增业务键，双榜同股保留两行，其他四类不变。不得将 DAO 返回行数当作新增行数。 | 隔离 PostgreSQL 验证通过，见第 10.8 节。 |
+| 运营和业务消费 | 覆盖 [registry](/Users/congming/github/goldenshare/tests/test_dataset_definition_registry.py)、[手动动作](/Users/congming/github/goldenshare/tests/web/test_ops_manual_actions_api.py)、[工作流](/Users/congming/github/goldenshare/tests/test_ops_action_catalog.py)、[运行时](/Users/congming/github/goldenshare/tests/web/test_ops_runtime.py)、[卡片](/Users/congming/github/goldenshare/tests/web/test_ops_dataset_cards_api.py)和[行情统计](/Users/congming/github/goldenshare/tests/web/test_wealth_market_limit_up_data_chain_tdd.py)。核对旧输入仍可用、页面不重复计数、特发服务仍按炸板池参与原统计，连板天梯统计口径不变。 | 专项通过。扩大回归仍有 7 项既有失败，见第 10.8 节。 |
+| 批量执行与收尾 | 测中途取消、进程退出、限流等待、状态写入失败、幂等续跑、进度单调及终态一致。真实代表日通过后，逐日核对独立源结果、两张表、合法空市场和未解决差异。所有获准日期都能解释，才可关闭历史回补。 | 尚未执行，不以日期齐备或任务成功代替。 |
+
+### 10.7 日常采集修复开工审计及验证范围
+
+2026-12-12 复核第 10.3–10.4 节。当前分支仍沿用第 10.2 节的代码，动态注册和调用路径相符，缺陷可在构造源参数时一次修正。只涉及 `_limit_list_ths_params`、相关回归及本节。复用 [交易日历与区间测试](/Users/congming/github/goldenshare/tests/test_limit_list_range_planning.py) 的真实日历样本。日更单日 15 个组合、指定连板 3 个组合，均不增加请求，不引入配置或事务。单元中断后按原单日和筛选重试，最坏重取该日所选组合的各页，另核对两表；不改变现有取消或重试机制。
+
+隔离验证按第 10.6 节前四项实施。只读调用历史样本的源接口，双表写入仅限本轮专用临时 PostgreSQL，运行时文件均放在仓库外。历史长任务的第 10.5 节缺口仍须单独解决，不阻塞本次请求翻译修正，也不得用本轮结果放行生产回补。
+
+### 10.8 2026-12-12 部署前复核
+
+**结论。** 本次修正达到第 10.3 节的开发目标。运营仍使用 `连板池`，提交给 Tushare 和保存在请求上下文中的类别为 `连扳池`。未改变接口字段、数据库、工作流、已存任务意图或行情计算规则。未操作生产服务，历史数据仍未补齐。
+
+| 核验步骤 | 实际结果 |
+| --- | --- |
+| [请求规划回归](/Users/congming/github/goldenshare/tests/test_limit_list_range_planning.py#L118) | 新增 5 项。改动前 4 项因发出“连板池”失败，源拼法不能作为新增运营选项的用例已通过。修复后 5 项全通过。另在隔离 SQLite 构造带旧筛选的失败 TaskRun，经 `retry_task_run` 和 dispatcher 重新规划，原任务和重试任务保留原筛选，产生 1 个主板“连扳池”请求。未向线上提交任务。 |
+| 真实源与分页 | 本地项目连接器按修复后的计划访问 Tushare。第 10.2 节三日的连板记录为 372、17、20 行，分别与 MCP 独立的不分市场结果按 24 列及重复次数核对一致。2026-05-15 默认范围拆成连板 3 个、其余 12 个请求，共 202 行，与源端五类合并结果逐字段一致。主板连扳池页长 17 时 offset 0、17 返回 17、0 行，页长 10 时 offset 0、10 返回 10、7 行。两次拼接均与完整单页一致，正式页长未改。 |
+| 隔离 PostgreSQL 18.4 | 仅使用临时私有套接字。重放项目连接器实取样本，替换网络返回，实际走请求标注、归一化、执行器、两表 writer 和 commit。依照模型精度逐项核对 24 个源字段及两个请求键。2026-05-15 先提交其他四类 185 行，在 Raw 写入后、Serving 执行时注入失败，抛出 `IngestionWriteError`，两表仍各 185 行。再写 17 行后各 202 行，重放后各 202 行，其余四类无变化。2024-10-08 只验 372 条连板及特发服务 1 条炸板，各 373 行。2026-12-11 只验连板，各 20 行。成功单元拒绝和去重均为 0。未对后两日其他记录作整日写入验收。 |
+| [Wealth 涨跌停接口](/Users/congming/github/goldenshare/tests/web/test_wealth_market_limit_up_api.py#L352) | 新增 1 项。按 2024-10-08 的榜单和天梯样本，把双成药业、特发服务、瑞松科技、华谊兄弟放入人工构造的同一组，验证去重与排序。涨停、炸板、天梯连板各 1 家，前三依次为双成药业、特发服务、瑞松科技。特发服务保留炸板记录的打开次数 3 和连板记录的封单额 0。验证了 HTTP 返回，未做浏览器验收。 |
+
+**同范围对照。** 在仓库外导出 `483ab0bb8` 对应源码和测试，分别执行同一组 14 个测试文件。原版 430 通过、7 失败，修复后 436 通过、7 失败。6 项新增专项全部通过，两次的失败用例名称与错误断言逐项相同。另有相同的 Starlette 弃用告警。未修改既有断言或跳过失败。
+
+- 指数周线测试的周历只含 10 月 21–25 日，缺 19、20 日，报交易日历不完整。
+- 运维维护动作集合的预期少了 `maintenance.fill_daily_basic_limit_status`。
+- 运行时测试中 2 项使用的 `fake_build_plan` 不接受当前传入的规划参数，另 2 项读取问题详情缺少 `structured_error`。
+- 旧执行名称护栏在公告归档和任务服务中分别命中 `execution_failed`、`dataset_execution`。
+
+这些失败继续单列，不宣称全套回归通过。发布前仍须按发布流程处理现存失败与在途任务核对。生产首日、全历史差异、限流下取消及跨进程续跑未验收，仍按第 10.5 节分别处理。
