@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-13 已确认[第一步修正范围 §18](#adj-revision-plan-20261213)和[第二步维护原则 §19](#adj-revision-monitor-plan-20261213)。本页记录设计决定，第一步尚未发布，第二步尚未开发或启用。
+> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19](#adj-revision-monitor-plan-20261213)已确认维护原则，尚未开发或启用。
 
 > 2026-11-25 股票复权因子历史重刷已正式发布并完成读回，覆盖 2014-01-02 至 2026-11-24 的 3,134 个交易日。Raw 和 Silver 各替换 3,133 份文件，阻塞日期为 0。执行口径见 [§16](#adj-factor-history-refresh-plan-20261125)，结果见 [§16.6](#adj-factor-history-refresh-published-20261125)。
 
@@ -724,6 +724,16 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 4. **每个目标日分别回答两个问题。** 第一，正式文件是否按本次核定的源数据正确写入。第二，写完后重新获取的同日源数据是否又有变化。后者若变化，保留第一次发布成功的记录，将新差异另行处理。若复查失败，显示「最新源值未核实」。不得把失败等同于同值，也不得在同一次运行中反复改写。
 5. 按同一基准复算日线、分钟线和五日均价，复核未变化股票、正常除权及少返回样本。详见[详细设计 §29](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-fix-20261213)。
 
+<a id="adj-revision-published-20261213"></a>
+
+### 18.4 第一步正式结果（2026-12-13）
+
+**文件验收通过。** 2026-11-19 至 2026-12-11 共 17 个交易日，正式准备时逐键确认了 §18.2 的全部差异。Raw、Silver 各修正 5,426 条，涉及同一批股票和日期。两层各替换 13 份文件、保持 4 份原样，34 份均已读回。没有增删记录。11 月 19 日和 20 日源端少返回的 15 条按原值保留，不能据此认定源端确认了这些值。
+
+**发布后复查通过。** 对改动的 13 天重新取得 72,631 条同日源记录，与两层正式文件逐键一致。其余 4 天未安排第二次请求。以 12 月 11 日为基准，宁德时代 12 月 3 日日线和最后一分钟前复权收盘价均为 211.65 元，五日均价为 215.828 元。
+
+逐日结果、执行标识、检查及行情读回见[修复 LLD §29.5](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-accepted-20261213)。本批没有遗留修正或复验任务。第二步启用前仍要按实际启用日期核对期间应查的交易日。
+
 <a id="adj-revision-monitor-plan-20261213"></a>
 
 ## 19. 持续复查和自动修正（第二步）
@@ -762,4 +772,4 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 - [飞书提醒](dagster-daily-data-audit-feishu-notification-plan-v1.md#adj-revision-feishu-plan)只涵盖需人工处理、修正失败、复查失败及已送达异常的恢复。正常自动改值不发消息。未解决问题不会因为重复复查、跨日或日报重算重复通知。
 - 清单按原交易日、股票代码和具体事项跟踪。处理结果取自核对与发布回执，飞书发送成功只证明消息已送达。详见[详细设计 §30](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-monitor-20261213)。
 
-**交付顺序。** 先验收第一步，再开发与隔离验证第二步。设计确认不等于已授权执行正式修正、启用自动维护或发送飞书。本次不改变 Prod、周月线、交易助手、旧预计算任务或股票技术指标文件。
+**交付顺序。** [第一步](#adj-revision-published-20261213)已验收。第二步按[修复 LLD §30](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-monitor-20261213)先核对开发前提，再按批准范围开发与隔离验证。第一步的执行授权仅覆盖本批，第二步正式写入、启用自动维护或发送飞书均需另行授权。本次不改变 Prod、周月线、交易助手、旧预计算任务或股票技术指标文件。
