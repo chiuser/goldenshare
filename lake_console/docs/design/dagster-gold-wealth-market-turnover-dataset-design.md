@@ -1,5 +1,11 @@
 # Dagster Gold Wealth Market Turnover Dataset Design
 
+## 2026-12-12 股票日线修复后的成交额处理范围
+
+本次按[股票日线下游修复方案](dagster-stock-daily-migration.html#downstream-repair)执行范围判断，尚未实施。原阶段结论仅说明当时的输入和验收。按实际改变成交曲线的分钟线与新增北交所交易日取并集，不因日线版本改变而整段重算。保留三股分钟冻结及既有来源例外。只对已核实的成交额快照另行批准生产同步，不能将旧版或缺失的北交所分时数据当作完整新版。具体见[成交额实施条件](dagster-stock-daily-migration-low-level-design.html#downstream-turnover)。
+
+### 原阶段状态
+
 状态：WMT-1 至 WMT-6 的代码、历史 Lake、最近 20 日 runless event 和 Prod Serving 同步已按原口径闭环。WMT-7/WMT-7R 的 R0A-R6 已于 `2026-08-27` 正式完成：可恢复的 Raw/Silver 和真实受影响的 QFQ、MACD/KDJ/state/分钟九转已按冻结范围恢复，Gold/Prod 已覆盖 `2021-11-15..2026-08-25` 的 `1,159` 个交易日。实际变化 `1,158` 日，`2026-08-25` 为 canonical no-op；`2023-07-11:1m` 按 source-unusable 合同保留旧事实，另外四频重建。Prod 最终为 `5,795` 行、非 READY 行 `0`，代表日期与正式 Lake 逐字段一致。R6 只对两份 actual-changed recursive manifest 并集中的最近 20 日递推资产追加 `283` 条 materialization 和 `563` 条 latest-bound blocking check；没有补 Gold/WMT/Prod、Raw、Silver、QFQ 本体的历史事件，也没有改 runs、run tags 或 dynamic partitions。WMT-7/WMT-7R 生效后，本文第 17、18 节是当前计算、依赖、校验和恢复口径；前文 WMT-1 至 WMT-6 与其冲突的“只读五频分钟线”描述仅保留为历史实施记录，不再作为后续开发事实。
 
 ## 1. 目标

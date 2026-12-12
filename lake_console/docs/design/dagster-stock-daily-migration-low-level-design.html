@@ -209,7 +209,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration LLD / 2026-05-21</p>
     <h1>Stock Daily 历史迁移 Low Level Design</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复详细设计（已开发，未补数）</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复已验收</a>　<a href="#downstream-contract">下游修复 LLD（待开发）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档把 <code>dagster-stock-daily-migration.html</code> 中已经拍板的历史迁移设计落成技术实现方案。
       它是历史 bootstrap 记录，不是当前日常生产入口说明；当前 Tushare API 更新、sensor、run contract 和 metadata helper 口径以 Phase 2 收口文档、topology 和 run contract governance 为准。
@@ -220,13 +220,13 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 股票日线历史修复 LLD · 已完成开发和隔离验证，未正式执行</p>
+    <p class="muted">2026-12-12 · 股票日线已完成正式修复 · 在用下游待开发</p>
     <h2>股票日线历史修复详细设计</h2>
     <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。第 1 至 7 节保留获准的设计口径，实际开发和隔离验收见<a href="#daily-history-developed">第 8 节</a>。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
-    <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a></p>
+    <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a> · <a href="#daily-history-result">正式日线结果</a> · <a href="#downstream-contract">下游 LLD</a> · <a href="#downstream-review">开工核对</a></p>
 
     <h3 id="daily-history-input">1. 入口、证据与不可越过的边界</h3>
-    <p>本节源码相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。只读审计基线为 <code>61ec8e4cd</code>。已用 CodeGraph 的 explore、impact、callers 检查 <code>stock_trading_universe_ctes</code>、<code>publish_stock_silver_file</code>、<code>silver_stock_daily_path</code> 和检查链。路径函数的调用图漏列了生产调用方，已结合源码、任务选择、检查和测试核对。正式工作区实际加载版本、并发、在途任务和下游开关尚未核实，不能由 Git 版本推断。</p>
+    <p>本节源码相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。只读审计基线为 <code>61ec8e4cd</code>。已用 CodeGraph 的 explore、impact、callers 检查 <code>stock_trading_universe_ctes</code>、<code>publish_stock_silver_file</code>、<code>silver_stock_daily_path</code> 和检查链。路径函数的调用图漏列了生产调用方，已结合源码、任务选择、检查和测试核对。开发阶段未凭 Git 推断正式状态，日线执行前已另核工作区、并发、在途任务和下游开关。</p>
     <p>一次性审计输入见下。首个摘要是 ZIP 文件字节的 SHA-256，第二个是 01 清单去掉 UTF-8 BOM 和标题、按交易日及股票代码升序、每行 <code>YYYY-MM-DD,ts_code</code> 加 LF（含末行）的 SHA-256。</p>
     <pre><code>/private/tmp/dg-stock-daily-audit-20261212-slql06de/DG-stock-daily-review-20261212.zip
 1e6d23918f8605054858ffcb060c0054edcbc1262f3f5de02ac1a607f4c37a0c
@@ -355,7 +355,7 @@
     <p>每个单位记录日期、执行阶段、成功、失败、跳过、剩余、实际新增行、SQL 分组及文件打开次数、文件读写字节口径、耗时、检查结果、取消与最后更新时间。来源重复解码、无界遍历或实际成本与模型不符时，先停相应批次定位，不能靠重复运行获取统计。</p>
 
     <h3 id="daily-history-tests">7. 开发、测试与验收清单</h3>
-    <p>先确认交易状态依据及日线专用检查边界，再开发并隔离验证，最后依次完成预览、三日试点、优先批次和更早日期。每一步核对代码、证据、读取成本及未完成项，试点未验收前不扩大执行。以下均为拟验项目，未运行正式环境。</p>
+    <p>先确认交易状态依据及日线专用检查边界，再开发并隔离验证，最后依次完成预览、三日试点、优先批次和更早日期。每一步核对代码、证据、读取成本及未完成项，试点未验收前不扩大执行。本表保留当时的拟验项目，实际结果见第 8、9 节。</p>
     <table>
       <thead><tr><th>约束与代码位置</th><th>独立判定、反例和验证方式</th></tr></thead>
       <tbody>
@@ -367,10 +367,10 @@
       </tbody>
     </table>
     <p><strong>最小真实验收。</strong> 获准后对三日只执行一次完整修复，先文件后事件。先在一个日期的安全边界中断，按回执恢复并处理剩余日期；只用已有证据核对重复请求不会再写。按月扩大时将 2025-04-30、2025-06-10、2014-01-02、2018-08-28 等纳入所属批次首次验收。若仅部分批准，输出完成范围和剩余清单，不宣布全部完成。</p>
-    <p><strong>收口。</strong> 对同一基线，实际新增和已等价确认的键互斥，合并后与 01 一致；旧行情无删除或改值，六项检查及绑定证据逐日齐全。分别交付文件结果、事件结果、下游待核范围、性能实测及异常处理。计划、证据、运行结果回写本节，按批准范围处理专项工具和工作目录。长期保留正式检查及交易状态依据，临时工具没有日常入口。尚未启动正式任务。</p>
+    <p><strong>收口。</strong> 对同一基线，实际新增和已等价确认的键互斥，合并后与 01 一致；旧行情无删除或改值，六项检查及绑定证据逐日齐全。分别交付文件结果、事件结果、下游待核范围、性能实测及异常处理。计划、证据、运行结果回写本节，按批准范围处理专项工具和工作目录。长期保留正式检查及交易状态依据，临时工具没有日常入口。正式日线任务已验收，见第 9 节。</p>
 
     <h3 id="daily-history-developed">8. 开发核对与正式执行前的边界</h3>
-    <p>2026-12-12 按设计提交 <code>e514d7298</code> 复核并开发。以下是代码与隔离样本的结果，历史行情基线仍沿用第一次审计。未打开原始审计压缩包或正式行情文件，未连接正式实例，未准备正式计划、补数、登记事件或启动下游。</p>
+    <p>2026-12-12 按设计提交 <code>e514d7298</code> 复核并开发。以下是代码与隔离样本的结果，历史行情基线仍沿用第一次审计。当时未打开原始审计压缩包或正式行情文件，未连接正式实例，未准备正式计划、补数、登记事件或启动下游。</p>
     <table>
       <thead><tr><th>目标与落点</th><th>已验证的行为</th></tr></thead>
       <tbody>
@@ -380,7 +380,7 @@
         <tr><td>登记与影响<br><code>bootstrap/stock_daily_history_events.py</code><br><code>daily_data_audit/evidence.py</code></td><td>指定分区批量读取物化和检查，严格校验只由修复入口启用。保留期导致的上游缺证据明确记为未知，已有上游失败不放行。事件中断后检查真实物化 ID、版本和六项绑定，缺项才写。每个变化日的发布回执保存旧版、新版、摘要，<code>result.downstream</code> 保存实际新增代码、涨跌平、收益分桶、零成交量和北交所集合竞价待查代码。按日期和代码定位分钟覆盖、股票前复权日线的上一条及后续首条行情需求。未读取其他数据集来推测前后交易日或实际缺失数。</td></tr>
       </tbody>
     </table>
-    <p><strong>事件登记冲突必须先排除。</strong> 隔离实例复现了同一资产、检查名、分区和空任务编号重复插入时的唯一约束错误。分区已有旧物化并不妨碍追加物化，但旧的同分区无任务编号检查可能占用登记位置。文件预览和提交前复核在原分批物化查询中一并匹配这六个检查的占用情况，包含被后来物化遮住的旧记录，不增加逐日查询。命中则在替换文件前指出日期和检查，暂停所选批次。普通任务检查和其他日期不占用该位置。正式实例是否存在冲突尚未核实。禁止删除事件、伪造任务编号或无分区登记绕过。冲突日期如需调整登记方式，先单独评审。</p>
+    <p><strong>事件登记冲突必须先排除。</strong> 隔离实例复现了同一资产、检查名、分区和空任务编号重复插入时的唯一约束错误。分区已有旧物化并不妨碍追加物化，但旧的同分区无任务编号检查可能占用登记位置。文件预览和提交前复核在原分批物化查询中一并匹配这六个检查的占用情况，包含被后来物化遮住的旧记录，不增加逐日查询。命中则在替换文件前指出日期和检查，暂停所选批次。普通任务检查和其他日期不占用该位置。开发时未核实正式实例；第 9 节的日线批次执行时未发现占用冲突。禁止删除事件、伪造任务编号或无分区登记绕过。冲突日期如需调整登记方式，先单独评审。</p>
     <h4>按阶段执行</h4>
     <p>模块 <code>orchestrator.defs.bootstrap.stock_daily_history</code> 只接受固定正式根和本机已配置的 PostgreSQL。执行标识使用 <code>--operation</code>，<code>--storage</code> 指定经核实、无密码的本机存储身份。沿用停复牌登记模块对现有存储的验证及禁用自动建表的连接方式，不借用停复牌计划。下列动作相互独立，命令参数不代替管理员授权。</p>
     <ol>
@@ -396,6 +396,124 @@
       <li>独立的 23 个日期合成批次在第一次进度保存时中断，续跑合计 92 次解码、161 条事件、一次生命周期装载。该测试单日只用 3 条 Raw 行，实测一次 2.51 秒。另用 2,989 个合成日期、241 个代码、439,856 个键校准和拆分计划，测试一次 0.66 秒，含生成合成包。这些数字只描述隔离测试，不能推算正式读写耗时。</li>
       <li>股票日线原检查、逐文件发布器、股票日线调度、日常审计证据、周月线、同花顺资金流和停复牌登记回归均通过。原停复牌隔离回归程序漏列当前资源导入链，按实际导入清单补齐限定的 Python 源码文件，保留正式数据和网络隔离。共享查询与并行的逾期提醒修改有交集，已回归默认查询和提醒取证。静态检查和临时实例通过均不代表正式运行获准。</li>
     </ul>
+
+    <h3 id="daily-history-result">9. 股票日线已交付的输入（2026-12-12）</h3>
+    <p>第 1 至 8 节为日线修复的设计与开发记录。本节为正式执行结果，下游只读这些凭据。执行号 <code>stock-daily-20261212-01</code>，计划摘要 <code>5a95d3fd6d681e94c90a7baaf78984eb9d4c912b7f09e00ccd21fbe4dfefdf6b</code>，交易状态版本 <code>2026-12-12.1</code>。工作目录为 <code>/Volumes/datasource/data_lake_staging/stock_daily_history_repair/run_id=stock-daily-20261212-01</code>。保留计划、按月清单、源包、发布及登记回执。正式值来自 <code>/Volumes/datasource/data_lake</code>。</p>
+    <table>
+      <thead><tr><th>不重复计算试点</th><th>交易日</th><th>旧行数 → 新行数</th><th>新增</th><th>物化及检查</th></tr></thead>
+      <tbody>
+        <tr><td>2025-04-03、07、08</td><td>3</td><td>16,101 → 16,176</td><td>75</td><td>21</td></tr>
+        <tr><td>2023-11-01 至 2026-04-21 其余日期</td><td>595</td><td>3,181,947 → 3,202,974</td><td>21,027</td><td>4,165</td></tr>
+        <tr><td>2014-01-02 至 2023-10-31</td><td>2,391</td><td>8,016,224 → 8,434,978</td><td>418,754</td><td>16,737</td></tr>
+        <tr><td>已验收</td><td>2,989</td><td>11,214,272 → 11,654,128</td><td>439,856</td><td>20,923</td></tr>
+      </tbody>
+    </table>
+    <p>首日完成后主动中断，续跑跳过首日。试点物化 ID 为 8663677、8663678、8663679。另查 2025-04-30、2025-06-10、2014-01-02、2018-08-28 就绪，均通过。汇总返回 <code>complete=true</code>，文件和验收各 2,989，待办和等价待核均为 0。没有删除或改值。新增上涨 206,085、下跌 214,727、平盘 19,044，零成交量 0。20,923 条新事件为 2,989 条物化及 17,934 条检查。另有 20,914 项历史 Raw 日线与停复牌检查证据未知，不能当作已通过。执行期间查到的三个作业均与下游无关。</p>
+    <p>实际解码 2,989 × 4 = 11,956 次，含候选。三份来源按日相加为 1,061,133,047 字节，候选合计 531,472,453 字节，均为文件大小之和。除试点外两批实测耗时 156.38 和 611.68 秒，仅指本次日线处理。最后用回执及文件版本核验，未重算历史。下列工作不能沿用日线实测速度估算分钟或数据库成本。</p>
+
+    <h3 id="downstream-contract">10. 在用下游的输入、操作范围和开工边界</h3>
+    <p>对应<a href="dagster-stock-daily-migration.html#downstream-repair">下游修复方案</a>。第 10 至 16 节为待开发设计，以下拟增文件均相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。本轮证据来自前次正式执行、正式工作区、分区计数和有界样本，未再次打开行情、查库或请求源。首次开发只增加离线人工入口及测试，不将其导入常驻 Definitions，不改现有任务选择、日更时间、资产和检查名。默认生成预览，不隐式串联文件、事件、外部取数、数据库发布。</p>
+    <p><a href="#downstream-breadth">市场统计和 ClickHouse</a> · <a href="#downstream-minutes">股票分钟线</a> · <a href="#downstream-turnover">成交额及资金流</a> · <a href="#downstream-recovery">进度与恢复</a> · <a href="#downstream-budget">成本</a> · <a href="#downstream-review">开发审计</a></p>
+    <table>
+      <thead><tr><th>正式资产与产生它的日更入口</th><th>本次允许规划的工作</th></tr></thead>
+      <tbody>
+        <tr><td><code>gold_market_breadth_daily</code>、<code>gold_stock_return_distribution</code><br><code>market_breadth_continuity_sensor</code>、<code>stock_return_distribution_continuity_sensor</code></td><td>两份 Gold 独立记录发布结果，配对后才可向服务层交付。</td></tr>
+        <tr><td><code>ch_share_fact_market_breadth_daily</code>、<code>prod_ch_share_fact_market_breadth_daily</code><br><code>clickhouse_market_breadth_continuity_sensor</code>、<code>prod_clickhouse_market_breadth_continuity_sensor</code></td><td>两端都是 <code>goldenshare_serving.share_fact_market_breadth_daily</code>，连接不得混用。计划标明单日目标环境。</td></tr>
+        <tr><td><code>silver_stk_mins_{1,5,15,30,60}m</code> 对应 <code>stock_mins_silver_sensor</code></td><td>五个频率独立。<code>stock_mins_raw_sensor</code> 生产的同频 <code>raw_stk_mins_*m</code> 属于必要来源，不计入 11 个下游。</td></tr>
+        <tr><td><code>gold_wealth_market_turnover</code>、<code>prod_core_wealth_market_turnover</code><br><code>gold_wealth_market_turnover_update_job_sensor</code></td><td>共用生产任务。生产表为 <code>core_serving.wealth_market_turnover_snapshot</code>，禁止因单独重算 Gold 而连带同步。</td></tr>
+        <tr><td><code>raw_tushare_moneyflow_dc_update_job_sensor</code>、<code>silver_moneyflow_dc_update_job_sensor</code></td><td>这两层由覆盖检查引入，另计。<code>stk_nineturn_trade_day_sensor</code> 仅注册日期，不能将已停止的神奇九转生产作业纳入。</td></tr>
+      </tbody>
+    </table>
+    <p>每月输入索引至少保存交易日、统一代码、原代码证据、日线版本与物化 ID、来源摘要、涨跌分布和冻结标记。对应日的股票名单只存一次。每个执行项用阶段、资产、日期、频率和必要时的源窗口定位。拟议入口只接受枚举动作，缺省为预览。准备、构建候选、校验、正式提升、预览事件、登记、服务同步和汇总分别执行，任何一步不能隐式启动下一步。预览只看已有清单、回执、文件属性和获准的元数据；首次必要的行情计算属于独立获准的候选阶段，直接保留已验证结果供发布。</p>
+    <ol>
+      <li><strong>从日线回执取范围。</strong> 拟在 <code>bootstrap/stock_daily_downstream.py</code> 编排，复用 <code>stock_daily_history_plan.verify_plan/read_batch</code>、<code>stock_daily_history_files.read_receipt/verify_target</code> 和 <code>stock_daily_history.verified_dates</code>。读取计划与已验收日期集合一次，按月逐个核对片段摘要、日期代码、原行数和新行数。取 <code>promoted</code> 的发布回执，校验目标版本、六项结果、<code>events-日期.json</code> 的回执摘要、物化 ID 与 <code>verified.json</code>。日线交易日、代码为唯一键。输入以发布回执 <code>result.downstream</code> 为准，进度文件仅供展示。回执缺失或版本确已变化只暂停对应日期，不自行重建日线。</li>
+      <li><strong>固定本次范围。</strong> 从 <code>codes/up/down/flat/buckets/bse_auction/zero_volume</code> 形成分月索引，校验涨跌平及分桶加总与新增数一致，按三级区分候选、实际变化、证据失效。仅取第 9 节日期，排除其余 158 日。对照正式工作区资产依赖、任务选择和生产 sensor，检查可替代生产入口、同日运行、排队、回补及可能外发的任务。只注册日期的 sensor 不代表更新。以第 5 节方案的白名单取交集，不自动纳入后来开启的分支。正式环境身份沿用第 8 节。预览不调用 sensor 评估，不启动任务。</li>
+      <li><strong>隔离状态。</strong> 新执行目录为 <code>/Volumes/datasource/data_lake_staging/stock_daily_downstream/run_id=&lt;执行号&gt;</code>。各层已有发布器可保留其固定 staging 子目录，主计划只登记位置和摘要。原日线目录始终只读。操作参数为执行号、阶段、业务日期清单和计划摘要。按月处理，试点可取月内子集。写入另须匹配精确预览摘要、工作区核验记录和对应授权。预览列出目标表或路径、日期、写前版本、预期增删改、检查和事件数、源请求量、读写预算与恢复命令所需参数。计划修改另起版本，保留旧回执。</li>
+      <li><strong>证据分开。</strong> 本机 ClickHouse 市场宽度和生产成交额在交集内查到的历史物化均为零，但实表分别有 2,989 日和 1,073 日。不能拿登记数量推算缺行，也不能为完好的旧数据认领本次产出。前次对这 11 个下游及资金流两层的现行阻断检查做过计数，未发现空任务编号占用。五个 Raw 分钟资产未包含在该次冲突计数内，提交前按实际范围一并预览。历史审计汇总任务按 <code>audit/business_date</code> 与成功状态查询命中 0 日，不重放整段汇总。保留历史报告的原时点。</li>
+    </ol>
+
+    <h3 id="downstream-breadth">11. 先修两份 Gold，再逐日交付 ClickHouse</h3>
+    <p><strong>落点。</strong> 拟增 <code>bootstrap/stock_daily_downstream_breadth.py</code>。沿用 <code>paths.py</code> 的两份 Gold 路径、<code>duckdb_sql.py</code> 的统计定义及 <code>checks/market_breadth_checks.py</code>、<code>checks/stock_return_distribution_checks.py</code> 的检查口径。现有两个资产各自生成目标，检查又会分别打开 Silver，且临时文件在目标旁。专项不直接调用这两个写文件函数，也不以调用一次日更作业完成两个目标。只提取现有计算和判断中可消费同一内存关系的部分，原文件入口和默认结果保持不变。</p>
+    <ol>
+      <li>以同日为一个工作单元。按日读取两份旧 Gold 各一行，记录完整业务列和文件版本。旧值若与修复前总数相符，生成独立预期：上涨、下跌、平盘和 11 个收益率区间分别加 <code>downstream</code> 中的对应新增数。总数加当日新增数，红盘率按原 SQL <code>ROUND(100.0 × up_count / total_count, 2)</code> 重新计算，零分母按原值 0 处理。禁止直接加百分比或把所有新增股票归入同一桶。</li>
+      <li>真实计算取该日正式 Silver 的日期、代码、涨跌幅，按第 15 节一并投影后续要用的成交量和北交所成交额。先核文件版本、日期、行数和新增名单。一次读入，分别按 <code>market_breadth_daily_select</code> 和 <code>stock_return_distribution_relation</code> 的原条件聚合。负数百分比区间边界 −10、−7、−5、−3 归入靠近零的一侧，正数 3、5、7、10 同样，零单列。两次聚合和全部对账在同一关系完成。逐项比较预期和实际，不能用回执增量代替 Silver 对账。旧值已与目标一致的分支不再叠加，已有部分成果逐份核实。缺文件、多行、旧口径不符或清单外差异单列处理，不直接覆盖。</li>
+      <li>两份结果各做合同、值域、Silver 对账、分区许可四项阻断检查，另核对总数及平盘数一致。每份变化文件只写一个候选并解码一次。两份均验证后才逐文件原子提升，分别存回执。中途只发布一份时，恢复另一份；在两份文件及其物化检查均通过前不放行本机表。等价文件若只有输入版本失效，按第 14 节补充真实重验结果，不换文件。</li>
+      <li>沿用 <code>assets/clickhouse_serving.py</code> 的 <code>_build_clickhouse_row</code> 和 <a href="dagster-clickhouse-prod-sync-design.md">生产单日同步合同</a>。按 <code>trade_date</code> 对照两端 <code>goldenshare_serving.share_fact_market_breadth_daily</code> 的所有统计列。按月组织差异清单，只向 <code>clickhouse_share_fact_market_breadth_update_job</code> 和 <code>prod_clickhouse_share_fact_market_breadth_sync_job</code> 提交获准的单日分区。两端独立判断。已相等但无可用上游证据先核实并按授权恢复真实证据，无需为获得编号重写。先完成本机合同及 Gold 对账两项检查，再执行生产日期、唯一行、本机字段一致、更新时间不早于本机四项检查。禁止以批量 SQL 代替正式作业或另发同一作业的事件。</li>
+      <li>两端均采用同步删除后插入，期间可能短时少一行。按日保存预期、原值摘要、提交意图、实际 run ID 和状态。响应丢失先用执行标签、分区和任务查已提交运行。任务结束后核实目标行和检查。已正确则只补缺失证据，仍为空或仍为原值则在来源不变时按原日任务恢复，第三种值或重复行停止该日。仅更新时间较新且业务值相同正常通过。不能将本机成功当作生产成功，禁止整月清表。</li>
+    </ol>
+
+    <h3 id="downstream-minutes">12. 按实际缺失的股票和时点恢复分钟行情</h3>
+    <p><strong>本次名单。</strong> 仅限日线新增键。冻结三股各有 2,923、2,833、2,703 个股票交易日，共 8,459 个。剩下 439,856 − 8,459 = 431,397 个股票交易日，涉及 238 个代码。冻结股在 2,989 日均有涉及，其中 51 日仅涉及冻结股。最多有 2,938 日需要核实非冻结股票，五频共 2,156,985 个股票、日期、频率组合。冻结三股的 Raw 已有独立补录记录，本次不重取。名单、版本及适用优先级见<a href="dagster-cn-a-minute-gold-canonical-bars-rebuild-low-level-design.md#minute-history-policy-20261212">分钟原设计</a>。</p>
+    <ol>
+      <li><strong>生成待查项。</strong> 拟增 <code>bootstrap/stock_daily_downstream_minutes.py</code>。按交易日和当时有效代码查 <code>silver_stock_identity_map</code>，结合已有日线交易事实、上市区间和停复牌回执。退市日不含，旧代码只用于当时生效的范围，不能按当前 <code>list_status='L'</code> 过滤。全天停牌按 S 且停牌时段为空判断。临时停牌不能自动排除全天。若与已补日线的交易事实冲突，只列出冲突键核实，不再跑一遍股票名单审计。把原始代码、统一身份、日期、频率和有效时间段一起保存。</li>
+      <li><strong>按最少读取定位缺口。</strong> 优先使用版本仍匹配的股票日频率清单、已补 Raw 变化、源响应与既有例外。无有效证据才按获准日期和频率读取 Silver 分钟线代码、时间及本次需验证的列。先比标准时点集合，行数相同但错时点仍有缺口。按 <code>stk_mins_gap_recovery_source.expected_clocks</code> 和原时段合同区分正常时点、收盘后及特例。Silver 已齐且证据有效即结束。Silver 缺时优先查同频 Raw 已有记录及别名，不因 Silver 缺直接请求外源。基础文件不存在、错价、冲突重复和真实缺行分列，前两类不以追加记录掩盖。</li>
+      <li><strong>补原始来源。</strong> 生产 <code>raw_tushare.stk_mins</code> 只查仍缺的有效代码、频率和时间段。2025-04-07 已知整日五频无记录，原来源未变不重查。Tushare 只在获准后按冻结窗口调用。沿用 <code>bootstrap/stk_mins_gap_recovery.py</code> 的范围和代码唯一性校验、<code>stk_mins_gap_recovery_fetch.py</code> 与 <code>stk_mins_gap_recovery_source.py</code> 的缓存、分页和分类。旧 <code>freeze_plan</code> 要求原草案、日历和 inventory，缺原件不能直接运行。新入口只将已核实缺项及有效别名转换为同一输入合同，按本次清单生成索引，不伪造旧审计产物，不重跑旧审计。按请求参数及响应摘要复用成功页，超时不能记作空。返回不完整时保留已验证行和精确缺点，无关日期及窗口多取的记录不进入候选。</li>
+      <li><strong>生产取数边界。</strong> 仅在存在真实可用来源时复用 <code>prod_db/stk_mins.py</code> 的九列白名单 <code>ts_code, freq, trade_time, open, close, high, low, vol, amount</code> 和来源就绪约束。按同频、代码集合和左闭右开的交易时间窗口参数化。使用 <code>ProdPostgresResource.connect_readonly_transaction()</code>，单个获准窗口内服务端游标分批取数，按批规范化写 staging，完成后回滚关闭。不得调用按当前上市名单整日覆盖的入口。旧工具的 <code>source-ready</code> 要求与部分返回不同，不能把部分页直接标成完整窗口。先将有独立证据的缺点按日频率归并，缺页、冲突或身份未明的单位不进入正式替换。</li>
+      <li><strong>补点和聚合。</strong> Raw 保留源代码，以源代码、频率、时间去重，旧新代码重叠先按有效身份核值。只补无冲突缺点，保留旧行全列及来源。优先原生，仅对原生缺失且符合既有聚合规则的 5、15、30、60 分钟目标，允许通过 <code>stk_mins_gap_aggregation.py</code> 对完整同股一分钟窗口聚合，开盘点独立，不能跨午休或交易日。保留推导来源、父时点和版本。绝不从高周期、日线或零值制造一分钟。<code>stk_mins_gap_recovery_raw.py</code> 的构建与提升只处理合格文件，按实际新增时点输出变化。源空、部分返回、无法聚合及未获准的替代路径保持待解决。</li>
+      <li><strong>生成 Silver。</strong> 取“Raw 已有而 Silver 缺”和“本次 Raw 已变且影响 Silver”并集。只对受影响粗频窗口考虑一分钟变化，不能无条件扩五频。沿用 <code>assets/stk_mins.py</code> 的身份、价格修正、时段、停牌、成交量和一分钟回退规则。在身份映射后对目标源和一分钟源均排除三股，按 <code>run_contracts/stk_mins_silver_policy.py</code> 逐列保留原 Silver 冻结行。现有冻结保留函数只复制 15:00 及以前的记录。发现冻结股已有盘后行或重复主键时暂停该文件，不删除原值。候选只合并获准新增键，其他原行逐列不变。不得把整日重建结果直接覆盖正式文件。不能套用带整日恢复或备份逻辑的旧替换入口。</li>
+      <li><strong>核验后交付。</strong> 按 <code>checks/stk_mins_checks.py</code> 对最终文件的合同、主键、值域、引用覆盖四项逐一计算，Raw 按本次工作区的实际阻断检查全验。原“分钟代码存在于日线”是单向检查，另对新增日线名单做反向时点核对。日常 <code>stock_minute_coverage</code> 统计仍按原规则保留，冻结例外单列，不能把缺数标记改成通过。实际行集合变化及只需重新证明输入版本的文件分开登记，均不得触发停更分支。</li>
+    </ol>
+    <p>4 月 7 日的三只 Raw 股票在既有补录清单内，五频行数为 723、147、51、27、15。扣除冻结三股后其余 22 只为该日的查源样本。该结果不外推到其他日期。历史 <code>actual-changed-raw.parquet</code> 可按键复用，已丢失的临时目录不得成为开工前提。</p>
+
+    <h3 id="downstream-turnover">13. 市场成交额、个股资金流及日常检查</h3>
+    <h4>13.1 成交额分两条路径判断</h4>
+    <p>拟在 <code>bootstrap/stock_daily_downstream_turnover.py</code> 编排，复用<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md">原成交额 LLD 第 17 节</a>。日期与频率取以下并集后去重。第一部分是实际改变成交额、成交量、股票集合或时点的 Silver 分钟文件，含沪深。第二部分是 <code>920680.BJ</code> 的 915 个新增日线日期，最多核实 915 × 5 = 4,575 个收盘校准项。曾用代码 <code>839680.BJ</code> 按当日映射处理。仅因其他股票日线文件版本改变且分钟未变，不重算无关曲线，单独处理证据。</p>
+    <ul>
+      <li>先核 <code>wealth_market_turnover_contract.py</code> 的北交所代码集合与唯一 15:00 记录，再按现行单位将日成交量乘 100、日成交额乘 1,000 与分钟合计对账。只有满足原合同的收盘差额才能进入原校准公式。不能把整只股票缺少的全部时点归到最后一笔。沿用原成交量和金额容差，不据样本新增阈值。</li>
+      <li>按 <code>bootstrap/wealth_market_turnover_history.py</code> 区分可重建、原有例外保留和阻断。旧计划要求原始北交所来源清单及 Silver 实际变化清单，并按北交所代码筛选。不得把新历史键伪装成旧清单，也不调用其完整范围发现逻辑。按本次日期、频率组装等价的来源及验证凭据，只复用适用的计算、候选、验收和提升步骤。现有专项从 2021-11-15 起，不能用于更早日期。此前若有实际分钟变化，须按当日原五频成交额定义和原文件版本另行验证生成方式，按<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md">旧公式验证要求</a>核准前只输出清单，不能静默跳过或把 v1 改成 v2。对范围内同日可重建的频率计算完整时序，其余行按原合同保留。业务等价比较排除单纯构建时间变化。检查五频、时间点、汇总、股票数、源行数、版本和完整曲线。阻断日不提升不外发。</li>
+      <li>2023-07-11 的 1 分钟原有不可用来源例外继续保留，其他频率独立判断。2024-11-28 涉及 36 条新增日线，含北交所。五频都未查到北交所分钟记录，旧 Gold 五行均为 v1，生产表当日为零行，前后交易日各五行。先复用原源空结论查可用替代证据。原始记录仍不足时保持旧文件，生产缺口继续报告，禁止把旧版 READY 字段当作新版验收。不能据此断言生产缺行的历史成因。</li>
+      <li>日常 <code>gold_wealth_market_turnover_update_job</code> 同时选择生产同步资产，专项不直接启动。正式 Gold 验收后另按批准的实际变化日期及已确认缺失日期取交集。生产既有历史修复范围按 2021-11-15 起核算，之前日期不擅自扩展。通过 <code>prod_db/wealth_market_turnover.py</code> 的 <code>replace_prod_core_wealth_market_turnover_partition</code> 按 <code>stock / CN_A / trade_date</code> 在一个事务中替换五行，逐频比较所有字段及 <code>points_json</code>，提交后保存回执。回滚保留上次结果，提交不确定先读该日五行。生产资产没有单独阻断检查，不能编造成功事件代替实表读回。</li>
+    </ul>
+    <h4>13.2 只复核受影响的东方财富个股资金流</h4>
+    <p>拟在 <code>bootstrap/stock_daily_downstream_coverage.py</code> 处理。<code>raw_tushare_moneyflow_dc</code> 和 <code>silver_moneyflow_dc</code> 各 628 日是已登记交集，须按登记、合同生效范围与文件版本核对实际日期，不能仅凭两数相等认定两套日期相同。<code>checks/moneyflow_daily.py</code> 以已验证的当日 Silver 股票日线中 <code>vol &gt; 0</code> 的代码为预期。沿用 <code>daily_data_audit/evidence.py</code> 的实际日线版本及六项绑定，按 <code>sensors/stock_daily_audit_coverage.py</code> 的目标文件版本、物化 ID 和新日线版本识别需重验的检查。历史缺证据时单独取证，不自动补抓。只对失效日期重验 Raw，Silver 的标准化检查仅在自身输入变化或证据需恢复时处理。</p>
+    <p>2025-04-07 两层都有 25 个新增代码及 <code>839680.BJ</code>。原合同要求保留源股票代码，旧码额外行不擅自合并或删除。真实缺股才列出代码和日期，按原资金流方案评估取源、补 Raw、再传 Silver，另行批准。<code>daily_data_audit/summary.py</code> 还核验分钟物化中的 <code>audit_input_versions</code>，仅追加检查不能更改旧物化元数据。需要更新输入证据时必须基于真实文件重新验证并关联新版本。不能手改旧事件、旧汇总或伪造任务成功。</p>
+
+    <h3 id="downstream-recovery">14. 断点、登记与可观察的进度</h3>
+    <p>拟在 <code>bootstrap/stock_daily_downstream.py</code> 及 <code>bootstrap/stock_daily_downstream_events.py</code> 实现。输入计划和分月索引不可覆盖，回执按执行号、阶段、资产、日期、频率或请求窗口单独保存。计划摘要包括父计划、名单、规则版本、源版本与目标范围。源响应另按代码、频率、起止、分页、字段及来源合同标识。一个日期的局部状态变更不得让整月失效。</p>
+    <table>
+      <thead><tr><th>断点</th><th>必须先落盘的证据</th><th>重新进入</th></tr></thead>
+      <tbody>
+        <tr><td>已计划／取源中</td><td>批准范围、批次与输入版本、查询或请求参数、已完成页及校验摘要、下一页和剩余键。</td><td>仅取缺页。窗口中间已有结果须拆分剩余窗口。失败与成功空分开。已成功空保留原范围，未经批准不反复请求。来源规则变更只重评受影响键。</td></tr>
+        <tr><td>候选已验证</td><td>每个目标写前版本、源身份、候选路径及摘要、原行数和差异、检查值、影响清单。</td><td>输入与目标仍为原版且候选摘要相符时直接提升。未完整验证只重做该未完成文件。共享快照换版时按当日有效投影判断，不能要求与旧快照全表相同。</td></tr>
+        <tr><td>准备替换／已替换</td><td>先记意图，验证同文件系统和版本，再用 <code>os.replace</code>，同步目录，记新版本、摘要和完成时间。复用相同正式路径的现有写入互斥。</td><td>中断后对目标核实新旧身份。命中新摘要只补回执，命中旧版且候选有效才继续。第三种状态停止该文件。已完成日期只看回执和属性。无备份拷贝，不删旧事件。</td></tr>
+        <tr><td>待登记／登记中</td><td>每月一次取指定资产、日期的最新物化、目标绑定检查和旧同名空任务编号占用。保存预览、文件版本、检查值、提交意图及已返回项。</td><td>登记前复核，获准才按 <code>stock_daily_history_events.py</code> 的顺序追加真实物化，批取新 ID，再绑定检查并读回。复用批量查询方式，不复用写死日线名称的事件构造函数。只缺证据时先核实已有物化与真实文件一致。冲突、未知提交结果或证据消失暂停对应项，禁止造 ID、删事件、重写文件碰运气。</td></tr>
+        <tr><td>服务表提交中</td><td>日期、目标环境、上游物化与完整业务值摘要、原行摘要、运行标识、读回结果。生产授权与本机授权分开。</td><td>先查运行和对应日期的真实行。ClickHouse 按第 11 节恢复。PostgreSQL 若提交后回执丢失，五行与计划相符只补回执；冲突停止。只有确认先前未提交才按原计划重试。不能为避免重复写而忽略未完成检查。</td></tr>
+        <tr><td>已验收</td><td>每日实际新增、保留、例外、事件 ID、服务表核对和下游待办。月结引用逐项回执。</td><td>跳过已完成工作，按计划与实际变化双向核对，待办不能被跳过计数抵消。重入同一完成范围应为零取源、零解码行情、零写入和零新事件。</td></tr>
+      </tbody>
+    </table>
+    <p>状态采用临时文件原子更名并保留最后一个完整版本。执行开始和每个窗口、页、文件、登记组及数据库日期完成时报告阶段、对象、完成量、总量、失败、跳过、剩余、实际行数、读取字节口径和耗时。取消在领取下一项、外部请求前后、候选提升前和事件逐项写入前检查。已在执行的事务先明确结果。取消或异常保留全部已提交项。未解释的身份、范围和版本冲突封锁相关依赖，不影响已验收项。不得在计划未变的情况下自动循环重试。</p>
+    <p>DG 检查最终必须能按分区关联到实际文件和正确物化。<code>daily_data_audit/evidence.load_partition_evidence</code> 只读本批，按实际检查集合比较状态、分区、目标 ID、来源版本和规则。普通作业用其原生事件。直写程序只在分阶段批准后调用 <code>report_runless_asset_event</code>。既有检查过期、无任务编号冲突或新旧事件保留期不同，均不得凭旧绿灯放行。原生就绪函数仅用于试点和异常样本。正式任务前列出完整命令、工作目录、DAGSTER_HOME、对象和恢复步骤。</p>
+    <p>验收先按日期和代码对照原计划。分钟层再按频率和时间点比较期望与现存键，已齐、实际补入、冻结或合同排除、尚缺、待核五组在相同粒度互斥，来源失败归入尚缺并保留原因。已存在但有冲突的行归入待核，不能重复计在已齐。按日频率归纳受影响文件，另列只换证据不换文件的集合。市场统计、服务表和事件按各自的日期集合核对，不能拿分钟条数抵消服务缺行。工作目录保留输入来源、旧版身份、差异、提交结果和异常，后续汇总只读这些资料与必要的现场属性。</p>
+
+    <h3 id="downstream-budget">15. 读取与写入预算</h3>
+    <p>以下按原清单推导，范围数不等于实际缺口。用月清单组织、逐日释放，分钟行情按日期和频率处理，DuckDB 在内存关系上做集合差、聚合和候选导出，不把逐笔明细放进 Python 循环。连接沿用 <code>duckdb_connection.py</code> 和已核准的资源配置。只读验证使用 <code>existing_no_spill</code>。读取无溢出能力不足就拆小单位，不自动安装扩展或升级依赖。</p>
+    <table>
+      <thead><tr><th>工作</th><th>正常执行的推导</th><th>恢复及最终验收</th></tr></thead>
+      <tbody>
+        <tr><td>准备及两份 Gold</td><td>148 个自然月按月取清单，首轮只遍历回执一次。2,989 日各一份 Silver，合计 11,654,128 行投影。旧 Gold 最多 5,978 份。实际需换的文件数记 G，每份候选写一次、读一次，G ≤ 5,978。只保留必要的版本化代码集合、北交所成交量额、按日统计及摘要，供后续检查使用。禁止另扫 Raw 日线。</td><td>一个未验证日期最多重做该日的输入投影及尚未完成的候选。已验证候选恢复只核候选和替换后的目标摘要各一次，替换后未记账只核一次目标。完成后按两份文件各自的回执和目标属性对账。</td></tr>
+        <tr><td>分钟来源与文件</td><td>未冻结日期最多 2,938 × 5 = 14,690 份 Silver 需定位，先扣掉已有可靠证据。同一日期和频率不按股票重复开文件。先按当日所有缺口合并需要的 Raw 并复用一分钟输入。一次只处理同日目标和必要的一分钟数据。仅核对输入版本的文件与实际缺口分开，冻结例外检查仍覆盖 51 个仅含冻结股的日期。</td><td>保留获准的缺失时点和来源摘要。需延后补源才重写的文件，构建时允许再装载原文件一次用于保留旧行。每份实际变化候选写一次、读回一次。恢复按同一文件断点处理。最终只对变化清单、冻结集合、例外与分区回执做差，不重扫五频。</td></tr>
+        <tr><td>外部请求</td><td>按实际待补窗口逐一列出首选代码和合法别名，按 <code>stk_mins_gap_recovery.BUDGET</code> 与已验证的响应合同规划。请求数为所有未命中缓存窗口的实际分页、必要别名查询及失败重试之和。先列窗口和上限依据，未形成清单前不能确定总数。只补确认缺页，现有成功窗口不得整段重拉。</td><td>未完成页重试按实际次数计费，失败仍可使用同一请求的有效已存页。聚合复用已验证的一分钟输入，验收不再向源站重复求证。</td></tr>
+        <tr><td>事件与服务表</td><td>两份 Gold 全变时每份 1 条物化加 4 条检查，最多 29,890 条。直写每个非空批次按预览、写前、批量取 ID、写后核验预计 2 + 2 + 1 + 2 次逻辑查询，不含分区、分页、样本与重入。本机和生产 ClickHouse 各最多 2,989 个待比日期，每个实际需写日期一个原生运行，检查分别为 2、4 项。不能按月合成一个生产运行。</td><td>分钟 Raw、Silver 当前每份变化对应物化加 3、4 项检查，Gold 成交额为物化加 1 项检查。检查单补按缺项另计。重入只查中断批次的提交凭据。数据库恢复先读单日，本机和生产各应一行，成交额每个已发布日五行。终验复用逐日读回结果，汇总日期和检查差异。</td></tr>
+        <tr><td>成交额与资金流</td><td>成交额按第 13 节并集计输入频率，同日只消费一套有效分钟数据。重建时复用当日聚合、北交所代码和收盘证据，写前每个重建日核对五行。若实际发布 P 日，生产目标为 5P 行，每日单独提交。资金流按重叠且实际失效的日期逐个投影代码，复用 Silver 日线有效集合。</td><td>同日同频已验证的输入不可因另一频率失败而重新取源。未提交的日期恢复时重用已验证的五行，最终按曲线摘要和按日回执验收。生产、Gold、原有例外分别计数。</td></tr>
+      </tbody>
+    </table>
+    <p>分钟源阶段沿用 <code>stk_mins_gap_recovery.py</code> 的受控资源。原工具的 DuckDB 内存上限为 2 GB、2 线程、进程 RSS 检查线为 4 GiB，单个响应页最多 8,000 行。仅在原合同仍适用时引用。8,000 行只用于 Tushare 请求。生产库按本窗口中单股单日最多需要的独立时点数设置游标取数行数，每次取一批就写入受控暂存。按频率、日期、源代码、时点排序，批尾同一键未确认完整前不前移断点。连接中断从最后已落盘的完整键后续取；若来源版本改变，仅重新处理失效窗口。预览按每个实际选中窗口、原生页数、别名和失败次数列明请求计划。文件大小由对应版本的属性相加，不以行数估字节。缓存、索引、暂存及未发布候选分别报占用，按现有发布器空间要求校验。不同环节只要输入版本和选取列相符就共用相同结果，不为填写预算另读一次行情。</p>
+    <p><strong>目前允许的操作仅为设计与文档核对。</strong> 以上是批准后各阶段的工作量。若需要覆盖几乎全部历史的行情投影，须在执行前按实际数据集、日期、列、文件数、文件大小、必要性和替代方案另行申请。按月拆分不能代替批准。磁盘实读、峰值内存、吞吐、缺源数和墙钟耗时均待隔离样本及获准的小范围实际运行验证。提交前从被选文件属性、候选大小及请求计划报告费用，实测发现重复解码或超出模型先停相应批次。</p>
+
+    <h3 id="downstream-review">16. 开发前对账与阶段结论（2026-12-12）</h3>
+    <p><strong>可先开发离线清单、共用恢复逻辑和两份市场统计。</strong> 下一步为设计确认后的开发，不是生产放行。各阶段测试必须使用独立预期，至少一条用真实生产者合同构造临时输入；未运行的测试在下表列作计划。现有日线试点只证明日线修复成立。不得以本节替代下游的隔离实测、真实预览和写入批准。</p>
+    <table>
+      <thead><tr><th>阶段及代码依据</th><th>正例、反例和验收</th><th>开工判断</th></tr></thead>
+      <tbody>
+        <tr><td>清单与恢复。对照 <code>tests/test_stock_daily_history.py</code>，新增 <code>test_stock_daily_downstream.py</code>。</td><td>按第 9 节构造独立清单预期。覆盖错计划、不同身份同源、同数错股、未绑定检查、已完成批次零重复读，历史日期已变但当日有效投影不变。注入写回执前后、提升前后、事件提交后和读回前退出，复跑无重复写。生产 sensor 已停而分区登记仍运行须排除，另有有效生产入口要保留。</td><td>可先开发，限离线程序和隔离实例。工作区或实际分区冲突只影响对应正式批次。</td></tr>
+        <tr><td>市场统计。对照 <code>test_market_breadth_checks.py</code>、<code>test_market_breadth_return_distribution_buckets.py</code>，新增统计与查询次数测试。</td><td>试点三日与分桶边界、涨跌平零值、错误红盘率、两份统计总数不等、旧表已部分更新。模拟首份提升后中断，不得放行本机。用相同输入与原 SQL 和独立字面预期交叉对账。若抽取共享计算，原资产、检查和消费者回归齐全。</td><td>可以开发。历史行情读取按第 15 节另审，先用隔离样本验证一次装载和两份检查。</td></tr>
+        <tr><td>ClickHouse。沿用两套原生任务，核对 <code>test_market_breadth_continuity_sensors.py</code> 和分桶测试。</td><td>本机已正确、生产落后，生产已等价但旧事件缺失，按日删除后中断、任务已提交但响应丢失、重复行、来源版本变化。读回两端完整字段，并经 <code>breadth_fact_query.py</code> 与行情市场宽度接口验证代表日。</td><td>可以开发差异清单、原作业恢复及读回。生产先确认单日运行、可接受的同步时段和失败恢复，不能启用批量直写。</td></tr>
+        <tr><td>股票分钟线。对照 <code>test_stk_mins_silver_freeze_policy.py</code>、<code>test_stk_mins_gap_recovery.py</code>、<code>test_stk_mins_gap_aggregation.py</code>。</td><td>退市生效日、暂停上市、全日与盘中停牌、旧码延续、冻结三股原生和回退两条路径、重复主键、盘后数据、同数错点、跨午休、别名冲突、缓存断页、全空与部分响应。股票分钟线新旧列逐一核对。选本地已有可补和真实缺源两类样本，不能只验证空响应。</td><td>可开发按键定位、冻结保护及缓存恢复。实际来源、请求量和待写时点以差异清单为准。现有窗口工具输入不齐时先验证转换，不能直接套旧全量计划。</td></tr>
+        <tr><td>成交额。对照 <code>test_wealth_market_turnover_history_bootstrap.py</code>、<code>test_gold_wealth_market_turnover_prod_core_sync.py</code>。</td><td>沪深分钟变化、北交所仅收盘差额、旧版本、缺唯一收盘点、源空和原样保留同日并存。验证单频失败不污染其他频率、五行事务回滚及提交后中断。由 <code>turnover_query.py</code> 和相关接口核对曲线。5 日和 20 日均额另读生产日线，不自动改写。</td><td>可开发影响计算及现有合同内的候选验证。更早 v1 需要旧版样本和原公式等价验证；2024-11-28 需要可靠来源。两者未满足前不得把该部分列为可发布。</td></tr>
+        <tr><td>东方财富个股资金流和审计。对照 <code>test_daily_data_audit_evidence.py</code>、<code>test_moneyflow_dc_sensors.py</code>。</td><td>只有版本改变、合法额外代码、缺真实记录、空历史、错误关联、成功任务但检查未通过分别断言。检查只取应处理目标，停更九转不触发，原日更行为保持。</td><td>可开发重验与差异分类。确有源数据缺失时另列所需请求，不预先批准抓取。</td></tr>
+      </tbody>
+    </table>
+    <p>核对使用 CodeGraph 的 explore、impact 和项目源码。路径函数的调用图不足以覆盖动态依赖，已补查任务实际选择、生产开关、检查输入、正式发布函数、既有测试与财富市场查询。<a href="https://dagster.io/docs/api/dagster/assets">Dagster 资产及阻断检查约定</a>用于区分物化和检查。版本、资格和读写范围仍以本项目真实实现为准。未改日常资产、资源、分区、调度、数据库结构或服务接口。</p>
   </section>
 
   <section>

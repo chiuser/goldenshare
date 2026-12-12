@@ -1,5 +1,15 @@
 # Dagster Gold Wealth Market Turnover Dataset Low-Level Design
 
+## 2026-12-12 股票日线下游专项的入口边界
+
+本节为待开发设计，操作依据是[股票日线下游 LLD 第 13 至 16 节](dagster-stock-daily-migration-low-level-design.html#downstream-turnover)。本文件第 17 节的已完成批次不能直接重放。
+
+1. 先以日期和频率筛选变化。现行 `plan_wealth_market_turnover_history` 将开始日期收敛到 2021-11-15，还会排除无北交所日线的日期。不能直接拿一个起止区间去覆盖本次清单。需要按清单限制输入，并单列遗漏、保留与阻断的日期。原始版本、五频行、交易时点和北交所代码必须有依据。
+2. 对更早且分钟输入确有变化的日期，先核实原 Gold 是否按本文件旧版公式产出。沿用分钟成交额按时点求和后除以 1,000 保留两位、成交量求和、去重证券数及有序时点数组。日合计直接从原始精度求和，不累加已舍入的点。只对无变化的旧样本先做等价验证，未通过不发布。不得用现行北交所校准公式覆盖旧版，不扩大生产表的历史同步范围。
+3. 2024-11-28 五频无北交所分钟，当前 Gold 保留 v1，生产表无记录。原例外保留只说明没有可靠替代来源，不产生新验收记录或生产同步许可。2023-07-11 的一分钟例外单独保留。日更作业同时选中生产资产，禁止当作仅修 Gold 的入口。
+
+### 原阶段状态
+
 状态：WMT-1 至 WMT-6 已按原口径闭环。WMT-7/WMT-7R 的 R0A/R0B、R1 Raw、R2 Silver、R3 QFQ、R4 MACD/KDJ/state/分钟九转、R5 Gold/Prod 及 R6 最近窗口递推资产事件刷新已于 `2026-08-27` 正式完成；R5 覆盖 `2021-11-15..2026-08-25` 的 `1,159` 个交易日，实际变化 `1,158` 日、canonical no-op `1` 日，Prod 与正式 Lake 已完成统计和代表日期逐字段对账。`2023-07-11:1m` 按冻结的 `SOURCE_UNUSABLE_SKIP` 保留旧事实，另外四频正常重建。R6 只对两份 actual-changed recursive manifest 并集中的 17 个递推资产追加 `283` 条 materialization 与 `563` 条 latest-bound blocking check；不补 WMT/Prod、Raw、Silver、QFQ 本体历史事件，不改 runs、run tags 或 dynamic partitions。Planner 继续要求在 candidate 前批量核验所有 rebuild 日期/频率的北交所代码集合和唯一 `15:00` 行；新增缺口必须重新经过 bounded R0-R4，不允许在 WMT writer 中绕过。WMT-7 生效后，本文第 16、17 节覆盖前文中与“只读五频分钟线”有关的旧实现口径；WMT-1 至 WMT-6 的执行记录继续保留为历史审计事实。本文档是 [Dagster Gold Wealth Market Turnover Dataset Design](dagster-gold-wealth-market-turnover-dataset-design.md) 的编码级落地方案和执行对账记录。
 
 ## 0. 依据和硬口径
