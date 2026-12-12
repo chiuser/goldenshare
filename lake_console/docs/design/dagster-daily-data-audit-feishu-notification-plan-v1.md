@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-12）｜阶段 1 已提交。阶段 2 已完成隔离接入与复核。阶段 3 待确认真实试发和正式启用条件。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [阶段 2 验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-phase-two-result)
+状态（2026-12-12）｜阶段 1、2 已提交。阶段 3 的单卡投递测试已收到飞书成功回执，管理员已确认群内可见。带链接试发和正式启用待验。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [阶段 2 验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-phase-two-result) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial)
 
 ## 1. 目标与首期范围
 
@@ -38,5 +38,7 @@
 | 一、修正范围与只读回放 | 修复按需补录误判，补齐深圳市场每日交易概况 Raw 已确认的日更起点。用留存日报和隔离日报运行回放候选提醒。 | 12 月 11 日误报可复现并从候选中消除。深圳市场每日交易概况 Raw 在应更前、到期未交付、正常交付和未知状态下正确分类。停更、恢复、尚未到期、ETF 待核验、真实缺口和明确人工事项各有对照。独立复核隔离结果和正式日报读回后，再进入阶段 2 设计复核。 |
 | 二、隔离接入与权限检查 | 完成独立核查、合并去重、飞书回执处理和站内跳转。区分日报漏跑和暂不可读，待发送的恢复卡可在重启后继续处理。 | 重复运行、限流续发、回执不明、旧日期恢复待发和 DG 进程停止的隔离用例通过。跨登录仍保留日期、资产和视图。 |
 | 三、最小试发与正式单日验收 | 验证目标群以及手机、桌面访问，再启用一个获准的业务日。 | 卡片的时间、原因和处理入口与日报一致。能查到投递回执，日报和生产任务继续正常运行。 |
+
+管理员已批准先试发一张标明测试的卡片，检查飞书能否接收互动卡片。该卡不带跳转和实际审计结果。带链接试发和正式启用仍按阶段三的验收条件执行。 [单卡试发口径](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial)
 
 启用前确认首个业务日、日报未生成的核查时点、目标群及运营可达的登录地址。日报检查拟沿用现有刷新节奏，启用前核对实际排队和执行耗时。机器人地址和签名密钥通过受限部署配置交接。 [专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
