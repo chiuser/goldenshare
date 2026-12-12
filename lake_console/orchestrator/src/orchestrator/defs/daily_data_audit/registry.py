@@ -22,7 +22,7 @@ from orchestrator.defs.index_weight_contract import (
 from orchestrator.defs.margin_contract import MARGIN_DAILY_START, MARGIN_PROBE_END
 from orchestrator.defs.margin_detail_contract import MARGIN_DETAIL_DAILY_START
 from orchestrator.defs.paths import silver_trade_calendar_path
-from orchestrator.defs.run_contracts import ths_index, ths_member
+from orchestrator.defs.run_contracts import ths_daily, ths_index, ths_member
 from orchestrator.defs.run_contracts.index_period import (
     INDEX_MONTHLY,
     INDEX_WEEKLY,
@@ -65,9 +65,9 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 INDEX_WEIGHT_AUDIT_START_MONTH = "2026-12"
 ETF_SHARE_SIZE = "raw_tushare_etf_share_size"
 MARGIN_DAILY_ASSETS = frozenset({"raw_tushare_margin", "raw_tushare_margin_detail"})
-THS_SNAPSHOT_CONTRACTS = {
+THS_TRADE_DAY_CONTRACTS = {
     asset: contract
-    for contract in (ths_index, ths_member)
+    for contract in (ths_daily, ths_index, ths_member)
     for asset in (contract.RAW_ASSET, contract.SILVER_ASSET)
 }
 NEW_DAILY_STARTS: dict[str, date | None] = {
@@ -285,9 +285,9 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
                 excluded = "指数成分权重在自然月末核验"
             if due:
                 deadline = index_weight_audit_deadline(day)
-        elif key in THS_SNAPSHOT_CONTRACTS:
+        elif key in THS_TRADE_DAY_CONTRACTS:
             exact = True
-            start = THS_SNAPSHOT_CONTRACTS[key].FIRST_DAY
+            start = THS_TRADE_DAY_CONTRACTS[key].FIRST_DAY
             if start is None or day < start:
                 due = False
             elif due:

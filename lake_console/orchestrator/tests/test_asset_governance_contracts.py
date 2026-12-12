@@ -17,6 +17,7 @@ from orchestrator.defs.assets.adj_factor import (
 from orchestrator.defs.assets.anns_d import raw_tushare_anns_d
 from orchestrator.defs.assets.cctv_news import silver_cctv_news
 from orchestrator.defs.assets.ths_index import raw_tushare_ths_index, silver_ths_index
+from orchestrator.defs.assets.ths_daily import raw_tushare_ths_daily, silver_ths_daily
 from orchestrator.defs.assets.ths_member import raw_tushare_ths_member, silver_ths_member
 from orchestrator.defs.assets.limit_list_d import (
     raw_tushare_limit_list_d,
@@ -384,8 +385,10 @@ ACTIVE_ASSET_DEFINITIONS = (
     raw_tushare_stk_limit,
     silver_stk_limit,
     raw_tushare_ths_index,
+    raw_tushare_ths_daily,
     raw_tushare_ths_member,
     silver_ths_index,
+    silver_ths_daily,
     silver_ths_member,
     raw_tushare_limit_list_d,
     silver_limit_list_d,

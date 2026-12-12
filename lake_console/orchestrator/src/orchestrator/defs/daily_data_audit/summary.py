@@ -17,7 +17,7 @@ from orchestrator.defs.daily_data_audit.registry import (
     ETF_COVERAGE_CHECK,
     NEW_DAILY_STARTS,
     SILVER_INDEX_PERIOD,
-    THS_SNAPSHOT_CONTRACTS,
+    THS_TRADE_DAY_CONTRACTS,
     AuditTarget,
     index_weight_audit_partitions,
 )
@@ -997,7 +997,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             and target.exact_as_of
             and key not in DAILY_SNAPSHOTS
             and key not in SILVER_INDEX_PERIOD
-            and key not in THS_SNAPSHOT_CONTRACTS
+            and key not in THS_TRADE_DAY_CONTRACTS
         )
     ) and target.requires_update:
         update["status"] = "unknown"

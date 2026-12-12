@@ -82,6 +82,9 @@ cn_major_index_quantitative_structure_trade_days = dg.DynamicPartitionsDefinitio
 # Dedicated board-data partition sets.  They intentionally do not reuse the
 # broader index partition set: the three source domains have different
 # history starts and must be registered independently of source availability.
+cn_a_ths_daily_trade_days = dg.DynamicPartitionsDefinition(
+    name="cn_a_ths_daily_trade_days"
+)
 cn_a_ths_index_trade_days = dg.DynamicPartitionsDefinition(
     name="cn_a_ths_index_trade_days"
 )

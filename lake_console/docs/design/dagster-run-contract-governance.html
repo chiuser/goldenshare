@@ -641,6 +641,14 @@
       <a href="dagster-ths-member-onboarding-low-level-design-v1.md">成分</a>等待同日
       <a href="dagster-ths-index-onboarding-low-level-design-v1.md">板块列表</a> Silver 通过检查。
     </p>
+    <p id="ths-daily-sensor-classification">
+      <a href="dagster-ths-daily-onboarding-low-level-design-v1.md">同花顺板块日线行情</a>由
+      <code>ths_daily_trade_day_partition_sensor</code> 登记分区，分类为
+      <code>index_topic / partition / partition_registration</code>。
+      <code>raw_ths_daily_update_job_sensor</code> 分类为 <code>index_topic / raw_silver / asset_update</code>。
+      两者默认 <code>STOPPED</code>。历史交接后，开市日上海时间 21:00 起在最近 10 个已交接开市日中
+      只申请最早未交付日。遇到已有运行或部分交付时等待该日恢复。
+    </p>
     <p id="index-basic-sensor-classification">
       指数基础信息 <code>index_basic_update_job_sensor</code> 使用
       <code>index_topic / raw_silver / asset_update</code>，由 <code>build_sensor_tags</code> 构造定义标签，默认 <code>STOPPED</code>。

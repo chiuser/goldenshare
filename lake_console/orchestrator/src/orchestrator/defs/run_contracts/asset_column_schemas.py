@@ -17,6 +17,7 @@ from orchestrator.defs.run_contracts.idx_factor_pro import (
     IDX_FACTOR_PRO_SILVER_COLUMN_TYPES,
     IDX_FACTOR_PRO_SOURCE_COLUMNS,
 )
+from orchestrator.defs.run_contracts import ths_daily
 from orchestrator.defs.run_contracts import ths_index
 from orchestrator.defs.run_contracts import ths_member
 from orchestrator.defs.run_contracts.limit_list_d import RAW_TYPES as LIMIT_LIST_D_RAW_TYPES
@@ -1346,6 +1347,14 @@ SILVER_MONEYFLOW_IND_DC_SCHEMA = tuple(
     for column in RAW_TUSHARE_MONEYFLOW_IND_DC_SCHEMA
 )
 
+RAW_TUSHARE_THS_DAILY_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_daily.THS_DAILY_CONTRACT.fields, ths_daily.RAW_TYPES, strict=True)
+)
+SILVER_THS_DAILY_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_daily.THS_DAILY_CONTRACT.fields, ths_daily.SILVER_TYPES, strict=True)
+)
 RAW_TUSHARE_THS_INDEX_SCHEMA = tuple(
     ColumnContract(field.name, kind, field.description)
     for field, kind in zip(ths_index.THS_INDEX_CONTRACT.fields, ths_index.RAW_TYPES, strict=True)

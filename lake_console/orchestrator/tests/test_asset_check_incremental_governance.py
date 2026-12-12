@@ -104,6 +104,11 @@ from orchestrator.defs.run_contracts.top10_floatholders_silver import (
     SILVER_TOP10_FLOATHOLDERS_ASSET,
     SILVER_TOP10_FLOATHOLDERS_CHECK,
 )
+from orchestrator.defs.sensors import (
+    ths_daily_sensor,
+    ths_index_sensor,
+    ths_member_sensor,
+)
 from orchestrator.defs.sensors.gold_major_index_quantitative_structure_update_job_sensor import (
     STRUCTURE_CHECK_KEYS,
 )
@@ -813,6 +818,16 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         category=KEEP_BLOCKING_DAGSTER, phase="ths-index-onboarding",
         readiness=True, retention_allowed=False,
     ),
+    "raw_tushare_ths_daily": _rules(
+        ("raw_tushare_ths_daily_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="ths-daily-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
+    "silver_ths_daily": _rules(
+        ("silver_ths_daily_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="ths-daily-onboarding",
+        readiness=True, retention_allowed=False,
+    ),
     "raw_tushare_ths_member": _rules(
         ("raw_tushare_ths_member_partition_contract_check",),
         category=KEEP_BLOCKING_DAGSTER, phase="ths-member-onboarding",
@@ -1177,6 +1192,13 @@ def _readiness_check_pairs() -> set[tuple[str, str]]:
     pairs = {(STOCK_SUSPEND_CONFIRMED_ASSET_KEY, name) for name in STOCK_SUSPEND_CONFIRMED_CHECKS}
     # The structure sensor reads its own partition completion checks by key.
     pairs.update((key.asset_key.to_user_string(), key.name) for key in STRUCTURE_CHECK_KEYS)
+    # The daily sensor binds its keys in LAYERS. Both snapshot sensors pass
+    # their contract to evaluate_snapshot, which queries the two layer checks.
+    pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in ths_daily_sensor.LAYERS)
+    for sensor in (ths_index_sensor, ths_member_sensor):
+        source = sensor.contract
+        pairs.add((source.RAW_ASSET, source.RAW_CHECK))
+        pairs.add((source.SILVER_ASSET, source.SILVER_CHECK))
     sensor_modules = tuple(
         importlib.import_module(f"orchestrator.defs.sensors.{module_info.name}")
         for module_info in pkgutil.iter_modules(sensors_pkg.__path__)

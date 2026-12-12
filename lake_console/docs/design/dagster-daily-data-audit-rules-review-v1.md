@@ -503,3 +503,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 ## 8. 同花顺板块成分
 
 `raw_tushare_ths_member` 与 `silver_ths_member` 的[检查规则](dagster-ths-member-onboarding-low-level-design-v1.md)按采集日保留。已确认空与有行的板块不能重叠，合并后必须等于同日 A 股列表。每层核对板块与成分证券组合键，Silver 逐列核对 Raw。上游缺失、检查不匹配或未确认完成时不能按齐备处理。
+
+## 9. 同花顺板块日线行情
+
+`raw_tushare_ths_daily` 和 `silver_ths_daily` 自交接首日起按上交所开市日核对。当日整日为空、错日、重复键或分页未结束均不交付。Raw 以完整响应中的唯一板块代码为准，Silver 绑定同日 Raw 版本，转换交易日并核对全部 16 列。覆盖结论仅说明[源响应与两层文件](dagster-ths-daily-onboarding-low-level-design-v1.md)一致。当前板块列表和成分均不作为历史应有代码清单。
