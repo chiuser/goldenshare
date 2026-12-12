@@ -146,6 +146,23 @@ describe("LoginPage", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("returns to the complete data audit link after logging in from a direct visit", async () => {
+    const path = "/wealth/data-center/data-audit?date=2026-12-11&view=run";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/v1/auth/login" ? success() : new Response(JSON.stringify({
+      business_date: "2026-12-11", state: "not_generated", latest_run: null, summary_run_id: null, generated_at: null,
+    }))));
+    history.replaceState({}, "", path);
+    render(<App />);
+    await waitFor(() => expect(location.pathname).toBe("/wealth/login"));
+    expect(new URLSearchParams(location.search).get("redirect")).toBe(path);
+    const username = screen.getByLabelText("用户名");
+    fireEvent.change(username, { target: { value: "demo" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "secret" } });
+    fireEvent.submit(username.closest("form")!);
+    expect(await screen.findByText("所选日尚未生成每日总结。")).toBeInTheDocument();
+    expect(location.pathname + location.search).toBe(path);
+  });
+
   it.each(["resolve", "reject"] as const)("U11 times out at 10000ms; late %s cannot pollute a new attempt", async (late) => {
     vi.useFakeTimers();
     const first = deferred<Response>(); const second = deferred<Response>();

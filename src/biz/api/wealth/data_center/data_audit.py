@@ -51,6 +51,10 @@ def build_data_audit_router(reader: DataAuditReader, get_current_user: Callable,
                 return {key: value for key, value in row.items() if key != "board_review"}
         raise HTTPException(404, detail={"message": "该日没有此资产的审计结果"})
 
+    @router.get("/days/{day}/summary-run", dependencies=[administrator])
+    def read_summary_run(day: date) -> dict:
+        return reader.summary_run(day)
+
     @router.get("/days/{day}/assets/{asset_key}/board-standard")
     def read_board_standard(day: date, asset_key: str) -> dict:
         return reader.board_review(day, asset_key)

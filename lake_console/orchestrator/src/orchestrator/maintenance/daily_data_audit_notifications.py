@@ -1,0 +1,359 @@
+"""Single-round DG audit notification entry point. It neither launches nor alters DG jobs."""
+
+import argparse
+import fcntl
+import json
+import logging
+import os
+import sqlite3
+from collections import defaultdict, deque
+from contextlib import closing
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
+from ipaddress import ip_address
+from pathlib import Path
+from time import monotonic, sleep
+from urllib.parse import urlsplit
+
+import duckdb
+
+from orchestrator.defs.daily_data_audit.alert_candidates import (
+    select_daily_audit_alerts,
+)
+from orchestrator.defs.daily_data_audit.registry import (
+    ETF_SHARE_SIZE,
+    SHANGHAI,
+    audit_refresh_dates,
+    index_weight_audit_deadline,
+    read_calendar,
+    targets_for_day,
+)
+from orchestrator.defs.duckdb_connection import DEFAULT_DUCKDB_CONNECTION_SETTINGS
+from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
+from orchestrator.defs.notifications.feishu import (
+    WEBHOOK_BODY_LIMIT,
+    send_signed_card,
+    signed_card_body,
+    validate_card_webhook,
+)
+from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
+from orchestrator.maintenance.audit_notification_cards import (
+    REPORT_ASSET,
+    TITLES,
+    asset_notice,
+    build_card,
+)
+from orchestrator.maintenance.audit_notification_ledger import (
+    DeliveryLedger,
+    delivery_category,
+    open_ledger,
+)
+from orchestrator.maintenance.audit_notification_source import (
+    read_report,
+    validate_report,
+)
+
+STATE_DIR = Path.home() / ".goldenshare" / "data_audit_notifications"
+CHECK_AT = time(0, 10)
+_PRIORITY = {"overdue": 0, "gap": 1, "manual_review": 2}
+_LOG = logging.getLogger(__name__)
+
+
+def audit_origin(value: str) -> str:
+    url = urlsplit(value)
+    host = (url.hostname or "").rstrip(".")
+    try:
+        local = ip_address(host).is_loopback
+    except ValueError:
+        local = host.lower() == "localhost" or host.lower().endswith(".localhost")
+    if (
+        url.scheme != "https" or not host or local or url.username is not None
+        or url.path not in ("", "/") or url.query or url.fragment or url.port == 3000
+    ):
+        raise ValueError("Use an authenticated HTTPS Wealth origin for audit links")
+    return f"https://{url.netloc}"
+
+
+def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict) -> dict:
+    if today - timedelta(days=1) not in calendar:
+        _LOG.warning("交易日历缺少 %s，无法确定本轮业务日期", today - timedelta(days=1))
+        return {}
+    previous, etf_day, month_end = audit_refresh_dates(today, calendar)
+    scopes = {}
+    if previous is not None and previous >= start:
+        scopes[previous] = None
+    if etf_day is not None and etf_day >= start and etf_day != previous:
+        scopes[etf_day] = {ETF_SHARE_SIZE}
+    if month_end is not None and month_end >= start:
+        review = ledger.review(month_end.isoformat())
+        if month_end != previous and (review is None or not review["month_complete"]):
+            scopes.setdefault(month_end, set()).add(INDEX_WEIGHT_ASSET)
+    old = ledger.next_old_day(start, today, set(scopes))
+    if old is not None:
+        scopes[old] = set()
+    return scopes
+
+
+def _asset_findings(report: dict, calendar: dict, selected: set[str] | None, tracked: set[str]) -> dict:
+    day = date.fromisoformat(report["business_date"])
+    targets = {item.asset_key: item for item in targets_for_day(day, calendar)}
+    alerts = select_daily_audit_alerts(report, calendar)
+    findings = {}
+    for key in tracked:
+        target = targets.get(key)
+        if target is None or (target.excluded_reason and (
+            target.excluded_reason != "仅考核更新" or target.requires_update is False
+        )):
+            findings[key] = ("withdrawn", "")
+    for row in report["rows"]:
+        key = row["scope"]["asset_key"]
+        if key in findings or (selected is not None and key not in selected and key not in tracked):
+            continue
+        if kind := alerts.get(key):
+            findings[key] = (kind, asset_notice(row, kind))
+            continue
+        target = targets.get(key)
+        if target is None:
+            continue
+        status = row["update"]["status"]
+        if status == "not_required" and target.excluded_reason:
+            findings[key] = ("withdrawn", "")
+        elif (
+            status == "updated" and target.excluded_reason == "仅考核更新"
+            or row["completeness"]["status"] == "complete" and (
+                status == "updated" or status == "not_required" and target.requires_update is False
+            )
+        ):
+            findings[key] = ("recovered", asset_notice(row, "recovered", report_time=report["generated_at"]))
+    return findings
+
+
+def _report_finding(ledger, day, snapshot, now, review, scoped):
+    if snapshot.state == "ready":
+        return "recovered", snapshot.report["generated_at"]
+    if scoped or review["run_id"] or now < datetime.combine(
+        date.fromisoformat(day) + timedelta(days=1), CHECK_AT, SHANGHAI
+    ):
+        return None
+    if snapshot.state == "unavailable":
+        current = ledger.current_issue(day, REPORT_ASSET)
+        if current and current["kind"] == "not_generated":
+            return None
+    lines = [snapshot.diagnosis, f"核查 {now.isoformat(timespec='seconds')}"]
+    if last := ledger.last_generated():
+        lines.append(f"最近已核实的日报 {last}")
+    return snapshot.state, "\n".join(lines)
+
+
+def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
+    """Check pending members before releasing slots or choosing this round's sends."""
+    eligible = {}
+    for batch in ledger.batches(day):
+        ready = []
+        held = False
+        for member in ledger.members(batch["id"]):
+            result = findings.get(member["asset"])
+            if result is None:
+                held = True
+            elif result[0] != member["kind"]:
+                ledger.withdraw_member(batch["id"], member["issue_id"])
+            elif select:
+                # Keep recovery evidence from the report that closed the issue.
+                if member["kind"] != "recovered":
+                    member["text"] = result[1]
+                ready.append(member)
+        ledger.cancel_empty(batch["id"], timestamp)
+        if ready and not held:
+            eligible.setdefault(batch["category"], (batch, ready))
+    for batch, members in eligible.values():
+        for member in members:
+            if member["kind"] != "recovered":
+                ledger.update_member(batch["id"], member["issue_id"], member["text"], run_id)
+    return eligible
+
+
+def _record_findings(ledger, day, findings, run_id, timestamp):
+    groups = defaultdict(list)
+    for key, (kind, message) in sorted(
+        findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
+    ):
+        if kind in {"recovered", "withdrawn"}:
+            current = ledger.current_issue(day, key)
+            if not current:
+                continue
+            issue_id = current["id"]
+            ledger.end_issue(issue_id, kind, run_id)
+            original = ledger.last_accepted_kind(issue_id)
+            if kind == "recovered" and original:
+                if key == REPORT_ASSET:
+                    label = "日报已生成" if original == "not_generated" else "日报已可核实"
+                    message = f"{label}\n{message}"
+                else:
+                    message = f"{message}\n原提醒 · {TITLES[original][0]}"
+                groups[delivery_category(key, kind)].append((issue_id, kind, message))
+            continue
+        issue_id = ledger.open_issue(day, key, kind, run_id)
+        if not ledger.has_notice(issue_id, kind):
+            groups[delivery_category(key, kind)].append((issue_id, kind, message))
+    for category, members in groups.items():
+        ledger.queue(day, members, category, timestamp, run_id)
+
+
+def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report):
+    """Commit the plan before releasing any batch to the network."""
+    now = now.astimezone(SHANGHAI)
+    timestamp = now.isoformat()
+    try:
+        calendar = load_calendar(now.date())
+    except (OSError, duckdb.Error) as exc:
+        _LOG.warning("交易日历暂无法读取（%s）", type(exc).__name__)
+        calendar = None
+    selections = []
+    with ledger.conn:
+        ledger.recover_interrupted(timestamp)
+        if calendar is None:
+            return selections
+        for day, selected in _scopes(ledger, now.date(), start, calendar).items():
+            label = day.isoformat()
+            ledger.checked(label, timestamp)
+            try:
+                day_calendar = calendar if day in calendar else load_calendar(day)
+            except (OSError, duckdb.Error) as exc:
+                _LOG.warning("%s 交易日历暂无法读取（%s）", label, type(exc).__name__)
+                continue
+            if day_calendar.get(day) is not True:
+                continue
+            review = ledger.review(label)
+            known = None if ledger.batches(label) else review["run_id"]
+            snapshot = fetch_report(day, known)
+            if snapshot.state == "unchanged":
+                continue
+            if snapshot.state == "unavailable":
+                _LOG.warning("日报 %s 暂无法核实：%s", label, snapshot.diagnosis)
+            findings = {}
+            if snapshot.state == "ready":
+                generated = snapshot.report["generated_at"]
+                if review["generated_at"] and (
+                    datetime.fromisoformat(generated) < datetime.fromisoformat(review["generated_at"])
+                    or datetime.fromisoformat(generated) == datetime.fromisoformat(review["generated_at"])
+                    and snapshot.run_id != review["run_id"]
+                ):
+                    continue
+                findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
+                ledger.save_report(label, snapshot.run_id, generated)
+                if day == audit_refresh_dates(now.date(), day_calendar)[2]:
+                    for row in snapshot.report["rows"]:
+                        if row["scope"]["asset_key"] == INDEX_WEIGHT_ASSET and (
+                            datetime.fromisoformat(row["observed_at"]) >= index_weight_audit_deadline(day)
+                            and not any(c["reason"]["code"] == "delivery_in_progress"
+                                        for c in row["completeness"]["components"])
+                        ):
+                            ledger.finish_month(label)
+            diagnostic = _report_finding(
+                ledger, label, snapshot, now, review,
+                selected is not None and REPORT_ASSET not in ledger.tracked_assets(label),
+            )
+            if diagnostic:
+                findings[REPORT_ASSET] = diagnostic
+            _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=False)
+            _record_findings(ledger, label, findings, snapshot.run_id, timestamp)
+            selections.extend(_delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=True).values())
+    return selections
+
+
+def _body(origin, secret, batch, members, timestamp):
+    shown = len(members)
+    while shown >= 0:
+        card = build_card(origin, batch["day"], batch["category"], batch["id"], members, shown=shown)
+        body = signed_card_body(card, timestamp, secret)
+        if len(body) <= WEBHOOK_BODY_LIMIT:
+            return body
+        shown -= 1
+    raise ValueError("Even the audit card heading exceeds the body limit")
+
+
+def deliver_round(ledger, selections, webhook, secret, origin, *, send=send_signed_card):
+    timestamps = deque()
+    for batch, members in selections:
+        now = monotonic()
+        while timestamps and now - timestamps[0] >= 60:
+            timestamps.popleft()
+        delay = max(
+            0,
+            timestamps[-5] + 1 - now if len(timestamps) >= 5 else 0,
+            timestamps[-100] + 60 - now if len(timestamps) >= 100 else 0,
+        )
+        if delay:
+            sleep(delay)
+        started = datetime.now(SHANGHAI)
+        body = _body(origin, secret, batch, members, int(started.timestamp()))
+        with ledger.conn:
+            ledger.sending(batch["id"], started.isoformat())
+        timestamps.append(monotonic())
+        receipt = send(webhook, body)
+        with ledger.conn:
+            ledger.finish(batch["id"], receipt, datetime.now(SHANGHAI).isoformat())
+
+
+def _preview(path: Path, origin: str, load_calendar) -> list[dict]:
+    report = json.loads(path.read_text())
+    day = date.fromisoformat(report["business_date"])
+    validate_report(report, day)
+    calendar = load_calendar(day)
+    findings = _asset_findings(report, calendar, None, set()) if calendar.get(day) else {}
+    members = [
+        {"asset": key, "kind": kind, "text": text}
+        for key, (kind, text) in sorted(
+            findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
+        ) if kind in _PRIORITY
+    ]
+    return [build_card(origin, day.isoformat(), "alerts", "preview", members)] if members else []
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--once", action="store_true")
+    modes.add_argument("--preview", type=Path, metavar="REPORT_JSON")
+    modes.add_argument("--status", metavar="BATCH_ID")
+    args = parser.parse_args()
+    try:
+        if args.status:
+            with closing(open_ledger(STATE_DIR / "delivery.sqlite3", read_only=True)) as conn:
+                status = DeliveryLedger(conn).status(args.status)
+            print(json.dumps(status, ensure_ascii=False))
+            return 0 if status else 1
+        origin = audit_origin(os.environ["GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN"])
+        settings = replace(DEFAULT_DUCKDB_CONNECTION_SETTINGS, temp_directory=STATE_DIR)
+
+        def load_calendar(day):
+            return read_calendar(Path(DEFAULT_LAKE_ROOT), day, read_settings=settings)
+
+        if args.preview:
+            print(json.dumps(_preview(args.preview, origin, load_calendar), ensure_ascii=False))
+            return 0
+        webhook = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL"]
+        secret = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET"]
+        start = date.fromisoformat(os.environ["GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE"])
+        validate_card_webhook(webhook)
+        if not secret.strip():
+            raise ValueError("Missing Feishu audit signing secret")
+        with (STATE_DIR / "poll.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+            with closing(open_ledger(STATE_DIR / "delivery.sqlite3")) as conn:
+                ledger = DeliveryLedger(conn)
+                selected = prepare_round(ledger, datetime.now(SHANGHAI), start, load_calendar)
+                deliver_round(ledger, selected, webhook, secret, origin)
+            print(json.dumps({"processed_batches": len(selected)}))
+            return 0
+    except (OSError, KeyError, ValueError, TypeError, duckdb.Error, sqlite3.Error) as exc:
+        # Exceptions from transport or configuration may carry a target URL.
+        print(f"数据审计提醒本轮未完成（{type(exc).__name__}）。")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

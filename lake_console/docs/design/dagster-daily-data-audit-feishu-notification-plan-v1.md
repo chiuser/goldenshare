@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-12）｜阶段 1 已完成开发、隔离验证及独立复核。阶段 2 已补齐接入设计，待开发。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
+状态（2026-12-12）｜阶段 1 已提交。阶段 2 已完成隔离接入与复核。阶段 3 待确认真实试发和正式启用条件。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [阶段 2 验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-phase-two-result)
 
 ## 1. 目标与首期范围
 

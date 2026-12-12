@@ -104,6 +104,60 @@ def test_local_api_pins_details_and_only_reads_a_summary(monkeypatch, summary):
             assert client.post(path, json={}).status_code == 405
 
 
+def test_latest_audit_attempt_is_admin_only_and_does_not_replace_available_report(monkeypatch, summary):
+    requests = []
+    available = False
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        query = payload["query"]
+        variables = payload["variables"]
+        if "DataAuditSummaryRecord" in query:
+            assert variables == {"id": RUN}
+            return _graphql({"logsForRun": {"events": [_output(
+                "generate_data_audit_summary", "data_audit_summary", summary,
+            )]}})
+        filters = variables["filter"]
+        assert filters["pipelineName"] == "daily_data_audit_summary_job"
+        assert filters["tags"] == [{"key": "audit/business_date", "value": DAY}]
+        if "LatestAuditAttempt" in query:
+            assert "statuses" not in filters
+            results = [{"runId": RECHECK_RUN, "status": "FAILURE" if available else "QUEUED",
+                        "startTime": 1795191000 if available else None, "endTime": None}]
+        else:
+            assert "DataAuditSummaryRun" in query
+            assert filters["statuses"] == ["SUCCESS"]
+            results = [{"runId": RUN}] if available else []
+        return _graphql({"runsOrError": {"__typename": "Runs", "results": results}})
+
+    user = SimpleNamespace(is_admin=False)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        monkeypatch.setattr(data_audit, "DataAuditReader", lambda _client: DataAuditReader(transport))
+        app = FastAPI()
+        install_exception_handlers(app)
+        data_audit.install_data_audit(app, Settings(APP_ENV="local", WEALTH_LOCAL_DATA_AUDIT_ENABLED=True))
+        app.dependency_overrides[get_current_user] = lambda: user
+        path = f"{AUDIT}/days/{DAY}/summary-run"
+        with TestClient(app) as client:
+            assert client.get(path).status_code == 403
+            assert not requests
+            user.is_admin = True
+            queued = client.get(path).json()
+            assert queued == {
+                "business_date": DAY, "state": "not_generated", "summary_run_id": None, "generated_at": None,
+                "latest_run": {"run_id": RECHECK_RUN, "status": "QUEUED", "started_at": None, "finished_at": None},
+            }
+            assert len(requests) == 2
+            available = True
+            refreshed = client.get(path).json()
+            assert refreshed["state"] == "ready"
+            assert refreshed["summary_run_id"] == RUN
+            assert refreshed["latest_run"]["status"] == "FAILURE"
+            assert refreshed["latest_run"]["started_at"] == "2026-11-20T16:10:00+00:00"
+            assert len(requests) == 5
+
+
 @pytest.mark.parametrize(("env", "enabled", "exposed"), [
     ("local", True, True), ("dev", True, True), ("dev", False, False), ("prod", True, False),
 ])
@@ -120,6 +174,7 @@ def test_feature_flag_controls_card_authenticated_routes_and_production(monkeypa
         assert any(card["moduleKey"] == "data-audit" for card in modules) is exposed
         expected = 401 if exposed else 404
         assert client.get(f"{AUDIT}/days/{DAY}").status_code == expected
+        assert client.get(f"{AUDIT}/days/{DAY}/summary-run").status_code == expected
         assert client.get(RAW + "/board-standard").status_code == expected
         assert client.get(f"{AUDIT}/runs/{RECHECK_RUN}").status_code == expected
         for action in ("board-confirm", "board-recheck"):
@@ -131,9 +186,11 @@ def test_unreachable_dg_is_not_an_empty_summary():
         raise httpx.ConnectError("DG offline", request=request)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
-        result = DataAuditReader(transport).read(date.fromisoformat(DAY))
+        reader = DataAuditReader(transport)
+        result = reader.read(date.fromisoformat(DAY))
         assert result["state"] == "unavailable"
         assert result["summary"] is None
+        assert reader.summary_run(date.fromisoformat(DAY))["latest_run"] is None
 
 
 def test_prod_direct_page_obeys_the_same_flag(monkeypatch):

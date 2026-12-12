@@ -77,6 +77,14 @@ export type AuditDay = {
   can_operate?: boolean;
 };
 
+export type AuditSummaryRun = {
+  business_date: string;
+  state: AuditDay["state"];
+  latest_run: { run_id: string; status: string; started_at: string | null; finished_at: string | null } | null;
+  summary_run_id: string | null;
+  generated_at: string | null;
+};
+
 export type AuditBoard = { category: string; code: string; name: string };
 export type AuditBoardStandard = { business_date: string; version: string; boards: AuditBoard[] };
 export type AuditBoardSourceResult = {
@@ -130,6 +138,8 @@ function submitBoard(path: string, body: Record<string, string>, signal: AbortSi
 
 export const dataAuditApi = {
   day: (day: string, signal: AbortSignal) => request<AuditDay>(`${ROOT}/days/${day}`, {}, signal),
+  summaryRun: (day: string, signal: AbortSignal) =>
+    request<AuditSummaryRun>(`${ROOT}/days/${day}/summary-run`, {}, signal),
   detail: (day: string, key: string, run: string, signal: AbortSignal) =>
     request<AuditDetail>(`${assetPath(day, key)}?summary_run_id=${encodeURIComponent(run)}`, {}, signal),
   boardStandard: (day: string, key: string, signal: AbortSignal) =>

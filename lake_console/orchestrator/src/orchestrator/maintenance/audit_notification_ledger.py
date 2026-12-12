@@ -1,0 +1,197 @@
+"""Local delivery state. Callers hold the poll lock for the lifetime of a write session."""
+
+import sqlite3
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+from orchestrator.defs.notifications.feishu import CardReceipt
+from orchestrator.maintenance.audit_notification_cards import REPORT_ASSET
+
+PENDING = ("pending", "retryable")
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS issue (
+    id INTEGER PRIMARY KEY, day TEXT NOT NULL, asset TEXT NOT NULL, kind TEXT NOT NULL,
+    status TEXT NOT NULL, summary_run_id TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS open_issue ON issue(day, asset) WHERE status='open';
+CREATE INDEX IF NOT EXISTS open_issue_day ON issue(day) WHERE status='open';
+CREATE TABLE IF NOT EXISTS delivery (
+    id TEXT PRIMARY KEY, day TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, receipt_code INTEGER
+);
+CREATE INDEX IF NOT EXISTS sendable_delivery ON delivery(status, day);
+CREATE TABLE IF NOT EXISTS member (
+    delivery_id TEXT NOT NULL REFERENCES delivery(id),
+    issue_id INTEGER NOT NULL REFERENCES issue(id), kind TEXT NOT NULL, text TEXT NOT NULL, summary_run_id TEXT,
+    active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(delivery_id, issue_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS reserved_notice ON member(issue_id, kind) WHERE active=1;
+CREATE TABLE IF NOT EXISTS review (
+    day TEXT PRIMARY KEY, checked_at TEXT NOT NULL, run_id TEXT, generated_at TEXT,
+    month_complete INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def open_ledger(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    conn = sqlite3.connect(path.as_uri() + ("?mode=ro" if read_only else ""), uri=True)
+    conn.row_factory = sqlite3.Row
+    if not read_only:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(_SCHEMA)
+    return conn
+
+
+class DeliveryLedger:
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def recover_interrupted(self, now: str) -> None:
+        self.conn.execute(
+            "UPDATE delivery SET status='indeterminate', updated_at=? WHERE status='sending'", (now,)
+        )
+
+    def review(self, day: str):
+        return self.conn.execute("SELECT * FROM review WHERE day=?", (day,)).fetchone()
+
+    def checked(self, day: str, now: str) -> None:
+        self.conn.execute(
+            """INSERT INTO review(day, checked_at) VALUES (?, ?)
+               ON CONFLICT(day) DO UPDATE SET checked_at=excluded.checked_at""", (day, now)
+        )
+
+    def save_report(self, day: str, run_id: str, generated: str) -> None:
+        self.conn.execute("UPDATE review SET run_id=?, generated_at=? WHERE day=?", (run_id, generated, day))
+
+    def last_generated(self):
+        return self.conn.execute("SELECT MAX(generated_at) FROM review").fetchone()[0]
+
+    def finish_month(self, day: str) -> None:
+        self.conn.execute("UPDATE review SET month_complete=1 WHERE day=?", (day,))
+
+    def next_old_day(self, start: date, today: date, current: set[date]) -> date | None:
+        placeholders = ",".join("?" for _ in current) or "NULL"
+        exclusion = f"AND work.day NOT IN ({placeholders})" if current else ""
+        row = self.conn.execute(
+            """SELECT work.day FROM (
+                 SELECT day FROM issue WHERE status='open'
+                 UNION SELECT day FROM delivery WHERE status IN ('pending','retryable')
+               ) AS work LEFT JOIN review ON review.day=work.day
+               WHERE work.day>=? AND work.day<? """ + exclusion +
+            " ORDER BY review.checked_at, work.day LIMIT 1",
+            (start.isoformat(), today.isoformat(), *(day.isoformat() for day in sorted(current))),
+        ).fetchone()
+        return date.fromisoformat(row["day"]) if row else None
+
+    def tracked_assets(self, day: str) -> set[str]:
+        return {row["asset"] for row in self.conn.execute(
+            """SELECT asset FROM issue WHERE day=? AND status='open'
+               UNION SELECT issue.asset FROM delivery
+               JOIN member ON member.delivery_id=delivery.id JOIN issue ON issue.id=member.issue_id
+               WHERE delivery.day=? AND delivery.status IN ('pending','retryable') AND member.active=1""",
+            (day, day),
+        )}
+
+    def open_issue(self, day: str, asset: str, kind: str, run_id: str | None) -> int:
+        current = self.current_issue(day, asset)
+        if current:
+            self.conn.execute("UPDATE issue SET kind=?, summary_run_id=? WHERE id=?", (kind, run_id, current["id"]))
+            return current["id"]
+        cursor = self.conn.execute(
+            "INSERT INTO issue(day,asset,kind,status,summary_run_id) VALUES (?,?,?,'open',?)",
+            (day, asset, kind, run_id),
+        )
+        return cursor.lastrowid
+
+    def current_issue(self, day: str, asset: str):
+        return self.conn.execute(
+            "SELECT * FROM issue WHERE day=? AND asset=? AND status='open'", (day, asset)
+        ).fetchone()
+
+    def end_issue(self, issue_id: int, state: str, run_id: str | None) -> None:
+        self.conn.execute("UPDATE issue SET status=?, summary_run_id=? WHERE id=?", (state, run_id, issue_id))
+
+    def last_accepted_kind(self, issue_id: int) -> str | None:
+        row = self.conn.execute(
+            """SELECT member.kind FROM member JOIN delivery ON delivery.id=member.delivery_id
+               WHERE issue_id=? AND active=1 AND delivery.status='accepted'
+               AND member.kind!='recovered' ORDER BY updated_at DESC, delivery.rowid DESC LIMIT 1""",
+            (issue_id,),
+        ).fetchone()
+        return row["kind"] if row else None
+
+    def has_notice(self, issue_id: int, kind: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM member WHERE issue_id=? AND kind=? AND active=1", (issue_id, kind)
+        ).fetchone() is not None
+
+    def queue(
+        self, day: str, members: list[tuple[int, str, str]], category: str, now: str, run_id: str | None,
+    ) -> None:
+        if not members:
+            return
+        batch_id = uuid4().hex[:16]
+        self.conn.execute(
+            "INSERT INTO delivery(id,day,category,status,created_at,updated_at) VALUES (?,?,?,'pending',?,?)",
+            (batch_id, day, category, now, now),
+        )
+        self.conn.executemany(
+            "INSERT INTO member(delivery_id,issue_id,kind,text,summary_run_id) VALUES (?,?,?,?,?)",
+            ((batch_id, issue, kind, message, run_id) for issue, kind, message in members),
+        )
+
+    def batches(self, day: str):
+        return self.conn.execute(
+            """SELECT * FROM delivery WHERE day=? AND status IN ('pending','retryable')
+               ORDER BY status='retryable' DESC, rowid""", (day,)
+        ).fetchall()
+
+    def members(self, batch_id: str) -> list[dict]:
+        return [dict(row) for row in self.conn.execute(
+            """SELECT member.issue_id, issue.asset, member.kind, member.text
+               FROM member JOIN issue ON issue.id=member.issue_id
+               WHERE delivery_id=? AND active=1 ORDER BY member.rowid""", (batch_id,)
+        )]
+
+    def update_member(self, batch_id: str, issue_id: int, message: str, run_id: str | None) -> None:
+        self.conn.execute(
+            "UPDATE member SET text=?, summary_run_id=? WHERE delivery_id=? AND issue_id=?",
+            (message, run_id, batch_id, issue_id),
+        )
+
+    def withdraw_member(self, batch_id: str, issue_id: int) -> None:
+        self.conn.execute("UPDATE member SET active=0 WHERE delivery_id=? AND issue_id=?", (batch_id, issue_id))
+
+    def cancel_empty(self, batch_id: str, now: str) -> None:
+        self.conn.execute(
+            """UPDATE delivery SET status='canceled', updated_at=? WHERE id=?
+               AND NOT EXISTS (SELECT 1 FROM member WHERE delivery_id=? AND active=1)""",
+            (now, batch_id, batch_id),
+        )
+
+    def sending(self, batch_id: str, now: str) -> None:
+        self.conn.execute(
+            "UPDATE delivery SET status='sending', attempts=attempts+1, updated_at=? WHERE id=?",
+            (now, batch_id),
+        )
+
+    def finish(self, batch_id: str, receipt: CardReceipt, now: str) -> None:
+        status = receipt.status
+        if status == "retryable" and self.status(batch_id)["attempts"] >= 2:
+            status = "rejected"
+        self.conn.execute(
+            "UPDATE delivery SET status=?, receipt_code=?, updated_at=? WHERE id=?",
+            (status, receipt.code, now, batch_id),
+        )
+
+    def status(self, batch_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM delivery WHERE id=?", (batch_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def delivery_category(asset: str, kind: str) -> str:
+    if asset == REPORT_ASSET:
+        return "report"
+    return "recovery" if kind == "recovered" else "alerts"

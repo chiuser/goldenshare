@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   completenessLabels, dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, updateLabels,
-  type AuditDay, type AuditDetail, type AuditRow, type UpdateStatus,
+  type AuditDay, type AuditDetail, type AuditRow, type AuditSummaryRun, type UpdateStatus,
 } from "../../features/data-center/api/dataAuditApi";
 import { clientPolicy } from "../../features/data-center/api/clientPolicy";
 import { errorMessage } from "../../features/data-center/api/dataCenterApi";
@@ -44,8 +44,62 @@ function displayStatus(
   return "system_pending";
 }
 
-export function DataAuditPage() {
-  const [day, setDay] = useState(previousShanghaiDay);
+function readAuditLink(search: string) {
+  const query = new URLSearchParams(search);
+  const day = query.get("date");
+  const view = query.get("view") ?? "day";
+  const asset = query.get("asset_key");
+  const dateValue = day ? new Date(`${day}T00:00:00.000Z`) : null;
+  const validDay = day && /^\d{4}-\d{2}-\d{2}$/.test(day) && !day.startsWith("0000-") && dateValue &&
+    Number.isFinite(dateValue.valueOf()) && dateValue.toISOString().slice(0, 10) === day;
+  if (validDay && ["day", "asset", "issues", "run"].includes(view) && (view !== "asset" || asset)) {
+    return { day, view, asset, invalid: false };
+  }
+  return { day: previousShanghaiDay(), view: "day", asset: null, invalid: [...query.keys()].some(
+    (key) => ["date", "view", "asset_key"].includes(key),
+  ) };
+}
+
+const runStatusLabels: Record<string, string> = {
+  NOT_STARTED: "排队中", QUEUED: "排队中", STARTING: "启动中", STARTED: "运行中",
+  SUCCESS: "运行成功", FAILURE: "运行失败", CANCELED: "已取消", CANCELING: "取消中",
+};
+
+function SummaryRun({ day, refresh }: { day: string; refresh: number }) {
+  const [result, setResult] = useState<AuditSummaryRun>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    dataAuditApi.summaryRun(day, controller.signal).then((value) => {
+      if (!controller.signal.aborted) {
+        setResult(value);
+        setError(undefined);
+      }
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(errorMessage(failure));
+    });
+    return () => controller.abort();
+  }, [day, refresh]);
+
+  return <Panel title="审计运行">
+    {error ? <Notice>{error}</Notice> : !result ? <Empty title="正在读取审计运行…" /> : <>
+      {result.state === "unavailable" && <Notice>暂时无法核实该日日报。</Notice>}
+      {result.state === "not_generated" && <Notice>所选日尚未生成每日总结。</Notice>}
+      {result.state === "ready" && <p>日报生成时间 {timestamp(result.generated_at)}</p>}
+      {result.latest_run ? <div>
+        <p>最近运行 · {runStatusLabels[result.latest_run.status] ?? result.latest_run.status}</p>
+        <p>开始 {timestamp(result.latest_run.started_at)} · 结束 {timestamp(result.latest_run.finished_at)}</p>
+        <p>运行编号 {result.latest_run.run_id}</p>
+      </div> : <p>{result.state === "unavailable" ? "最近运行暂不可读" : "暂无最近运行记录"}</p>}
+    </>}
+  </Panel>;
+}
+
+export function DataAuditPage({ search = "" }: { search?: string }) {
+  const [link] = useState(() => readAuditLink(search));
+  const [day, setDay] = useState(link.day);
+  const [view, setView] = useState(link.view);
   const [observed, setObserved] = useState<AuditDay>();
   const [requestId, setRequestId] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -58,6 +112,7 @@ export function DataAuditPage() {
   const detailHeading = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (view === "run") return;
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
@@ -72,17 +127,29 @@ export function DataAuditPage() {
       setLoading(false);
     });
     return () => controller.abort();
-  }, [day, requestId]);
+  }, [day, requestId, view === "run"]);
 
   const result = observed?.business_date === day ? observed : undefined;
+  const linkedRow = view === "asset" && result?.summary_run_id
+    ? result.rows.find((row) => row.scope.asset_key === link.asset &&
+      (row.update.status !== "not_required" || row.completeness.status !== "not_applicable")) : undefined;
+  const activeSelection = selection ?? (linkedRow && result?.summary_run_id ? {
+    row: linkedRow,
+    run: result.summary_run_id,
+    board: linkedRow.scope.asset_key === DC_CLASSIFICATION_RAW && displayStatus(linkedRow.completeness) === "pending",
+  } : undefined);
   const manualCount = result?.rows.filter((row) => displayStatus(row.completeness) === "pending").length ?? 0;
   const counts = result?.summary && {
     ...result.summary,
     pending: manualCount,
     system_pending: result.summary.pending - manualCount,
   };
-  const matched = (result?.rows ?? []).filter((row) =>
-    (!update || row.update.status === update) && (!completeness || displayStatus(row.completeness) === completeness));
+  const issuesOnly = view === "issues";
+  const matched = (result?.rows ?? []).filter((row) => {
+    const status = displayStatus(row.completeness);
+    return (!issuesOnly || row.update.status === "overdue" || status === "gap" || status === "pending") &&
+      (!update || row.update.status === update) && (!completeness || status === completeness);
+  });
   const pageCount = Math.max(1, Math.ceil(matched.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
 
@@ -97,6 +164,11 @@ export function DataAuditPage() {
     });
   }
 
+  function closeDetails() {
+    setSelection(undefined);
+    if (view === "asset") setView("day");
+  }
+
   return <DataCenterShell audit>
     <header className="dc-title dc-audit-title">
       <div><h1>数据审计</h1><p>查看本机 DG 数据集的每日更新和齐备状态</p></div>
@@ -105,12 +177,15 @@ export function DataAuditPage() {
         setDay(event.target.value);
         setObserved(undefined);
         setSelection(undefined);
+        if (view === "asset") setView("day");
         setLoading(true);
         setError(undefined);
         goToPage(0);
       }} /></Field>
-      <Button onClick={() => setRequestId((id) => id + 1)} disabled={loading}>刷新</Button>
+      <Button onClick={() => setRequestId((id) => id + 1)} disabled={view !== "run" && loading}>刷新</Button>
     </header>
+    {link.invalid && <Notice>通知链接参数无效，已打开默认审计视图。</Notice>}
+    {view === "run" ? <SummaryRun key={day} day={day} refresh={requestId} /> : <>
     {error && <Notice>{error}{result?.generated_at && `，当前显示 ${timestamp(result.generated_at)} 生成的结果。 `}</Notice>}
     {loading && !result && <Empty title="正在读取每日总结…" />}
     {!loading && !error && result?.state === "not_generated" && <Empty title="所选日尚未生成每日总结" />}
@@ -128,7 +203,11 @@ export function DataAuditPage() {
         </div>
       </Panel>
       <div ref={detailHeading}>
-      <Panel title="数据集明细" action={<div className="dc-actions dc-audit-filters">
+      {view === "asset" && !linkedRow && <Notice>所选日没有该数据集的适用条目。</Notice>}
+      <Panel title={issuesOnly ? "当日异常" : "数据集明细"} action={<div className="dc-actions dc-audit-filters">
+        {issuesOnly && <Button onClick={() => {
+          setView("day"); setUpdate(""); setCompleteness(""); goToPage(0);
+        }}>查看完整日报</Button>}
         <select aria-label="更新状态" value={update} onChange={(event) => {
           setUpdate(event.target.value as UpdateStatus | ""); goToPage(0);
         }}><option value="">全部更新状态</option>{updateStates.map((status) =>
@@ -153,7 +232,7 @@ export function DataAuditPage() {
                     onOpen={() => openDetails(row, [DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER].includes(row.scope.asset_key))} />)}
               </Fragment>)}</tbody>
           </table>
-        </div> : <Empty title="没有符合筛选条件的数据集" />}
+        </div> : <Empty title={issuesOnly && !update && !completeness ? "当前没有待处理项" : "没有符合筛选条件的数据集"} />}
         <Pagination previous={currentPage > 0} next={currentPage + 1 < pageCount}
           onPrevious={() => goToPage(currentPage - 1)} onNext={() => goToPage(currentPage + 1)}>
           {matched.length} 个数据集 · 第 {currentPage + 1} / {pageCount} 页
@@ -161,11 +240,12 @@ export function DataAuditPage() {
       </Panel>
       </div>
     </>}
-    {selection?.board ? <BoardAuditDialog day={day} row={selection.row} canOperate={result?.can_operate === true && !error}
-      onClose={() => setSelection(undefined)} onConfirmed={() => setRequestId((id) => id + 1)} />
-      : selection && <Details day={day} assetKey={selection.row.scope.asset_key} name={selection.row.dataset_name} run={selection.run}
-        onClose={() => setSelection(undefined)} onBoardStandard={selection.row.scope.asset_key === DC_CLASSIFICATION_SILVER
-          ? () => setSelection({ ...selection, board: true }) : undefined} />}
+    {activeSelection?.board ? <BoardAuditDialog day={day} row={activeSelection.row} canOperate={result?.can_operate === true && !error}
+      onClose={closeDetails} onConfirmed={() => setRequestId((id) => id + 1)} />
+      : activeSelection && <Details day={day} assetKey={activeSelection.row.scope.asset_key} name={activeSelection.row.dataset_name} run={activeSelection.run}
+        onClose={closeDetails} onBoardStandard={activeSelection.row.scope.asset_key === DC_CLASSIFICATION_SILVER
+          ? () => setSelection({ ...activeSelection, board: true }) : undefined} />}
+    </>}
   </DataCenterShell>;
 }
 

@@ -52,6 +52,14 @@ query DataAuditSummaryRecord($id: ID!) {
   }
 }
 """
+_LATEST_SUMMARY_RUN = """
+query LatestAuditAttempt($filter: RunsFilter!) {
+  runsOrError(filter: $filter, limit: 1) {
+    __typename
+    ... on Runs { results { runId status startTime endTime } }
+  }
+}
+"""
 _BOARD_RUNS = """
 query DataAuditBoardRuns($confirm: RunsFilter!, $recheck: RunsFilter!) {
   confirm: runsOrError(filter: $confirm, limit: 1) {
@@ -113,6 +121,10 @@ def day_response(day: date, state: str) -> dict:
     }
 
 
+def _run_timestamp(value: float | None) -> str | None:
+    return datetime.fromtimestamp(value, UTC).isoformat() if value is not None else None
+
+
 class DataAuditReader:
     def __init__(self, client: httpx.Client):
         self._client = client
@@ -129,7 +141,7 @@ class DataAuditReader:
         )
         response.raise_for_status()
         body = response.json()
-        if body.get("errors"):
+        if not isinstance(body, dict) or body.get("errors"):
             raise ValueError("DG summary query failed")
         return body["data"]
 
@@ -171,6 +183,32 @@ class DataAuditReader:
             }
         except _DG_READ_ERRORS:
             return day_response(day, "unavailable")
+
+    def summary_run(self, day: date) -> dict:
+        deadline = monotonic() + DataCenterPolicy().sql_seconds
+        summary = self.read(day, deadline=deadline)
+        latest = None
+        try:
+            data = self._query(_LATEST_SUMMARY_RUN, {"filter": {
+                "pipelineName": SUMMARY_JOB,
+                "tags": [{"key": _DAY_TAG, "value": day.isoformat()}],
+            }}, deadline)["runsOrError"]
+            if data["__typename"] == "Runs" and data["results"]:
+                run = data["results"][0]
+                latest = {
+                    "run_id": run["runId"], "status": run["status"],
+                    "started_at": _run_timestamp(run["startTime"]),
+                    "finished_at": _run_timestamp(run["endTime"]),
+                }
+        except _DG_READ_ERRORS:
+            pass
+        state = summary["state"]
+        if state == "not_generated" and latest and latest["status"] == "SUCCESS":
+            state = "unavailable"
+        return {
+            "business_date": day.isoformat(), "state": state, "latest_run": latest,
+            "summary_run_id": summary["summary_run_id"], "generated_at": summary["generated_at"],
+        }
 
     def _board_runs(self, day: str, version: str, statuses: list[str], deadline: float) -> dict:
         tags = [{"key": _DAY_TAG, "value": day}, {"key": _REVIEW_TAG, "value": version}]

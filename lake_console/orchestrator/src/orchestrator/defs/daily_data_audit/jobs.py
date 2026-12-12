@@ -48,6 +48,7 @@ from orchestrator.defs.daily_data_audit.index_minute_audit import (
 from orchestrator.defs.daily_data_audit.registry import (
     ETF_SHARE_SIZE,
     MARGIN_DAILY_ASSETS,
+    audit_refresh_dates,
     index_weight_audit_deadline,
     index_weight_audit_partitions,
     read_calendar,
@@ -600,14 +601,12 @@ def daily_data_audit_summary_refresh_sensor(context: dg.SensorEvaluationContext)
         return dg.SensorResult(cursor=cursor, skip_reason=f"交易日历暂不可读取: {error}")
     if yesterday not in calendar:
         return dg.SensorResult(cursor=cursor, skip_reason=f"交易日历没有 {yesterday}，无法定位前一交易日")
-    previous = max((day for day, is_open in calendar.items() if is_open and day < today), default=None)
-    etf_day = today - timedelta(days=2)
-    if calendar.get(etf_day) and etf_day != previous:
+    previous, etf_day, month_end = audit_refresh_dates(today, calendar)
+    if etf_day is not None and etf_day != previous:
         extra.setdefault(etf_day, set()).add(ETF_SHARE_SIZE)
-    month_end = today.replace(day=1) - timedelta(days=1)
     state = json.loads(cursor)
     monthly_report = None
-    if calendar.get(month_end) and state.get("index_weight_closed_month") != month_end.isoformat():
+    if month_end is not None and state.get("index_weight_closed_month") != month_end.isoformat():
         monthly_report = read_summary(context.instance, month_end)
         month_row = next((row for row in monthly_report["rows"] if row["scope"]["asset_key"] == INDEX_WEIGHT_ASSET), None) if monthly_report else None
         cutoff = index_weight_audit_deadline(month_end)

@@ -37,7 +37,13 @@ export function WealthRouter() {
   const [location, setLocation] = useState<WealthLocation>(() => readWealthLocation());
   const currentPath = `${location.pathname}${location.search}`;
 
-  useEffect(() => addWealthRouteListener(() => setLocation(readWealthLocation())), []);
+  useEffect(() => {
+    const syncLocation = () => setLocation(readWealthLocation());
+    const unsubscribe = addWealthRouteListener(syncLocation);
+    // The initial login redirect can run before this listener is attached.
+    syncLocation();
+    return unsubscribe;
+  }, []);
 
   if (isLoginPath(location.pathname)) {
     return (
@@ -54,7 +60,7 @@ export function WealthRouter() {
 
   if (location.pathname === "/wealth/data-center") return <DataCenterPage />;
   if (location.pathname === "/wealth/data-center/announcements") return <AnnouncementsPage search={location.search} />;
-  if (location.pathname === DATA_AUDIT_PATH) return <DataAuditPage />;
+  if (location.pathname === DATA_AUDIT_PATH) return <DataAuditPage key={location.search} search={location.search} />;
 
   if (isWatchlistPath(location.pathname)) return <WatchlistPage search={location.search} />;
   if (location.pathname === "/wealth/market/trading-assistant") return <TradingAssistantPage />;

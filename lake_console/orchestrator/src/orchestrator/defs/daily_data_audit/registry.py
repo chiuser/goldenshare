@@ -10,7 +10,10 @@ from orchestrator.defs.catalog.lake_assets import (
     get_partition_model_definition,
     list_lake_asset_catalog_entries,
 )
-from orchestrator.defs.duckdb_connection import connect_configured_duckdb
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
 from orchestrator.defs.index_weight_contract import (
     INDEX_WEIGHT_ASSET,
     index_weight_indices,
@@ -144,11 +147,18 @@ class AuditTarget:
         return self.entry.asset_key
 
 
-def read_calendar(root, day: date) -> dict[date, bool]:
+def read_calendar(
+    root, day: date, *, read_settings: DuckDBConnectionSettings | None = None
+) -> dict[date, bool]:
     month_start, month_end = index_period_bounds(INDEX_MONTHLY, day.strftime("%Y-%m"))
     previous_start = (month_start - timedelta(days=1)).replace(day=1)
     _, week_end = index_period_bounds(INDEX_WEEKLY, day.isoformat())
-    with connect_configured_duckdb() as connection:
+    connection_context = (
+        connect_configured_duckdb(read_settings, temp_policy="existing_no_spill")
+        if read_settings is not None
+        else connect_configured_duckdb()
+    )
+    with connection_context as connection:
         return dict(
             connection.execute(
                 "WITH sse AS (SELECT trade_date, is_open FROM read_parquet(?) "
@@ -164,6 +174,13 @@ def read_calendar(root, day: date) -> dict[date, bool]:
                 ],
             ).fetchall()
         )
+
+
+def audit_refresh_dates(today: date, calendar: dict[date, bool]):
+    previous = max((day for day, is_open in calendar.items() if is_open and day < today), default=None)
+    etf_day = today - timedelta(days=2)
+    month_end = today.replace(day=1) - timedelta(days=1)
+    return previous, etf_day if calendar.get(etf_day) else None, month_end if calendar.get(month_end) else None
 
 
 def _open_days(calendar: dict[date, bool], start: date, end: date) -> list[date] | None:

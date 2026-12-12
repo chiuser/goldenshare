@@ -74,6 +74,75 @@ describe("local data audit", () => {
     expect(screen.queryByRole("button", { name: "独立审计" })).toBeNull();
   });
 
+  it("opens a linked asset on the report's version and returns to the same business day", async () => {
+    const day = vi.spyOn(dataAuditApi, "day").mockResolvedValue(ready);
+    const detail = vi.spyOn(dataAuditApi, "detail").mockResolvedValue({
+      ...ready.rows[1], version: { target_version: "linked-version", inputs: [], rule_version: "test-rule" },
+      completeness: { ...ready.rows[1].completeness, expected_count: 23, actual_count: 22,
+        missing_count: 1, extra_count: 0, evidence: [], samples: [], exceptions: [] },
+    });
+    render(<DataAuditPage search={`?date=${DAY}&view=asset&asset_key=${encodeURIComponent("ETF 日线行情")}`} />);
+    expect(await screen.findByText("linked-version")).toBeInTheDocument();
+    expect(day).toHaveBeenCalledWith(DAY, expect.any(AbortSignal));
+    expect(detail).toHaveBeenCalledWith(DAY, "ETF 日线行情", RUN, expect.any(AbortSignal));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("业务日期")).toHaveValue(DAY);
+  });
+
+  it("opens only current operational issues and permits returning to the full report", async () => {
+    const waiting = row("股票分钟前复权", "pending", "updated");
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [...ready.rows, waiting] });
+    render(<DataAuditPage search={`?date=${DAY}&view=issues`} />);
+    const table = within(await screen.findByRole("table"));
+    expect(table.getByText("ETF 日线行情")).toBeInTheDocument();
+    expect(table.getByText("股票日线九转")).toBeInTheDocument();
+    expect(table.queryByText("上交所交易日历")).toBeNull();
+    expect(table.queryByText("股票分钟前复权")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看完整日报" }));
+    expect(table.getByText("上交所交易日历")).toBeInTheDocument();
+  });
+
+  it("opens the Raw board confirmation for a linked manual-review issue", async () => {
+    const manual = boardRow(DC_CLASSIFICATION_RAW, "raw");
+    manual.completeness.components[0].reason = { code: "manual_review", message: "名单有增减" };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [manual], can_operate: true });
+    const board = vi.spyOn(dataAuditApi, "boardStandard").mockResolvedValue(review);
+    render(<DataAuditPage search={`?date=${DAY}&view=asset&asset_key=${DC_CLASSIFICATION_RAW}`} />);
+    expect(await screen.findByRole("dialog", { name: "东方财富概念板块名单核查" })).toBeInTheDocument();
+    await waitFor(() => expect(board).toHaveBeenCalledWith(DAY, DC_CLASSIFICATION_RAW, expect.any(AbortSignal)));
+  });
+
+  it("keeps the business date and distinguishes a queued run from an unreadable report", async () => {
+    const day = vi.spyOn(dataAuditApi, "day");
+    const run = vi.spyOn(dataAuditApi, "summaryRun").mockResolvedValueOnce({
+      business_date: DAY, state: "not_generated", summary_run_id: null, generated_at: null,
+      latest_run: { run_id: RUN, status: "QUEUED", started_at: null, finished_at: null },
+    }).mockResolvedValueOnce({
+      business_date: DAY, state: "unavailable", latest_run: null, summary_run_id: null, generated_at: null,
+    });
+    render(<DataAuditPage search={`?date=${DAY}&view=run`} />);
+    expect(await screen.findByText("最近运行 · 排队中")).toBeInTheDocument();
+    expect(run).toHaveBeenCalledWith(DAY, expect.any(AbortSignal));
+    expect(day).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("暂时无法核实该日日报。")).toBeInTheDocument();
+    expect(screen.getByLabelText("业务日期")).toHaveValue(DAY);
+  });
+
+  it("explains an inapplicable asset and rejects an impossible date", async () => {
+    const day = vi.spyOn(dataAuditApi, "day").mockResolvedValue(ready);
+    const detail = vi.spyOn(dataAuditApi, "detail");
+    const { unmount } = render(<DataAuditPage search={`?date=${DAY}&view=asset&asset_key=retired`} />);
+    expect(await screen.findByText("所选日没有该数据集的适用条目。")).toBeInTheDocument();
+    expect(detail).not.toHaveBeenCalled();
+    unmount();
+    render(<DataAuditPage search="?date=2026-11-31&view=run" />);
+    expect(await screen.findByText("通知链接参数无效，已打开默认审计视图。")).toBeInTheDocument();
+    expect(day).toHaveBeenLastCalledWith(DAY, expect.any(AbortSignal));
+  });
+
   it("retains same-day results while offline and discards stale responses after a date change", async () => {
     const offline = { ...ready, state: "unavailable" as const, summary_run_id: null, rows: [] };
     let finishOld!: (value: AuditDay) => void;

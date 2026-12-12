@@ -2,21 +2,27 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import time
+from dataclasses import dataclass
+from http.client import HTTPException
+from typing import Literal
 from urllib import error, request
 
 import dagster as dg
-
 
 FEISHU_WEBHOOK_URL_ENV_VAR = "GOLDENSHARE_FEISHU_WEBHOOK_URL"
 FEISHU_WEBHOOK_SECRET_ENV_VAR = "GOLDENSHARE_FEISHU_WEBHOOK_SECRET"
 DAGSTER_WEB_URL_ENV_VAR = "GOLDENSHARE_DAGSTER_WEB_URL"
 DEFAULT_WEBHOOK_TIMEOUT_SECONDS = 5.0
 DEFAULT_TEXT_MAX_LENGTH = 3500
+WEBHOOK_BODY_LIMIT = 20_000
+_RECEIPT_LIMIT = 65_536
+_WEBHOOK = re.compile(r"https://open\.feishu\.cn/open-apis/bot/v2/hook/[A-Za-z0-9_-]+")
 
 
 def build_feishu_signature(timestamp: int, secret: str) -> str:
-    string_to_sign = f"{timestamp}\n{secret}".encode("utf-8")
+    string_to_sign = f"{timestamp}\n{secret}".encode()
     digest = hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()
     return base64.b64encode(digest).decode("utf-8")
 
@@ -31,6 +37,64 @@ def truncate_text(text: str, max_length: int) -> str:
     if max_length <= len(suffix):
         return text[:max_length]
     return text[: max_length - len(suffix)] + suffix
+
+
+@dataclass(frozen=True)
+class CardReceipt:
+    status: Literal["accepted", "retryable", "rejected", "indeterminate"]
+    code: int | None = None
+
+
+def validate_card_webhook(webhook: str) -> None:
+    if not _WEBHOOK.fullmatch(webhook):
+        raise ValueError("Invalid Feishu audit webhook configuration")
+
+
+def signed_card_body(card: dict, timestamp: int, secret: str) -> bytes:
+    return json.dumps({
+        "timestamp": str(timestamp),
+        "sign": build_feishu_signature(timestamp, secret),
+        "msg_type": "interactive",
+        "card": card,
+    }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def classify_card_receipt(status: int, body: bytes) -> CardReceipt:
+    if not 200 <= status < 300 or len(body) > _RECEIPT_LIMIT:
+        return CardReceipt("indeterminate")
+    try:
+        result = json.loads(body)
+    except (ValueError, RecursionError):
+        return CardReceipt("indeterminate")
+    code = result.get("code") if isinstance(result, dict) else None
+    if type(code) is not int:
+        return CardReceipt("indeterminate")
+    if code == 0:
+        return CardReceipt("accepted", code)
+    if code == 11232:
+        return CardReceipt("retryable", code)
+    if code in {9499, 19021, 19022, 19024}:
+        return CardReceipt("rejected", code)
+    return CardReceipt("indeterminate", code)
+
+
+class _NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_signed_card(webhook: str, body: bytes) -> CardReceipt:
+    validate_card_webhook(webhook)
+    if len(body) > WEBHOOK_BODY_LIMIT:
+        raise ValueError("Feishu audit card exceeds the body limit")
+    call = request.Request(
+        webhook, data=body, headers={"Content-Type": "application/json; charset=utf-8"}, method="POST",
+    )
+    try:
+        with request.build_opener(_NoRedirect()).open(call, timeout=DEFAULT_WEBHOOK_TIMEOUT_SECONDS) as response:
+            return classify_card_receipt(response.status, response.read(_RECEIPT_LIMIT + 1))
+    except (OSError, HTTPException, ValueError):
+        return CardReceipt("indeterminate")
 
 
 class FeishuWebhookResource(dg.ConfigurableResource):
