@@ -1,11 +1,13 @@
 import fcntl
 import json
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.client import IncompleteRead
 from io import BytesIO
 
+import dagster as dg
 import pytest
+from dagster._core.test_utils import freeze_time
 
 from orchestrator.defs.daily_data_audit import registry
 from orchestrator.defs.notifications import feishu
@@ -37,6 +39,10 @@ ETF = "silver_etf_daily"
 ACCEPTED = CardReceipt("accepted", 0)
 
 
+def _no_publications(*_args):
+    return set()
+
+
 def _row(day, key, status, *, update="updated", reason="check_passed", message="已核验"):
     return {
         "scope": {"business_date": day.isoformat(), "asset_key": key},
@@ -60,7 +66,7 @@ def _ready(day, version, *rows):
     return ReportRead("ready", f"{day}-{version}", report)
 
 
-def _round(ledger, reports, *, now=NOW, queried=None):
+def _round(ledger, reports, *, now=NOW, queried=None, verify_overdue=_no_publications):
     def fetch(day, known):
         if queried is not None:
             queried.append(day)
@@ -69,7 +75,7 @@ def _round(ledger, reports, *, now=NOW, queried=None):
             return ReportRead("unchanged", known)
         return report
 
-    return notifications.prepare_round(ledger, now, DAY, lambda _: SSE, fetch)
+    return notifications.prepare_round(ledger, now, DAY, lambda _: SSE, fetch, verify_overdue=verify_overdue)
 
 
 def _deliver(ledger, selections, receipt=ACCEPTED):
@@ -112,6 +118,93 @@ def test_combines_new_asset_issues_and_deduplicates_versions(tmp_path):
         assert _title(card) == "同日异常汇总"
         assert _card_text(card)[0] == "共 3 项"
         assert not _round(ledger, {DAY: _ready(DAY, 12, *rows)})
+
+
+def test_overdue_batch_resumes_when_evidence_is_available_and_omits_already_published(tmp_path):
+    daily, member = "silver_dc_daily", "silver_dc_member"
+    snapshot = {DAY: _ready(
+        DAY, 11, _row(DAY, daily, "pending", update="overdue"),
+        _row(DAY, member, "pending", update="overdue"), _row(DAY, ETF, "gap"),
+    )}
+
+    def verified(day, calendar, now, keys):
+        assert day == DAY and calendar[day] is True and now == NOW
+        assert keys == {daily, member}
+        return {daily}
+
+    path = tmp_path / "ledger.sqlite3"
+    with closing(open_ledger(path)) as conn:
+        ledger = DeliveryLedger(conn)
+        assert not _round(ledger, snapshot, verify_overdue=lambda *_: None)
+        saved, = ledger.batches(DAY.isoformat())
+        assert saved["attempts"] == 0
+    with closing(open_ledger(path)) as conn:
+        ledger = DeliveryLedger(conn)
+        delivery, = _round(ledger, snapshot, verify_overdue=verified)
+        assert delivery[0]["id"] == saved["id"]
+        assert {entry["asset"] for entry in delivery[1]} == {ETF, member}
+        card, = _deliver(ledger, [delivery])
+        assert _card_text(card)[0] == "共 2 项"
+        refreshed = {DAY: _ready(
+            DAY, 12, _row(DAY, daily, "complete"), _row(DAY, member, "complete"), _row(DAY, ETF, "gap"),
+        )}
+        restored, = _deliver(ledger, _round(ledger, refreshed))
+        assert _title(restored) == "已恢复"
+        assert _card_text(restored)[0].startswith(member)
+
+
+def test_publication_recheck_uses_actual_event_cutoff_and_partition(tmp_path, monkeypatch):
+    daily, member = "silver_dc_daily", "silver_dc_member"
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(NOW - timedelta(minutes=2)):
+            instance.report_runless_asset_event(dg.AssetMaterialization(daily, partition="2026-12-10"))
+            instance.report_runless_asset_event(dg.AssetMaterialization(member, partition=DAY.isoformat()))
+        with freeze_time(NOW + timedelta(minutes=2)):
+            instance.report_runless_asset_event(dg.AssetMaterialization(ETF, partition=DAY.isoformat()))
+
+        class EventEngine:
+            def connect(self):
+                return instance.event_log_storage.index_connection()
+
+            def dispose(self):
+                pass
+
+        def connect(_url, *, isolation_level, connect_args):
+            assert isolation_level == "AUTOCOMMIT"
+            assert connect_args == {
+                "connect_timeout": 3, "options": "-c default_transaction_read_only=on -c statement_timeout=3000",
+            }
+            return EventEngine()
+
+        monkeypatch.setattr(source, "local_dagster_postgres_config", lambda *_: (tmp_path, "fixture"))
+        monkeypatch.setattr(source, "create_engine", connect)
+        keys = {daily, member, ETF}
+        assert source.read_overdue_publications(DAY, SSE, NOW, keys) == {member}
+        assert source.read_overdue_publications(DAY, SSE, NOW + timedelta(minutes=3), keys) == {member, ETF}
+
+
+def test_monthly_publication_recheck_requires_all_expected_partitions(tmp_path, monkeypatch):
+    # A two-index catalog isolates partial delivery within one natural month.
+    day = date(2026, 12, 31)
+    index = registry.INDEX_WEIGHT_ASSET
+    monkeypatch.setattr(registry, "index_weight_indices", lambda: {"000001.SH": "2019-12", "000300.SH": "2019-12"})
+    as_of = datetime.fromisoformat("2027-01-07T00:10:00+08:00")
+    calendar = {day: True}
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        class EventEngine:
+            def connect(self):
+                return instance.event_log_storage.index_connection()
+
+            def dispose(self):
+                pass
+
+        monkeypatch.setattr(source, "local_dagster_postgres_config", lambda *_: (tmp_path, "fixture"))
+        monkeypatch.setattr(source, "create_engine", lambda *_args, **_kwargs: EventEngine())
+        with freeze_time(as_of - timedelta(minutes=1)):
+            instance.report_runless_asset_event(dg.AssetMaterialization(index, partition="000001.SH__2026-12"))
+            assert source.read_overdue_publications(day, calendar, as_of, {index}) == set()
+            instance.report_runless_asset_event(dg.AssetMaterialization(index, partition="000300.SH__2026-12"))
+            assert source.read_overdue_publications(day, calendar, as_of, {index}) == {index}
 
 
 def test_old_day_recovery_survives_exit_after_issue_closed(tmp_path):
@@ -163,11 +256,13 @@ def test_round_limits_old_date_rotation_and_special_delivery_scopes(tmp_path):
         scopes = notifications._scopes(ledger, today, first_old, calendar)
         assert scopes == {latest: None, etf_day: {registry.ETF_SHARE_SIZE}, month: {registry.INDEX_WEIGHT_ASSET},
                           first_old: set()}
-        first, = notifications.prepare_round(ledger, now, first_old, lambda _: calendar, fetch)
+        first, = notifications.prepare_round(ledger, now, first_old, lambda _: calendar, fetch,
+                                             verify_overdue=_no_publications)
         assert first[0]["day"] == latest.isoformat()
         assert queries == [latest, etf_day, month, first_old]
         queries.clear()
-        notifications.prepare_round(ledger, now.replace(minute=20), first_old, lambda _: calendar, fetch)
+        notifications.prepare_round(ledger, now.replace(minute=20), first_old, lambda _: calendar, fetch,
+                                    verify_overdue=_no_publications)
         assert queries == [latest, etf_day, month, second_old]
 
 
@@ -214,7 +309,7 @@ def test_explicit_rate_limit_is_retried_once_and_ambiguous_send_is_never_retried
         def calendar_unavailable(_day):
             raise OSError("calendar unavailable after restart")
 
-        assert not notifications.prepare_round(ledger, NOW, DAY, calendar_unavailable)
+        assert not notifications.prepare_round(ledger, NOW, DAY, calendar_unavailable, verify_overdue=_no_publications)
         assert ledger.status(unknown)["status"] == "indeterminate"
         assert ledger.status(unknown)["attempts"] == 1
         assert not _round(ledger, fresh)

@@ -1,18 +1,32 @@
-"""Bounded read-only access to the local DG summary job."""
+"""Bounded read-only access to local DG reports and publication events."""
 
 import json
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import HTTPException
+from pathlib import Path
 from time import monotonic
 from typing import Literal
 from urllib import request
+
+from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from orchestrator.defs.daily_data_audit.evidence import (
     BUSINESS_DATE_TAG,
     SUMMARY_JOB,
     SUMMARY_META,
+    load_publication_evidence,
+    metadata,
 )
+from orchestrator.defs.daily_data_audit.registry import (
+    index_weight_audit_partitions,
+    targets_for_day,
+)
+from orchestrator.defs.daily_data_audit.summary import publication_business_date
+from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
+from orchestrator.local_startup import StartupError, local_dagster_postgres_config
 
 DAGSTER_URL = "http://127.0.0.1:3000/graphql"
 READ_SECONDS = 4
@@ -40,6 +54,55 @@ class ReportRead:
     run_id: str | None = None
     report: dict | None = None
     diagnosis: str = ""
+
+
+def read_overdue_publications(
+    day: date, calendar: dict[date, bool], now: datetime, asset_keys: set[str],
+) -> set[str] | None:
+    """An empty set confirms no applicable publication. None leaves the batch pending."""
+    targets = [target for target in targets_for_day(day, calendar) if target.asset_key in asset_keys]
+    partitions = {
+        target.asset_key: index_weight_audit_partitions(day) if target.asset_key == INDEX_WEIGHT_ASSET
+        else (target.partition,)
+        for target in targets
+    }
+    if partitions.keys() != asset_keys or not all(partitions.values()):
+        return None
+    requested = tuple(
+        replace(target, partition=partition)
+        for target in targets for partition in partitions[target.asset_key]
+    )
+    try:
+        _, url = local_dagster_postgres_config(os.environ, Path.home())
+        engine = create_engine(url, isolation_level="AUTOCOMMIT", connect_args={
+            "connect_timeout": 3,
+            "options": "-c default_transaction_read_only=on -c statement_timeout=3000",
+        })
+        try:
+            with engine.connect() as connection:
+                evidence = load_publication_evidence(connection, requested, day, now)
+        finally:
+            engine.dispose()
+    except (StartupError, OSError, SQLAlchemyError):
+        return None
+
+    published = set()
+    for target in requested:
+        key = target.asset_key, target.partition
+        if key not in evidence:
+            return None
+        record = evidence[key].materialization
+        if record is None:
+            continue
+        if target.exact_as_of:
+            actual = publication_business_date(target, record, metadata(record.asset_materialization))
+            if target.expected_date is None or actual != target.expected_date.isoformat():
+                return None
+        published.add(key)
+    return {
+        asset for asset, expected in partitions.items()
+        if all((asset, partition) in published for partition in expected)
+    }
 
 
 def _timestamp(value):

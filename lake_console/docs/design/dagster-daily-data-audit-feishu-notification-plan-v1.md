@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-12）｜阶段 1、2 已提交，单卡投递测试已确认群内可见。管理员确认数据仅保存在本机，飞书提醒采用无链接卡片。单日正式试运行前需校准超期提醒判断。 [Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [历史回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-day-replay)
+状态（2026-12-12）｜阶段 1、2 已提交，单卡投递测试已确认群内可见。管理员确认数据仅保存在本机，飞书提醒采用无链接卡片。投递前超期复核已通过两版正式日报的隔离回放，单日正式试运行待启用。 [Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck)
 
 ## 1. 目标与首期范围
 
@@ -10,7 +10,7 @@
 
 | 卡片 | 发送条件 | 卡片内容 |
 | --- | --- | --- |
-| 超期未更新 | 业务日确实应交付，已过该数据集的截止时点，日报确认没有正式交付。融资融券交易明细 Raw 以次一开市日 09:30 为截止，通知仍归原交易日。 | 数据集名称、数据层、频度、交付截止时间、核查时间和原因。 |
+| 超期未更新 | 业务日确实应交付，日报判定超期，投递前按同一日期和分区复核仍无正式交付。已交付的事项从待发卡片中移除，无法读回发布记录时保留待发并于下轮再核实。融资融券交易明细 Raw 以次一开市日 09:30 为截止，通知仍归原交易日。 | 数据集名称、数据层、频度、交付截止时间、核查时间和原因。 |
 | 确认缺口 | 日报有按该资产规则绑定到正式版本的明确缺口。例如 ETF 日线 Silver 有证据确认某些当日成交的 ETF 缺日线。 | 数据集名称、数据层、频度、缺口原因和可确认的数量。 |
 | 待人工确认 | 日报明确要求人工判断，如东方财富概念板块分类名单变化。证据待补、版本待核验和普通 Check 未通过留在数据中心。 | 数据集名称、数据层、频度和需要人工确认的原因。 |
 | 日报未生成／日报暂无法核实 | 到核查时点后，DG 能确认未生成成功日报时显示「日报未生成」。读取失败或已有成功运行但日报内容不可读时显示「日报暂无法核实」。区分未提交、在途、运行失败和读取问题。 | 核查时间、可证实的最近尝试状态或读取失败原因，以及此前已核实的日报时间。 |

@@ -47,6 +47,7 @@ from orchestrator.maintenance.audit_notification_ledger import (
     open_ledger,
 )
 from orchestrator.maintenance.audit_notification_source import (
+    read_overdue_publications,
     read_report,
     validate_report,
 )
@@ -182,7 +183,27 @@ def _record_findings(ledger, day, findings, run_id, timestamp):
         ledger.queue(day, members, category, timestamp, run_id)
 
 
-def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report):
+def _recheck_overdue(ledger, batches, day, calendar, now, verify_overdue):
+    for batch, members in batches:
+        overdue = {member["asset"] for member in members if member["kind"] == "overdue"}
+        if overdue:
+            published = verify_overdue(day, calendar, now, overdue)
+            if published is None:
+                _LOG.warning("日报 %s 的待发超期事项暂无法复核交付，本轮保留待发", day)
+                continue
+            remaining = []
+            for member in members:
+                if member["kind"] == "overdue" and member["asset"] in published:
+                    ledger.withdraw_member(batch["id"], member["issue_id"])
+                else:
+                    remaining.append(member)
+            members = remaining
+            ledger.cancel_empty(batch["id"], now.isoformat())
+        if members:
+            yield batch, members
+
+
+def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue):
     """Commit the plan before releasing any batch to the network."""
     now = now.astimezone(SHANGHAI)
     timestamp = now.isoformat()
@@ -240,7 +261,8 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report):
                 findings[REPORT_ASSET] = diagnostic
             _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=False)
             _record_findings(ledger, label, findings, snapshot.run_id, timestamp)
-            selections.extend(_delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=True).values())
+            batches = _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=True)
+            selections.extend(_recheck_overdue(ledger, batches.values(), day, day_calendar, now, verify_overdue))
     return selections
 
 
@@ -327,7 +349,9 @@ def main() -> int:
                 return 0
             with closing(open_ledger(STATE_DIR / "delivery.sqlite3")) as conn:
                 ledger = DeliveryLedger(conn)
-                selected = prepare_round(ledger, datetime.now(SHANGHAI), start, load_calendar)
+                selected = prepare_round(
+                    ledger, datetime.now(SHANGHAI), start, load_calendar, verify_overdue=read_overdue_publications,
+                )
                 deliver_round(ledger, selected, webhook, secret)
             print(json.dumps({"processed_batches": len(selected)}))
             return 0

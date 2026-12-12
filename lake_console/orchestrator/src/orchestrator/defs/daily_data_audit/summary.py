@@ -150,7 +150,7 @@ def materialization_fields(evidence: DeliveryEvidence) -> dict:
     return metadata(record.asset_materialization) if record else {}
 
 
-def _actual_date(target: AuditTarget, materialization: dict) -> str | None:
+def publication_business_date(target: AuditTarget, record, materialization: dict) -> str | None:
     if target.asset_key in SILVER_INDEX_PERIOD:
         return _iso_date(materialization.get("trade_date"))
     if not target.exact_as_of:
@@ -159,6 +159,8 @@ def _actual_date(target: AuditTarget, materialization: dict) -> str | None:
         actual = _iso_date(materialization.get(field))
         if actual:
             return actual
+    if record and target.asset_key in DAILY_SNAPSHOTS:
+        return datetime.fromtimestamp(record.timestamp, SHANGHAI).date().isoformat()
     return None
 
 
@@ -945,9 +947,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
     details = materialization_fields(evidence) if evidence else {}
     record = evidence.materialization if evidence else None
     checks = evidence.checks if evidence else {}
-    actual = _actual_date(target, details) if record else None
-    if record and actual is None and key in DAILY_SNAPSHOTS:
-        actual = datetime.fromtimestamp(record.timestamp, SHANGHAI).date().isoformat()
+    actual = publication_business_date(target, record, details) if record else None
     scope = {
         "asset_key": key,
         "business_date": day.isoformat(),

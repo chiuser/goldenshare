@@ -131,16 +131,7 @@ def load_evidence(
     }
 
 
-def load_partition_evidence(
-    instance: dg.DagsterInstance,
-    targets: tuple[AuditTarget, ...],
-    day: date,
-    observed_at: datetime,
-) -> dict[tuple[str, str | None], DeliveryEvidence]:
-    """Two reads across the exact asset/partition pairs. No reads of asset files."""
-    storage = instance.event_log_storage
-    if not isinstance(storage, SqlEventLogStorage):
-        raise TypeError("data audit requires SQL event storage")
+def _publication_targets(targets):
     eligible = [
         target
         for target in targets
@@ -152,10 +143,18 @@ def load_partition_evidence(
             and target.frequency == "日更"
         )
     ]
-    if not eligible:
-        return {}
-    keys = {(dg.AssetKey(item.asset_key).to_string(), item.partition): item for item in eligible}
+    return {(dg.AssetKey(item.asset_key).to_string(), item.partition): item for item in eligible}
+
+
+def load_publication_evidence(connection, targets, day, observed_at):
+    """Read the latest applicable publication per requested partition without querying Checks."""
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
+    return _load_publication_evidence(connection, _publication_targets(targets), day, cutoff)
+
+
+def _load_publication_evidence(connection, keys, day, cutoff):
+    if not keys:
+        return {}
     midnight, snapshot_cutoff = _audit_day_bounds(day)
     scoped = (
         sa.values(
@@ -186,28 +185,48 @@ def load_partition_evidence(
         .cte("audit_targets")
     )
     evidence = {}
-    with storage.index_connection() as connection:
-        last_event = (
-            sa.select(Events.c.id)
-            .where(_publication_at_date(connection, scoped, midnight, snapshot_cutoff))
-            .order_by(Events.c.id.desc())
-            .limit(1)
-            .correlate(scoped)
-            .scalar_subquery()
-        )
-        materializations = sa.select(
-            scoped.c.asset_key, scoped.c.partition, Events.c.id, Events.c.event
-        ).select_from(scoped.outerjoin(Events, Events.c.id == last_event))
-        for row in connection.execute(materializations).mappings():
-            target = keys[row["asset_key"], row["partition"]]
-            record = (
-                None
-                if row["id"] is None
-                else EventLogRecord(
-                    row["id"], deserialize_value(row["event"], EventLogEntry)
-                )
+    last_event = (
+        sa.select(Events.c.id)
+        .where(_publication_at_date(connection, scoped, midnight, snapshot_cutoff))
+        .order_by(Events.c.id.desc())
+        .limit(1)
+        .correlate(scoped)
+        .scalar_subquery()
+    )
+    materializations = sa.select(
+        scoped.c.asset_key, scoped.c.partition, Events.c.id, Events.c.event
+    ).select_from(scoped.outerjoin(Events, Events.c.id == last_event))
+    for row in connection.execute(materializations).mappings():
+        target = keys[row["asset_key"], row["partition"]]
+        record = (
+            None
+            if row["id"] is None
+            else EventLogRecord(
+                row["id"], deserialize_value(row["event"], EventLogEntry)
             )
-            evidence[target.asset_key, target.partition] = DeliveryEvidence(record)
+        )
+        evidence[target.asset_key, target.partition] = DeliveryEvidence(record)
+    return evidence
+
+
+def load_partition_evidence(
+    instance: dg.DagsterInstance,
+    targets: tuple[AuditTarget, ...],
+    day: date,
+    observed_at: datetime,
+    *,
+    require_unambiguous_checks: bool = False,
+) -> dict[tuple[str, str | None], DeliveryEvidence]:
+    """Two reads across the exact asset/partition pairs. No reads of asset files."""
+    storage = instance.event_log_storage
+    if not isinstance(storage, SqlEventLogStorage):
+        raise TypeError("data audit requires SQL event storage")
+    keys = _publication_targets(targets)
+    if not keys:
+        return {}
+    cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
+    with storage.index_connection() as connection:
+        evidence = _load_publication_evidence(connection, keys, day, cutoff)
         check_scope = [
             (
                 key,
@@ -235,12 +254,20 @@ def load_partition_evidence(
             .data(check_scope)
             .cte("audit_checks")
         )
+        binding = Checks.c.materialization_event_storage_id == scope.c.materialization_id
+        if require_unambiguous_checks:
+            # A later check for this partition targeting a different publication is
+            # a conflict for a repair writer, never permission to publish another check.
+            binding = sa.or_(binding, sa.and_(
+                Checks.c.partition == scope.c.partition,
+                Checks.c.evaluation_event_storage_id > scope.c.materialization_id,
+            ))
         last_check = (
             sa.select(Checks.c.id)
             .where(
                 Checks.c.asset_key == scope.c.asset_key,
                 Checks.c.check_name == scope.c.check_name,
-                Checks.c.materialization_event_storage_id == scope.c.materialization_id,
+                binding,
                 sa.or_(
                     scope.c.producer_run_id.is_(None),
                     Checks.c.run_id == scope.c.producer_run_id,
@@ -266,6 +293,8 @@ def load_partition_evidence(
         try:
             evaluations = connection.execute(query).mappings().all()
         except SQLAlchemyError:
+            if require_unambiguous_checks:
+                raise
             logger.exception("无法读取本批 Check 记录")
             return evidence
         for row in evaluations:
@@ -286,6 +315,8 @@ def load_partition_evidence(
                 and reference.storage_id == current.materialization.storage_id
             ):
                 current.checks[row["check_name"]] = record
+            elif require_unambiguous_checks:
+                raise ValueError(f"检查未绑定最新物化 {target.asset_key} {target.partition} {check_key}")
     return evidence
 
 

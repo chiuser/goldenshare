@@ -51,7 +51,7 @@ BREW = Path("/opt/homebrew/bin/brew")
 PG_BINARY = Path("/opt/homebrew/opt/postgresql@18/bin/postgres")
 
 
-def configuration(environ, home):
+def local_dagster_postgres_config(environ, home):
     import yaml
 
     expected = home / ".goldenshare/dagster_home"
@@ -74,11 +74,16 @@ def configuration(environ, home):
         raise StartupError(
             "现有dagster.yaml/PG连接配置无效；不会初始化数据库。"
         ) from exc
+    return instance_home, url
+
+
+def configuration(environ, home):
+    instance_home, url = local_dagster_postgres_config(environ, home)
     dependencies = [
         Dependency(
             "本机 PostgreSQL",
             "pg",
-            parsed.hostname,
+            urlparse(url).hostname,
             5432,
             {"url": url},
             "检查已安装的postgresql@18及现有实例配置",
