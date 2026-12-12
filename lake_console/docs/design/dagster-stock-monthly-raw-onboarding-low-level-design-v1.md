@@ -1,5 +1,7 @@
 # DG 复权月线Raw更新、完整性审计与Silver生成 LLD v1
 
+**2026-12-13，待评审，未执行。** 股票月线和周线共用[原方案 §10.26](dagster-stock-weekly-alternate-source-raw-backfill-plan-v1.md#stock-period-reprice-plan-20261213)和[共享 LLD §13.28](dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#stock-period-reprice-lld-20261213)。本次 123 只股票均查到月线复权价格差异。月线与周线合并提交一次指定股票历史维护，每只股票分别请求两种频率的完整历史。月线 Raw 保留源返回的合法周期，月线 Silver 由原 sensor 按本次月线交付接续，沿用 2014-01 下限、股票身份和上市期间规则。12 月的周期标签为 20261231，本次审计截至 12 月 11 日。月线验收未通过时不恢复两频共用的历史修复 sensor。
+
 **2026-11-17退市保留代码已实现并通过隔离验证，尚未正式切换。** 月线Raw保留已取得并落湖的历史，退市只直接清理月线Silver；过去已删除数据保持现状，不恢复、不补数。共享改动见[周月线LLD第13.23节](dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#stock-period-silver-retirement-design)，月线差异见[第12节](#monthly-silver-retirement-design)。第11节旧Raw退市删除描述及有日期的结果保留为切换前正式实现/历史事实，不再作为本次改造目标；文档完成不代表旧任务已停止。
 
 **结项状态：2026-11-12已完成并结项。** 月线与周线的开发、正式切换、补数及首次自然日更验收全部完成，结项依据见下述周月线LLD第13.21.5节。
