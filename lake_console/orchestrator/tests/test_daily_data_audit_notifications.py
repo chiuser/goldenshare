@@ -1,5 +1,6 @@
 import fcntl
 import json
+import re
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from http.client import IncompleteRead
@@ -14,6 +15,7 @@ from orchestrator.defs.notifications import feishu
 from orchestrator.defs.notifications.feishu import CardReceipt, classify_card_receipt
 from orchestrator.maintenance import audit_notification_source as source
 from orchestrator.maintenance import daily_data_audit_notifications as notifications
+from orchestrator.maintenance.audit_notification_cards import asset_notice, build_card
 from orchestrator.maintenance.audit_notification_ledger import (
     DeliveryLedger,
     open_ledger,
@@ -97,9 +99,28 @@ def _card_text(card, day=DAY):
     assert set(card) == {"schema", "header", "body"}
     assert card["header"]["subtitle"]["content"] == f"业务日 {day} · 财势乾坤数据审计"
     elements = card["body"]["elements"]
-    assert all(set(item) == {"tag", "text"} and item["tag"] == "div" for item in elements)
-    assert all(item["text"]["tag"] == "plain_text" for item in elements)
-    return [item["text"]["content"] for item in elements]
+
+    def collect(elements):
+        for item in elements:
+            assert not {"action", "behaviors", "multi_url"} & item.keys()
+            assert item["tag"] in {"div", "markdown", "column_set", "hr"}
+            if item["tag"] == "column_set":
+                for column in item["columns"]:
+                    assert not {"action", "behaviors", "multi_url"} & column.keys()
+                    yield from collect(column["elements"])
+            elif item["tag"] == "markdown":
+                assert "<link" not in item["content"]
+                yield re.sub(r"\\(.)", r"\1", item["content"]).strip("*")
+            elif item["tag"] == "div":
+                assert item["text"]["tag"] == "plain_text"
+                yield item["text"]["content"]
+
+    return list(collect(elements))
+
+
+def _info_columns(card):
+    panel, = [item for item in card["body"]["elements"] if item["tag"] == "column_set"]
+    return [[element["text"]["content"] for element in col["elements"]] for col in panel["columns"]]
 
 
 def test_combines_new_asset_issues_and_deduplicates_versions(tmp_path):
@@ -116,7 +137,11 @@ def test_combines_new_asset_issues_and_deduplicates_versions(tmp_path):
         assert {item["asset"] for item in first[1]} == {SZ, ETF, "raw_tushare_dc_index"}
         card, = _deliver(ledger, [first])
         assert _title(card) == "同日异常汇总"
-        assert _card_text(card)[0] == "共 3 项"
+        assert _card_text(card)[:7] == [
+            "3 项需要处理", '<text_tag color="orange">超期未更新</text_tag>', SZ,
+            '<text_tag color="red">确认缺口</text_tag>', ETF,
+            '<text_tag color="blue">待人工确认</text_tag>', "raw_tushare_dc_index",
+        ]
         assert not _round(ledger, {DAY: _ready(DAY, 12, *rows)})
 
 
@@ -144,7 +169,7 @@ def test_overdue_batch_resumes_when_evidence_is_available_and_omits_already_publ
         assert delivery[0]["id"] == saved["id"]
         assert {entry["asset"] for entry in delivery[1]} == {ETF, member}
         card, = _deliver(ledger, [delivery])
-        assert _card_text(card)[0] == "共 2 项"
+        assert _card_text(card)[0] == "2 项需要处理"
         refreshed = {DAY: _ready(
             DAY, 12, _row(DAY, daily, "complete"), _row(DAY, member, "complete"), _row(DAY, ETF, "gap"),
         )}
@@ -217,7 +242,9 @@ def test_old_day_recovery_survives_exit_after_issue_closed(tmp_path):
     with closing(open_ledger(path)) as conn:
         ledger = DeliveryLedger(conn)
         alerts = _round(ledger, {DAY: _ready(DAY, 11, _row(DAY, SZ, "pending", update="overdue"))})
-        assert _title(_deliver(ledger, alerts)[0]) == "超期未更新"
+        overdue, = _deliver(ledger, alerts)
+        assert _title(overdue) == "超期未更新"
+        assert _info_columns(overdue) == [["交付截止", "12-12 00:10"], ["核查时间", "12-12 00:10"]]
         recovery, = _round(ledger, healthy, now=later)
         assert ledger.current_issue(DAY.isoformat(), SZ) is None
         recovery_id = recovery[0]["id"]
@@ -230,8 +257,9 @@ def test_old_day_recovery_survives_exit_after_issue_closed(tmp_path):
         assert retry[0]["id"] == recovery_id
         restored, = _deliver(ledger, [retry])
         assert _title(restored) == "已恢复"
-        assert "原提醒 · 超期未更新" in json.dumps(restored, ensure_ascii=False)
-        assert _card_text(restored)[0].startswith(f"{SZ}｜已复验")
+        assert _card_text(restored)[0] == SZ
+        assert _info_columns(restored) == [["复验时间", "12-12 00:12"], ["当前状态", "已更新 · 齐备"],
+                                          ["原提醒", "超期未更新"]]
         assert not _round(ledger, healthy, now=later)
 
 
@@ -275,11 +303,12 @@ def test_report_unavailable_then_missing_and_readable(tmp_path):
         assert not _round(ledger, {DAY: unknown}, now=NOW.replace(minute=9))
         first, = _deliver(ledger, _round(ledger, {DAY: unknown}))
         assert _title(first) == "日报暂无法核实"
-        assert "本机 DG 查询失败" in _card_text(first)[0]
+        assert _card_text(first)[:2] == ["暂时读不到当日日报", "本机 DG 查询失败"]
+        assert _info_columns(first) == [["核查时间", "12-12 00:10"]]
         assert not _round(ledger, {DAY: unknown})
         second, = _deliver(ledger, _round(ledger, {DAY: absent}))
         assert _title(second) == "日报未生成"
-        assert "排队中" in json.dumps(second, ensure_ascii=False)
+        assert _card_text(second)[:2] == ["尚未找到当日日报", "排队中"]
         assert not _round(ledger, {DAY: unknown})
         restored, = _deliver(ledger, _round(ledger, {DAY: ready}))
         assert _title(restored) == "已恢复"
@@ -372,8 +401,10 @@ def test_once_without_wealth_origin_sends_signed_text_card_and_records_receipt(t
             card = payload["card"]
             assert card["schema"] == "2.0"
             assert _title(card) == "确认缺口"
-            details, batch_label = _card_text(card)
-            assert details == "ETF 日线 · Silver · 日更\n缺两只\n应有 10 · 实有 8 · 已确认缺少 2"
+            text = _card_text(card)
+            assert text[:2] == ["ETF 日线 · Silver · 日更", "缺两只"]
+            assert _info_columns(card) == [["10", "应有"], ["8", "实有"], ["2", "已确认缺少"]]
+            batch_label = text[-1]
             sent_batches.append(batch_label.removeprefix("批次 "))
             return Reply(b'{"code":0}')
 
@@ -408,7 +439,9 @@ def test_oversized_card_keeps_total_and_local_review_note_and_incomplete_reply_i
                                members, 1797000000)
     assert len(body) <= feishu.WEBHOOK_BODY_LIMIT
     card = json.loads(body)["card"]
-    assert _card_text(card)[0] == "共 2 项，其余 1 项见本机数据审计"
+    text = _card_text(card)
+    assert text[0] == "2 项需要处理"
+    assert "其余 1 项见本机数据审计" in text
 
     class IncompleteTransport:
         def open(self, _request, *, timeout):
@@ -434,6 +467,19 @@ def test_preview_does_not_open_ledger_or_transport(tmp_path, monkeypatch, capsys
     assert _title(card) == "确认缺口"
     assert _card_text(card)[-1] == "批次 preview"
     assert set(tmp_path.iterdir()) == {input_path}
+
+
+def test_manual_review_shows_known_board_changes_and_legacy_notice_stays_readable():
+    row = _row(DAY, "raw_tushare_dc_index", "pending", reason="manual_review", message="板块名单有变化")
+    row["board_review"] = {"state": "pending", "reference": {"business_date": "2026-12-10"},
+                           "added": [{"code": "BK01"}, {"code": "BK02"}], "removed": [{"code": "BK03"}]}
+    notice = asset_notice(row, "manual_review")
+    card = build_card(str(DAY), "alerts", "board", [{"kind": "manual_review", "text": notice.encode()}])
+    assert card["header"]["template"] == "blue"
+    assert _info_columns(card) == [["+2", "新增板块"], ["−1", "移除板块"]]
+    payload = {"kind": "recovered", "text": "深圳市场每日交易概况 · Raw｜已复验\n2026-12-12T00:20:00+08:00"}
+    restored = build_card(str(DAY), "recovery", "old", [payload])
+    assert _card_text(restored)[:2] == ["深圳市场每日交易概况 · Raw｜已复验", "2026-12-12T00:20:00+08:00"]
 
 
 def test_second_poll_leaves_locked_ledger_untouched(tmp_path, monkeypatch):

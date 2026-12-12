@@ -38,8 +38,10 @@ from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
 from orchestrator.maintenance.audit_notification_cards import (
     REPORT_ASSET,
     TITLES,
+    CardNotice,
     asset_notice,
     build_card,
+    card_time,
 )
 from orchestrator.maintenance.audit_notification_ledger import (
     DeliveryLedger,
@@ -88,7 +90,7 @@ def _asset_findings(report: dict, calendar: dict, selected: set[str] | None, tra
         if target is None or (target.excluded_reason and (
             target.excluded_reason != "仅考核更新" or target.requires_update is False
         )):
-            findings[key] = ("withdrawn", "")
+            findings[key] = ("withdrawn", None)
     for row in report["rows"]:
         key = row["scope"]["asset_key"]
         if key in findings or (selected is not None and key not in selected and key not in tracked):
@@ -101,7 +103,7 @@ def _asset_findings(report: dict, calendar: dict, selected: set[str] | None, tra
             continue
         status = row["update"]["status"]
         if status == "not_required" and target.excluded_reason:
-            findings[key] = ("withdrawn", "")
+            findings[key] = ("withdrawn", None)
         elif (
             status == "updated" and target.excluded_reason == "仅考核更新"
             or row["completeness"]["status"] == "complete" and (
@@ -114,7 +116,9 @@ def _asset_findings(report: dict, calendar: dict, selected: set[str] | None, tra
 
 def _report_finding(ledger, day, snapshot, now, review, scoped):
     if snapshot.state == "ready":
-        return "recovered", snapshot.report["generated_at"]
+        return "recovered", CardNotice("当日日报可读取", fields={
+            "生成时间": card_time(snapshot.report["generated_at"]), "当前状态": "可读取",
+        })
     if scoped or review["run_id"] or now < datetime.combine(
         date.fromisoformat(day) + timedelta(days=1), CHECK_AT, SHANGHAI
     ):
@@ -123,10 +127,11 @@ def _report_finding(ledger, day, snapshot, now, review, scoped):
         current = ledger.current_issue(day, REPORT_ASSET)
         if current and current["kind"] == "not_generated":
             return None
-    lines = [snapshot.diagnosis, f"核查 {now.isoformat(timespec='seconds')}"]
+    fields = {"核查时间": card_time(now.isoformat())}
     if last := ledger.last_generated():
-        lines.append(f"最近已核实的日报 {last}")
-    return snapshot.state, "\n".join(lines)
+        fields["上次成功"] = card_time(last)
+    subject = "尚未找到当日日报" if snapshot.state == "not_generated" else "暂时读不到当日日报"
+    return snapshot.state, CardNotice(subject, snapshot.diagnosis, fields)
 
 
 def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
@@ -144,7 +149,7 @@ def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
             elif select:
                 # Keep recovery evidence from the report that closed the issue.
                 if member["kind"] != "recovered":
-                    member["text"] = result[1]
+                    member["text"] = result[1].encode()
                 ready.append(member)
         ledger.cancel_empty(batch["id"], timestamp)
         if ready and not held:
@@ -171,14 +176,13 @@ def _record_findings(ledger, day, findings, run_id, timestamp):
             if kind == "recovered" and original:
                 if key == REPORT_ASSET:
                     label = "日报已生成" if original == "not_generated" else "日报已可核实"
-                    message = f"{label}\n{message}"
-                else:
-                    message = f"{message}\n原提醒 · {TITLES[original][0]}"
-                groups[delivery_category(key, kind)].append((issue_id, kind, message))
+                    message = replace(message, subject=label)
+                message = replace(message, fields={**message.fields, "原提醒": TITLES[original][0]})
+                groups[delivery_category(key, kind)].append((issue_id, kind, message.encode()))
             continue
         issue_id = ledger.open_issue(day, key, kind, run_id)
         if not ledger.has_notice(issue_id, kind):
-            groups[delivery_category(key, kind)].append((issue_id, kind, message))
+            groups[delivery_category(key, kind)].append((issue_id, kind, message.encode()))
     for category, members in groups.items():
         ledger.queue(day, members, category, timestamp, run_id)
 
@@ -307,8 +311,8 @@ def _preview(path: Path, load_calendar) -> list[dict]:
     calendar = load_calendar(day)
     findings = _asset_findings(report, calendar, None, set()) if calendar.get(day) else {}
     members = [
-        {"kind": kind, "text": text}
-        for _, (kind, text) in sorted(
+        {"kind": kind, "text": notice.encode()}
+        for _, (kind, notice) in sorted(
             findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
         ) if kind in _PRIORITY
     ]
