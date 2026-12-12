@@ -136,13 +136,13 @@ checks AS (
 totals AS (
     SELECT board_code, board_class, sum(amount) AS amount, sum(shares ORDER BY stock_code) AS shares,
            first(stock_code ORDER BY amount DESC, stock_code)
-               FILTER (WHERE board_class = 'concept' AND amount > 0) AS buy_code,
+               FILTER (WHERE amount > 0) AS buy_code,
            first(stock_name ORDER BY amount DESC, stock_code)
-               FILTER (WHERE board_class = 'concept' AND amount > 0) AS buy_name,
+               FILTER (WHERE amount > 0) AS buy_name,
            first(stock_code ORDER BY shares DESC, stock_code)
-               FILTER (WHERE board_class = 'concept' AND shares > 0) AS sell_code,
+               FILTER (WHERE shares > 0) AS sell_code,
            first(stock_name ORDER BY shares DESC, stock_code)
-               FILTER (WHERE board_class = 'concept' AND shares > 0) AS sell_name
+               FILTER (WHERE shares > 0) AS sell_name
     FROM contributions, checks WHERE reason = 'ready'
     GROUP BY board_code, board_class
 ),

@@ -98,7 +98,7 @@
   column-gap: var(--cs-space-8);
   display: grid;
   font-size: 13px;
-  grid-template-columns: 3em minmax(0, 1fr) max-content;
+  grid-template-columns: 39px minmax(0, 1.2fr) minmax(0, 1fr) minmax(9ch, max-content);
   line-height: 1.4;
   padding-block: 2px;
   padding-inline-end: calc(var(--cs-space-12) + var(--cs-space-8));
@@ -106,11 +106,6 @@
 
 .sector-margin-head .sector-margin-row {
   font-size: inherit;
-  grid-template-columns: 39px minmax(0, 1fr) max-content;
-}
-
-.sector-margin-list--concept .sector-margin-row {
-  grid-template-columns: 39px minmax(0, 1.2fr) minmax(0, 1fr) minmax(9ch, max-content);
 }
 
 .sector-margin-rank { color: var(--cs-color-text-muted); }
@@ -144,7 +139,7 @@
   min-block-size: 197px;
 }
 
-/* Two columns need 36rem to fit both unit/value columns and the concept names. */
+/* Two columns need 36rem to fit both unit/value columns and the names. */
 @container sector-margin (width < 36rem) {
   .sector-margin-lists {
     grid-template-columns: minmax(0, 1fr);
@@ -152,12 +147,12 @@
     gap: var(--cs-space-8);
   }
 
-  .sector-margin-list--concept .sector-margin-row {
+  .sector-margin-row {
     grid-template-columns: 39px minmax(0, 1fr) max-content;
   }
 
-  .sector-margin-list--concept .sector-margin-name { grid-column: 2; }
-  .sector-margin-list--concept .sector-margin-value { grid-column: 3; grid-row: 1; }
+  .sector-margin-name { grid-column: 2; }
+  .sector-margin-value { grid-column: 3; grid-row: 1; }
   .sector-margin-leader { grid-column: 2; grid-row: 2; }
   .sector-margin-leader-label { display: none; }
   .sector-margin-narrow-label { display: inline; }

@@ -9,8 +9,16 @@ import { SectorMarginPanel } from "./SectorMarginPanel";
 const ready: SectorMarginResponse = {
   status: "ready", targetTradeDate: "2026-12-09", dataTradeDate: "2026-12-09", requestId: "fixture",
   industry: {
-    financingBuy: [{ rank: 1, boardCode: "BK1036.DC", boardName: "半导体", amountYuan: 19378206690 }],
-    securitiesLendingSell: [{ rank: 1, boardCode: "BK0475.DC", boardName: "银行Ⅱ", shares: 4138000 }],
+    financingBuy: [
+      { rank: 1, boardCode: "BK1036.DC", boardName: "半导体", amountYuan: 19378206690,
+        leadingStockCode: "688256.SH", leadingStockName: "寒武纪" },
+      { rank: 2, boardCode: "BK0448.DC", boardName: "通信设备", amountYuan: 8455359299,
+        leadingStockCode: "300308.SZ", leadingStockName: null },
+    ],
+    securitiesLendingSell: [
+      { rank: 1, boardCode: "BK0475.DC", boardName: "银行Ⅱ", shares: 4138000,
+        leadingStockCode: "601288.SH", leadingStockName: "农业银行" },
+    ],
   },
   concept: {
     financingBuy: [
@@ -49,7 +57,16 @@ it("renders the four lists from a single request and opens a stock by its effect
   expect(screen.getByRole("button", { name: "行业" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("193.78")).toHaveClass("sector-margin-value--financingBuy");
   expect(screen.getByText("413.80")).toHaveClass("sector-margin-value--securitiesLendingSell");
-  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  const industryBuy = within(screen.getByRole("table", { name: "融资买入额" }));
+  const industrySell = within(screen.getByRole("table", { name: "融券卖出量" }));
+  expect(industryBuy.getByRole("columnheader", { name: "买入第一" })).toBeInTheDocument();
+  expect(industrySell.getByRole("columnheader", { name: "卖出第一" })).toBeInTheDocument();
+  expect(industryBuy.getByRole("link", { name: "寒武纪" })).toHaveAttribute("href", "/wealth/market/stock/688256.SH");
+  const industryLeader = industrySell.getByRole("link", { name: "农业银行" });
+  expect(industryLeader).toHaveAttribute("href", "/wealth/market/stock/601288.SH");
+  fireEvent.click(industryLeader);
+  expect(select).toHaveBeenCalledExactlyOnceWith("601288.SH");
+  expect(industryBuy.getByText("—").closest("a")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "概念" }));
   const buy = within(screen.getByRole("table", { name: "融资买入额" }));
@@ -62,7 +79,7 @@ it("renders the four lists from a single request and opens a stock by its effect
   expect(leader).toHaveAttribute("href", "/wealth/market/stock/688256.SH");
   expect(sell.getByRole("link", { name: "京东方Ａ" })).toHaveAttribute("href", "/wealth/market/stock/000725.SZ");
   fireEvent.click(leader);
-  expect(select).toHaveBeenCalledExactlyOnceWith("688256.SH");
+  expect(select).toHaveBeenNthCalledWith(2, "688256.SH");
   expect(panel.querySelector("time")).toHaveAttribute("datetime", "2026-12-09");
   expect(fetch).toHaveBeenCalledOnce();
   expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/wealth/market/sector-margin");

@@ -12,6 +12,8 @@ class BoardRankDto(BaseModel):
     rank: Annotated[int, Field(ge=1, le=10)]
     boardCode: Annotated[str, Field(pattern=r"^BK[0-9]{4}\.DC$")]
     boardName: NonBlankName
+    leadingStockCode: Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ)$")]
+    leadingStockName: NonBlankName | None
 
 
 class FinancingRankDto(BoardRankDto):
@@ -22,35 +24,17 @@ class LendingRankDto(BoardRankDto):
     shares: PositiveValue
 
 
-class ConceptLeaderDto(BaseModel):
-    leadingStockCode: Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ)$")]
-    leadingStockName: NonBlankName | None
-
-
-class ConceptFinancingRankDto(FinancingRankDto, ConceptLeaderDto):
-    pass
-
-
-class ConceptLendingRankDto(LendingRankDto, ConceptLeaderDto):
-    pass
-
-
-class IndustryRankingsDto(BaseModel):
+class BoardRankingsDto(BaseModel):
     financingBuy: list[FinancingRankDto] = Field(max_length=10)
     securitiesLendingSell: list[LendingRankDto] = Field(max_length=10)
-
-
-class ConceptRankingsDto(BaseModel):
-    financingBuy: list[ConceptFinancingRankDto] = Field(max_length=10)
-    securitiesLendingSell: list[ConceptLendingRankDto] = Field(max_length=10)
 
 
 class SectorMarginResponseDto(BaseModel):
     status: SectorMarginStatus
     targetTradeDate: date | None
     dataTradeDate: date | None
-    industry: IndustryRankingsDto
-    concept: ConceptRankingsDto
+    industry: BoardRankingsDto
+    concept: BoardRankingsDto
     requestId: str | None
 
     @model_validator(mode="after")

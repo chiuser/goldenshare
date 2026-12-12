@@ -6,6 +6,8 @@ interface BoardRank {
   rank: number;
   boardCode: string;
   boardName: string;
+  leadingStockCode: string;
+  leadingStockName: string | null;
 }
 
 export interface FinancingRank extends BoardRank {
@@ -16,23 +18,17 @@ export interface LendingRank extends BoardRank {
   shares: number;
 }
 
-interface ConceptLeader {
-  leadingStockCode: string;
-  leadingStockName: string | null;
+interface BoardRankings {
+  financingBuy: FinancingRank[];
+  securitiesLendingSell: LendingRank[];
 }
 
 export interface SectorMarginResponse {
   status: "ready" | "delayed" | "empty";
   targetTradeDate: string | null;
   dataTradeDate: string | null;
-  industry: {
-    financingBuy: FinancingRank[];
-    securitiesLendingSell: LendingRank[];
-  };
-  concept: {
-    financingBuy: (FinancingRank & ConceptLeader)[];
-    securitiesLendingSell: (LendingRank & ConceptLeader)[];
-  };
+  industry: BoardRankings;
+  concept: BoardRankings;
   requestId: string | null;
 }
 

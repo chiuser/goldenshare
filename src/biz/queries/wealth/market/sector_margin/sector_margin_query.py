@@ -99,10 +99,10 @@ def query_sector_margin(
                 if rank is None:  # A valid day can have four empty lists.
                     break
                 value_field = "amountYuan" if metric == "financingBuy" else "shares"
-                rank_row = {"rank": rank, "boardCode": code, "boardName": name, value_field: value}
-                if board_class == "concept":
-                    rank_row.update(leadingStockCode=stock_code, leadingStockName=stock_name)
-                rankings[board_class][metric].append(rank_row)
+                rankings[board_class][metric].append({
+                    "rank": rank, "boardCode": code, "boardName": name, value_field: value,
+                    "leadingStockCode": stock_code, "leadingStockName": stock_name,
+                })
             break
 
     status = "empty" if actual is None else ("ready" if actual == target else "delayed")

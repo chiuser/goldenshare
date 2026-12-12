@@ -3,16 +3,12 @@ import { useState, type MouseEvent } from "react";
 import { Panel } from "../../../../shared/ui/Panel";
 import { RangeSwitch } from "../../../../shared/ui/RangeSwitch";
 import { SkeletonBlock } from "../../../../shared/ui/SkeletonBlock";
-import type { FinancingRank, LendingRank, SectorMarginCategory, SectorMarginResponse } from "../api/sectorMarginApi";
+import type { FinancingRank, LendingRank, SectorMarginCategory } from "../api/sectorMarginApi";
 import { formatSectorMarginValue } from "../model/sectorMarginFormat";
 import { useSectorMargin } from "../model/useSectorMargin";
 import "./sector-margin.css";
 
 const categories = [{ value: "industry", label: "行业" }, { value: "concept", label: "概念" }];
-
-type Rank = FinancingRank | LendingRank
-  | SectorMarginResponse["concept"]["financingBuy"][number]
-  | SectorMarginResponse["concept"]["securitiesLendingSell"][number];
 
 interface StockNavigation {
   stockDetailHref: (code: string) => string;
@@ -24,7 +20,7 @@ function Ranking({
 }: StockNavigation & {
   metric: "financingBuy" | "securitiesLendingSell";
   category: SectorMarginCategory;
-  rows: readonly Rank[];
+  rows: readonly (FinancingRank | LendingRank)[];
 }) {
   const isFinancing = metric === "financingBuy";
   const isConcept = category === "concept";
@@ -41,7 +37,7 @@ function Ranking({
   }
 
   return (
-    <div className={`sector-margin-list sector-margin-list--${category}`}>
+    <div className="sector-margin-list">
       <h3>{title}</h3>
       <div className="sector-margin-table" role="table" aria-label={title}>
         <div className="sector-margin-head" role="rowgroup">
@@ -49,9 +45,9 @@ function Ranking({
             <span className="sector-margin-rank" role="columnheader">名次</span>
             <span className="sector-margin-name" role="columnheader">
               {isConcept ? "概念" : "板块"}
-              {isConcept && <span className="sector-margin-narrow-label"> / {leaderLabel}</span>}
+              <span className="sector-margin-narrow-label"> / {leaderLabel}</span>
             </span>
-            {isConcept && <span className="sector-margin-leader-label" role="columnheader">{leaderLabel}</span>}
+            <span className="sector-margin-leader-label" role="columnheader">{leaderLabel}</span>
             <span className="sector-margin-value" role="columnheader">{unit}</span>
           </div>
         </div>
@@ -61,15 +57,13 @@ function Ranking({
               <div className="sector-margin-row" role="row" key={row.boardCode}>
                 <span className="sector-margin-rank num" role="cell">{row.rank}</span>
                 <span className="sector-margin-name" role="cell">{row.boardName}</span>
-                {"leadingStockCode" in row && (
-                  <span className="sector-margin-leader" role="cell" aria-label={row.leadingStockName ?? leaderLabel}>
-                    {row.leadingStockName === null ? "—" : (
-                      <a href={stockDetailHref(row.leadingStockCode)} onClick={(event) => openStock(event, row.leadingStockCode)}>
-                        {row.leadingStockName}
-                      </a>
-                    )}
-                  </span>
-                )}
+                <span className="sector-margin-leader" role="cell" aria-label={row.leadingStockName ?? leaderLabel}>
+                  {row.leadingStockName === null ? "—" : (
+                    <a href={stockDetailHref(row.leadingStockCode)} onClick={(event) => openStock(event, row.leadingStockCode)}>
+                      {row.leadingStockName}
+                    </a>
+                  )}
+                </span>
                 <span className={`sector-margin-value sector-margin-value--${metric} num`} role="cell">
                   {formatSectorMarginValue("amountYuan" in row ? row.amountYuan : row.shares, unit)}
                 </span>

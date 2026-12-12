@@ -601,7 +601,12 @@ describe("MarketOverviewPage", () => {
       if (!toUrlString(input).endsWith("/market/sector-margin")) return fallback(input, options);
       return Promise.resolve(responseJson({
         status: "ready", targetTradeDate: "2026-12-09", dataTradeDate: "2026-12-09", requestId: "fixture",
-        industry: { financingBuy: [], securitiesLendingSell: [] },
+        industry: {
+          financingBuy: [{ rank: 1, boardCode: "BK1036.DC", boardName: "半导体", amountYuan: 19378206690,
+            leadingStockCode: "688256.SH", leadingStockName: "寒武纪" }],
+          securitiesLendingSell: [{ rank: 1, boardCode: "BK0475.DC", boardName: "银行Ⅱ", shares: 4138000,
+            leadingStockCode: "601288.SH", leadingStockName: "农业银行" }],
+        },
         concept: {
           financingBuy: [{ rank: 1, boardCode: "BK0891.DC", boardName: "芯片概念", amountYuan: 30554298978,
             leadingStockCode: "688256.SH", leadingStockName: "寒武纪" }],
@@ -613,6 +618,9 @@ describe("MarketOverviewPage", () => {
     const overview = await screen.findByRole("region", { name: "沪深两融概览" });
     const ranking = screen.getByRole("region", { name: "板块两融榜" });
     expect(ranking.parentElement?.previousElementSibling).toBe(overview);
+    const industryLeader = await within(ranking).findByRole("link", { name: "农业银行" });
+    fireEvent.click(industryLeader);
+    expect(window.location.pathname).toBe("/wealth/market/stock/601288.SH");
     fireEvent.click(await within(ranking).findByRole("button", { name: "概念" }));
     fireEvent.click(within(ranking).getByRole("link", { name: "寒武纪" }));
     expect(window.location.pathname).toBe("/wealth/market/stock/688256.SH");

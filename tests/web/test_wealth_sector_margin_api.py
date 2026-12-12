@@ -222,12 +222,16 @@ def test_four_rankings_same_day_with_ties_and_missing_names(client_factory, lake
     assert read_paths == [tuple(str(_path(lake, number, _TARGET)) for number in range(3))]
     assert body["industry"] == {
         "financingBuy": [
-            {"rank": 1, "boardCode": "BK1001.DC", "boardName": "二级行业甲", "amountYuan": 30.13},
-            {"rank": 2, "boardCode": "BK1002.DC", "boardName": "二级行业乙", "amountYuan": 20.13},
+            {"rank": 1, "boardCode": "BK1001.DC", "boardName": "二级行业甲", "amountYuan": 30.13,
+             "leadingStockCode": "600000.SH", "leadingStockName": "沪市明细简称"},
+            {"rank": 2, "boardCode": "BK1002.DC", "boardName": "二级行业乙", "amountYuan": 20.13,
+             "leadingStockCode": "000002.SZ", "leadingStockName": None},
         ],
         "securitiesLendingSell": [
-            {"rank": 1, "boardCode": "BK1001.DC", "boardName": "二级行业甲", "shares": 2},
-            {"rank": 2, "boardCode": "BK1002.DC", "boardName": "二级行业乙", "shares": 2},
+            {"rank": 1, "boardCode": "BK1001.DC", "boardName": "二级行业甲", "shares": 2,
+             "leadingStockCode": "600000.SH", "leadingStockName": "沪市明细简称"},
+            {"rank": 2, "boardCode": "BK1002.DC", "boardName": "二级行业乙", "shares": 2,
+             "leadingStockCode": "000002.SZ", "leadingStockName": None},
         ],
     }
     assert body["concept"] == {
@@ -262,6 +266,8 @@ def test_top_ten_and_each_metric_uses_its_own_leader(client_factory, lake):
     ]
     assert [row["rank"] for row in data["industry"]["financingBuy"]] == list(range(1, 11))
     assert len(data["industry"]["securitiesLendingSell"]) == 2
+    assert data["industry"]["financingBuy"][0]["leadingStockCode"] == "600000.SH"
+    assert data["industry"]["securitiesLendingSell"][0]["leadingStockCode"] == "000001.SZ"
     chip_buy, chip_sell = (
         next(row for row in data["concept"][metric] if row["boardCode"] == "BK0891.DC")
         for metric in ("financingBuy", "securitiesLendingSell")
@@ -291,10 +297,16 @@ def test_late_file_and_recovery_keep_both_leaders_on_display_date(client_factory
     }
     assert delayed["concept"]["financingBuy"][1]["amountYuan"] == 101
     assert delayed["concept"]["securitiesLendingSell"][0]["leadingStockName"] == "昨日深市"
+    assert delayed["industry"]["financingBuy"][0] == {
+        "rank": 1, "boardCode": "BK1001.DC", "boardName": "二级行业甲", "amountYuan": 101,
+        "leadingStockCode": "000001.SZ", "leadingStockName": "昨日深市",
+    }
+    assert delayed["industry"]["securitiesLendingSell"][0]["leadingStockName"] == "昨日深市"
     path.write_bytes(contents)
     ready = _success(client)
     assert ready["status"] == "ready" and ready["dataTradeDate"] == "2026-12-09"
     assert ready["concept"]["financingBuy"][0]["leadingStockCode"] == "000002.SZ"
+    assert ready["industry"]["financingBuy"][0]["leadingStockCode"] == "600000.SH"
 
 
 @pytest.mark.parametrize("fault", [
