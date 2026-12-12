@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -114,6 +115,19 @@ def validate_file(db, path, day, source_rows, *, raw=None, original=None):
     return keys
 
 
+def staging_dir(root):
+    return safe_path(root.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name / "ths_daily")
+
+
+@contextmanager
+def locked_day(root, day):
+    staging = staging_dir(root)
+    staging.mkdir(parents=True, exist_ok=True)
+    with (staging / f"{day}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def publish(db, root, operation, day, *, raw_info, cancelled, progress):
     parsed = date.fromisoformat(day)
     if (
@@ -125,15 +139,11 @@ def publish(db, root, operation, day, *, raw_info, cancelled, progress):
     silver = raw_info is not None
     raw = raw_ths_daily_path(root, day)
     target = silver_ths_daily_path(root, day) if silver else raw
-    staging = safe_path(
-        root.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name / "ths_daily"
-    )
-    staging.mkdir(parents=True, exist_ok=True)
+    staging = staging_dir(root)
     folder = safe_path(staging / operation / day / ("silver" if silver else "raw"))
     checkpoint = folder / "checkpoint.json"
     candidate = folder / "part-000.parquet"
-    with (staging / f"{day}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with locked_day(root, day):
         if checkpoint.is_file():
             info = json.loads(checkpoint.read_text())
             if info["target"] != str(target) or info["as_of_trade_date"] != day:

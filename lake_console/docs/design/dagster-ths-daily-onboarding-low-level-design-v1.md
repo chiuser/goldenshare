@@ -1,6 +1,6 @@
 # DG 同花顺板块日线行情低层设计 v1
 
-2026-12-12 M4 已实现并完成隔离验证，M5、M6 待执行 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 M5 历史入口已完成隔离验证，正式写入和日更交接待执行 · `ths_daily` · [接入方案](dagster-ths-daily-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 资产与调用链
 
@@ -150,3 +150,60 @@
 全仓治理仍有未通过项。增量检查登记缺少既有 15 个资产，均不含本次新增的两项。运行合同静态检查在股票分钟线 15:00 过滤断言处停止，断言只查 `_create_silver_stk_mins_base_tables`，当前过滤已移至它调用的 `_create_silver_stk_mins_base_relations`。这不能证明分钟线漏滤。后续批次未运行。既有直接连接 DuckDB 和增量登记问题仍按[板块成分方案](dagster-ths-member-onboarding-plan-v1.md#三个数据集开发完成后处理的治理问题)跟踪，未调整无关实现和断言。
 
 正式环境只读查询显示，列表和成分的四个传感器、每日审计计划与刷新传感器运行中。两个日线资产均未加载。本次未操作正式分区、作业、事件或数据文件，未执行 M5 历史取数和 M6 日更交接。
+
+## 历史初始化执行与验收
+
+### M5 实施前审计
+
+2026-12-12 以 2026-12-11 作为最近已结束开市日预演。正式 Silver 上交所日历从 2020-01-01 到 2026-12-14 共 2,540 个互异自然日。所选区间有 1,683 个开市日、84 个月，最大月为 23 日。12 月 12、13 日休市，下一开市日为 12 月 14 日。两层目标目录与本数据集暂存目录不存在，正式 DG 元数据库只读计数为 0 个专属分区、0 条物化和 0 条检查。两根目录同卷，可用 2,645,601,232 KiB。以上为预演时点，执行时重新核对。
+
+CodeGraph 和当前代码核对了 [日更](../../orchestrator/src/orchestrator/defs/sensors/ths_daily_sensor.py)、两层资产、检查、[下载和发布](../../orchestrator/src/orchestrator/defs/io/ths_daily.py)、[每日涨跌停名单历史记录](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_d_history_events.py)及其测试。每日涨跌停名单依赖 Prod 比对和已登记的股票日分区，不能直接用于本次专属分区。板块列表、成分和其他日更均不消费该分区。没有新增前端、API、Prod 或日更依赖。现有日更首日未设置，两项传感器默认停止，历史交接前不启用。
+
+### 文件、事件与恢复
+
+1. 同目录 `bootstrap/ths_daily_history.py` 提供 `plan`、`publish`、`audit`、`events`、`verify`。必填截止日，默认只预演。历史从 2020-01-02 起，包含截止日。按日历连续自然日核对区间，按开市日选日期，拒绝尚未结束或进入日更范围的日期。用开市日清单和截止日摘要绑定执行；按首日、单月或全部月份明示范围。执行预演列出月份、行数依据、目标冲突、已有及缺少文件、磁盘空间，默认不连接正式实例或下载源。预演凭据不用落盘。
+2. 文件批准后用相同清单摘要运行。用 `ths_daily/history-20200102-YYYYMMDD` 作为正式 staging 根下的执行目录。第一次执行首日时原子保存计划，再逐日调用 M4 的 `publish`。保留同一日期锁、相同文件名和 checkpoint。先验首日再扩大批次。已有匹配文件按 checkpoint 恢复，缺 Silver 可复用 Raw。替换后中断先比对摘要和物理文件再补记账。外来文件、摘要或日期范围冲突停止，不覆盖。下载和两层交界检查取消，按日输出日期、请求、重试、行数、进度和用时。单月失败后只需重跑该月。不上一次性长事务。
+3. 每批完成按月执行 `audit`。应有日集合同批内物理文件集合、已发布检查点逐项核对。校验两层摘要、Raw 终页、Silver 输入摘要。用 DuckDB 按月核对各文件物理类型、日期、唯一键、行数及两层逐值一致性，关闭 Hive 推断。比较前后的文件版本。文件验收未通过时不登记事件。历史按次采集值保存，文件覆盖证据只针对当次响应。
+4. `bootstrap/ths_daily_history_events.py` 使用 [Dagster 实例事件接口](https://docs.dagster.io/api/dagster/external-assets-instance-api)。按月预演时复用现有 `ReadonlyCompletionStorage` 只读连接，按两项资产和该月日期区间分别批读专属分区、物化、检查。核实分区、文件版本、记录数、业务日、检查名、检查绑定和覆盖证据。错版、重复、孤立或失败记录先停，禁止删除。写入只允许使用正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home` 对应的实例。沿用 M4 元数据构造和日期锁，先登记缺分区，再补缺少的物化，批量读回物化编号后绑定检查，再批量读回。中断后按已匹配的数据库事实续跑。误写保留原记录，另行审核更正。使用 `verify` 按月验收两层文件与事件集合，另按首末日抽查 readiness。检查合格后方可交给 M6。
+5. 目录容纳的是当前作业阶段的文件与清单。预演不写正式文件。文件试写、分月写入、全范围读回、登记首日、分月登记分别按批准范围执行。无日更调度、Dagster backfill、Prod 读取或写入。命令从 `lake_console/orchestrator` 运行，统一入口为 `.venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history`。正式源只由现有公共组件从环境取凭据。
+
+### 用量及验收条件
+
+| 对象 | 计量依据和拒绝条件 |
+| --- | --- |
+| 下载 | 不展开板块和市场。1,683 个交易日各一单元，按不足 3,000 行且无重试估算 1,683 次请求。每多一张满页多一次请求，每次失败按现有组件最多重试 3 次。12 月 11 日一页耗时 0.297 秒，若各日相同，仅下载约 500 秒。回源按缺少可恢复 Raw 的日期计。整日为空、重复键、错日、类型或精度异常停在该日。 |
+| 写盘 | 首日曾实测 1,053 行，两层共 211,212 字节。用上文三个实际日期的两层平均字节数乘 1,683，约 553,736,172 字节，仅作文件量级估算，另有检查点与文件系统开销。两层各写当日响应行数，实际总行数逐日累计。空间不足时停止。按既有样本每次只保留一天响应，下载组件单元内存上限 2 GiB。复用统一 DuckDB 连接，每次命令一个，禁止溢写和自动安装扩展。 |
+| 文件读回 | 两层共 3,366 份文件。每批最多 46 份，按月读摘要、两层物理 schema 和一次两层按键比对，附带应有集合核对。按完整范围一次验收计 84 批，单月恢复仅查该批。正式写入及验收耗时以首日和首月实测校准。 |
+| 登记 | 1,683 个分区、3,366 条物化和 3,366 条检查。每月预演三类批读，全范围每轮 84 × 3 次查询，登记新物化后需要再读物化和最终批量验收。只补缺项，已交付版本不重复登记。登记、读回和抽查均不回源。正式耗时待首批实测。 |
+| 验证 | 临时目录、临时实例和模拟传输，验证预演无写入，首日、跨月、空日与休市、篡改、错版、替换中断和重复执行。事件需覆盖物化后中断、重复登记、检查与物化分区及编号绑定、每日审计读回。正式写入仍以相应批准为准。 |
+
+### 首轮文件预演与拟执行命令
+
+2026-12-12 使用 `plan --end 2026-12-11` 读回 1,683 个开市日、3,366 个应有路径，已有 0、冲突 0，预演可用 2,709,094,596,608 字节。首日目标分别是 `/Volumes/datasource/data_lake/raw/board/ths_daily/trade_date=2020-01-02/part-000.parquet` 和 `/Volumes/datasource/data_lake/silver/board/ths_daily/trade_date=2020-01-02/part-000.parquet`。只允许使用公共组件请求官方 Tushare 连接。以下为待批准的文件命令，工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`，不加载 Dagster 实例或仓库完整环境。仅将已有 Tushare token 传入本次子进程，不在日志中显示凭据。
+
+```sh
+env -u DAGSTER_HOME -u TUSHARE_BASE_URL .venv/bin/python3 -I -B -c 'import os,runpy; from dotenv import dotenv_values; os.environ["TUSHARE_TOKEN"]=dotenv_values("../../.env",interpolate=False)["TUSHARE_TOKEN"]; runpy.run_module("orchestrator.defs.bootstrap.ths_daily_history",run_name="__main__")' publish --end 2026-12-11 --first --apply 43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84
+env -u DAGSTER_HOME -u TUSHARE_BASE_URL .venv/bin/python3 -I -B -c 'import os,runpy; from dotenv import dotenv_values; os.environ["TUSHARE_TOKEN"]=dotenv_values("../../.env",interpolate=False)["TUSHARE_TOKEN"]; runpy.run_module("orchestrator.defs.bootstrap.ths_daily_history",run_name="__main__")' publish --end 2026-12-11 --all-months --apply 43afea9d586fa76e9745da234651de4f37c87293dc924ac8f951dbabb1bbfa84
+.venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.ths_daily_history audit --end 2026-12-11 --all-months
+```
+
+第一条限首日并保存清单与两层文件的检查点。第二条须首日读回验收并获批，复用已完成日期，其余 1,682 个日期按月顺序执行，重跑使用相同命令。第三条只核验已生成的两层全部文件，不重新取数。后两条涉及全范围文件读取，每轮按 84 个月、3,366 个文件分别核对摘要和列值。均不含任何分区、物化、检查登记或启用传感器。
+
+### 恢复性能与范围复核
+
+隔离使用 12 月 11 日样本模拟 23 个开市日，首轮完整月复跑逐日调用发布入口用时 0.550 秒，按月验收用时 0.050 秒。完整复跑无新增请求。已记账的两层改为按月一次核验，仅未记完的日期进入单日恢复。对同月中的已交付日期先查证据，发现不符则先停止。全量复跑每个已完成月只做一次批量核验。
+
+分区和事件集合按候选月在历史范围内的自然日期间对照，包含月首月末休市日，防止漏检月界上的额外分区。首日试验只查首日。校验不变更 M4 的日更起点、运行键、列或调度。
+
+### 历史初始化隔离结果
+
+2026-12-12 核对 [历史入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)、[事件入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history_events.py)、[专项回归](../../orchestrator/tests/test_ths_daily_history.py)。M4 的共用变化限于提取暂存路径、原有按日锁、物化及覆盖元数据构造。当前源码的完整 Definitions 可加载，作业仍为两层及对应检查，两传感器默认停止。未对正式 Dagster 做重载。
+
+| 隔离样本 | 文件发布含月验收 | 已完成批次恢复 | 文件核验 | 事件预演 | 分区、事件与读回 | 终验 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2026-12-11 真实响应回放 | 0.147 秒 | 0.008 秒 | 0.006 秒 | 0.009 秒 | 0.105 秒 | 0.010 秒 |
+| 模拟 23 个开市日 | 3.342 秒 | 0.034 秒 | 0.029 秒 | 0.034 秒 | 0.508 秒 | 0.040 秒 |
+
+单日取 M4 留存的 MCP 真实样本，保留原始 16 列，用真实下载组件替换网络传输，逐层对账各 29,952 个值无差异。容量验证仅把同一份 1,872 行输入改为 23 个交易日，合计每层 43,056 行，46 个文件共 8,667,872 字节。日期取 2020 年 7 月工作日，未声称复原该月真实行情。两批共模拟 24 次请求，复跑未增加请求。首末日的两层交付均能被日更判断识别。结束时 DuckDB 临时存储计数为零。使用临时 SQLite 实例，未计真实网络、正式磁盘和 PostgreSQL 耗时。
+
+关联回归 278 项通过，含 5 项历史入口专项。验证清单变化与未批准写入、日历缺口、首日替换后中断、跨月复跑、额外休市日分区、物化后检查前中断、拒绝错版、每日审计读回。故意修改 Silver 收盘点位并重算摘要，月度校验仍拒绝登记。完整月复跑测试在调用单日发布时直接失败，证明已完成月份走批量验收。正式执行前仍需确认写入窗口、移动盘挂载、目标写权限和空间。正式事件预演须等文件齐备并获准读回后进行。

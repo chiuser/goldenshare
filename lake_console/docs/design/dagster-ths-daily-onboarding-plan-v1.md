@@ -1,6 +1,6 @@
 # DG 同花顺板块日线行情接入方案 v1
 
-2026-12-12 M4 已实现并完成隔离验证，历史初始化与日更交接待执行 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
+2026-12-12 M5 历史入口已完成隔离验证，正式写入和日更交接待执行 · `ths_daily` · [低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0260_同花顺板块指数行情.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=260)
 
 ## 1. 交付目标
 
@@ -62,3 +62,13 @@
 已实现单日作业、两层检查、两个传感器和每日审计。按最近 10 个已交接开市日批查分区与交付，先处理最早缺日，未完成时不跳到后一天。隔离作业回放同一批真实返回，两层读回均与 1,872 行样本一致。正式 DG 尚未加载这两个日线资产，日更首日未设置。
 
 M5 先核对拟补截止日、应有日期、已有文件和开销，分开验收历史文件与事件。M6 在历史与日更日期衔接后再启用，核实晚间实际到齐、首次自动交付及次日审计。
+
+## M5 历史初始化
+
+目标为自 2020 年首个开市日起补齐同花顺板块日线行情。按第 2 节直接向 Tushare 获取全部市场的 16 列。先以 2026-12-11 为拟议截止日预演，批准后冻结应有日期，历史写入和登记各自先做首日，验收通过再按月继续。正式范围以获准的截止日及日期清单为准。M5 不重载、不启动日更、不改历史审计报告。历史与次一开市日的交接由 M6 处理。
+
+沿用 M4 的日历、下载组件、阻断检查语义、原子发布及逐文件恢复。一个月内按日串行，日期或文件有冲突时停止，保留已成功的文件。先验收文件，再单独预演和补登缺少的分区、物化及检查。具体执行范围、预演数字、验证与失败处理见[低层设计](dagster-ths-daily-onboarding-low-level-design-v1.md#历史初始化执行与验收)。
+
+### M5 预演与隔离结果
+
+2026-12-12 已实现[历史文件入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history.py)和[登记入口](../../orchestrator/src/orchestrator/defs/bootstrap/ths_daily_history_events.py)。正式环境只读预演确认拟补 1,683 个开市日，3,366 份应有文件均未生成，无冲突。临时实例完成单日真实响应回放和模拟月度验证，见[隔离验证记录](dagster-ths-daily-onboarding-low-level-design-v1.md#历史初始化隔离结果)。历史文件尚未正式写入，未登记事件。

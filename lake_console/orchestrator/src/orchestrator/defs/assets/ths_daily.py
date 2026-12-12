@@ -86,13 +86,15 @@ def _produce(context, lake_root, duckdb, *, silver):
     context.log.info(
         f"{day} 同花顺板块日线行情 {layer} 交付完成 输入={count} 输出={count} 耗时={monotonic() - start:.3f}秒"
     )
-    return dg.MaterializeResult(
-        metadata=build_materialization_metadata(
-            uri=path,
-            row_count=count,
-            observed_columns=contract.FIELDS,
-            extra_metadata={**info, "audit_file_version": stat_version(path)},
-        )
+    return dg.MaterializeResult(metadata=materialization_metadata(path, info))
+
+
+def materialization_metadata(path, info):
+    return build_materialization_metadata(
+        uri=path,
+        row_count=info["source_rows"],
+        observed_columns=contract.FIELDS,
+        extra_metadata={**info, "audit_file_version": stat_version(path)},
     )
 
 

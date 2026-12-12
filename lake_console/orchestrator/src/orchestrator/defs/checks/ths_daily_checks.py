@@ -43,29 +43,33 @@ def _check(context, lake_root, duckdb, *, silver):
             ),
         )
     return dg.AssetCheckResult(
-        passed=True,
-        metadata=build_check_metadata(
-            check_scope=CheckScope.RECONCILIATION,
-            checked_row_count=rows,
-            file_path=path,
-            extra_metadata={
-                "unique_codes": keys,
-                "page_count": source["page_count"],
-                "last_offset": source["last_offset"],
-                "request_count": source["request_count"],
-                "audit_coverage": {
-                    "rule_version": "ths_daily_v1",
-                    "file_version": info["audit_file_version"],
-                    "inputs": inputs,
-                    "status": "complete",
-                    "expected_count": rows,
-                    "actual_count": keys,
-                    "missing_count": 0,
-                    "extra_count": 0,
-                    "samples": [],
-                },
+        passed=True, metadata=coverage_metadata(path, source, info, keys, inputs)
+    )
+
+
+def coverage_metadata(path, source, info, keys, inputs):
+    rows = source["source_rows"]
+    return build_check_metadata(
+        check_scope=CheckScope.RECONCILIATION,
+        checked_row_count=rows,
+        file_path=path,
+        extra_metadata={
+            "unique_codes": keys,
+            "page_count": source["page_count"],
+            "last_offset": source["last_offset"],
+            "request_count": source["request_count"],
+            "audit_coverage": {
+                "rule_version": "ths_daily_v1",
+                "file_version": info["audit_file_version"],
+                "inputs": inputs,
+                "status": "complete",
+                "expected_count": rows,
+                "actual_count": keys,
+                "missing_count": 0,
+                "extra_count": 0,
+                "samples": [],
             },
-        ),
+        },
     )
 
 
