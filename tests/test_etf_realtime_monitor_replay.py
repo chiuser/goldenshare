@@ -27,6 +27,7 @@ from src.ops.services.etf_realtime_monitor.decisions import (
 from src.ops.services.etf_realtime_monitor.replay import replay_day, summarize
 from src.ops.services.etf_realtime_monitor.rules import Metric, MinuteInput, evaluate_minute
 from src.scripts.etf_minute_monitor_replay import _publish_day
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, configure_realtime_watchlist
 
 _DAY = date(2026, 11, 25)
 _A, _B, _C = "510300.SH", "510310.SH", "510330.SH"
@@ -37,7 +38,7 @@ _GROUP = "沪深300"
 def baseline():
     # All single amounts are 100 before the target day, so the exact reference
     # is 100, rolling reference 300, and every historical excess is zero.
-    spec = MonitorSpec.load()
+    spec = MonitorSpec.load(_DAY)
     history_day = {m: dict.fromkeys(spec.codes, Decimal(100)) for m in MINUTES}
     history = {_DAY - timedelta(days=i): history_day for i in range(1, 21)}
     with pytest.raises(ValueError, match="20"):
@@ -71,7 +72,7 @@ def test_exact_baseline_and_thresholds(baseline):
 
 
 def test_group_baseline_medians_the_daily_member_sum():
-    spec = MonitorSpec.load()
+    spec = MonitorSpec.load(_DAY)
     ordinary = {m: dict.fromkeys(spec.codes, Decimal(100)) for m in MINUTES}
     history = {}
     for index in range(20):
@@ -85,6 +86,33 @@ def test_group_baseline_medians_the_daily_member_sum():
     assert baseline.medians[_A, 1, 600] == baseline.medians[_B, 1, 600] == 0
     # 16 out of 20 daily sums are 300, while the four all-low days total 200.
     assert baseline.medians[_GROUP, 1, 600] == 300
+
+
+def test_expanded_watchlist_rebuilds_single_group_and_total_calculations(tmp_path, monkeypatch):
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=_DAY)
+    spec = MonitorSpec.load(_DAY)
+    assert spec.codes == EXPANDED_WATCHLIST and len(spec.groups) == 7
+    history_day = {minute: dict.fromkeys(EXPANDED_WATCHLIST, Decimal(100)) for minute in MINUTES}
+    history = {_DAY - timedelta(days=days): history_day for days in range(1, 21)}
+    baseline = build_baseline(history, spec)
+    assert baseline.medians["科创50", 1, 600] == 200
+    assert baseline.medians["上证180", 1, 600] == 100
+    assert baseline.medians["16 只总量", 1, 600] == 1600
+
+    only_180 = _evaluate(baseline, amounts={"510180.SH": "4200"})
+    assert only_180.single_status("510180.SH") == "hit"
+    assert only_180.synchronization["上证180"].status == "miss"
+    assert only_180.total.reason == "fewer_than_two_groups"
+    total = _evaluate(baseline, amounts={"510180.SH": "4200", "510050.SH": "220"})
+    assert total.total.status == "hit" and total.total.amount == 5820
+    _, events = advance_events(EventState(_DAY, spec), total)
+    assert events.total_event.endswith("/16 只总量")
+
+    pair = _evaluate(baseline, amounts={"588000.SH": "400", "588080.SH": "550"}, remove=("510180.SH",))
+    assert pair.single_status("588080.SH") == "hit"
+    assert pair.synchronization["科创50"].pairs == (("588000.SH", "588080.SH"),)
+    assert pair.total.status == "unknown" and pair.total.amount is None
+    assert pair.missing_details == {"510180.SH": "missing_bar"}
 
 
 def test_missing_zero_and_rolling_p90(baseline):
@@ -219,7 +247,7 @@ def test_local_dg_reader_bounds_dates_codes_and_rejects_duplicate(tmp_path):
     calendar.parent.mkdir(parents=True)
     file = root / f"silver/quote/etf_mins/freq=1min/trade_date={day}/part-000.parquet"
     file.parent.mkdir(parents=True)
-    codes = MonitorSpec.load().codes
+    codes = MonitorSpec.load(day).codes
     with duckdb.connect(":memory:") as db:
         db.execute("CREATE TABLE cal(exchange VARCHAR, trade_date DATE, is_open BOOLEAN, pretrade_date DATE)")
         db.executemany("INSERT INTO cal VALUES ('SSE', ?, true, NULL)", [(value,) for value in dates])

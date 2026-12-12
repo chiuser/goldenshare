@@ -147,7 +147,8 @@ class MonitorRunner:
                 "target": self.store.target, "send_before": send_before.isoformat(),
                 "status": "pending",
                 "message": record["selected"], "attempts": [],
-                "card": render_card(message, evaluation, previous_totals=state.events.recent_total,
+                "card": render_card(message, evaluation, watchlist_count=len(self.store.spec.codes),
+                                    previous_totals=state.events.recent_total,
                                     minute_bars=minute_bars, replay=self._replay),
             }
         record["notification"] = delivery["status"] if delivery is not None else (

@@ -6,7 +6,7 @@
 
 [日线暂停记录](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md#etf-rt-daily-pause) · [监控业务方案](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md) · [监控 LLD](/Users/congming/github/goldenshare/docs/ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md) · [历史开市实测](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-r0b-open-market-validation-2026-08-26.md)
 
-**盘中名单扩至 16 只的增量待评审。** 此前 14 只采集和留存记录保留在本文。扩容的固定名单、按交易日生效、发送前校验、Redis 读写和采集定向验收，以[监控方案 §8](../ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-realtime-watchlist-expansion)及[监控 LLD §10](../ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-lld)为准。沿用原 `rt_etf_min` 的一批 `1MIN` 请求、补取、截止和留存。
+**盘中名单扩至 16 只已通过本机开发审计，待生产核对和启用。** 此前 14 只采集和留存记录保留在本文。扩容的固定名单、按交易日生效、发送前校验、Redis 读写和采集定向验收，以[监控方案 §8](../ops/ops-etf-realtime-volume-anomaly-monitor-plan-v1.md#etf-realtime-watchlist-expansion)及[监控 LLD §10](../ops/ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-lld)为准。沿用原 `rt_etf_min` 的一批 `1MIN` 请求、补取、截止和留存。
 
 ## 1. 交付范围和现有代码
 

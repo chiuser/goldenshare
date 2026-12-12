@@ -119,7 +119,7 @@ class TushareHttpClient:
         return session
 
     def call_bounded(self, *, api_name, params, fields, maximum, timeout, check, tick, before_request,
-                     response_contract=None, child_pid_changed=None):
+                     response_contract=None, child_pid_changed=None, etf_trade_date=None):
         from src.foundation.clients.bounded_tushare_call import (
             call_bounded, BoundedTushareError, request_diagnostics, source_failure_message,
         )
@@ -128,7 +128,7 @@ class TushareHttpClient:
         )
 
         if api_name == ETF_RT_MIN_SOURCE_API_NAME or response_contract == ETF_RT_MIN_RESPONSE_CONTRACT:
-            from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+            from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 
             fields = tuple(fields)
             if (
@@ -137,7 +137,8 @@ class TushareHttpClient:
                 or fields != ETF_RT_MIN_FIELDS
                 or set(params) != {"ts_code", "freq"}
                 or params["freq"] not in {freq.upper() for freq in ETF_RT_MIN_PERIODS}
-                or params["ts_code"] != ",".join(load_major_etf_watchlist())
+                or etf_trade_date is None
+                or params["ts_code"] != ",".join(load_realtime_etf_watchlist().codes_for(etf_trade_date))
             ):
                 raise BoundedTushareError("rt_etf_min.delivery_contract_mismatch", "ETF 分钟请求合同不符")
         elif response_contract == 'index_period_raw/v1':

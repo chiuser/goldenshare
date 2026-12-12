@@ -28,6 +28,7 @@ WATCHLIST = (
     "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH", "510500.SH", "512500.SH",
     "512100.SH", "159845.SZ", "560010.SH", "159629.SZ", "159915.SZ", "159977.SZ", "588000.SH",
 )
+EXPANDED_WATCHLIST = (*WATCHLIST[:5], "510180.SH", *WATCHLIST[5:], "588080.SH")
 SAMPLE_DATE = date(2026, 12, 4)
 _ISOLATED_REDIS_DATABASES = count(10)
 
@@ -51,6 +52,40 @@ def attempt(minute_end: datetime, attempt_id: int, rows: int = 14, **kwargs) -> 
 
 def test_watchlist_uses_the_approved_order() -> None:
     assert major_etf_watchlist.load_major_etf_watchlist() == WATCHLIST
+    realtime = major_etf_watchlist.load_realtime_etf_watchlist()
+    assert realtime.codes_for(SAMPLE_DATE) == WATCHLIST
+    assert realtime.expanded_codes == EXPANDED_WATCHLIST
+    assert dict(realtime.index_groups)["上证180"] == ("510180.SH",)
+    assert dict(realtime.index_groups)["科创50"] == ("588000.SH", "588080.SH")
+
+
+def configure_realtime_watchlist(monkeypatch, tmp_path, *, start, rollback=None):
+    original = major_etf_watchlist._REALTIME_WATCHLIST_PATH
+    config = json.loads(original.read_text(encoding="utf-8"))
+    config["activations"] = [{"effective_trade_date": start.isoformat(), "watchlist_version": "16"}]
+    if rollback is not None:
+        config["activations"].append({"effective_trade_date": rollback.isoformat(), "watchlist_version": "14"})
+    path = tmp_path / "major-etf-realtime-monitor.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(major_etf_watchlist, "_REALTIME_WATCHLIST_PATH", path)
+
+
+def test_realtime_watchlist_resolves_trade_dates_before_during_and_after_expansion(tmp_path, monkeypatch):
+    prior = SAMPLE_DATE - timedelta(days=1)
+    later = SAMPLE_DATE + timedelta(days=3)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=SAMPLE_DATE, rollback=later)
+    realtime = major_etf_watchlist.load_realtime_etf_watchlist()
+    assert realtime.codes_for(prior) == WATCHLIST
+    assert realtime.codes_for(SAMPLE_DATE) == EXPANDED_WATCHLIST
+    assert realtime.codes_for(later) == WATCHLIST
+    assert major_etf_watchlist.load_major_etf_watchlist() == WATCHLIST
+    assert major_etf_watchlist.load_major_etf_daily_watchlist() == EXPANDED_WATCHLIST
+
+
+def test_realtime_watchlist_rejects_duplicate_effective_date(tmp_path, monkeypatch):
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=SAMPLE_DATE, rollback=SAMPLE_DATE)
+    with pytest.raises(ValueError, match="严格递增"):
+        major_etf_watchlist.load_realtime_etf_watchlist()
 
 
 @pytest.mark.parametrize("invalid", [WATCHLIST[:-1], (*WATCHLIST[:-1], WATCHLIST[0]), (*WATCHLIST[:-1], "123456.BJ")])
@@ -209,6 +244,35 @@ def test_redis_window_partial_replay_complete_and_recovery(redis_client) -> None
     assert done.bars[-1].amount_yuan == Decimal("123456789.01234567890123456789")
     assert done.attempts[-1].conflict_codes == (WATCHLIST[0],)
     assert [item.attempt_id for item in done.attempts] == [1, 2, 3]
+
+
+def test_redis_uses_each_windows_date_for_code_coverage_and_storage(redis_client, tmp_path, monkeypatch):
+    seconds, _ = redis_client.time()
+    current = datetime.fromtimestamp(seconds, CN_TIMEZONE).date() - timedelta(days=1)
+    previous = current - timedelta(days=1)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=current)
+    store = EtfMinuteStore(redis_client)
+    old_end, end = at(previous, 10, 30), at(current, 10, 30)
+    old_rows = [bar(old_end, code) for code in WATCHLIST]
+    assert store.write_etf_minute_window(previous, "1min", old_end, old_rows, attempt=attempt(old_end, 1))
+    old_window = store.read_etf_minute_window(previous, "1min", old_end)
+    assert old_window.state == "complete" and old_window.expected_codes == WATCHLIST
+    assert not old_window.missing_codes
+    with pytest.raises(ValueError, match="不在监控名单"):
+        store.read_etf_minute_series(previous, "510180.SH", "1min", old_end, old_end)
+
+    rows = [bar(end, code, amount=str(index)) for index, code in enumerate(EXPANDED_WATCHLIST)]
+    assert store.write_etf_minute_window(current, "1min", end, rows[:-1], attempt=attempt(end, 1, 15))
+    partial = store.read_etf_minute_window(current, "1min", end)
+    assert partial.state == "partial" and partial.missing_codes == ("588080.SH",)
+    assert store.write_etf_minute_window(current, "1min", end, rows[-1:], attempt=attempt(end, 2, 1))
+    complete = EtfMinuteStore(redis_client).read_etf_minute_window(current, "1min", end)
+    assert complete.state == "complete" and complete.expected_codes == EXPANDED_WATCHLIST
+    assert [(row.ts_code, row.amount_yuan) for row in complete.bars] == [
+        (row.ts_code, row.amount_yuan) for row in rows
+    ]
+    assert store.read_etf_minute_series(current, "510180.SH", "1min", end, end)[0].amount_yuan == 5
+    assert store.read_etf_minute_series(current, "588080.SH", "1min", end, end)[0].amount_yuan == 15
 
 
 def test_redis_three_day_retention_and_bounded_series(redis_client) -> None:

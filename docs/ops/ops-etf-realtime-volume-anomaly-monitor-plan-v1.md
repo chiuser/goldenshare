@@ -6,7 +6,7 @@
 
 **独立修正轮次已在生产生效。** 盘中只采固定 14 只的 1 分钟线，收盘 HDD 只存监控证据。15:05 定时器已同步，首次按新时刻自动落盘待验收。[第 7 节](#etf-monitor-collection-archive-correction)
 
-**16 只扩容方案待评审。** 本轮范围、推进顺序和验收见 [§8](#etf-realtime-watchlist-expansion)，实现见 [LLD §10](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-lld)。§1–7 保留 14 只版本的规则和历史证据。
+**16 只扩容的阶段一、二开发和独立审计已完成。** 本轮范围、推进顺序和验收见 [§8](#etf-realtime-watchlist-expansion)，实测及启用前待确认事项见 [LLD §10.6](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-audit)。§1–7 保留 14 只版本的规则和历史证据。
 
 ## 1. 目标与范围
 
@@ -245,6 +245,8 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 1. **先完成日期名单和采集接线。** 增加独立的盘中名单。采集器、发送前名单检查、Redis、配置中心使用同一日期口径。开发时保持 14 只为默认，只用本机替身检查候选 16 只请求、两只行情落键及旧日期读回。收盘分钟图和 DG 每日份额筛查用原入口回归。
 2. **再完成基准、判断、飞书和归档。** 同一交易日的代码与指数组贯穿盘前、判断、卡片和收盘。覆盖两只的单只判断、科创50配对、七组及 16 只合计、缺一只、同日重启、14 只旧证据补归档和 16 只新证据重复归档。以 DG 多日回放对账，在隔离 Redis、PostgreSQL 和替身飞书上做定向回归。将阶段一与阶段二的代码作为同一生产版本交付。
 3. **最后做生产准备与正式启用。** 获准后只读核对生产历史任务和目标日之前 20 个开市日的完整分钟基准。有缺口时另行确认，仅通过现有历史分钟任务补缺。选定生效交易日，在该日 09:25 监控启动前让 Web、统一采集器、监控和归档命令使用同一版本配置。正式运行使用现有采集日志核对 16 只名单与首个结算。有自然异动时核对群消息及回执。收盘核对 237 条判断、15:05 归档和同日读回。生效前发现问题继续用 14 只。当天已经开始按 16 只写入时，恢复按同日原名单处理，回到 14 只从后续交易日生效。 [切换、恢复和验收细则](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-release)
+
+2026-12-12，阶段一、二开发审计通过。7 个 DG 回放日的提醒由 138 条增至 180 条，滚动半小时峰值由 8 条增至 9 条。现有阈值继续作为扩容版本的参数。实际提醒密度及生产启用时间待管理员确认。[逐日回放及启用前审计](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-audit)
 
 <a id="retire-legacy-etf-alerting"></a>
 

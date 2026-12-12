@@ -57,42 +57,52 @@ def _publish_day(destination: Path, report: dict) -> None:
 def run(
     reader: EtfMinuteVolumeLakeReader, dates: list[date], output_dir: Path, read_timeout_seconds: float
 ) -> dict:
-    spec = MonitorSpec.load()
     started = monotonic()
-    deadline = started + read_timeout_seconds
-    histories, failures = prior_trade_dates(reader, dates, deadline=deadline)
-    partitions = sorted({day for target, history in histories.items() for day in (*history, target)})
-    source = read_etf_minute_amounts(reader, partitions, spec.codes, deadline=deadline)
+    histories, failures = prior_trade_dates(reader, dates, deadline=started + read_timeout_seconds)
+    targets_by_spec: dict[MonitorSpec, list[date]] = {}
+    for day in histories:
+        targets_by_spec.setdefault(MonitorSpec.load(day), []).append(day)
     read_seconds = monotonic() - started
     completed = {}
+    partitions_read = projected_rows = 0
     compute_seconds = readback_seconds = 0.0
-    for day, past in histories.items():
-        needed = (*past, day)
-        invalid = [f"{part} {source.failures[part]}" for part in needed if part in source.failures]
-        if invalid:
-            failures[day] = "；".join(invalid)
-            continue
+    for spec, targets in targets_by_spec.items():
+        partitions = sorted({part for day in targets for part in (*histories[day], day)})
         started = monotonic()
-        baseline = build_baseline({part: source.days[part] for part in past}, spec)
-        report = replay_day(day, source.days[day], baseline)
-        compute_seconds += monotonic() - started
-        report["source_partitions"] = [
-            {"date": part.isoformat(), "path": str(source.files[part]), "rows": source.row_counts[part]}
-            for part in needed
-        ]
-        started = monotonic()
-        try:
-            _publish_day(output_dir / f"{day}.json", report)
-        except (OSError, ValueError) as exc:
-            failures[day] = str(exc)
-        else:
-            completed[day.isoformat()] = report["summary"]
-        readback_seconds += monotonic() - started
+        deadline = started + read_timeout_seconds - read_seconds
+        source = read_etf_minute_amounts(reader, partitions, spec.codes, deadline=deadline)
+        read_seconds += monotonic() - started
+        partitions_read += len(source.files)
+        projected_rows += sum(source.row_counts.values())
+
+        for day in targets:
+            past = histories[day]
+            needed = (*past, day)
+            invalid = [f"{part} {source.failures[part]}" for part in needed if part in source.failures]
+            if invalid:
+                failures[day] = "；".join(invalid)
+                continue
+            started = monotonic()
+            baseline = build_baseline({part: source.days[part] for part in past}, spec)
+            report = replay_day(day, source.days[day], baseline)
+            compute_seconds += monotonic() - started
+            report["source_partitions"] = [
+                {"date": part.isoformat(), "path": str(source.files[part]), "rows": source.row_counts[part]}
+                for part in needed
+            ]
+            started = monotonic()
+            try:
+                _publish_day(output_dir / f"{day}.json", report)
+            except (OSError, ValueError) as exc:
+                failures[day] = str(exc)
+            else:
+                completed[day.isoformat()] = report["summary"]
+            readback_seconds += monotonic() - started
     return {
         "completed": completed,
         "failed": {day.isoformat(): reason for day, reason in sorted(failures.items())},
-        "partitions_read": len(source.files),
-        "projected_rows": sum(source.row_counts.values()),
+        "partitions_read": partitions_read,
+        "projected_rows": projected_rows,
         "read_seconds": round(read_seconds, 3),
         "compute_seconds": round(compute_seconds, 3),
         "report_write_and_readback_seconds": round(readback_seconds, 3),

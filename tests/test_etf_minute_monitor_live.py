@@ -24,10 +24,12 @@ from src.foundation.realtime.etf_minute_history_pg import (
     configure_etf_history_read, is_etf_history_trade_day, read_pg_etf_monitor_history,
 )
 from src.foundation.realtime.etf_rt_min_store import EtfMinuteAttempt, EtfMinuteStore
-from src.ops.services.etf_realtime_monitor.baseline import MINUTES, build_baseline
+from src.foundation.realtime.market_clock import CN_TIMEZONE
+from src.ops.services.etf_realtime_monitor.baseline import MINUTES, MonitorSpec, build_baseline
 from src.ops.services.etf_realtime_monitor.live import LiveTiming, run_live_day
 from src.ops.services.etf_realtime_monitor.delivery import deliver_next_card
 from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, configure_realtime_watchlist
 
 PAST = tuple(day for offset in range(26 + 1) if (day := date(2026, 11, 9) + timedelta(days=offset)).weekday() < 5)
 
@@ -64,14 +66,14 @@ def scratch_pg():
                 ) AS m
             ) AS minutes
             ON CONFLICT DO NOTHING
-        """), {"days":list(PAST), "codes":list(SPEC.codes)})
+        """), {"days": [*PAST, DAY], "codes": list(EXPANDED_WATCHLIST)})
         conn.execute(text("""
             INSERT INTO raw_tushare.etf_minute_bar (ts_code, freq, trade_time, amount) VALUES
             ('510300.SH','1min','2026-12-04 09:30:00',9000),
             ('510300.SH','1min','2026-12-04 14:58:00',9000),
             ('510300.SH','5min','2026-12-04 09:35:00',9000),
             ('510300.SH','1min','2026-12-07 09:31:00',9000)
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (ts_code, freq, trade_time) DO UPDATE SET amount = EXCLUDED.amount
         """))
     yield engine
     engine.dispose()
@@ -89,6 +91,10 @@ def test_pg_baseline_is_read_only_and_reads_exactly_twenty_prior_days(scratch_pg
         assert sum(len(codes) for slots in history.values() for codes in slots.values()) == 66_360
         assert tuple(history[PAST[-1]]) == MINUTES
         assert history[PAST[-1]][9 * 60 + 35]["510300.SH"] == Decimal(100)
+        expanded = read_pg_etf_monitor_history(session, DAY, EXPANDED_WATCHLIST, MINUTES)
+        assert tuple(expanded) == PAST
+        assert sum(len(codes) for slots in expanded.values() for codes in slots.values()) == 75_840
+        assert expanded[PAST[-1]][9 * 60 + 35]["588080.SH"] == Decimal(100)
         with pytest.raises(ValueError, match="999999.SH"):
             read_pg_etf_monitor_history(session, DAY, ("999999.SH",), MINUTES)
 
@@ -180,8 +186,15 @@ def test_retired_monitor_commands_are_rejected(monkeypatch):
     forbidden.assert_not_called()
 
 
-def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, scratch_pg, monkeypatch):
-    clock = Clock(END - timedelta(seconds=1))
+def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, scratch_pg, monkeypatch, tmp_path):
+    redis_time, _ = monitor_redis.time()
+    # Use a different date from the archive test, inside the real Redis retention window.
+    day = datetime.fromtimestamp(redis_time, CN_TIMEZONE).date() - timedelta(days=2)
+    end = datetime.combine(day, time(9, 31), CN_TIMEZONE)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=day)
+    spec = MonitorSpec.load(day)
+    assert spec.codes == EXPANDED_WATCHLIST
+    clock = Clock(end - timedelta(seconds=1))
     endpoint = monitor_redis.connection_pool.connection_kwargs
     settings = SimpleNamespace(
         redis_url=f"redis://127.0.0.1:{endpoint['port']}",
@@ -189,14 +202,17 @@ def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, 
         etf_live_webhook_secret="fixture",
     )
     sessions = sessionmaker(scratch_pg)
+    with scratch_pg.begin() as conn:
+        conn.execute(text("""INSERT INTO core_serving.trade_calendar (exchange, trade_date, is_open)
+            VALUES ('SSE', :day, true) ON CONFLICT DO NOTHING"""), {"day": day})
     monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: settings)
     monkeypatch.setattr("src.cli.SessionLocal", sessions)
     monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _: clock()))
-    attempt = EtfMinuteAttempt(1, END, END + timedelta(seconds=1), "response", 14)
-    values = tuple(replace(bar, open=Decimal("4"), close=Decimal("3.99")) if bar.ts_code == "510300.SH" else bar
-                   for bar in bars(END, overrides={"510300.SH": 500}))
+    attempt = EtfMinuteAttempt(1, end, end + timedelta(seconds=1), "response", 16)
+    values = tuple(replace(row, open=Decimal("4"), close=Decimal("3.99")) if row.ts_code == "510180.SH" else row
+                   for row in bars(end, spec.codes, overrides={"510180.SH": 500}))
     assert EtfMinuteStore(monitor_redis).write_etf_minute_window(
-        DAY, "1min", END, values, attempt=attempt,
+        day, "1min", end, values, attempt=attempt,
     )
     read_window = EtfMinuteStore.read_etf_minute_window
 
@@ -210,7 +226,7 @@ def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, 
 
     def run_until_first_window(*args, **kwargs):
         def pause(seconds):
-            if clock() + timedelta(seconds=seconds) > END + timedelta(seconds=27):
+            if clock() + timedelta(seconds=seconds) > end + timedelta(seconds=27):
                 return True
             clock.value += timedelta(seconds=seconds)
             return False
@@ -221,12 +237,14 @@ def test_formal_cli_reads_one_redis_and_posts_only_the_live_card(monitor_redis, 
     result = CliRunner().invoke(app, ["ops-etf-minute-monitor"])
     assert result.exit_code == 0, result.exception
     assert '"status":"accepted"' in result.output
-    store = MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live", day=DAY, spec=SPEC)
-    assert store.read_minute(FIRST)["used_codes"] == list(SPEC.codes)
+    store = MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live", day=day, spec=spec)
+    assert store.read_minute(FIRST)["used_codes"] == list(EXPANDED_WATCHLIST)
     assert store.read_delivery(FIRST)["status"] == "accepted"
     transport.assert_called_once()
     sent_card = json.loads(transport.call_args.args[0].content)["card"]
     assert sent_card["header"]["template"] == "green"
+    assert "510180.SH" in json.dumps(sent_card, ensure_ascii=False)
+    assert "16 只合计倍数" in json.dumps(sent_card, ensure_ascii=False)
 
 
 def test_recovery_does_not_create_cards_for_windows_before_start(monitor_redis, history):

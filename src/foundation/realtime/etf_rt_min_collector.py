@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from src.foundation.clients.bounded_tushare_call import BoundedTushareError
 from src.foundation.clients.tushare_client import TushareApiError, TushareHttpClient, TushareRateLimitError
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 from src.foundation.realtime.config_catalog import ETF_RT_MIN_CATALOG
 from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS
 from src.foundation.realtime.etf_rt_min import EtfMinuteBar, TushareEtfRtMinProvider, etf_minute_end_times, normalize_etf_rt_min_rows
@@ -57,7 +57,7 @@ class EtfRtMinCollector:
         self._provider = provider
         self._market_clock = market_clock or RealtimeMarketClock()
         self._now_provider = now_provider or (lambda: datetime.now(CN_TIMEZONE))
-        self._codes = load_major_etf_watchlist()
+        self._watchlist = load_realtime_etf_watchlist()
 
     def now(self) -> datetime:
         return self._now_provider().astimezone(CN_TIMEZONE)
@@ -141,7 +141,8 @@ class EtfRtMinCollector:
         maximum = self._config.max_response_bytes
         ttl = self._config.lease_ttl_seconds
         assert timeout is not None and maximum is not None and ttl is not None and action.attempt_id is not None
-        window_key = (action.minute_end.date(), action.freq, action.minute_end)
+        trade_date = action.minute_end.date()
+        window_key = (trade_date, action.freq, action.minute_end)
         before = self._store.read_etf_minute_window(*window_key)
         token = uuid4().hex
         started = None
@@ -167,7 +168,8 @@ class EtfRtMinCollector:
             self._provider = TushareEtfRtMinProvider(TushareHttpClient())
         try:
             rows = self._provider.fetch(
-                action.freq, maximum=maximum, timeout=timeout, check=check, before_request=before_request,
+                action.freq, trade_date=trade_date, maximum=maximum, timeout=timeout,
+                check=check, before_request=before_request,
             )
         except _WindowNoLongerAvailable:
             return EtfRtMinCycleResult(self.now())
@@ -186,7 +188,8 @@ class EtfRtMinCollector:
         assert started is not None
         returned = self.now()
         normalized = normalize_etf_rt_min_rows(
-            rows, ts_codes=self._codes, freq=action.freq, minute_end=action.minute_end, received_at=returned,
+            rows, ts_codes=self._watchlist.codes_for(trade_date), freq=action.freq,
+            minute_end=action.minute_end, received_at=returned,
         )
         remaining = set(before.missing_codes).difference(bar.ts_code for bar in normalized.bars)
         latest = {

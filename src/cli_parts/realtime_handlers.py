@@ -97,7 +97,7 @@ def run_etf_minute_monitor_live(
         except ValueError:
             raise ValueError("ETF 正式监控 Redis 地址无效") from None
         with redis_client as client:
-            spec = MonitorSpec.load()
+            spec = MonitorSpec.load(day)
             store = MonitorStateStore(client, prefix="rt:etf:monitor:live", target="live", day=day, spec=spec)
             if now.time() >= datetime_time(15) and not store.has_checkpoint():
                 return "outside_session"
@@ -168,7 +168,7 @@ def run_etf_minute_monitor_archive(
             outcome = archive_trade_date(
                 day, session_factory=session_local,
                 monitor=MonitorStateStore(client, prefix="rt:etf:monitor:live", target="live",
-                                          day=day, spec=MonitorSpec.load()), now=now,
+                                          day=day, spec=MonitorSpec.load(day)), now=now,
             )
         return identity | outcome.report()
     except (RedisError, SQLAlchemyError, RealtimeStateStoreUnavailable) as exc:

@@ -8,7 +8,7 @@ from fractions import Fraction
 from itertools import combinations
 from typing import Literal
 
-from .baseline import ROLLING_MINUTES, TOTAL, Baseline
+from .baseline import ROLLING_MINUTES, Baseline
 
 Status = Literal["hit", "miss", "unknown"]
 
@@ -153,7 +153,7 @@ def evaluate_minute(input: MinuteInput, baseline: Baseline) -> MinuteEvaluation:
         for name, members in spec.groups
     }
     total = _metric(
-        baseline, TOTAL, 1, input.minute, None if missing else sum(amounts.values()),
+        baseline, spec.total_name, 1, input.minute, None if missing else sum(amounts.values()),
         3, missing_reason="incomplete_total",
     )
     if total.status != "miss" and not missing:

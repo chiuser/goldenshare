@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Literal
 
 from src.foundation.clients.tushare_client import TushareHttpClient
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 from src.foundation.realtime.constants import (
     ETF_RT_MIN_FIELDS,
     ETF_RT_MIN_PERIODS,
@@ -54,17 +54,17 @@ class EtfMinuteNormalizedResponse:
 class TushareEtfRtMinProvider:
     def __init__(self, client: TushareHttpClient) -> None:
         self._client = client
-        self._codes = load_major_etf_watchlist()
+        self._watchlist = load_realtime_etf_watchlist()
 
     def fetch(
-        self, freq: str, *, maximum: int, timeout: int,
+        self, freq: str, *, trade_date: date, maximum: int, timeout: int,
         check: Callable[[], None], before_request: Callable[[], None],
     ) -> list[dict]:
         if freq not in _PERIOD_MINUTES:
             raise ValueError(f"不支持的 ETF 分钟周期：{freq}")
         return self._client.call_bounded(
             api_name=ETF_RT_MIN_SOURCE_API_NAME,
-            params={"ts_code": ",".join(self._codes), "freq": freq.upper()},
+            params={"ts_code": ",".join(self._watchlist.codes_for(trade_date)), "freq": freq.upper()},
             fields=ETF_RT_MIN_FIELDS,
             maximum=maximum,
             timeout=timeout,
@@ -72,6 +72,7 @@ class TushareEtfRtMinProvider:
             tick=_nothing,
             before_request=before_request,
             response_contract=ETF_RT_MIN_RESPONSE_CONTRACT,
+            etf_trade_date=trade_date,
         )
 
 

@@ -5,7 +5,7 @@ from datetime import date
 from fractions import Fraction
 from statistics import median
 
-from .baseline import TOTAL, MonitorSpec
+from .baseline import MonitorSpec
 from .rules import Metric, MinuteEvaluation
 
 ORDINARY = "普通单只异动"
@@ -174,7 +174,7 @@ def advance_events(previous: EventState, evaluation: MinuteEvaluation) -> tuple[
         total_event = active_total
         is_new = total_event is None and not available
         if is_new:
-            total_event = new_event(TOTAL)
+            total_event = new_event(spec.total_name)
             opened_groups.update(participants)
         elif total_event is None:
             total_event = min(available, key=lambda event_id: events[event_id].order)

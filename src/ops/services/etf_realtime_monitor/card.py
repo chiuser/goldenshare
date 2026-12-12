@@ -155,6 +155,7 @@ def render_card(
     message: Message,
     evaluation: MinuteEvaluation,
     *,
+    watchlist_count: int,
     previous_totals: tuple[tuple[int, Metric], ...] = (),
     minute_bars: Mapping[str, EtfMinuteBar] | None = None,
     replay: bool = False,
@@ -175,12 +176,12 @@ def render_card(
         metric = evaluation.total
         count = sum(metric.status == "hit" for metric in evaluation.groups.values())
         headline = f"{pair[0]}两只 ETF 同步放量" if tag == TOTAL_REPEAT and pair else f"{count} 个指数成交额过线"
-        intro = f"14 只 ETF 合计成交 {_money(metric.amount)}"
+        intro = f"{watchlist_count} 只 ETF 合计成交 {_money(metric.amount)}"
         item_a = ("总量倍数", _multiple(metric.multiple))
         item_b = ("多成交额", _money(metric.excess, signed=True).removesuffix("元"))
         details.extend([
-            ("14 只 ETF 成交额", _money(metric.amount)),
-            ("14 只同分钟历史基准", _money(metric.baseline)),
+            (f"{watchlist_count} 只 ETF 成交额", _money(metric.amount)),
+            (f"{watchlist_count} 只同分钟历史基准", _money(metric.baseline)),
         ])
         if tag == TOTAL_REPEAT:
             details.extend(_repeat_details(message.minute, metric, previous_totals))
@@ -214,7 +215,7 @@ def render_card(
         details.extend(
             [("同窗口历史基准", _money(primary.metric.baseline)),
              ("多成交额", _money(primary.metric.excess)),
-             ("14 只合计倍数", _multiple(evaluation.total.multiple))]
+             (f"{watchlist_count} 只合计倍数", _multiple(evaluation.total.multiple))]
         )
 
     elements = [_markdown(f"**{headline}**", text_size="heading"),

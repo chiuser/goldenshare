@@ -11,7 +11,7 @@ from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore, EtfMinuteWi
 from src.foundation.realtime.market_clock import CollectionWindowContext
 from src.foundation.realtime.state_store import InMemoryRealtimeStateStore
 from tests.realtime_runtime_config_helpers import make_realtime_runtime_config
-from tests.test_realtime_etf_rt_min import SAMPLE_DATE, WATCHLIST, at, bar
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, SAMPLE_DATE, WATCHLIST, at, bar, configure_realtime_watchlist
 
 
 # Synthetic offsets exercise scheduling branches. Production starts disabled with null parameters.
@@ -22,9 +22,9 @@ ENABLED_CONFIG = {
 }
 
 
-def snapshot(bars=(), state="not_ready", gap_reason=None):
-    missing = tuple(code for code in WATCHLIST if all(row.ts_code != code for row in bars))
-    return EtfMinuteWindowSnapshot(bars, WATCHLIST, missing, (), state, (), None, gap_reason)
+def snapshot(bars=(), state="not_ready", gap_reason=None, *, codes=WATCHLIST):
+    missing = tuple(code for code in codes if all(row.ts_code != code for row in bars))
+    return EtfMinuteWindowSnapshot(bars, codes, missing, (), state, (), None, gap_reason)
 
 
 def test_offsets_choose_latest_due_slot_and_recover_expired_lease() -> None:
@@ -46,8 +46,15 @@ def test_offsets_choose_latest_due_slot_and_recover_expired_lease() -> None:
     assert missed.gap_reason == "deadline"
 
 
-@pytest.mark.parametrize(("hour", "minute", "elapsed"), [(9, 30, 1), (14, 0, 181), (15, 0, 241)])
-def test_unified_collector_requests_only_one_minute_even_with_older_long_period_keys(hour, minute, elapsed):
+@pytest.mark.parametrize(("hour", "minute", "elapsed", "expanded"), [
+    (9, 30, 1, False), (14, 0, 181, False), (15, 0, 241, False), (9, 30, 1, True),
+])
+def test_unified_collector_requests_only_one_minute_even_with_older_long_period_keys(
+    hour, minute, elapsed, expanded, tmp_path, monkeypatch,
+):
+    if expanded:
+        configure_realtime_watchlist(monkeypatch, tmp_path, start=SAMPLE_DATE)
+    codes = EXPANDED_WATCHLIST if expanded else WATCHLIST
     end = at(SAMPLE_DATE, hour, minute)
     now = end + timedelta(seconds=2)
     config = make_realtime_runtime_config(etf_min=ENABLED_CONFIG)
@@ -64,15 +71,15 @@ def test_unified_collector_requests_only_one_minute_even_with_older_long_period_
             ("60min", end): EtfMinuteWindowProgress("partial", 1),
         }
 
-    complete = snapshot(tuple(bar(end, code) for code in WATCHLIST), "complete")
+    complete = snapshot(tuple(bar(end, code) for code in codes), "complete", codes=codes)
     store.read_day_progress.side_effect = progress
-    store.read_etf_minute_window.side_effect = [snapshot(), complete]
+    store.read_etf_minute_window.side_effect = [snapshot(codes=codes), complete]
     source = Mock()
 
     def fetch(**options):
         options["before_request"]()
         return [{"ts_code": code, "freq": "1MIN", "time": end.strftime("%Y-%m-%d %H:%M:%S"),
-                 "open": 1, "close": 1, "high": 1, "low": 1, "vol": 0, "amount": 0} for code in WATCHLIST]
+                 "open": 1, "close": 1, "high": 1, "low": 1, "vol": 0, "amount": 0} for code in codes]
 
     source.call_bounded.side_effect = fetch
     health = InMemoryRealtimeStateStore()
@@ -85,10 +92,12 @@ def test_unified_collector_requests_only_one_minute_even_with_older_long_period_
                                          etf_rt_min_collector=live_etf)
     collector.run_due_cycle(Mock())
     source.call_bounded.assert_called_once()
-    assert source.call_bounded.call_args.kwargs["params"] == {"freq": "1MIN", "ts_code": ",".join(WATCHLIST)}
+    assert source.call_bounded.call_args.kwargs["params"] == {"freq": "1MIN", "ts_code": ",".join(codes)}
+    assert source.call_bounded.call_args.kwargs["etf_trade_date"] == SAMPLE_DATE
     assert [call.args[1] for call in store.read_etf_minute_window.call_args_list] == ["1min", "1min"]
     store.write_etf_minute_window.assert_called_once()
     assert store.write_etf_minute_window.call_args.args[1:3] == ("1min", end)
+    assert tuple(row.ts_code for row in store.write_etf_minute_window.call_args.args[3]) == codes
 
 
 def test_collector_persists_partial_then_finishes_the_same_minute() -> None:

@@ -6,7 +6,7 @@ import pytest
 from src.foundation.clients import bounded_tushare_call, tushare_client
 from src.foundation.clients.bounded_tushare_call import BoundedTushareError
 from src.foundation.realtime.etf_rt_min import TushareEtfRtMinProvider, normalize_etf_rt_min_rows
-from tests.test_realtime_etf_rt_min import SAMPLE_DATE, WATCHLIST, at
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, SAMPLE_DATE, WATCHLIST, at, configure_realtime_watchlist
 
 
 # Field projection from local Tushare doc 416 and the historical real response.
@@ -19,12 +19,13 @@ def test_provider_uses_exact_watchlist_and_projection(freq) -> None:
     client = Mock()
     provider = TushareEtfRtMinProvider(client)
     check, before = Mock(), Mock()
-    provider.fetch(freq, maximum=2048, timeout=3, check=check, before_request=before)
+    provider.fetch(freq, trade_date=SAMPLE_DATE, maximum=2048, timeout=3, check=check, before_request=before)
     kwargs = client.call_bounded.call_args.kwargs
     assert kwargs["api_name"] == "rt_etf_min"
     assert kwargs["params"] == {"ts_code": ",".join(WATCHLIST), "freq": freq.upper()}
     assert kwargs["fields"] == FIELD_NAMES and kwargs["response_contract"] == "rt_etf_min/v1"
     assert kwargs["before_request"] is before and kwargs["check"] is check
+    assert kwargs["etf_trade_date"] == SAMPLE_DATE
 
 
 def test_tushare_client_rejects_unbound_etf_call_before_transport(monkeypatch) -> None:
@@ -35,9 +36,31 @@ def test_tushare_client_rejects_unbound_etf_call_before_transport(monkeypatch) -
         client.call_bounded(
             api_name="rt_etf_min", params={"ts_code": WATCHLIST[0], "freq": "1MIN"},
             fields=FIELD_NAMES, maximum=1000, timeout=1, check=Mock(), tick=Mock(), before_request=Mock(),
-            response_contract="rt_etf_min/v1",
+            response_contract="rt_etf_min/v1", etf_trade_date=SAMPLE_DATE,
         )
     limiter.assert_not_called()
+
+
+def test_expanded_request_is_checked_before_transport_and_does_not_send_the_trade_date(tmp_path, monkeypatch):
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=SAMPLE_DATE)
+    limiter = Mock()
+    transport = Mock(return_value=("rows", []))
+    monkeypatch.setattr(tushare_client, "_get_rate_limiter", limiter)
+    monkeypatch.setattr(bounded_tushare_call, "call_bounded", transport)
+    client = tushare_client.TushareHttpClient(token="test", base_url="http://127.0.0.1")
+    provider = TushareEtfRtMinProvider(client)
+    options = {"maximum": 2048, "timeout": 3, "check": Mock(), "before_request": Mock()}
+    assert provider.fetch("1min", trade_date=SAMPLE_DATE, **options) == []
+    transport.assert_called_once()
+    assert transport.call_args.kwargs["payload"]["params"] == {"ts_code": ",".join(EXPANDED_WATCHLIST), "freq": "1MIN"}
+
+    for codes in (WATCHLIST, tuple(reversed(EXPANDED_WATCHLIST))):
+        with pytest.raises(BoundedTushareError, match="请求合同"):
+            client.call_bounded(api_name="rt_etf_min", params={"ts_code": ",".join(codes), "freq": "1MIN"},
+                                fields=FIELD_NAMES, tick=Mock(), response_contract="rt_etf_min/v1",
+                                etf_trade_date=SAMPLE_DATE, **options)
+    transport.assert_called_once()
+    limiter.assert_called_once()
 
 
 @pytest.mark.parametrize(

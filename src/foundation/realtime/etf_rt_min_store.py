@@ -10,7 +10,7 @@ from typing import Literal
 from redis import Redis
 from redis.exceptions import RedisError
 
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 from src.foundation.realtime.constants import ETF_RT_MIN_RETENTION_DAYS
 from src.foundation.realtime.etf_rt_min import EtfMinuteBar, EtfMinuteSourceObservation, etf_minute_end_times
 from src.foundation.realtime.market_clock import CN_TIMEZONE
@@ -182,7 +182,7 @@ class EtfMinuteWindowProgress:
 class EtfMinuteStore:
     def __init__(self, client: Redis) -> None:
         self._client = client
-        self._codes = load_major_etf_watchlist()
+        self._watchlist = load_realtime_etf_watchlist()
 
     def read_day_progress(
         self, trade_date: date, grid: dict[str, tuple[datetime, ...]],
@@ -242,10 +242,11 @@ class EtfMinuteStore:
         if lease_token is not None and (attempt is None or deadline_at is None):
             raise ValueError("采集结果提交须提供尝试和截止时间")
 
+        codes = self._watchlist.codes_for(trade_date)
         rows = {}
         for bar in bars:
             if (
-                bar.ts_code not in self._codes
+                bar.ts_code not in codes
                 or bar.trade_date != trade_date
                 or bar.freq != freq
                 or bar.minute_end != minute_end
@@ -254,10 +255,10 @@ class EtfMinuteStore:
                 raise ValueError("ETF 行情代码、周期或结束时刻与当前窗口不符，或代码重复")
             rows[bar.ts_code] = _encode_bar(bar)
 
-        if attempt is not None and (attempt.attempt_id < 1 or set(attempt.observations) - set(self._codes)):
+        if attempt is not None and (attempt.attempt_id < 1 or set(attempt.observations) - set(codes)):
             raise ValueError("ETF 分钟请求的尝试序号或观察代码无效")
         attempt_json = _encode_attempt(attempt, len(rows)) if attempt is not None else "null"
-        keys = (*self._window_keys(trade_date, freq), _lease_key(minute_end, freq))
+        keys = (*_window_keys(trade_date, freq, codes), _lease_key(minute_end, freq))
         try:
             written = self._client.eval(
                 _WRITE_WINDOW,
@@ -267,7 +268,7 @@ class EtfMinuteStore:
                 _expiry_at(trade_date),
                 int(minute_end.timestamp()),
                 attempt_json,
-                json.dumps([rows.get(code) for code in self._codes]),
+                json.dumps([rows.get(code) for code in codes]),
                 int(close_window),
                 lease_token or "",
                 int(deadline_at.timestamp()) if deadline_at is not None else "",
@@ -279,7 +280,8 @@ class EtfMinuteStore:
 
     def read_etf_minute_window(self, trade_date: date, freq: str, minute_end: datetime) -> EtfMinuteWindowSnapshot:
         minute_end = _window_end(trade_date, freq, minute_end)
-        keys = self._window_keys(trade_date, freq)
+        codes = self._watchlist.codes_for(trade_date)
+        keys = _window_keys(trade_date, freq, codes)
         minute_field = minute_end.strftime("%H:%M")
         try:
             with self._client.pipeline(transaction=True) as pipe:
@@ -292,16 +294,16 @@ class EtfMinuteStore:
 
         expired = now[0] >= _expiry_at(trade_date)
         if expired:
-            return EtfMinuteWindowSnapshot((), self._codes, (), (), "expired", (), None)
+            return EtfMinuteWindowSnapshot((), codes, (), (), "expired", (), None)
 
         window = json.loads(raw_window) if raw_window else {}
         bars = tuple(_decode_bar(raw, trade_date, freq) for raw in raw_bars if raw)
         used_codes = {bar.ts_code for bar in bars}
-        missing_codes = tuple(code for code in self._codes if code not in used_codes)
+        missing_codes = tuple(code for code in codes if code not in used_codes)
         attempts = tuple(_decode_attempt(item) for item in window.get("attempts", ()))
         return EtfMinuteWindowSnapshot(
             bars=bars,
-            expected_codes=self._codes,
+            expected_codes=codes,
             missing_codes=missing_codes,
             missing_details=tuple(_missing_detail(code, attempts) for code in missing_codes),
             state=window.get("state", "not_ready"),
@@ -313,7 +315,7 @@ class EtfMinuteStore:
     def read_etf_minute_series(
         self, trade_date: date, ts_code: str, freq: str, start: datetime, end: datetime,
     ) -> tuple[EtfMinuteBar, ...]:
-        if ts_code not in self._codes:
+        if ts_code not in self._watchlist.codes_for(trade_date):
             raise ValueError(f"ETF 不在监控名单：{ts_code}")
         start, end = _local_time(start), _local_time(end)
         if start.date() != trade_date or end.date() != trade_date or start > end:
@@ -330,11 +332,9 @@ class EtfMinuteStore:
             raise RealtimeStateStoreUnavailable("无法读取 ETF 分钟序列") from exc
         return tuple(_decode_bar(raw, trade_date, freq) for raw in rows if raw)
 
-    def _window_keys(self, trade_date: date, freq: str) -> tuple[str, ...]:
-        return (
-            _window_key(trade_date, freq),
-            *(_bar_key(trade_date, freq, code) for code in self._codes),
-        )
+
+def _window_keys(trade_date: date, freq: str, codes: tuple[str, ...]) -> tuple[str, ...]:
+    return (_window_key(trade_date, freq), *(_bar_key(trade_date, freq, code) for code in codes))
 
 
 def _bar_key(trade_date: date, freq: str, ts_code: str) -> str:

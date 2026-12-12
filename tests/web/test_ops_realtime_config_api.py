@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from subprocess import CompletedProcess
 
 from sqlalchemy import delete, func, select
@@ -8,7 +9,9 @@ from src.app.dependencies.realtime import get_realtime_state_store
 from src.app.web.app import app
 from src.foundation.realtime import InMemoryRealtimeStateStore, REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
+from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.ops.models.ops.config_revision import ConfigRevision
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, configure_realtime_watchlist
 
 
 def _login_headers(app_client, user_factory, *, username: str = "admin", is_admin: bool = True) -> dict[str, str]:
@@ -115,6 +118,16 @@ def test_etf_min_offsets_and_initial_disabled_configuration(app_client, user_fac
     revisions = app_client.get(f"{path}/revisions", headers=headers).json()
     assert revisions["total"] == 1
     assert db_session.get(RealtimeRuntimeConfigRecord, "etf_rt_daily").version == 1
+
+
+def test_etf_min_configuration_displays_the_active_locked_watchlist(app_client, user_factory, tmp_path, monkeypatch):
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=datetime.now(CN_TIMEZONE).date())
+    headers = _login_headers(app_client, user_factory)
+    detail = _get_detail(app_client, headers, "etf_rt_min")
+    assert detail["locked_config"]["ts_codes"] == list(EXPANDED_WATCHLIST)
+    assert detail["locked_config"]["periods"] == ["1min"]
+    assert next(field for field in detail["fields"] if field["key"] == "ts_codes")["editable"] is False
+    assert "ts_codes" not in detail["effective_config"]
 
 
 def test_realtime_config_apply_state_reports_applied_and_pending(app_client, user_factory) -> None:

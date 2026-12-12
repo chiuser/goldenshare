@@ -22,6 +22,7 @@ from src.ops.services.etf_realtime_monitor.decisions import (
 )
 from src.ops.services.etf_realtime_monitor.feishu import build_webhook_body, classify_webhook_receipt
 from src.ops.services.etf_realtime_monitor.rules import Metric, MinuteEvaluation, MinuteInput, Sync
+from tests.test_realtime_etf_rt_min import configure_realtime_watchlist
 
 DAY = date(2026, 11, 27)
 MINUTE = 13 * 60 + 7
@@ -88,7 +89,7 @@ def _render_color_case(level, groups, closes):
     candidate = _candidate(kind, tuple(group for group, _, _ in groups), *signals)
     contributors = {CSI_1000: "512100.SH"} if level == "总量异动" else {}
     message = Message(MINUTE, (level, groups), (candidate,), contributors)
-    return render_card(message, _evaluation(), minute_bars=_minute_bars(closes))
+    return render_card(message, _evaluation(), watchlist_count=14, minute_bars=_minute_bars(closes))
 
 
 @pytest.mark.parametrize(("label", "level", "groups", "closes", "color"), COLOR_CASES,
@@ -132,7 +133,7 @@ def test_single_card_uses_trigger_window_and_smaller_multiple_suffix(kind, expec
     rolling = Signal(A, 3, _metric(100_000_000, 30_000_000))
     message = Message(MINUTE, ("单只异动", ((CSI_300, (A,), False),)),
                       (_candidate(kind, (CSI_300,), first, rolling),), {})
-    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "4.01"}), replay=True)
+    card = render_card(message, _evaluation(), watchlist_count=14, minute_bars=_minute_bars({A: "4.01"}), replay=True)
 
     assert card["header"]["title"]["content"] == "【回放】国家队ETF实时监控"
     assert card["header"]["subtitle"]["content"] == "2026-11-27 13:07 · 北京时间"
@@ -180,7 +181,8 @@ def test_two_index_groups_share_one_card_and_evidence_is_not_duplicated():
                   _candidate(ORDINARY, (CSI_300,), second))
     message = Message(MINUTE, ("指数异动", ((CSI_300, (A, B), True), (CSI_500, (C, D), True))),
                       candidates, {})
-    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "3.99", B: "3.98", C: "3.97", D: "3.96"}))
+    card = render_card(message, _evaluation(), watchlist_count=14,
+                       minute_bars=_minute_bars({A: "3.99", B: "3.98", C: "3.97", D: "3.96"}))
 
     assert _label(card) == "指数异动"
     assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "green"
@@ -205,7 +207,7 @@ def test_index_without_sync_marks_rolling_signal_and_does_not_claim_synchronizat
     second = Signal(B, 3, _metric(120_000_000, 50_000_000))
     message = Message(MINUTE, ("指数异动", ((CSI_300, (A, B), False),)),
                       (_candidate(ORDINARY, (CSI_300,), first, second),), {})
-    card = render_card(message, _evaluation(), minute_bars=_minute_bars({A: "4.01", B: "4.01"}))
+    card = render_card(message, _evaluation(), watchlist_count=14, minute_bars=_minute_bars({A: "4.01", B: "4.01"}))
     assert card["header"]["template"] == "red"
     elements = card["body"]["elements"]
     assert elements[0]["content"] == "**沪深300两只 ETF 放量**"
@@ -235,9 +237,9 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
     )
     if kind == TOTAL_REPEAT:
         with pytest.raises(ValueError, match="前 3 分钟"):
-            render_card(message, _evaluation(), previous_totals=previous[1:])
+            render_card(message, _evaluation(), watchlist_count=14, previous_totals=previous[1:])
 
-    card = render_card(message, _evaluation(), previous_totals=previous)
+    card = render_card(message, _evaluation(), watchlist_count=14, previous_totals=previous)
     assert _label(card) == expected_label
     assert card["header"]["template"] == card["header"]["text_tag_list"][0]["color"] == "blue"
     elements = card["body"]["elements"]
@@ -264,16 +266,22 @@ def test_total_card_keeps_index_and_contributor_details(kind, expected_label):
     ] if kind == TOTAL_REPEAT else [])
 
 
-def test_total_card_with_all_codes_and_both_trigger_windows_fits_webhook():
-    spec = MonitorSpec.load()
+@pytest.mark.parametrize("count", [14, 16])
+def test_total_card_with_all_codes_and_both_trigger_windows_fits_webhook(count, tmp_path, monkeypatch):
+    if count == 16:
+        configure_realtime_watchlist(monkeypatch, tmp_path, start=DAY)
+    spec = MonitorSpec.load(DAY)
+    assert len(spec.codes) == count
     groups = tuple((group, members, False) for group, members in spec.groups)
     signals = tuple(Signal(code, window, _metric(123_400_000, 10_000_000))
                     for code in spec.codes for window in (1, 3))
     message = Message(MINUTE, ("总量异动", groups),
                       (_candidate(TOTAL_REPEAT, tuple(group for group, _ in spec.groups), *signals),), {})
     previous = tuple((slot, _metric(120_000_000, 60_000_000)) for slot in range(MINUTE - 3, MINUTE))
-    card = render_card(message, _evaluation(), previous_totals=previous)
-    assert len(_details(card)) == 33
+    card = render_card(message, _evaluation(), watchlist_count=count, previous_totals=previous)
+    assert len(_details(card)) == 2 * count + 5
+    assert dict(_details(card))[f"{count} 只同分钟历史基准"] == "**6000.00 万元**"
+    assert card["body"]["elements"][1]["content"] == f"{count} 只 ETF 合计成交 3.60 亿元"
     assert len(build_webhook_body(card, timestamp=1717040000, secret="secret")) <= 20_000
 
 

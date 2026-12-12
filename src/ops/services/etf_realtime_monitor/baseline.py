@@ -6,13 +6,12 @@ from datetime import date
 from fractions import Fraction
 from statistics import median
 
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 from src.foundation.realtime.etf_minute_history import DayAmounts, HISTORY_DAYS
 
 SESSIONS = (range(9 * 60 + 31, 11 * 60 + 31), range(13 * 60 + 1, 14 * 60 + 58))
 MINUTES = tuple(minute for session in SESSIONS for minute in session)
 ROLLING_MINUTES = tuple(minute for session in SESSIONS for minute in session[2:])
-TOTAL = "14 只总量"
 RULES_VERSION = "v1"
 INDEX_GROUPS = (
     ("沪深300", ("510300.SH", "510310.SH", "510330.SH", "159919.SZ")),
@@ -29,9 +28,17 @@ class MonitorSpec:
     codes: tuple[str, ...]
     groups: tuple[tuple[str, tuple[str, ...]], ...] = INDEX_GROUPS
 
+    @property
+    def total_name(self) -> str:
+        return f"{len(self.codes)} 只总量"
+
     @classmethod
-    def load(cls) -> "MonitorSpec":
-        codes = load_major_etf_watchlist()
+    def load(cls, trade_date: date) -> "MonitorSpec":
+        watchlist = load_realtime_etf_watchlist()
+        if watchlist.version_for(trade_date) == "16":
+            return cls(watchlist.expanded_codes, watchlist.index_groups)
+
+        codes = watchlist.legacy_codes
         grouped = tuple(code for _, members in INDEX_GROUPS for code in members)
         if len(grouped) != len(codes) or set(grouped) != set(codes):
             raise ValueError("主要 ETF 名单须恰好覆盖监控方案的六个指数组")
@@ -85,8 +92,9 @@ def build_baseline(history: Mapping[date, DayAmounts], spec: MonitorSpec) -> Bas
         rolling = [{m: values[m - 2] + values[m - 1] + values[m] for m in ROLLING_MINUTES}
                    for values in daily]
         build(code, 3, ROLLING_MINUTES, rolling, Fraction("0.98"))
-    for name, members in (*spec.groups, (TOTAL, spec.codes)):
+    total_name = spec.total_name
+    for name, members in (*spec.groups, (total_name, spec.codes)):
         daily = [{m: sum(Fraction(history[day][m][code]) for code in members) for m in MINUTES}
                  for day in dates]
-        build(name, 1, MINUTES, daily, Fraction("0.95" if name == TOTAL else "0.90"))
+        build(name, 1, MINUTES, daily, Fraction("0.95" if name == total_name else "0.90"))
     return Baseline(dates, spec, medians, minute_p90, limits)

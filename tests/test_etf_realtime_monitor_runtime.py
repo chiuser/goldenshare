@@ -25,7 +25,7 @@ from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
 
 DAY = date(2026, 12, 7)
 END = datetime(2026, 12, 7, 9, 31, tzinfo=CN_TIMEZONE)
-SPEC = MonitorSpec.load()
+SPEC = MonitorSpec.load(DAY)
 FIRST = MINUTES[0]
 CODE = "510300.SH"
 WAIT = timedelta(seconds=10)
@@ -94,10 +94,10 @@ def bars(end, codes=SPEC.codes, *, at=None, overrides=None):
     ) for code in codes)
 
 
-def snapshot(values=(), attempts=(), *, state=None):
-    missing = tuple(code for code in SPEC.codes if code not in {bar.ts_code for bar in values})
+def snapshot(values=(), attempts=(), *, state=None, codes=SPEC.codes):
+    missing = tuple(code for code in codes if code not in {bar.ts_code for bar in values})
     return EtfMinuteWindowSnapshot(
-        values, SPEC.codes, missing, (), state or ("partial" if missing else "complete"), attempts, None,
+        values, codes, missing, (), state or ("partial" if missing else "complete"), attempts, None,
     )
 
 

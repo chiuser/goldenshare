@@ -32,10 +32,11 @@ from src.ops.models.ops.etf_minute_monitor_archive import (
     EtfMinuteMonitorDeliveryArchive,
 )
 from src.ops.services.etf_realtime_monitor.archive import ArchiveResult, archive_trade_date
-from src.ops.services.etf_realtime_monitor.baseline import MINUTES
+from src.ops.services.etf_realtime_monitor.baseline import MINUTES, MonitorSpec, build_baseline
 from src.ops.services.etf_realtime_monitor.feishu import DeliveryReceipt
 from src.ops.services.etf_realtime_monitor.runner import MonitorRunner, _end_time
 from src.ops.services.etf_realtime_monitor.state_store import MonitorStateStore
+from tests.test_realtime_etf_rt_min import EXPANDED_WATCHLIST, configure_realtime_watchlist
 
 
 MODELS = (EtfMinuteMonitorDayArchive, EtfMinuteMonitorDecisionArchive, EtfMinuteMonitorDeliveryArchive)
@@ -167,10 +168,11 @@ def test_drop_bar_archive_preserves_legacy_evidence_and_refuses_external_depende
 
 
 def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
-    archive_database, monitor_redis, history, monkeypatch,
+    archive_database, monitor_redis, history, monkeypatch, tmp_path,
 ):
     # The test calendar is authoritative and explicitly opens its synthetic previous day.
     day = datetime.now(CN_TIMEZONE).date() - timedelta(days=1)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=day + timedelta(days=1))
     end = datetime.combine(day, time(9, 31), CN_TIMEZONE)
     close = datetime.combine(day, time(15, 5), CN_TIMEZONE)
     first_archive = datetime.combine(day + timedelta(days=3), time.min, CN_TIMEZONE)
@@ -325,6 +327,70 @@ def test_archive_full_day_is_atomic_idempotent_and_retains_late_evidence(
         assert session.get(EtfMinuteMonitorDayArchive, missing_day) is None
     with archive_database.connect() as conn:
         assert not inspect(conn).has_table(BAR_ARCHIVE, schema="ops")
+
+
+def test_expanded_archive_resumes_and_replays_the_target_date_with_its_original_watchlist(
+    archive_database, monitor_redis, monkeypatch, tmp_path,
+):
+    day = datetime.now(CN_TIMEZONE).date() - timedelta(days=4)
+    close = datetime.combine(day, time(15, 5), CN_TIMEZONE)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=day, rollback=day + timedelta(days=1))
+    spec = MonitorSpec.load(day)
+    assert spec.codes == EXPANDED_WATCHLIST
+    assert MonitorSpec.load(day + timedelta(days=1)).codes == SPEC.codes
+
+    sessions = sessionmaker(archive_database)
+    with sessions.begin() as session:
+        session.add(TradeCalendar(exchange="SSE", trade_date=day, is_open=True))
+
+    def store_for(specification):
+        return MonitorStateStore(monitor_redis, prefix="rt:etf:monitor:live", target="live",
+                                 day=day, spec=specification)
+
+    def source(_, freq, minute_end):
+        assert freq == "1min"
+        codes = spec.codes[:-1] if minute_end == _end_time(day, MINUTES[0]) else spec.codes
+        return snapshot(bars(minute_end, codes), codes=spec.codes)
+
+    history_day = {minute: dict.fromkeys(EXPANDED_WATCHLIST, Decimal(100)) for minute in MINUTES}
+    baseline = build_baseline({day - timedelta(days=index): history_day for index in range(1, 21)}, spec)
+    clock = Clock(_end_time(day, MINUTES[0]) + timedelta(seconds=10))
+    store = store_for(spec)
+    options = {"clock": clock, "wait": timedelta(seconds=10), "delivery_age": timedelta(seconds=60)}
+    runner = MonitorRunner(store, source, baseline=baseline, **options)
+    assert store.acquire("expanded-producer", clock(), close)
+    assert runner.run_once("expanded-producer") == "committed"
+    with pytest.raises(ValueError, match="冻结基准和当前配置不一致"):
+        store_for(SPEC).open_baseline()
+
+    resumed = MonitorRunner(store_for(spec), source, **options)
+    for minute in MINUTES[1:]:
+        clock.value = _end_time(day, minute) + timedelta(seconds=10)
+        assert resumed.run_once("expanded-producer") == "committed"
+    assert resumed.run_once("expanded-producer") == "done"
+    assert store.record_late(MINUTES[0], {}, checked_at=_end_time(day, MINUTES[0]) + timedelta(seconds=27))
+
+    endpoint = monitor_redis.connection_pool.connection_kwargs
+    redis_url = f"unix://{quote(endpoint['path'])}" if "path" in endpoint else f"redis://127.0.0.1:{endpoint['port']}"
+    settings = SimpleNamespace(etf_archive_mode="live", redis_url=redis_url)
+    monkeypatch.setattr("src.cli.SessionLocal", sessions)
+    monkeypatch.setattr("src.foundation.config.settings.get_settings", lambda: settings)
+    for now, args, expected in (
+        (close, ["--scheduled"], "written"),
+        (close + timedelta(days=1), ["--trade-date", day.isoformat(), "--mode", "live", "--apply"], "unchanged"),
+    ):
+        monkeypatch.setattr("src.cli_parts.realtime_handlers.datetime", SimpleNamespace(now=lambda _zone: now))
+        result = CliRunner().invoke(app, ["ops-etf-minute-monitor-archive", *args])
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert (payload["status"], payload["coverage"], payload["decision_count"]) == (expected, "partial", 237)
+
+    with sessions() as session:
+        archived = session.get(EtfMinuteMonitorDayArchive, day)
+        assert archived.evidence["codes"] == list(EXPANDED_WATCHLIST)
+        assert archived.evidence["version"] == 2
+        decision = session.get(EtfMinuteMonitorDecisionArchive, (day, _end_time(day, MINUTES[0])))
+        assert decision.evidence["missing_codes"] == ["588080.SH"]
 
 
 def test_archive_cli_defaults_to_no_writes_and_rejects_retired_shadow(monkeypatch):

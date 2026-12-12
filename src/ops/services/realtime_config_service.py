@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from src.app.exceptions import WebAppError
 from src.app.models.app_user import AppUser
-from src.foundation.config.major_etf_watchlist import load_major_etf_watchlist
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
 from src.foundation.realtime import (
     STOCK_RT_MIN_ALLOWED_FREQS,
@@ -35,6 +35,7 @@ from src.foundation.realtime.config_catalog import (
     RealtimeConfigCatalogEntry,
 )
 from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS, ETF_RT_MIN_RETENTION_DAYS
+from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.ops.models.ops.config_revision import ConfigRevision
 from src.ops.schemas.realtime_config import (
     RealtimeConfigDiffItem,
@@ -656,7 +657,7 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
     if catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
         payload.pop("ts_code_pattern")
         payload.update(
-            ts_codes=list(load_major_etf_watchlist()),
+            ts_codes=list(load_realtime_etf_watchlist().codes_for(datetime.now(CN_TIMEZONE).date())),
             periods=list(ETF_RT_MIN_COLLECTION_PERIODS),
             retention_days=ETF_RT_MIN_RETENTION_DAYS,
         )
