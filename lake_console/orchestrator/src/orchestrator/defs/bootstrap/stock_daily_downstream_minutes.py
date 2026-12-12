@@ -13,6 +13,10 @@ from orchestrator.defs.bootstrap import stock_daily_downstream_breadth as gold
 from orchestrator.defs.bootstrap.stk_mins_gap_aggregation_plan import core_bad
 from orchestrator.defs.bootstrap.stk_mins_gap_recovery_raw import inspect_relation
 from orchestrator.defs.bootstrap.stock_daily_history_checks import _schema
+from orchestrator.defs.checks.daily_audit_coverage import (
+    stock_minute_coverage,
+    version_string,
+)
 from orchestrator.defs.checks.stk_mins_checks import SILVER_STK_MINS_CHECK_NAMES
 from orchestrator.defs.run_contracts.asset_column_schemas import SILVER_STK_MINS_SCHEMA
 from orchestrator.defs.run_contracts.stk_mins_silver_policy import (
@@ -33,6 +37,48 @@ def _group(db, relation):
         db.execute(f"""SELECT ts_code,list(strftime(trade_time,'%H:%M:%S') ORDER BY trade_time)
         FROM {relation} GROUP BY ts_code ORDER BY ts_code""").fetchall()
     )
+
+
+RAW_LIST = "本次股票分钟线取数名单"
+
+
+def _raw_coverage(db, freq, added, suspend_version):
+    """Count in-memory rows now. Only publication can confirm the prior request list."""
+    original = {
+        row[0]
+        for row in db.execute("SELECT DISTINCT ts_code FROM ds_raw_old").fetchall()
+    }
+    suspended = {
+        row[0]
+        for row in db.execute(
+            "SELECT ts_code FROM ds_stops WHERE suspend_type='S' AND suspend_timing IS NULL"
+        ).fetchall()
+    }
+    counts = db.execute("""SELECT ts_code,countif(trade_time::TIME<=TIME '15:00:00'),
+        countif(trade_time::TIME>TIME '15:00:00') FROM ds_decoded GROUP BY ts_code""").fetchall()
+    requested = original.union(added)
+    coverage = stock_minute_coverage(
+        requested - suspended,
+        {
+            code: regular
+            for code, regular, _ in counts
+            if regular and code not in suspended
+        },
+        freq,
+    )
+    coverage.update(
+        post_close_count=sum(row[2] for row in counts),
+        inputs={
+            RAW_LIST: producer.stk_mins_stock_code_set_hash(sorted(requested)),
+            "silver_stock_suspend_daily": version_string(suspend_version),
+        },
+    )
+    return {
+        "old_list": producer.stk_mins_stock_code_set_hash(sorted(original))
+        if original
+        else None,
+        "coverage": coverage,
+    }
 
 
 def _silver_checks(db, table, day, freq):
@@ -174,21 +220,75 @@ class PilotPages:
         return "SELECT * EXCLUDE(filename) FROM pilot_cache SEMI JOIN pilot_sources USING(filename,ts_code)"
 
 
-def _pilot_session(db, day, freq):
+class MonthPages:
+    """Index an approved page once, persisting only its selected trading days."""
+
+    def __init__(self, batch, manifest, freqs):
+        self.batch = batch
+        self.units = {}
+        self.dates = {}
+        for day, by_freq in manifest.items():
+            for f, pages in by_freq.items():
+                if day not in batch.dates or int(f) not in freqs:
+                    raise ValueError("来源超出本批日期或频率")
+                self.units[day, int(f)] = pages
+                for page in pages:
+                    recovery.bounded_path(page["path"], batch.staging)
+                    self.dates.setdefault(page["path"], set()).add(day)
+
+    def select(self, db, page, day, versions, cancel):
+        path = Path(page["path"])
+        version = work.files.required_version(path)
+        versions[str(path)] = version
+        folder = (
+            self.batch.directory / "pages" / work.digest([str(path), page["sha256"]])
+        )
+        receipt = folder / "slices.json"
+        state = work.read_json(receipt) if receipt.exists() else {}
+        if state.get("source") != version or day not in state.get("dates", {}):
+            if work.io._digest(path) != page["sha256"]:
+                raise ValueError("源页摘要不符")
+            folder.mkdir(exist_ok=True, parents=True)
+            db.execute(
+                f"CREATE OR REPLACE TEMP TABLE ds_page AS SELECT * FROM {_read(path)}"
+            )
+            if _count(db, "ds_page") > recovery.BUDGET["page_limit"]:
+                raise ValueError("源页超过原始分页合同")
+            if state.get("source") != version:
+                state = {"source": version, "dates": {}}
+            for d in sorted(self.dates[str(path)] - state["dates"].keys()):
+                cancel()
+                part = folder / (d + ".parquet")
+                db.execute(
+                    sql.copy_query_to_parquet(
+                        f"SELECT * FROM ds_page WHERE trade_time::DATE=DATE {sql.duckdb_string(d)}",
+                        part,
+                    )
+                )
+                state["dates"][d] = work.files.required_version(part)
+            work.unchanged({str(path): version})
+            work.checkpoint(receipt, state)
+        part = folder / (day + ".parquet")
+        versions[str(part)] = state["dates"][day]
+        work.unchanged({str(part): versions[str(part)]})
+        return part
+
+
+def _pilot_session(db, day, freq, *, monthly=False):
     # The historical files contain the BSE after-hours tail. No other row may move.
     db.execute(
         """CREATE OR REPLACE TEMP TABLE pilot_tail AS
         SELECT ts_code,trade_time FROM pilot_old WHERE trade_date=?::DATE
         AND trade_time::DATE=trade_date AND freq=? AND exchange='BSE' AND ends_with(ts_code,'.BJ')
         AND trade_time::TIME>TIME '15:00:00' AND trade_time::TIME<=TIME '15:30:00'
-        AND ts_code NOT IN (SELECT ts_code FROM ds_codes)
+        AND (? OR ts_code NOT IN (SELECT ts_code FROM ds_codes))
         AND ts_code NOT IN (SELECT unnest(?::VARCHAR[]))""",
-        [day, freq, sorted(work.FROZEN)],
+        [day, freq, monthly, sorted(work.FROZEN)],
     )
     counts = db.execute("""SELECT count(*),count(distinct ts_code),
         count(distinct (ts_code,trade_time)) FROM pilot_tail""").fetchone()
-    expected = 264 * len(_pilot_tail_clocks(freq))
-    if counts != (expected, 264, expected):
+    expected = counts[0] if monthly else 264 * len(_pilot_tail_clocks(freq))
+    if counts[2] != expected or (not monthly and counts != (expected, 264, expected)):
         raise ValueError("试点盘后记录与核实范围不一致")
     db.execute("""CREATE OR REPLACE TEMP TABLE ds_old AS SELECT * FROM pilot_old
         ANTI JOIN pilot_tail USING(ts_code,trade_time)""")
@@ -201,7 +301,7 @@ def _pilot_tail_clocks(freq):
     return [f"15:{n:02}:00" for n in range(min(freq, 30), 31, min(freq, 30))]
 
 
-def candidate_token(day, entry, freq, aggregate, pages, pilot):
+def candidate_token(day, entry, freq, aggregate, pages, pilot, *, monthly=False):
     return work.digest(
         {
             "day": day,
@@ -211,12 +311,14 @@ def candidate_token(day, entry, freq, aggregate, pages, pilot):
             "pages": pages,
             **({"pilot": "bse-session-20261212"} if pilot else {}),
             "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
+            **({"monthly_rules": 1, "bse": "(15:00,15:30]"} if monthly else {}),
         }
     )
 
 
 class MinuteDay:
-    def __init__(self, db, batch, day, entry, *, pilot=None):
+    def __init__(self, db, batch, day, entry, *, pilot=None, cache=None):
+        self.cache = cache
         self.db, self.batch, self.day, self.entry = db, batch, day, entry
         self.pilot = pilot
         self.directory = batch.directory / day / "minutes"
@@ -224,6 +326,7 @@ class MinuteDay:
         self.snapshots = {}
         self.ready = False
         self.one = None
+        self.one_candidate = None
         self.one_ready = False
 
     def _references(self):
@@ -245,8 +348,11 @@ class MinuteDay:
             [day],
         )
         db.execute(
+            f"CREATE OR REPLACE TEMP TABLE ds_daily_codes AS SELECT ts_code FROM {_read(projection)}"
+        )
+        db.execute(
             f"""CREATE OR REPLACE TEMP TABLE ds_tradable AS
-             SELECT DISTINCT d.ts_code FROM {_read(projection)} d
+             SELECT DISTINCT d.ts_code FROM ds_daily_codes d
              JOIN ({sql.silver_cny_stock_lifecycle_select(life)}) l USING(ts_code)
              WHERE l.list_date<=?::DATE AND (l.delist_date IS NULL OR ?::DATE<l.delist_date)
              AND NOT EXISTS(SELECT 1 FROM ds_stops s WHERE s.ts_code=d.ts_code AND s.suspend_type='S'
@@ -308,7 +414,23 @@ class MinuteDay:
         if self.one is None:
             self.one = work.io._identity(path)
             if self.one:
-                self._load_raw(1, path)
+                selected = path
+                pointer = self.directory / "1" / "latest.json"
+                if self.batch.monthly and pointer.exists():
+                    value = work.read_json(pointer)
+                    root = pointer.parent / value["input"]
+                    parent = work.read_json(root / "result.json")
+                    work.require_confirmation(parent, value["digest"])
+                    if (
+                        "raw" in parent["candidates"]
+                        and not (root / "raw" / "file.json").exists()
+                    ):
+                        if parent["pending"]:
+                            raise ValueError("一分钟来源未完成")
+                        work.unchanged(parent["versions"])
+                        selected = Path(parent["candidates"]["raw"])
+                        self.one_candidate = (str(selected), parent["raw_sha256"])
+                self._load_raw(1, selected)
         versions[str(path)] = self.one
         if not self.one:
             self.db.execute(
@@ -332,7 +454,21 @@ class MinuteDay:
         if self.pilot:
             pages = self.pilot.units[day, freq]
         cancel()
-        token = candidate_token(day, self.entry, freq, aggregate, pages, self.pilot)
+        monthly = self.batch.monthly
+        if monthly:
+            pointer = self.directory / str(freq) / "latest.json"
+            if pointer.exists():
+                current = work.read_json(pointer)
+                base = pointer.parent / current["input"]
+                if any(
+                    (base / layer / "file.json").exists() for layer in ("raw", "silver")
+                ):
+                    saved = work.read_json(base / "result.json")
+                    work.require_confirmation(saved, current["digest"])
+                    return dict(saved, skipped=True)
+        token = candidate_token(
+            day, self.entry, freq, aggregate, pages, self.pilot, monthly=monthly
+        )
         folder = self.directory / str(freq) / token
         state = folder / "result.json"
         if state.exists():
@@ -392,12 +528,17 @@ class MinuteDay:
         versions[str(target)] = before = work.io._identity(target)
         if not before:
             return finish("missing_silver")
-        old_table = "pilot_old" if self.pilot else "ds_old"
+        old_table = "pilot_old" if self.pilot or monthly else "ds_old"
         db.execute(
             f"CREATE OR REPLACE TEMP TABLE {old_table} AS SELECT * FROM {_read(target)}"
         )
-        if self.pilot:
-            result["excluded_post_close"] = _pilot_session(db, day, freq)
+        if self.pilot or monthly:
+            result["excluded_post_close"] = _pilot_session(
+                db, day, freq, monthly=monthly
+            )
+            if monthly:
+                result["excluded_keys"] = _group(db, "pilot_tail")
+                result["monthly"] = True
         old = _silver_checks(db, "ds_old", day, freq)
         db.execute(
             """CREATE OR REPLACE TEMP TABLE ds_gaps AS
@@ -407,7 +548,14 @@ class MinuteDay:
             [day, sorted(source.expected_clocks(freq))],
         )
         result.update(old=old, missing=_group(db, "ds_gaps"))
-        if not result["missing"]:
+        if monthly:
+            result["required"] = result["missing"]
+            if not result["missing"]:
+                result["unchanged_counts"] = [
+                    old,
+                    _count(db, "(SELECT DISTINCT ts_code FROM ds_old)"),
+                ]
+        if not result["missing"] and not (monthly and pages):
             return finish("conflict" if self.conflicts else "covered")
         result["prod_empty_known"] = day == "2025-04-07"
         result["bse_unresolved"] = day == "2024-11-28" and any(
@@ -427,7 +575,7 @@ class MinuteDay:
                 f"CREATE OR REPLACE TEMP TABLE ds_raw_old AS SELECT * FROM {_read(raw)}"
             )
             raw_checks = inspect_relation(db, "ds_raw_old", freq, day)
-            if self.pilot:
+            if self.pilot or monthly:
                 result["raw_old"] = raw_checks["rows"]
             native = f"ds_native_{freq}"
             db.execute(f"""CREATE OR REPLACE TEMP TABLE {native} AS SELECT * FROM ds_raw_old r
@@ -445,11 +593,21 @@ class MinuteDay:
                 self._include_pages(native, pages, versions, result, cancel)
             if freq != 1 and aggregate:
                 self._one_minute(versions)
+                if self.one_candidate:
+                    result["minute_parent"] = self.one_candidate[1]
                 if self.one:
                     self._aggregate(native, result)
             if _count(db, "ds_raw_add"):
                 cancel()
                 native = self._raw_candidate(folder, native, versions, result)
+                if monthly and freq == 1:
+                    db.execute(
+                        "CREATE OR REPLACE TEMP TABLE ds_native_1 AS SELECT * FROM ds_combined"
+                    )
+                    self.one_candidate = (
+                        result["candidates"]["raw"],
+                        result["raw_sha256"],
+                    )
         _base(db, day, native, "target", freq == 1)
         if freq != 1 and not aggregate:
             self.one_ready = False
@@ -468,6 +626,8 @@ class MinuteDay:
                 db, "(SELECT * FROM ds_gaps ANTI JOIN ds_add USING(ts_code,trade_time))"
             ),
         )
+        if monthly and not result["required"] and not result["candidates"]:
+            return finish("conflict" if self.conflicts else "covered")
         if added:
             cancel()
             db.execute(
@@ -487,6 +647,22 @@ class MinuteDay:
             result["candidates"]["silver"] = str(candidate)
             versions[str(candidate)] = work.files.required_version(candidate)
             result["silver_sha256"] = work.io._digest(candidate)
+            if monthly:
+                actual = dict(
+                    db.execute(
+                        "SELECT ts_code,count(*) FROM ds_decoded GROUP BY ts_code"
+                    ).fetchall()
+                )
+                expected = {
+                    r[0]
+                    for r in db.execute("SELECT ts_code FROM ds_daily_codes").fetchall()
+                }
+                result["coverage"] = dict(
+                    stock_minute_coverage(expected, actual, freq),
+                    inputs={
+                        "silver_stock_daily": version_string(self.entry["version"])
+                    },
+                )
         if result["missing"] or self.conflicts:
             result["prod_empty_known"] = day == "2025-04-07"
             result["bse_unresolved"] = day == "2024-11-28" and any(
@@ -549,7 +725,7 @@ class MinuteDay:
                 or page["freq"] != freq
             ):
                 raise ValueError("源页范围错误")
-            if self.pilot:
+            if self.pilot or self.cache:
                 continue
             versions[str(path)] = work.files.required_version(path)
             if work.io._digest(path) != page["sha256"]:
@@ -565,12 +741,31 @@ class MinuteDay:
                 [self.day, _pilot_tail_clocks(freq)],
             )
         else:
+            if self.batch.monthly:
+                gaps = "monthly_raw_gaps"
+                db.execute(
+                    """CREATE OR REPLACE TEMP TABLE monthly_raw_gaps AS
+                    SELECT ts_code,?::DATE + t AS trade_time FROM ds_codes
+                    CROSS JOIN unnest(?::TIME[]) u(t)
+                    UNION ALL SELECT ts_code,?::DATE + t FROM ds_codes
+                    CROSS JOIN unnest(?::TIME[]) u(t) WHERE ends_with(ts_code,'.BJ')""",
+                    [
+                        self.day,
+                        sorted(source.expected_clocks(freq)),
+                        self.day,
+                        _pilot_tail_clocks(freq),
+                    ],
+                )
             inputs = []
             for page in pages:
                 codes = page["sources"] if "sources" in page else [page["source"]]
                 inputs.append(
                     "SELECT * FROM "
-                    + _read(Path(page["path"]))
+                    + _read(
+                        self.cache.select(db, page, self.day, versions, cancel)
+                        if self.cache
+                        else Path(page["path"])
+                    )
                     + " WHERE ts_code IN ("
                     + ",".join(map(sql.duckdb_string, codes))
                     + ")"
@@ -601,6 +796,11 @@ class MinuteDay:
         candidate = _decode(db, folder / "raw", "ds_raw_final")
         result["raw_checks"] = inspect_relation(db, "ds_decoded", freq, self.day)
         result["raw_added"] = _group(db, "ds_raw_add")
+        if self.batch.monthly:
+            stops = paths.silver_stock_suspend_daily_path(self.batch.lake, self.day)
+            result["raw_comparison"] = _raw_coverage(
+                db, freq, result["raw_added"], self.snapshots[str(stops)]
+            )
         result["candidates"]["raw"] = str(candidate)
         versions[str(candidate)] = work.files.required_version(candidate)
         result["raw_sha256"] = work.io._digest(candidate)

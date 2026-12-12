@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -57,6 +57,7 @@ class Batch:
     operation: str
     storage_id: str
     dates: tuple[str, ...]
+    monthly: bool = False
 
     @property
     def directory(self):
@@ -66,7 +67,16 @@ class Batch:
         io._check_path(root)
         return root
 
+    def scope(self):
+        if not self.monthly:
+            return {}
+        months = {day[:7] for day in self.dates}
+        if len(months) != 1 or set(self.dates).intersection(plan.PILOT):
+            raise ValueError("月批次仅选同月非试点交易日")
+        return {"monthly": True, "month": months.pop(), "monthly_rules": 1}
+
     def index(self):
+        scope = self.scope()
         parent = plan.work_directory(self.staging, PARENT)
         frozen = read_json(parent / "plan.json")
         plan.verify_plan(frozen, parent, self.storage_id)
@@ -129,12 +139,18 @@ class Batch:
             "rules": RULES,
             "frozen": sorted(FROZEN),
             "days": days,
+            **scope,
         }
 
     def prepare(self, confirmation):
         index = self.index()
         require_confirmation(index, confirmation)
         with io._writer_lock(self.directory):
+            if self.monthly and any(
+                p.stem != confirmation
+                for p in (self.directory / "plans").glob("*.json")
+            ):
+                raise ValueError("执行号已有冻结计划，续跑请使用原计划和日期子集")
             for day, entry in index["days"].items():
                 path = self.directory / day / "input.json"
                 data = {**index, "days": {day: entry}}
@@ -152,6 +168,9 @@ class Batch:
         return confirmation
 
     def inputs(self, sha):
+        return self.open_inputs(sha)[1]
+
+    def open_inputs(self, sha):
         if not re.fullmatch("[0-9a-f]{64}", sha):
             raise ValueError("计划摘要无效")
         manifest = read_json(self.directory / "plans" / f"{sha}.json")
@@ -162,6 +181,8 @@ class Batch:
             or not set(self.dates) <= set(manifest["days"])
         ):
             raise ValueError("执行日期与冻结范围不符")
+        batch = replace(self, monthly=manifest.get("monthly", False))
+        scope = replace(batch, dates=tuple(manifest["days"])).scope()
         items = {}
         for day in self.dates:
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
@@ -179,6 +200,7 @@ class Batch:
                 "rules": RULES,
                 "frozen": sorted(FROZEN),
                 "days": manifest["days"],
+                **scope,
             },
             sha,
         )
@@ -188,7 +210,7 @@ class Batch:
                 for k, v in items.items()
             }
         )
-        return items
+        return batch, items
 
 
 def seal_candidate(directory, target, sources, before, evidence, *, equivalent=False):
@@ -286,7 +308,14 @@ def run_units(stage, units, execute, cancel, report):
     }
 
     def emit(key):
-        report(dict(progress, current=key, seconds=monotonic() - started))
+        report(
+            dict(
+                progress,
+                current=key,
+                seconds=monotonic() - started,
+                updated=datetime.now(daily.events.SHANGHAI).isoformat(),
+            )
+        )
 
     emit(None)
     for key in units:

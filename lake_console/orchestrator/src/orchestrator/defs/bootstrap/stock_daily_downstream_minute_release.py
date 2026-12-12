@@ -1,4 +1,4 @@
-"""Publish the approved three-day stock minute candidates. Never fetch or rebuild bars."""
+"""Publish approved stock minute candidates. Never fetch or rebuild bars."""
 
 from datetime import datetime
 from pathlib import Path
@@ -96,6 +96,76 @@ def _unit(batch, day, f, entry, original):
     return folder, r, sources
 
 
+def _monthly_unit(batch, day, freq, entry):
+    base = batch.directory / day / "minutes" / str(freq)
+    if not (base / "latest.json").exists():
+        return None
+    pointer = work.read_json(base / "latest.json")
+    folder = base / pointer["input"]
+    r = work.read_json(folder / "result.json")
+    work.require_confirmation(r, pointer["digest"])
+    if r["status"] != "candidate" or r["pending"]:
+        return None
+    token = minutes.candidate_token(
+        day, entry, freq, r["aggregate"], r["pages"], False, monthly=True
+    )
+    if (
+        not r.get("monthly")
+        or token != pointer["input"]
+        or token != r["input"]
+        or r["day"] != day
+        or r["freq"] != freq
+        or r["frozen"] != entry["frozen"]
+        or r["added"] != r["required"]
+        or r["missing"]
+        or r["conflicts"]
+        or not r["candidates"]
+        or r["rows"] != sum(map(len, r["added"].values()))
+        or r["excluded_post_close"] != sum(map(len, r["excluded_keys"].values()))
+    ):
+        raise ValueError("分钟候选与本次日线、缺口或排除清单不符")
+    if "silver" in r["candidates"] and (
+        r["checks"] != dict.fromkeys(NAMES["silver"], 0)
+        or r["coverage"]["actual_count"] != r["old"] + r["rows"]
+    ):
+        raise ValueError("分钟覆盖与实际候选不符")
+    if "raw" in r["candidates"] and (
+        r["raw_checks"]["rows"] != r["raw_old"] + sum(map(len, r["raw_added"].values()))
+        or work.FROZEN.intersection(r["raw_added"])
+    ):
+        raise ValueError("分钟原始行数或冻结范围不符")
+    sources = dict(r["versions"])
+    for layer, candidate in r["candidates"].items():
+        target = str(TARGETS[layer](batch.lake, freq, day))
+        if (
+            candidate != str(folder / layer / "candidate.parquet")
+            or sources.pop(candidate)[0] != sources.pop(target)[0]
+        ):
+            raise ValueError("候选路径或文件系统不符")
+    if r.get("minute_parent"):
+        sources.pop(str(paths.raw_stk_mins_path(batch.lake, 1, day)))
+    work.unchanged(sources)
+    return folder, r, sources
+
+
+def _raw_coverage(bundle, before, comparison):
+    if not bundle.materialization or not comparison["old_list"]:
+        return None
+    metadata = events.metadata(bundle.materialization.asset_materialization)
+    prior = metadata.get("audit_comparison") or {}
+    if (
+        metadata.get("audit_file_version") == before
+        and prior.get("file_version") == before
+        and prior.get("inputs", {}).get(minutes.RAW_LIST) == comparison["old_list"]
+    ):
+        return comparison["coverage"]
+    return None
+
+
+def _frequency(asset):
+    return asset.rsplit("_", 1)[1]
+
+
 def _state(directory, r, layer, target):
     candidate = r["candidates"][layer]
     for p in (directory, Path(target)):
@@ -133,7 +203,7 @@ def _state(directory, r, layer, target):
     return state
 
 
-def summary(folder, r):
+def summary(folder, r, layers=None, coverage=None):
     states = []
     for layer in TARGETS:
         p = folder / layer
@@ -157,11 +227,21 @@ def summary(folder, r):
                     and e["checks"] == list(NAMES[layer])
                 ):
                     status = "verified"
+        if layers is not None:
+            layers[layer] = status
+        if coverage is not None and status == "verified":
+            coverage[layer] = (
+                state["result"].get("coverage", {}).get("status", "pending")
+            )
         states.append(status)
     if not states:
         work.unchanged(r["versions"])
         return r["status"]
-    return states[0] if len(states) == 2 and states[0] == states[1] else "partial"
+    return (
+        states[0]
+        if len(states) == len(r["candidates"]) and len(set(states)) == 1
+        else "partial"
+    )
 
 
 def _coverage(db, folder, r, entry, daily):
@@ -200,9 +280,10 @@ def _coverage(db, folder, r, entry, daily):
 
 class Release:
     def __init__(self, instance, batch, items, db, cancel):
-        if batch.operation != "stock-daily-downstream-20261212-01" or not set(
-            items
-        ) <= set(minutes.PILOT_DATES):
+        if not batch.monthly and (
+            batch.operation != "stock-daily-downstream-20261212-01"
+            or not set(items) <= set(minutes.PILOT_DATES)
+        ):
             raise ValueError("不在三日分钟发布范围")
         for partitions in (
             cn_a_stock_mins_trade_days,
@@ -210,10 +291,11 @@ class Release:
         ):
             if not set(items) <= set(instance.get_dynamic_partitions(partitions.name)):
                 raise ValueError("未登记的分钟分区")
-        manifest = work.read_json(
-            batch.directory / "reviews" / "minutes" / f"pilot-{MANIFEST}.json"
-        )
-        work.require_confirmation(manifest, MANIFEST)
+        if not batch.monthly:
+            manifest = work.read_json(
+                batch.directory / "reviews" / "minutes" / f"pilot-{MANIFEST}.json"
+            )
+            work.require_confirmation(manifest, MANIFEST)
         self.instance, self.batch, self.items, self.db, self.cancel = (
             instance,
             batch,
@@ -227,7 +309,15 @@ class Release:
             refs = minutes.MinuteDay(db, batch, day, entry)
             for f in minutes.recovery.FREQS:
                 cancel()
-                folder, r, sources = _unit(batch, day, f, entry, manifest[day][str(f)])
+                if batch.monthly:
+                    unit = _monthly_unit(batch, day, f, entry)
+                    if unit is None:
+                        continue
+                    folder, r, sources = unit
+                else:
+                    folder, r, sources = _unit(
+                        batch, day, f, entry, manifest[day][str(f)]
+                    )
                 snapshots = r["snapshots"]
                 if any(work.io._identity(Path(p)) != v for p, v in snapshots.items()):
                     refs._references()
@@ -236,6 +326,8 @@ class Release:
                     snapshots = refs.snapshots
                 self.units[day, f] = (folder, r, {**sources, **snapshots})
                 for layer, fn in TARGETS.items():
+                    if layer not in r["candidates"]:
+                        continue
                     a = _asset(layer, f)
                     self.checks[a] = NAMES[layer]
                     self.folders[day, a] = folder / layer
@@ -259,12 +351,28 @@ class Release:
             for a, names in self.checks.items()
             for n in names
         )
-        live = events.evidence(
-            self.instance,
-            pending,
-            {**self.checks, events.ASSET: events.CHECKS},
-            new_runless_checks=keys,
-        )
+        if self.batch.monthly:
+            live = delivery.scoped_evidence(
+                self.instance,
+                {
+                    d: {
+                        events.ASSET: events.CHECKS,
+                        **{
+                            a: self.checks[a]
+                            for a, s in self.pairs[d].items()
+                            if s["status"] != "promoted"
+                        },
+                    }
+                    for d in pending
+                },
+            )
+        else:
+            live = events.evidence(
+                self.instance,
+                pending,
+                {**self.checks, events.ASSET: events.CHECKS},
+                new_runless_checks=keys,
+            )
         view = {}
         for day in pending:
             if (
@@ -274,10 +382,14 @@ class Release:
                 raise ValueError("日线物化已变化")
             view[day] = {}
             for f in minutes.recovery.FREQS:
+                if (day, f) not in self.units:
+                    continue
                 _, r, _ = self.units[day, f]
-                for layer in TARGETS:
+                for layer in r["candidates"]:
                     a = _asset(layer, f)
                     s = self.pairs[day][a]
+                    if self.batch.monthly and s["status"] == "promoted":
+                        continue
                     item = {
                         "previous": events.materialization_id(live[a, day]),
                         "before": s["before"],
@@ -288,10 +400,38 @@ class Release:
                         if layer == "raw"
                         else r["old"] + r["rows"],
                     }
+                    if self.batch.monthly:
+                        item.update(
+                            added=r["rows"]
+                            if layer == "silver"
+                            else r["raw_checks"]["rows"] - r["raw_old"],
+                            excluded=r["excluded_post_close"]
+                            if layer == "silver"
+                            else 0,
+                            excluded_digest=work.digest(r["excluded_keys"]),
+                            checks=list(self.checks[a]),
+                        )
+                        if layer == "raw":
+                            item["raw_coverage"] = _raw_coverage(
+                                live[a, day], s["before"], r["raw_comparison"]
+                            )
                     prior = self.folder(day, a) / "prior.json"
                     if prior.exists() and work.read_json(prior) != item:
                         raise ValueError("发布前已有其他物化")
                     view[day][a] = item
+        if self.batch.monthly:
+            delivery.mark_conflicts(self.instance, view, self.checks, _frequency)
+            for day, pair in view.items():
+                parent = self.pairs[day].get(_asset("raw", 1))
+                for a, item in pair.items():
+                    freq = int(_frequency(a)[:-1])
+                    r = self.units[day, freq][1]
+                    if r.get("minute_parent") and (
+                        not parent
+                        or parent["sha256"] != r["minute_parent"]
+                        or pair.get(_asset("raw", 1), {}).get("blocked")
+                    ):
+                        item["blocked"] = ["一分钟来源未验收"]
         return view
 
     def publish(self, view, report):
@@ -300,7 +440,13 @@ class Release:
             daily = None
             for f in minutes.recovery.FREQS:
                 self.cancel()
+                if (d, f) not in self.units:
+                    continue
                 folder, r, sources = self.units[d, f]
+                if self.batch.monthly:
+                    if "silver" in r["candidates"]:
+                        coverage[d, f] = r["coverage"]
+                    continue
                 if not (folder / "coverage.json").exists() and daily is None:
                     daily_path = paths.silver_stock_daily_path(self.batch.lake, d)
                     daily = {
@@ -317,14 +463,26 @@ class Release:
             d, f, layer = key
             a = _asset(layer, f)
             s = self.pairs[d][a]
+            if view[d][a].get("blocked"):
+                return {"skipped": True, "pending": 1}
             if s["status"] == "promoted":
                 return {"skipped": True}
             path = self.folder(d, a)
             item = view[d][a]
             _, r, sources = self.units[d, f]
+            sources = dict(sources)
+            if r.get("minute_parent"):
+                one = self.pairs[d][_asset("raw", 1)]
+                sources[one["target"]] = one["after"]
             if layer == "silver":
-                raw = self.pairs[d][_asset("raw", f)]
-                sources = {**sources, raw["target"]: raw["after"]}
+                raw = self.pairs[d].get(_asset("raw", f))
+                if raw:
+                    sources[raw["target"]] = raw["after"]
+                if self.batch.monthly and f != 1:
+                    one_path = paths.raw_stk_mins_path(self.batch.lake, 1, d)
+                    sources.setdefault(
+                        str(one_path), work.files.required_version(one_path)
+                    )
             work.unchanged(sources)
             if not (path / "prior.json").exists():
                 work.checkpoint(path / "prior.json", item)
@@ -337,8 +495,31 @@ class Release:
                     "daily_id": self.items[d]["daily_id"],
                     "checks": dict.fromkeys(self.checks[a], 0),
                 }
+                if item.get("raw_coverage"):
+                    result["coverage"] = item["raw_coverage"]
                 if layer == "silver":
                     result.update(checks=r["checks"], coverage=coverage[d, f])
+                    if self.batch.monthly:
+                        deps = {
+                            "silver_stock_daily": paths.silver_stock_daily_path(
+                                self.batch.lake, d
+                            ),
+                            "silver_stock_identity_map": paths.silver_stock_identity_map_path(
+                                self.batch.lake
+                            ),
+                            "silver_stock_suspend_daily": paths.silver_stock_suspend_daily_path(
+                                self.batch.lake, d
+                            ),
+                            _asset("raw", f): paths.raw_stk_mins_path(
+                                self.batch.lake, f, d
+                            ),
+                            _asset("raw", 1): paths.raw_stk_mins_path(
+                                self.batch.lake, 1, d
+                            ),
+                        }
+                        result["audit_input_versions"] = {
+                            k: version_string(sources[str(v)]) for k, v in deps.items()
+                        }
                 work.checkpoint(
                     path / "file.json",
                     dict(
@@ -362,11 +543,22 @@ class Release:
             for d in view
             for f in minutes.recovery.FREQS
             for layer in TARGETS
+            if _asset(layer, f) in view[d]
         ]
         return work.run_units("publish-minutes", units, replace, self.cancel, report)
 
     def inspect(self):
+        ready = {}
         for d, pair in self.pairs.items():
+            if self.batch.monthly:
+                unfinished = {
+                    _frequency(a) for a, s in pair.items() if s["status"] != "promoted"
+                }
+                pair = {
+                    a: s for a, s in pair.items() if _frequency(a) not in unfinished
+                }
+            if pair:
+                ready[d] = pair
             for a, s in pair.items():
                 if s["status"] != "promoted":
                     raise ValueError("必须先发布所有分钟候选")
@@ -381,19 +573,22 @@ class Release:
                 ):
                     raise ValueError("分钟检查、行数或分区归属冲突")
                 if data["layer"] == "silver":
-                    raw = pair[_asset("raw", data["freq"])]
-                    if (
-                        s["sources"][raw["target"]] != raw["after"]
-                        or data["coverage"]["actual_count"] != data["rows"]
-                    ):
+                    raw = pair.get(_asset("raw", data["freq"]))
+                    if (raw and s["sources"][raw["target"]] != raw["after"]) or data[
+                        "coverage"
+                    ]["actual_count"] != data["rows"]:
                         raise ValueError("Silver 来源与已发布文件不一致")
         return delivery.inspect_records(
             self.instance,
-            self.pairs,
+            ready,
             self.checks,
             self.folder,
             verify=_verify,
-            new_runless_checks=tuple(
+            monthly=self.batch.monthly,
+            group=_frequency,
+            new_runless_checks=()
+            if self.batch.monthly
+            else tuple(
                 dg.AssetCheckKey(dg.AssetKey(a), n)
                 for a, names in self.checks.items()
                 for n in names
@@ -429,6 +624,10 @@ def _event(day, a, r, name, mat):
     }
     key = dg.AssetKey(a)
     if name == delivery.MATERIALIZE:
+        if data["layer"] == "raw" and "coverage" in data:
+            extra["audit_comparison"] = dict(data["coverage"], file_version=r["after"])
+        if "audit_input_versions" in data:
+            extra["audit_input_versions"] = data["audit_input_versions"]
         schema = (
             RAW_STK_MINS_SCHEMA if data["layer"] == "raw" else SILVER_STK_MINS_SCHEMA
         )
@@ -446,6 +645,8 @@ def _event(day, a, r, name, mat):
         extra["audit_coverage"] = dict(data["coverage"], file_version=r["after"])
     if name == rules.RAW_STK_MINS_KEY_INTEGRITY_CHECK:
         extra.update(partition_set=cn_a_stock_mins_trade_days.name, is_registered=True)
+        if "coverage" in data:
+            extra["audit_coverage"] = dict(data["coverage"], file_version=r["after"])
     return events.AssetCheckEvaluation(
         asset_key=key,
         partition=day,
@@ -468,6 +669,17 @@ def _event(day, a, r, name, mat):
 def _verify(r, event, name):
     m = events.metadata(event)
     data = r["result"]
+    if data["layer"] == "raw" and name in (
+        None,
+        rules.RAW_STK_MINS_KEY_INTEGRITY_CHECK,
+    ):
+        expected = (
+            dict(data["coverage"], file_version=r["after"])
+            if "coverage" in data
+            else None
+        )
+        if m.get("audit_coverage" if name else "audit_comparison") != expected:
+            raise ValueError("Raw 覆盖证据与已核实取数名单不符")
     if (
         m.get("audit_file_version") != r["after"]
         or m.get("file_sha256") != r["sha256"]
@@ -478,6 +690,7 @@ def _verify(r, event, name):
             and (
                 m.get("dagster/row_count") != data["rows"]
                 or m.get("dagster/uri") != r["target"]
+                or m.get("audit_input_versions") != data.get("audit_input_versions")
             )
         )
         or (

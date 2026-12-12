@@ -224,6 +224,42 @@ def _load_publication_evidence(connection, keys, day, cutoff, *, new_runless_che
     return evidence
 
 
+def occupied_runless_checks(instance, requested):
+    """Exact (asset, date, check) keys. Old publications also own their slots."""
+    if not requested:
+        return set()
+    scope = (
+        sa.values(
+            sa.column("asset_key", sa.Text),
+            sa.column("partition", sa.Text),
+            sa.column("check_name", sa.Text),
+        )
+        .data(
+            [
+                (dg.AssetKey(asset).to_string(), day, name)
+                for asset, day, name in sorted(set(requested))
+            ]
+        )
+        .cte("requested_checks")
+    )
+    query = sa.select(scope).select_from(
+        scope.join(
+            Checks,
+            sa.and_(
+                Checks.c.asset_key == scope.c.asset_key,
+                Checks.c.partition == scope.c.partition,
+                Checks.c.check_name == scope.c.check_name,
+                Checks.c.run_id == "",
+            ),
+        )
+    )
+    with instance.event_log_storage.index_connection() as connection:
+        return {
+            (dg.AssetKey.from_db_string(key).to_user_string(), day, name)
+            for key, day, name in connection.execute(query)
+        }
+
+
 def load_partition_evidence(
     instance: dg.DagsterInstance,
     targets: tuple[AuditTarget, ...],

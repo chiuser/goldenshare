@@ -1,6 +1,7 @@
 """Plan both serving copies independently. Only the existing partition jobs write."""
 
 from datetime import datetime
+from time import sleep
 
 import dagster as dg
 
@@ -16,6 +17,10 @@ PROD = "prod_ch_share_fact_market_breadth_daily"
 JOBS = {
     LOCAL: "clickhouse_share_fact_market_breadth_update_job",
     PROD: "prod_clickhouse_share_fact_market_breadth_sync_job",
+}
+REFRESH = {
+    LOCAL: "clickhouse_share_fact_market_breadth_check_refresh_job",
+    PROD: "prod_clickhouse_share_fact_market_breadth_check_refresh_job",
 }
 CHECKS = {
     LOCAL: guards.CH_SHARE_FACT_MARKET_BREADTH_LAKE_CHECK_NAMES,
@@ -136,16 +141,33 @@ def preview(instance, batch, items, clients, asset):
                 source.update(local=local, proof=proof)
         target = _row(day, rows[asset])
         proof = _proof(asset, day, live[asset, day])
+        action = classify(asset, target, expected, proof, local)
+        extra = {}
+        job = JOBS[asset]
+        if batch.monthly:
+            bundle = live[asset, day]
+            if proof:
+                extra["check_runs"] = sorted(
+                    {rec.run_id for rec in bundle.checks.values()}
+                )
+            elif (
+                action == "evidence_pending"
+                and bundle.materialization
+                and all(rec.evaluation.passed for rec in bundle.checks.values())
+            ):
+                action, job = "check", REFRESH[asset]
+                extra["refresh_target"] = bundle.materialization.storage_id
         result[day] = {
             "operation": batch.operation,
             "asset": asset,
             "day": day,
-            "job": JOBS[asset],
+            "job": job,
+            **extra,
             "table": serving.CLICKHOUSE_MARKET_BREADTH_TABLE,
             "source": source,
             "before": target,
             "proof": proof,
-            "action": classify(asset, target, expected, proof, local),
+            "action": action,
         }
     return result
 
@@ -174,7 +196,7 @@ def advance(instance, submit, batch, item, confirmation, cancel):
             raise ValueError("已验收结果变化")
         return state
     if state and state["status"] != "retry":
-        run = _find(instance, JOBS[asset], state["tags"])
+        run = _find(instance, state["job"], state["tags"])
         if not run or state.get("run_id") not in (None, run.run_id):
             raise ValueError("提交结果不确定，禁止重复提交")
         state["run_id"] = run.run_id
@@ -182,7 +204,13 @@ def advance(instance, submit, batch, item, confirmation, cancel):
             state["status"] = "running"
         elif (
             item["action"] == "verified"
-            and item["proof"]["run"] == run.run_id
+            and (
+                item["proof"]["run"] == run.run_id
+                if state["job"] == JOBS[asset]
+                else item["proof"]["id"] == state["refresh_target"]
+                and item.get("check_runs") == [run.run_id]
+                and item["before"] == state["before"]
+            )
             and run.status == dg.DagsterRunStatus.SUCCESS
         ):
             state.update(status="verified", after=item["before"], proof=item["proof"])
@@ -193,13 +221,13 @@ def advance(instance, submit, batch, item, confirmation, cancel):
             and item["before"] in (None, state["before"])
         ):
             state.update(status="retry", retry_from=item["before"])
-        elif item["action"] in ("verified", "evidence_pending"):
-            return dict(state, status="evidence_pending")
+        elif item["action"] in ("verified", "evidence_pending", "check"):
+            state["status"] = "evidence_pending"
         else:
             raise ValueError("运行结果与读回不符，禁止覆盖")
         work.checkpoint(path, state)
         return state
-    if item["action"] != "sync":
+    if item["action"] not in ("sync", "check"):
         result = dict(item, status=item["action"])
         if item["action"] == "verified":
             result.update(after=item["before"], equivalent=True)
@@ -215,12 +243,77 @@ def advance(instance, submit, batch, item, confirmation, cancel):
         "repair/attempt": str(attempt),
     }
     cancel()
-    if _find(instance, JOBS[asset], tags):
+    if item["action"] == "check":
+        tags["repair/target"] = str(item["refresh_target"])
+    if _find(instance, item["job"], tags):
         raise ValueError("对应运行已存在，需核实回执")
     state = dict(item, status="submitting", tags=tags, attempt=attempt)
     work.checkpoint(path, state)
-    run_id = submit(JOBS[asset], tags)
+    run_id = submit(item["job"], tags)
     state.update(status="running", run_id=run_id)
     work.checkpoint(path, state)
     cancel()
     return state
+
+
+def month_view(instance, batch, items, clients, asset):
+    pending, done = {}, {}
+    for day, entry in items.items():
+        path = batch.directory / day / asset / "sync.json"
+        saved = work.read_json(path) if path.exists() else {}
+        if saved.get("status") == "verified" and saved["source"][
+            "input"
+        ] == work.digest(entry):
+            done[day] = {"action": "complete", "receipt": work.digest(saved)}
+        else:
+            pending[day] = entry
+    fresh = preview(instance, batch, pending, clients, asset) if pending else {}
+    return {d: done[d] if d in done else fresh[d] for d in items}
+
+
+def advance_month(
+    instance, submit, batch, items, clients, asset, view, confirm, cancel, report
+):
+    work.require_confirmation(view, confirm)
+
+    def one(day):
+        approved = view[day]
+        if approved["action"] == "complete":
+            return {"skipped": True}
+
+        def read_day():
+            return preview(instance, batch, {day: items[day]}, clients, asset)[day]
+
+        current = read_day()
+        result = advance(
+            instance, submit, batch, current, work.digest(approved), cancel
+        )
+        if result["status"] == "running":
+            run_id = result["run_id"]
+            report({"stage": asset, "date": day, "run_id": run_id, "status": "running"})
+            while True:
+                cancel()
+                run = instance.get_run_by_id(run_id)
+                if run is None:
+                    raise ValueError("已提交的运行状态不明")
+                if run.is_finished:
+                    break
+                sleep(1)
+            current = read_day()
+            result = advance(
+                instance, submit, batch, current, work.digest(current), cancel
+            )
+        report(
+            {
+                "stage": asset,
+                "date": day,
+                "status": result["status"],
+                "run_id": result.get("run_id"),
+            }
+        )
+        return {
+            "rows": int(result["status"] == "verified"),
+            "pending": int(result["status"] != "verified"),
+        }
+
+    return work.run_units(asset, view, one, cancel, report)

@@ -1,4 +1,4 @@
-"""Offline three-date turnover repair. Each stage has its own read-only preview."""
+"""Receipt-driven market turnover repair. Each stage has its own read-only preview."""
 
 from dataclasses import asdict
 from decimal import Decimal
@@ -27,7 +27,50 @@ KEYS = (dg.AssetCheckKey(dg.AssetKey(ASSET), CHECK),)
 FREQS = tuple(wmt.STK_MINS_FREQS)
 
 
-def _inputs(batch, day, entry):
+def month_impact(batch, day, entry, receipts=None):
+    """Read only minute receipts. A changed file outside the session has no turnover impact."""
+    if day < "2021-11-15" or day in {"2023-07-11", "2024-11-28"}:
+        return "historical_exception", {}
+    bse = any(c.endswith(".BJ") for c in entry["impact"]["codes"])
+    if not set(entry["impact"]["codes"]) - work.FROZEN and not bse:
+        return "frozen_only", {}
+    unchanged = {}
+    changed = False
+    for f in FREQS:
+        if receipts is None:
+            base = batch.directory / day / "minutes" / str(f)
+            if not (base / "latest.json").exists():
+                return "minutes_pending", {}
+            pointer = work.read_json(base / "latest.json")
+            folder = base / pointer["input"]
+            r = work.read_json(folder / "result.json")
+            work.require_confirmation(r, pointer["digest"])
+        elif f in receipts:
+            r, layers = receipts[f]
+        else:
+            return "minutes_pending", {}
+        if (
+            r["day"] != day
+            or r["freq"] != f
+            or r["pending"]
+            or r["status"] not in ("covered", "candidate")
+        ):
+            return "minutes_pending", {}
+        if "silver" in r["candidates"]:
+            if receipts is None:
+                path = folder / "silver" / "events.json"
+                if not path.exists() or not work.read_json(path).get("verified"):
+                    return "minutes_pending", {}
+            elif layers.get("silver") != "verified":
+                return "minutes_pending", {}
+            changed |= bool(r["rows"])
+        else:
+            path = str(paths.silver_stk_mins_path(batch.lake, f, day))
+            unchanged[f] = (r["versions"][path], r["unchanged_counts"])
+    return ("rebuild" if bse or changed else "unaffected"), unchanged
+
+
+def _inputs(batch, day, entry, unchanged=None, live=None):
     """The Silver release already validated every bar. Only bind its receipts here."""
     base = batch.directory / day
     daily = str(paths.silver_stock_daily_path(batch.lake, day))
@@ -39,6 +82,33 @@ def _inputs(batch, day, entry):
     ids = {events.ASSET: entry["daily_id"]}
     counts = {}
     for freq in FREQS:
+        if unchanged and freq in unchanged:
+            version, observed = unchanged[freq]
+            path = str(paths.silver_stk_mins_path(batch.lake, freq, day))
+            asset = f"silver_stk_mins_{freq}m"
+            mid = delivery.current_proof(
+                live[asset, day], day, version, minutes.SILVER_STK_MINS_CHECK_NAMES
+            )
+            if not mid:
+                return None
+            metadata = events.metadata(
+                live[asset, day].materialization.asset_materialization
+            )
+            inputs = metadata.get("audit_input_versions") or {}
+            # Same daily and Raw versions required by the native Silver coverage audit.
+            if inputs.get(events.ASSET) != minutes.version_string(entry["version"]):
+                return None
+            for raw_freq in sorted({freq, 1}):
+                raw_path = paths.raw_stk_mins_path(batch.lake, raw_freq, day)
+                raw_version = work.io._identity(raw_path)
+                if not raw_version or inputs.get(
+                    f"raw_stk_mins_{raw_freq}m"
+                ) != minutes.version_string(raw_version):
+                    return None
+            versions[path] = version
+            ids[asset] = mid
+            counts[str(freq)] = observed
+            continue
         p = base / "minutes" / str(freq)
         pointer = work.read_json(p / "latest.json")
         folder = p / pointer["input"] / "silver"
@@ -92,7 +162,7 @@ def _rows(db, relation):
     return [dict(zip(columns, row, strict=True)) for row in rows]
 
 
-def _calculate(db, root, projection, day, candidate, counts, cancel):
+def _calculate(db, root, projection, day, candidate, counts, cancel, previous=None):
     source = wmt.wealth_market_turnover_source_paths(root, day)
     union = " UNION ALL ".join(
         wmt._silver_stk_mins_source_select(x) for x in source.minute_paths
@@ -131,6 +201,15 @@ def _calculate(db, root, projection, day, candidate, counts, cancel):
     )
     db.execute(f"CREATE TEMP TABLE turnover_result AS {query}")
     calculated = _canonical(_rows(db, "turnover_result"))
+    if previous:
+        same = [f for f in FREQS if previous[f] == calculated[f]]
+        if same:
+            db.execute(
+                """UPDATE turnover_result AS t SET built_at = old.built_at
+                FROM turnover_previous AS old WHERE t.freq=old.freq
+                AND t.freq IN (SELECT unnest(?::INTEGER[]))""",
+                [same],
+            )
     cancel()
     db.execute(
         sql.copy_query_to_parquet(
@@ -170,6 +249,23 @@ def build(db, batch, day, source, before, cancel):
     candidate = directory / "candidate.parquet"
     work.io._check_path(candidate)
     try:
+        db.execute(
+            "CREATE TEMP TABLE turnover_previous AS SELECT * FROM "
+            + sql.read_parquet(target, hive_partitioning=False)
+        )
+        previous = _rows(db, "turnover_previous")
+        old = _canonical(previous)
+        if (
+            len(previous) != len(FREQS)
+            or set(old) != set(FREQS)
+            or any(
+                r["trade_date"] != day
+                or r["market"] != wmt.WEALTH_MARKET_TURNOVER_MARKET
+                or r["type"] != wmt.WEALTH_MARKET_TURNOVER_TYPE
+                for r in old.values()
+            )
+        ):
+            raise ValueError("原成交额日期或频率不符")
         rows, stats = _calculate(
             db,
             batch.lake,
@@ -178,11 +274,16 @@ def build(db, batch, day, source, before, cancel):
             candidate,
             source["counts"],
             cancel,
+            old if batch.monthly else None,
         )
     finally:
-        for table in ("turnover_result", "turnover_bse", "turnover_minutes"):
+        for table in (
+            "turnover_result",
+            "turnover_bse",
+            "turnover_minutes",
+            "turnover_previous",
+        ):
             db.execute(f"DROP TABLE IF EXISTS temp.{table}")
-    old = wmt.wealth_market_turnover_canonical_rows(connection=db, path=target)
     changes = [f for f in FREQS if old[f] != rows[f]]
     result = {
         "input": work.digest(source),
@@ -287,13 +388,16 @@ def _verify(r, event, name):
         raise ValueError("成交额登记与结果不符")
 
 
-def _read(connection, day):
+def _read(connection, day, *, preview=False):
     with connection.cursor() as cursor:
         cursor.execute(
             prod.PROD_CORE_WEALTH_MARKET_TURNOVER_SELECT_SQL,
             (wmt.WEALTH_MARKET_TURNOVER_TYPE, wmt.WEALTH_MARKET_TURNOVER_MARKET, day),
         )
-        return prod._normalize_read_back_rows(cursor.fetchall(), partition_key=day)
+        rows = cursor.fetchall()
+        if preview and len(rows) != len(FREQS):
+            return None
+        return prod._normalize_read_back_rows(rows, partition_key=day)
 
 
 def _current_state(rows, data):
@@ -358,9 +462,10 @@ def _sync(resource, db, day, state, path, decision, cancel):
 
 class Pilot:
     def __init__(self, instance, batch, items, db, cancel, report):
-        if batch.operation != "stock-daily-downstream-20261212-01" or not set(
-            items
-        ) <= set(minutes.PILOT_DATES):
+        if not batch.monthly and (
+            batch.operation != "stock-daily-downstream-20261212-01"
+            or not set(items) <= set(minutes.PILOT_DATES)
+        ):
             raise ValueError("仅允许三日成交额试点")
         if not set(items) <= set(
             instance.get_dynamic_partitions(cn_a_stock_mins_silver_trade_days.name)
@@ -370,9 +475,36 @@ class Pilot:
         self.cancel, self.report = cancel, report
         self.sources = {}
         self.records = {}
+        self.excluded = {}
+        scopes = {}
+        if batch.monthly:
+            for day, entry in items.items():
+                cancel()
+                status, same = month_impact(batch, day, entry)
+                if status == "rebuild":
+                    scopes[day] = same
+                else:
+                    self.excluded[day] = status
+        live = delivery.scoped_evidence(
+            instance,
+            {
+                d: {
+                    f"silver_stk_mins_{f}m": minutes.SILVER_STK_MINS_CHECK_NAMES
+                    for f in same
+                }
+                for d, same in scopes.items()
+                if same
+            },
+        )
         for day, entry in items.items():
             cancel()
-            source = self.sources[day] = _inputs(batch, day, entry)
+            if day in self.excluded:
+                continue
+            source = _inputs(batch, day, entry, scopes.get(day), live)
+            if source is None:
+                self.excluded[day] = "minute_evidence_pending"
+                continue
+            self.sources[day] = source
             file = self.folder(day) / "file.json"
             if not file.exists():
                 continue
@@ -413,7 +545,10 @@ class Pilot:
         if publish:
             scope.update(CHECKS)
         live = events.evidence(
-            self.instance, days, scope, new_runless_checks=KEYS if publish else ()
+            self.instance,
+            days,
+            scope,
+            new_runless_checks=KEYS if publish and not self.batch.monthly else (),
         )
         for day in days:
             if any(
@@ -465,6 +600,10 @@ class Pilot:
             if prior.exists() and work.read_json(prior) != item:
                 raise ValueError("成交额发布前物化已变化")
             view[d] = item
+        if self.batch.monthly:
+            delivery.mark_conflicts(
+                self.instance, {d: {ASSET: item} for d, item in view.items()}, CHECKS
+            )
         return view
 
     def publish(self, day, item):
@@ -479,8 +618,12 @@ class Pilot:
         return {"rows": len(FREQS), "file_bytes": r["after"][2]}
 
     def _published(self):
-        if self.records.keys() != self.sources.keys() or any(
-            r["status"] not in ("promoted", "equivalent") for r in self.records.values()
+        if not self.batch.monthly and (
+            self.records.keys() != self.sources.keys()
+            or any(
+                r["status"] not in ("promoted", "equivalent")
+                for r in self.records.values()
+            )
         ):
             raise ValueError("成交额文件未完成发布")
         return {d: r for d, r in self.records.items() if r["status"] == "promoted"}
@@ -498,7 +641,8 @@ class Pilot:
             CHECKS,
             self.folder,
             verify=_verify,
-            new_runless_checks=KEYS if fresh else (),
+            monthly=self.batch.monthly,
+            new_runless_checks=KEYS if fresh and not self.batch.monthly else (),
         )
 
     def serving(self, resource, reviewed=None):
@@ -539,13 +683,24 @@ class Pilot:
                 # only in the per-day transaction, immediately before replacement.
                 for d, item in view.items():
                     item["action"] = reviewed[d]["action"]
+                    if reviewed[d].get("blocked"):
+                        item["blocked"] = reviewed[d]["blocked"]
             else:
                 with resource.connect_readonly() as cx:
                     for d, item in view.items():
                         self.cancel()
-                        item["action"] = _current_state(
-                            _read(cx, d), self.records[d]["result"]
-                        )
+                        rows = _read(cx, d, preview=self.batch.monthly)
+                        if rows is None:
+                            item.update(action="hold", blocked="生产未有完整五行")
+                            continue
+                        data = self.records[d]["result"]
+                        if self.batch.monthly and work.digest(_canonical(rows)) not in (
+                            data["before_hash"],
+                            data["after_hash"],
+                        ):
+                            item.update(action="hold", blocked="生产与原值及目标均不符")
+                            continue
+                        item["action"] = _current_state(rows, data)
         return view
 
     def execute(self, stage, apply, confirm, resource=None, *, reviewed=None):
@@ -572,10 +727,16 @@ class Pilot:
         else:
             raise ValueError(stage)
         if not apply:
-            return {"preview": view, "confirmation": work.digest(view)}
+            return {
+                "preview": view,
+                "confirmation": work.digest(view),
+                **({"excluded": self.excluded} if self.batch.monthly else {}),
+            }
         work.require_confirmation(view, confirm)
 
         def run(day):
+            if view[day].get("blocked"):
+                return {"skipped": True, "pending": 1}
             if stage == "turnover":
                 return build(
                     self.db,

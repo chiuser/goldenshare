@@ -7,6 +7,7 @@ import dagster as dg
 from orchestrator.defs.bootstrap import stock_daily_downstream as work
 from orchestrator.defs.bootstrap import stock_daily_downstream_breadth as gold
 from orchestrator.defs.bootstrap import stock_daily_history_events as events
+from orchestrator.defs.daily_data_audit.evidence import occupied_runless_checks
 from orchestrator.defs.run_contracts.metadata import CheckScope
 
 MATERIALIZE = "materialization"
@@ -20,6 +21,70 @@ SCOPES = (
 
 def _folder(batch, day, asset):
     return batch.directory / day / asset
+
+
+def scoped_evidence(instance, scope):
+    """Keep sparse day/asset sets sparse, including the materialization readback."""
+    targets = tuple(
+        events.AuditTarget(
+            events.get_lake_asset_catalog_entry(asset),
+            day,
+            events.date.fromisoformat(day),
+            True,
+            names,
+            False,
+            "日更",
+        )
+        for day, assets in scope.items()
+        for asset, names in assets.items()
+    )
+    if not targets:
+        return {}
+    now = events.datetime.now(events.SHANGHAI)
+    return events.load_partition_evidence(
+        instance, targets, now.date(), now, require_unambiguous_checks=True
+    )
+
+
+def mark_conflicts(instance, view, checks, group=None):
+    """Only unclaimed checks need a free slot. A partial run may already own the others."""
+    keys = {
+        (a, d, n)
+        for d, pair in view.items()
+        for a, item in pair.items()
+        for n in item.get("missing", checks[a])
+        if n != MATERIALIZE and not item.get("blocked")
+    }
+    for a, d, n in sorted(occupied_runless_checks(instance, keys)):
+        for other, item in view[d].items():
+            if group is None or group(other) == group(a):
+                item.setdefault("blocked", []).append([a, n])
+    return view
+
+
+def current_proof(bundle, day, version, names, sha=None):
+    """Return a bound physical publication, without claiming an equivalent file as new."""
+    mid = events.materialization_id(bundle)
+    if not mid:
+        return None
+    meta = events.metadata(bundle.materialization.asset_materialization)
+    if meta.get("audit_file_version") != version and not (
+        sha and meta.get("file_sha256") == sha
+    ):
+        return None
+    for n in names:
+        rec = bundle.checks.get(n)
+        check = rec.evaluation if rec else None
+        if not (
+            check
+            and check.blocking
+            and check.passed
+            and check.partition == day
+            and check.target_materialization_data
+            and check.target_materialization_data.storage_id == mid
+        ):
+            return None
+    return mid
 
 
 def publication_view(instance, batch, items):
@@ -39,7 +104,12 @@ def publication_view(instance, batch, items):
         for n in names
     )
     prior = (
-        events.evidence(instance, pending, gold.CHECKS, new_runless_checks=checks)
+        events.evidence(
+            instance,
+            pending,
+            gold.CHECKS,
+            new_runless_checks=() if batch.monthly else checks,
+        )
         if pending
         else {}
     )
@@ -55,10 +125,16 @@ def publication_view(instance, batch, items):
                 "sha256": r["sha256"],
                 "input": r["result"]["input"],
             }
+            if batch.monthly and r["status"] == "equivalent":
+                view["missing"] = []
+                if not current_proof(
+                    prior[a, day], day, r["after"], gold.CHECKS[a], r["sha256"]
+                ):
+                    view["blocked"] = [[a, "evidence_pending"]]
             if path.exists() and work.read_json(path) != view:
                 raise ValueError(f"{day} {a} 发布前已有其他物化")
             result[day][a] = view
-    return result
+    return mark_conflicts(instance, result, gold.CHECKS) if batch.monthly else result
 
 
 def publish(instance, batch, items, confirmation, cancel, report):
@@ -66,6 +142,8 @@ def publish(instance, batch, items, confirmation, cancel, report):
     work.require_confirmation(view, confirmation)
 
     def promote(day):
+        if any(s.get("blocked") for s in view[day].values()):
+            return {"pending": 1, "skipped": True}
         for asset, state in view[day].items():
             path = _folder(batch, day, asset) / "prior.json"
             if not path.exists():
@@ -119,15 +197,33 @@ def _event(day, a, r, name, mat):
 def inspect(instance, batch, items):
     pairs = {d: gold.pair(batch, d, v) for d, v in items.items()}
     return inspect_records(
-        instance, pairs, gold.CHECKS, lambda d, a: _folder(batch, d, a)
+        instance,
+        pairs,
+        gold.CHECKS,
+        lambda d, a: _folder(batch, d, a),
+        monthly=batch.monthly,
     )
 
 
 def inspect_records(
-    instance, pairs, checks, folder_for, *, verify=None, new_runless_checks=()
+    instance,
+    pairs,
+    checks,
+    folder_for,
+    *,
+    verify=None,
+    new_runless_checks=(),
+    monthly=False,
+    group=None,
 ):
-    live = events.evidence(
-        instance, pairs, checks, new_runless_checks=new_runless_checks
+    live = (
+        scoped_evidence(
+            instance, {day: {a: checks[a] for a in pair} for day, pair in pairs.items()}
+        )
+        if monthly
+        else events.evidence(
+            instance, pairs, checks, new_runless_checks=new_runless_checks
+        )
     )
     view = {}
     for d, pair in pairs.items():
@@ -149,7 +245,12 @@ def inspect_records(
             ):
                 raise ValueError(f"{d} {a} 登记归属不明")
             missing = []
-            if current == prior["previous"]:
+            if monthly and r["status"] == "equivalent":
+                if current != prior["previous"] or not current_proof(
+                    bundle, d, r["after"], checks[a], r["sha256"]
+                ):
+                    raise ValueError(f"{d} {a} 等价文件缺少可绑定的证据")
+            elif current == prior["previous"]:
                 missing = [MATERIALIZE, *checks[a]]
             else:
                 if (
@@ -186,7 +287,15 @@ def inspect_records(
                 and missing
             ):
                 raise ValueError("登记结果不确定或已失效")
-            view[d][a] = {"current": current, "receipt": sha, "missing": missing}
+            item = view[d][a] = {"current": current, "receipt": sha, "missing": missing}
+            if monthly:
+                item["check_ids"] = {
+                    n: rec.id
+                    for n, rec in bundle.checks.items()
+                    if n in checks[a] and n not in missing
+                }
+    if monthly:
+        mark_conflicts(instance, view, checks, group)
     return view, live, pairs
 
 
@@ -235,17 +344,19 @@ def register_records(
             }
         )
 
-    new = set()
+    new = {}
     for d, pair in view.items():
         for a, item in pair.items():
-            if MATERIALIZE in item["missing"]:
+            if not item.get("blocked") and MATERIALIZE in item["missing"]:
                 send(d, a, MATERIALIZE)
-                new.add(d)
+                new.setdefault(d, {})[a] = ()
     if new:
-        live.update(events.evidence(instance, sorted(new), dict.fromkeys(checks, ())))
+        live.update(scoped_evidence(instance, new))
     wrote = bool(new)
     for d, pair in view.items():
         for a, item in pair.items():
+            if item.get("blocked") or not item["missing"]:
+                continue
             mat = live[a, d].materialization
             if (
                 not mat
@@ -259,6 +370,16 @@ def register_records(
     confirmed = read_view()[0] if wrote else view
     for d, pair in confirmed.items():
         for a, item in pair.items():
+            if item.get("blocked"):
+                report(
+                    {
+                        "stage": "register",
+                        "asset": a,
+                        "date": d,
+                        "blocked": item["blocked"],
+                    }
+                )
+                continue
             if item["missing"]:
                 raise ValueError("登记未完成")
             path = folder_for(d, a) / "events.json"

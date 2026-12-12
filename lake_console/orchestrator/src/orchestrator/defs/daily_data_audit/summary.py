@@ -96,6 +96,9 @@ STOCK_MINUTE_SILVER_INPUTS = {
     )
     for freq in (1, 5, 15, 30, 60)
 }
+STOCK_MINUTE_RAW_INPUTS = {
+    key for sources in STOCK_MINUTE_SILVER_INPUTS.values() for key in sources
+}
 MACD_KDJ_INDICATOR_INPUTS = {
     f"gold_stk_mins_qfq_macd_kdj_{freq}m": f"gold_stk_mins_qfq_{freq}m"
     for freq in CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET
@@ -183,7 +186,17 @@ def _target_version(details: dict) -> str | None:
     return None
 
 
+def _minute_file_version(details: dict) -> str | None:
+    # Minute inputs use stat_version even when the history publisher also recorded a digest.
+    version = details.get("audit_file_version")
+    return json.dumps(version, separators=(",", ":")) if version else None
+
+
 def _published_version(key: str, details: dict) -> str | None:
+    if (key in STOCK_MINUTE_RAW_INPUTS or key in STOCK_MINUTE_SILVER_INPUTS) and (
+        version := _minute_file_version(details)
+    ):
+        return version
     if key == RAW_ETF_BASIC:
         return details.get("raw_snapshot_hash")
     if key == CONFIRMED_SUSPEND:
@@ -1376,8 +1389,8 @@ def _stock_minute_silver(row, evidence, bundles, rows, raw_keys):
     daily = bundles.get(STOCK_DAILY_SILVER)
     if not (
         stock_daily_checks_passed(bundles)
-        and _target_version(materialization_fields(daily))
-        == inputs.get(STOCK_DAILY_SILVER)
+        and (daily_version := _minute_file_version(materialization_fields(daily)))
+        and daily_version == inputs.get(STOCK_DAILY_SILVER)
         and any(
             item["asset_key"] == STOCK_DAILY_SILVER
             and item["target_version"] == inputs[STOCK_DAILY_SILVER]
