@@ -31,7 +31,7 @@
 | 代码落点 | 执行与影响范围 |
 | --- | --- |
 | DG `defs/daily_data_audit/registry.py`、`alert_candidates.py`、`jobs.py` | 共用阶段 1 的适用范围和候选判定。原零点 schedule、刷新 sensor、日报 job 和 `schema_version=1` 沿用。仅复用日期选择的纯计算规则，DB 查询、投递和账本由独立入口负责。 |
-| DG `maintenance/daily_data_audit_notifications.py`、`defs/notifications/feishu.py` | 单次入口提供 `--once`、`--preview REPORT_JSON` 和 `--status BATCH_ID`。正式启用后由本机同一 DG 用户的 `launchd` 启动项每 10 分钟启动一次，独立于 DG daemon、Web 和任务队列。预览读取指定单日报告并生成候选卡，无需机器人配置。批次查询以只读方式打开账本，返回业务日、状态、时间及飞书结果码。正式单次入口使用第 5 节配置。现有 DG 通用运行通知仍分别处理启动、成功和失败。 |
+| DG `maintenance/daily_data_audit_notifications.py`、`defs/notifications/feishu.py` | 单次入口提供 `--once`、`--preview REPORT_JSON` 和 `--status BATCH_ID`。定时发送获准启用后，由本机同一 DG 用户的 `launchd` 启动项每 10 分钟启动一次，独立于 DG daemon、Web 和任务队列。预览读取指定单日报告并生成候选卡，无需机器人配置。批次查询以只读方式打开账本，返回业务日、状态、时间及飞书结果码。正式单次入口使用第 5 节配置。现有 DG 通用运行通知仍分别处理启动、成功和失败。 |
 | Wealth 本机数据审计页面和 `data_audit` API | 继续提供日报、同版资产详情及管理员可读的当日审计运行状态。飞书发送过程无需读取或访问 Wealth。Prod 仍不开放本机审计路由。 |
 
 零点汇总仍由 DG 的 `daily_data_audit_summary_schedule` 在北京时间 `D+1 00:00` 为开市业务日 `D` 提交。提醒沿用现有[日报刷新最短间隔](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py)的 10 分钟节奏，按单次执行的实际观察时间读取。确认候选日期后，按固定 `daily_data_audit_summary_job`、`audit/business_date=D`、`SUCCESS` 精确过滤，取最新一条，再按 run ID 读取 `generate_data_audit_summary` 的 `data_audit_summary`。验证 `schema_version=1`、报告与行的业务日、行键唯一、更新及齐备状态和带时区时间后再消费。按 `generated_at` 判断日报版本，run ID 作引用。完全相同的结果和落后于最后一次有效读取的版本不能回退问题状态。行的 `observed_at` 只证明该行更新判断的时点。东方财富板块确认分支能只刷新齐备字段，不能用行观察时间未变来跳过整行新结论。查询形态参照[现有日报 reader](../../../src/biz/services/wealth/data_center/data_audit.py)。
@@ -113,7 +113,7 @@
 ## 5. 飞书卡片与本机处理
 
 - 管理员确认审计数据只在本机。飞书使用原有卡片格式、标题颜色和签名，以无交互的文本、分栏和分割线展示业务日、数据集、原因、关键字段和处理提示。`daily_data_audit_notifications.py` 的预览和发送共用 `audit_notification_cards.py` 的渲染，不读取 Wealth 地址。运营按业务日和数据集在本机数据审计里查看详情，确认、复验和补数继续用原有入口和权限。
-- 正式单次运行使用 `GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL`、`GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET`、`GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE`。三项只在受限本机配置中提供。预览需要指定日报和交易日历。机器人地址和密钥不进仓库、文档、网页、卡片、命令行参数或日志。更换机器人信息时重新加载发送配置，保留投递账本与去重历史。已在会话明文提供的机器人凭据在正式启用前通过受限配置交接，重新生成签名密钥后再启用。
+- 正式单次运行从进程环境读取 `GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL`、`GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET`、`GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE`。单日试运行使用管理员已提供并通过第 9 节试发验证的正式机器人地址和签名密钥，只传入本次进程。获准启用定时发送后，再通过受限本机配置提供这三项。预览需要指定日报和交易日历。机器人地址和密钥不进仓库、文档、网页、卡片、命令行参数或日志。更换机器人信息时重新加载发送配置，保留投递账本与去重历史。
 - 签名复用[现有 DG 实现](../../orchestrator/src/orchestrator/defs/notifications/feishu.py)。HTTP 2xx 且飞书业务 `code=0` 才确认接收。只有明确限流拒绝 `11232` 可于下一轮以原批次再试一次，重试前按现行结果复核。回执不明时保留账本记录，无接收证据的告警不发恢复。格式调整无需迁移投递账本，待发送和可续发批次在读回日报确认后按当前文字卡片格式发送。签名回执、请求预算和最后读回沿用第 6 节，本步没有新增查询、网络请求或数据写入。 [自定义机器人指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
 
 隔离验收用 `--once` 和替身飞书验证未设置 Wealth 地址时能发送一张纯文字卡，随后以 `--status` 读回一次成功回执。预览、合并、去重、重启恢复和既有 DG 运行通知相关回归共 29 项通过。 [通知测试](../../orchestrator/tests/test_daily_data_audit_notifications.py)
@@ -226,3 +226,15 @@
 验收使用相同样例分别查看七类卡片，断言关键字段在独立组件、汇总逐行、无跳转行为、原颜色保留。33 项相关回归通过，覆盖旧待发记录、超大汇总、发送与回执。用实际生成的卡片数据生成本机预览，390 像素窄屏与 1230 像素桌面预览均无横向溢出。 [卡片正文回归](../../orchestrator/tests/test_daily_data_audit_notifications.py)
 
 新版试发（北京时间 2026-12-12 17:13）｜按第 9.1 节顺序以模拟数据各发一张，批次为 `新版-6e9289b1-1` 至 `新版-6e9289b1-7`。飞书七次均返回 `code=0`，单次回执耗时 0.388 至 0.512 秒。管理员已在飞书群内查看并确认新版卡片样式可用。
+
+<a id="audit-feishu-formal-single-day"></a>
+
+## 13. 本机单日运行与验收
+
+本轮只用现有 `orchestrator.maintenance.daily_data_audit_notifications --once` 处理 2026-12-11。此前只读核对确认定时首版于北京时间 2026-12-12 00:05:02 完成，次日 00:10 到点检查有成功日报可读。手动运行前再次核对正式交易日历、最新成功报告及候选。从该业务日开始且账本没有其他活跃业务日时，日期选择只返回这一天。若业务日变动、日报不可读、出现其他日期或回放有待发提醒，先停止并核实。
+
+正式调用从 `lake_console/orchestrator` 使用现有项目解释器运行。机器人地址、签名密钥和起始日只传给本次进程；不写配置文件，不安装或加载本机定时启动项。交易日历与正式 DG 的日报及必要的发布记录只读。提醒锁与账本使用 `~/.goldenshare/data_audit_notifications/`，由现有入口写入；不重启 DG，也不触发生产任务。遇到失败或回执不明，保留已有账本，先读回检查日期、日报版本及批次状态，再按第 4 节判断续办，不直接重发。
+
+预核验和正式单轮各读取一次业务日范围内的交易日历，并各最多使用第 6 节规定的两次本机日报查询。最后只读回该日账本中的日报版本和投递状态。当前正式日报回放无候选，验收预期为账本读回同一日报、处理批次为零、无飞书请求。若复核失败并获准续办，单次重新读取仍按同一日期及第 6 节预算，旧账本保留用于去重。
+
+正式验收（北京时间 2026-12-12 18:53:32）｜只处理业务日 2026-12-11。预核验读回 12 月 12 日 16:19:12 生成的正式日报，共 170 行，提醒候选为零。`--once` 退出码为 `0`，运行耗时 1.311 秒，处理批次为 `0`，无飞书请求。以只读方式打开正式账本，确认仅记录该业务日、日报版本与预核验一致、没有开放的提醒事项及投递批次。本机账本目录权限为 `0700`，账本文件权限为 `0600`。运行前后均未发现该提醒的定时启动项，机器人配置未持久化。 [正式日报](http://127.0.0.1:3000/runs/0e51edae-95ec-4a17-976d-3307755f4067)

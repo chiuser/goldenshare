@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-12）｜阶段 1、2 已提交，单卡投递测试已确认群内可见。管理员确认数据仅保存在本机，飞书提醒采用无链接卡片。投递前超期复核已通过两版正式日报的隔离回放，单日正式试运行待启用。 [Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [单卡投递结果](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck)
+状态（2026-12-12）｜阶段 1、2 已提交，管理员已确认新版无链接卡片可用。投递前超期复核已通过两版正式日报的隔离回放。12 月 11 日的本机单日试运行已通过，定时发送未配置、未启用。 [Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [试发记录](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck) · [单日验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
 
 ## 1. 目标与首期范围
 
@@ -37,8 +37,10 @@
 | --- | --- | --- |
 | 一、修正范围与只读回放 | 修复按需补录误判，补齐深圳市场每日交易概况 Raw 已确认的日更起点。用留存日报和隔离日报运行回放候选提醒。 | 12 月 11 日误报可复现并从候选中消除。深圳市场每日交易概况 Raw 在应更前、到期未交付、正常交付和未知状态下正确分类。停更、恢复、尚未到期、ETF 待核验、真实缺口和明确人工事项各有对照。独立复核隔离结果和正式日报读回后，再进入阶段 2 设计复核。 |
 | 二、隔离接入与卡片检查 | 完成独立核查、合并去重和飞书回执处理。区分日报漏跑和暂不可读，待发送的恢复卡可在重启后继续处理。 | 重复运行、限流续发、回执不明、旧日期恢复待发和 DG 进程停止的隔离用例通过。无 Wealth 地址配置时可以预览和投递纯卡片。 |
-| 三、最小试发与正式单日验收 | 校准首版日报滞后时的超期判断，再启用一个获准的业务日。 | 卡片的时间、原因和业务日与日报一致。能查到投递回执，日报和生产任务继续正常运行。 |
+| 三、最小试发与正式单日验收 | 校准首版日报滞后时的超期判断，再手动核查一个获准的业务日。 | 账本记录读入的日报版本。有待发提醒时，卡片的时间、原因和业务日与日报一致，账本可读回投递结果。没有待发提醒时，飞书保持安静。 |
 
 前次单卡试发已确认飞书接收且群内可见。管理员另外批准用模拟数据把七种现有卡片各发一张，供群内查看样式。正式启用仍按阶段三的验收条件执行。 [试发记录](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial)
 
-启用前确认首个业务日、日报未生成的核查时点和目标群。日报检查拟沿用现有刷新节奏，启用前核对实际排队和执行耗时。机器人地址和签名密钥通过受限本机配置交接。 [专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
+启用定时发送前另行确认首个业务日、日报未生成的核查时点和目标群，按当时实际排队和执行耗时复核检查时点。定时发送获准后，机器人地址和签名密钥通过受限本机配置交接。 [专项 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md)
+
+本次使用已通过试发的目标群和正式机器人，在本机手动运行一轮。账本只记录 2026-12-11 的正式日报，待发卡片为零。原地址和签名密钥仅用于本次运行进程。 [单日运行与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
