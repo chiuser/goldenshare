@@ -5,7 +5,7 @@ import os
 import signal
 from collections import Counter
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from resource import RUSAGE_SELF, getrusage
 from shutil import disk_usage
@@ -116,7 +116,9 @@ def _candidate_preview(batch, view, items):
                 ):
                     if path.exists():
                         sizes[str(path)] = path.stat().st_size
-        for freqs in view.get("source_pages", {}).values():
+        for day, freqs in view.get("source_pages", {}).items():
+            if day not in items:
+                continue
             for pages in freqs.values():
                 for page in pages:
                     if page["path"] not in sizes:
@@ -346,7 +348,7 @@ def review_runs(batch, instance, jobs, selected, *, since=None):
     import dagster as dg
 
     filters = (
-        dg.RunsFilter(created_after=since)
+        dg.RunsFilter(created_after=since.astimezone(timezone.utc))
         if since
         else dg.RunsFilter(
             statuses=[

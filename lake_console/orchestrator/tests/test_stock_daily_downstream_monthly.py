@@ -1,7 +1,8 @@
-"""Monthly repair, isolated DuckDB and local_temp. Business examples from LLD §§25–30."""
+"""Monthly repair, isolated DuckDB and local_temp. Business examples from LLD §§25–31."""
 
 from contextlib import ExitStack, nullcontext
 from dataclasses import replace
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 
 import dagster as dg
@@ -35,8 +36,8 @@ def month(prepared, monkeypatch):
     manifest = batch.index()
     token = batch.prepare(work.digest(manifest))
     loaded, data = replace(batch, monthly=False).open_inputs(token)
-    assert loaded == batch and data == {DAY: entry}
-    return batch, token, entry
+    assert loaded == replace(batch, plan_dates=(DAY,)) and data == {DAY: entry}
+    return loaded, token, entry
 
 
 def test_scope(prepared):
@@ -141,6 +142,27 @@ def test_month_review(month, instance, monkeypatch):
         runs.append(run)
     assert reports[-1]["unexpected"] == [["another", "external", DAY]]
     assert reports[-1]["end"] >= reports[-1]["start"]
+
+
+def test_month_review_shanghai_start(month, instance):
+    b, _, _ = month
+    job = dg.define_asset_job("external_consumer").resolve(
+        dg.Definitions(assets=[]).resolve_asset_graph()
+    )
+    run = instance.create_run_for_job(job, tags={"dagster/partition": DAY})
+    # Use the SQL run store's actual UTC timestamp, independent of the CLI clock.
+    (record,) = instance.get_run_records(filters=dg.RunsFilter(run_ids=[run.run_id]))
+    created = record.create_timestamp
+
+    def review(start):
+        return cli.review_runs(b, instance, {job.name}, set(), since=start)
+
+    before = created - timedelta(seconds=1)
+    after = created + timedelta(seconds=1)
+    expected = [[run.run_id, "external_consumer", DAY]]
+    assert review(before.astimezone(timezone.utc)) == expected
+    assert review(before.astimezone(events.SHANGHAI)) == expected
+    assert review(after.astimezone(events.SHANGHAI)) == []
 
 
 def test_one_equivalent_one_new(month, lab, instance):
@@ -427,7 +449,7 @@ def _assert_summary_binding(instance, inputs, expected):
 
 def test_month_page_is_read_once(month, lab, monkeypatch):
     minutes = pilot.minutes
-    b = replace(month[0], dates=APRIL[:2])
+    b = replace(month[0], dates=APRIL[:2], plan_dates=APRIL[:2])
     p = b.staging / "multi.parquet"
     pilot.write(
         lab.db,
@@ -443,7 +465,16 @@ def test_month_page_is_read_once(month, lab, monkeypatch):
     manifest = {day: {"60": [page]} for day in b.dates}
     cache = minutes.MonthPages(b, manifest, [60])
     with pytest.raises(ValueError, match="超出"):
-        minutes.MonthPages(replace(b, dates=APRIL[:1]), manifest, [60])
+        minutes.MonthPages(
+            replace(b, dates=APRIL[:1], plan_dates=APRIL[:1]), manifest, [60]
+        )
+
+    def interrupt():
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        cache.select(lab.db, page, b.dates[0], {}, interrupt)
+    assert not list((b.directory / "pages").glob("*/slices.json"))
     path = cache.select(lab.db, page, b.dates[0], {}, pilot.noop)
     monkeypatch.setattr(minutes, "_read", lambda *_: pytest.fail("重复解码源页"))
     other = minutes.MonthPages(b, manifest, [60]).select(
@@ -453,6 +484,74 @@ def test_month_page_is_read_once(month, lab, monkeypatch):
     assert lab.db.execute(
         "SELECT trade_time::DATE::VARCHAR FROM read_parquet(?)", [str(other)]
     ).fetchall() == [(APRIL[1],)]
+
+
+def test_month_page_separate_starts(month, lab, monkeypatch):
+    # The real monthly plan and input.json layout from Batch.prepare. Only the
+    # file identity is consumed here, never the contents of the daily input.
+    minutes = pilot.minutes
+    b, sha, entry = month
+    frozen = work.read_json(b.directory / "plans" / f"{sha}.json")
+    days = {}
+    for day in APRIL[:3]:
+        daily = work.paths.silver_stock_daily_path(b.lake, day)
+        daily.parent.mkdir(parents=True, exist_ok=True)
+        daily.write_bytes(day.encode())
+        days[day] = dict(entry, version=work.io._identity(daily))
+        work.checkpoint(b.directory / day / "input.json", {"days": {day: days[day]}})
+    frozen["days"] = days
+    token = work.digest(frozen)
+    work.checkpoint(b.directory / "plans" / f"{token}.json", frozen)
+    page_path = b.staging / "shared.parquet"
+    pilot.write(
+        lab.db,
+        page_path,
+        " UNION ALL ".join(pilot.raw_sql(60).replace(DAY, d) for d in APRIL[:4]),
+    )
+    page = {
+        "path": str(page_path),
+        "sha256": work.io._digest(page_path),
+        "freq": 60,
+        "source": "000012.SZ",
+    }
+    later = dict(page, path=str(b.staging / "later.parquet"))
+    manifest = {d: {"60": [page]} for d in APRIL[:2]}
+    manifest[APRIL[2]] = {"60": [later]}
+
+    def start(day):
+        selected, items = replace(b, dates=(day,)).open_inputs(token)
+        cache = minutes.MonthPages(selected, manifest, [60])
+        assert set(cache.units) == {(day, 60)}
+        view = cli._files(selected, items, "minutes", (60,), False)
+        view["source_pages"] = manifest
+        preview = cli._candidate_preview(selected, view, items)
+        assert list(preview["preview"]["days"]) == [day]
+        return cache
+
+    first = start(APRIL[0])
+    assert not (b.directory / "pages").exists()
+    part = first.select(lab.db, page, APRIL[0], {}, pilot.noop)
+    assert sorted(p.stem for p in part.parent.glob("*.parquet")) == list(APRIL[:2])
+    assert not (b.directory / APRIL[1] / "minutes").exists()
+    second = start(APRIL[1])
+    with monkeypatch.context() as patch:
+        patch.setattr(minutes, "_read", lambda *_: pytest.fail("重复解码源页"))
+        patch.setattr(work.io, "_digest", lambda *_: pytest.fail("重复核验源页摘要"))
+        other = second.select(lab.db, page, APRIL[1], {}, pilot.noop)
+    assert lab.db.execute(
+        "SELECT trade_time::DATE::VARCHAR FROM read_parquet(?)", [str(other)]
+    ).fetchall() == [(APRIL[1],)]
+    for day in (APRIL[3], "2025-05-06"):
+        with pytest.raises(ValueError, match="超出"):
+            minutes.MonthPages(second.batch, {day: {"60": [page]}}, [60])
+    with pytest.raises(ValueError, match="超出"):
+        minutes.MonthPages(second.batch, manifest, [1])
+    other.write_bytes(b"damaged slice")
+    with pytest.raises(ValueError, match="版本已变化"):
+        second.select(lab.db, page, APRIL[1], {}, pilot.noop)
+    page_path.write_bytes(b"changed page")
+    with pytest.raises(ValueError, match="源页摘要不符"):
+        second.select(lab.db, page, APRIL[1], {}, pilot.noop)
 
 
 sample = turnover_lab.sample

@@ -58,6 +58,7 @@ class Batch:
     storage_id: str
     dates: tuple[str, ...]
     monthly: bool = False
+    plan_dates: tuple[str, ...] = ()
 
     @property
     def directory(self):
@@ -181,8 +182,10 @@ class Batch:
             or not set(self.dates) <= set(manifest["days"])
         ):
             raise ValueError("执行日期与冻结范围不符")
-        batch = replace(self, monthly=manifest.get("monthly", False))
-        scope = replace(batch, dates=tuple(manifest["days"])).scope()
+        monthly = manifest.get("monthly", False)
+        plan_dates = tuple(manifest["days"])
+        batch = replace(self, monthly=monthly, plan_dates=plan_dates if monthly else ())
+        scope = replace(batch, dates=plan_dates).scope()
         items = {}
         for day in self.dates:
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):

@@ -221,7 +221,7 @@ class PilotPages:
 
 
 class MonthPages:
-    """Index an approved page once, persisting only its selected trading days."""
+    """Slice shared pages for the frozen plan, but only build the requested units."""
 
     def __init__(self, batch, manifest, freqs):
         self.batch = batch
@@ -229,12 +229,16 @@ class MonthPages:
         self.dates = {}
         for day, by_freq in manifest.items():
             for f, pages in by_freq.items():
-                if day not in batch.dates or int(f) not in freqs:
+                if day not in batch.plan_dates or int(f) not in freqs:
                     raise ValueError("来源超出本批日期或频率")
-                self.units[day, int(f)] = pages
+                if day in batch.dates:
+                    self.units[day, int(f)] = pages
                 for page in pages:
-                    recovery.bounded_path(page["path"], batch.staging)
-                    self.dates.setdefault(page["path"], set()).add(day)
+                    key = (page["path"], page["sha256"])
+                    if key not in self.dates:
+                        recovery.bounded_path(page["path"], batch.staging)
+                        self.dates[key] = set()
+                    self.dates[key].add(day)
 
     def select(self, db, page, day, versions, cancel):
         path = Path(page["path"])
@@ -256,7 +260,8 @@ class MonthPages:
                 raise ValueError("源页超过原始分页合同")
             if state.get("source") != version:
                 state = {"source": version, "dates": {}}
-            for d in sorted(self.dates[str(path)] - state["dates"].keys()):
+            dates = self.dates[page["path"], page["sha256"]]
+            for d in sorted(dates - state["dates"].keys()):
                 cancel()
                 part = folder / (d + ".parquet")
                 db.execute(
