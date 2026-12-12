@@ -1,0 +1,496 @@
+"""THS member contract and real local-file integration with a scripted HTTP boundary."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from itertools import pairwise
+from types import SimpleNamespace
+
+import dagster as dg
+import pytest
+
+from orchestrator.defs.assets.ths_member import (
+    raw_tushare_ths_member,
+    silver_ths_member,
+)
+from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.checks.ths_member_checks import (
+    raw_tushare_ths_member_partition_contract_check,
+    silver_ths_member_partition_contract_check,
+)
+from orchestrator.defs.daily_data_audit.evidence import (
+    find_audit_changes,
+    load_evidence,
+)
+from orchestrator.defs.daily_data_audit.registry import targets_for_day
+from orchestrator.defs.daily_data_audit.summary import make_summary
+from orchestrator.defs.io import ths_index
+from orchestrator.defs.io import ths_member as io
+from orchestrator.defs.io import ths_member_download as download
+from orchestrator.defs.jobs.ths_member import raw_ths_member_update_job
+from orchestrator.defs.partitions import (
+    cn_a_ths_index_trade_days,
+    cn_a_ths_member_trade_days,
+)
+from orchestrator.defs.paths import (
+    raw_ths_member_path,
+    silver_ths_index_path,
+    silver_ths_member_path,
+)
+from orchestrator.defs.resources import DuckDBResource
+from orchestrator.defs.run_contracts import ths_index as listing
+from orchestrator.defs.run_contracts import ths_member as contract
+from orchestrator.defs.sensors.ths_member_sensor import (
+    evaluate_ths_member,
+    raw_ths_member_update_job_sensor,
+    ths_member_trade_day_partition_sensor,
+)
+from orchestrator.tushare_download import (
+    DownloadError,
+    DownloadErrorCode,
+    DownloadMode,
+    DownloadTask,
+)
+from orchestrator.tushare_download.download_models import (
+    AttemptFailure,
+    SourcePage,
+    SourceRecord,
+)
+from tests import test_ths_index as index_support
+from tests.test_ths_index import AT, DATE, DAY, isolated_definitions, scripted
+
+member_lake = index_support.lake
+
+# Tushare docs 259/261, 2026-12-12 real sample includes nulls and 700320.TI
+# returned no rows despite a positive displayed count. Dates, weight and codes
+# below deliberately exercise synthetic boundaries absent from today's feed.
+FIELDS = ("ts_code", "con_code", "con_name", "weight", "in_date", "out_date", "is_new")
+BOARDS = [
+    ("A.TI", "甲", None, "A", "20261211", "N"),
+    ("B.TI", "乙", 9, "A", None, "I"),
+    ("700320.TI", "能源Ⅱ(A股)", 87, "A", "20111230", "I"),
+    ("Z.TI", "丙", 0, "A", None, "BB"),
+    ("H.TI", "港", 1, "HK", None, "N"),
+    ("U.TI", None, None, None, None, None),
+]
+FIRST = ("A.TI", "920113.BJ", "邦泽创科", None, None, None, "Y")
+SECOND = ("B.TI", "920113.BJ", "旧名", Decimal("0.123456"), "20200102", "20261210", "N")
+MARKET = [
+    FIRST,
+    SECOND,
+    ("H.TI", *FIRST[1:]),
+    ("U.TI", *FIRST[1:]),
+    ("X.TI", *FIRST[1:]),
+]
+EMPTY = ["700320.TI", "Z.TI"]
+
+
+def client(monkeypatch, answer):
+    calls = scripted(monkeypatch, answer)
+    clock = download.TushareDownloader.load()._clock
+    monkeypatch.setattr(download, "monotonic", clock.monotonic)
+    monkeypatch.setattr(download, "sleep", clock.sleep)
+    monkeypatch.setattr(download, "now", lambda: AT)
+    return calls, clock
+
+
+def reply(req, _):
+    if req.api_name == "ths_index":
+        return BOARDS
+    return [] if "ts_code" in dict(req.params) else MARKET
+
+
+def board_version(db, root, boards=BOARDS):
+    path = silver_ths_index_path(root, DAY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db.sql(
+        "SELECT unnest(?::VARCHAR[]) AS ts_code,unnest(?::VARCHAR[]) AS exchange",
+        params=[[r[0] for r in boards], [r[3] for r in boards]],
+    ).write_parquet(str(path))
+    return {
+        "file_sha256": io.fingerprint(path),
+        "audit_file_version": stat_version(path),
+    }
+
+
+def publish(db, root, upstream, raw=None, op="first", cancelled=lambda: False):
+    return io.publish(
+        db,
+        root,
+        op,
+        DAY,
+        upstream,
+        raw_info=raw,
+        cancelled=cancelled,
+        log=lambda _: None,
+    )
+
+
+def test_cost_full_page_empty_tail_cross_session_retry(monkeypatch):
+    times = []
+
+    def respond(req, attempt):
+        times.append(clock.seconds)
+        args = dict(req.params)
+        if attempt == 1 and (
+            args.get("offset") == 6000 or args.get("ts_code") == "Z.TI"
+        ):
+            return AttemptFailure(DownloadErrorCode.RATE_LIMIT)
+        if args.get("offset") == 0 and "ts_code" not in args:
+            return [("A.TI", str(i), None, None, None, None, "Y") for i in range(6000)]
+        return []
+
+    calls, clock = client(monkeypatch, respond)
+    worker = download.MemberDownload(DAY, lambda: False, lambda _: None)
+    assert len(worker.market().records) == 6000
+    assert [key for key, _ in worker.confirm(EMPTY)] == EMPTY
+    assert all(r.fields == FIELDS and r.api_name == "ths_member" for r in calls)
+    assert [dict(r.params) for r in calls] == [
+        {"limit": 6000, "offset": 0},
+        {"limit": 6000, "offset": 6000},
+        {"limit": 6000, "offset": 6000},
+        {"ts_code": "700320.TI", "limit": 6000, "offset": 0},
+        {"ts_code": "Z.TI", "limit": 6000, "offset": 0},
+        {"ts_code": "Z.TI", "limit": 6000, "offset": 0},
+    ]
+    assert times == pytest.approx([0, 0.3, 1.3, 1.6, 1.9, 2.9])
+
+
+def test_forbidden_dates_filters_and_cancel(monkeypatch):
+    calls, _ = client(monkeypatch, reply)
+    for task in [
+        DownloadTask("ths_member", DownloadMode.BY_POINT, points=(DAY,)),
+        DownloadTask("ths_member", DownloadMode.SNAPSHOT, filters={"ts_code": "A.TI"}),
+    ]:
+        with (
+            pytest.raises(DownloadError),
+            download.TushareDownloader.load().download(task) as stream,
+        ):
+            next(stream)
+    with pytest.raises(InterruptedError):
+        download.MemberDownload(DAY, lambda: True, lambda _: None).market()
+    assert calls == []
+    calls, _ = client(monkeypatch, lambda *_: [FIRST] * 6000)
+    with pytest.raises(DownloadError) as caught:
+        download.MemberDownload(DAY, lambda: bool(calls), lambda _: None).market()
+    assert caught.value.code == DownloadErrorCode.CANCELLED
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "single,reason", [("700320.TI", "单查有行"), ("H.TI", "错误板块")]
+)
+def test_missing_board_requires_successful_empty_only(
+    member_lake, monkeypatch, single, reason
+):
+    calls, _ = client(
+        monkeypatch,
+        lambda req, n: (
+            [(single, *FIRST[1:])] if "ts_code" in dict(req.params) else MARKET
+        ),
+    )
+    with DuckDBResource().connect() as db, pytest.raises(ValueError, match=reason):
+        publish(db, member_lake, board_version(db, member_lake))
+    assert len(calls) == 2 and not raw_ths_member_path(member_lake, DAY).exists()
+
+
+def test_sixth_page_equal_size_duplicate_outside_target(member_lake, monkeypatch):
+    # Page six repeats one excluded board key instead of a distinct member.
+    def respond(req, _):
+        offset = dict(req.params)["offset"]
+        page = [
+            ("H.TI", str(i), None, None, None, None, "Y")
+            for i in range(offset, min(offset + 6000, 36000))
+        ]
+        if offset == 30000:
+            page[-1] = ("H.TI", "0", None, None, None, None, "Y")
+        return page
+
+    calls, _ = client(monkeypatch, respond)
+    with DuckDBResource().connect() as db, pytest.raises(ValueError, match="组合键"):
+        publish(db, member_lake, board_version(db, member_lake))
+    assert [dict(r.params)["offset"] for r in calls] == list(range(0, 36001, 6000))
+    assert not raw_ths_member_path(member_lake, DAY).exists()
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        (("A.TI", "", None, None, None, None, "Y"), "组合键"),
+        (("A.TI", "000001.SZ", None, Decimal("1.2345678"), None, None, "Y"), "无损"),
+        (("A.TI", "000001.SZ", None, 1000000, None, None, "Y"), "无损"),
+        (SourcePage(FIELDS[:3], (SourceRecord(FIELDS[:3], FIRST[:3], 0),)), "字段"),
+    ],
+)
+def test_reject_bad_source(member_lake, monkeypatch, bad, reason):
+    client(monkeypatch, lambda *_: bad if isinstance(bad, SourcePage) else [bad])
+    with DuckDBResource().connect() as db, pytest.raises(ValueError, match=reason):
+        publish(db, member_lake, board_version(db, member_lake))
+    assert not raw_ths_member_path(member_lake, DAY).exists()
+
+
+def test_resume_empty_confirmations_and_rename(member_lake, monkeypatch):
+    def interrupted(req, attempt):
+        if dict(req.params).get("ts_code") == "Z.TI":
+            return AttemptFailure(DownloadErrorCode.SOURCE_PROTOCOL)
+        return reply(req, attempt)
+
+    calls, _ = client(monkeypatch, interrupted)
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake)
+        with pytest.raises(DownloadError):
+            publish(db, member_lake, info)
+        assert len(calls) == 3 and not raw_ths_member_path(member_lake, DAY).exists()
+        monkeypatch.setattr(download, "now", lambda: AT + timedelta(days=1))
+        with pytest.raises(ValueError, match="当日"):
+            publish(db, member_lake, info)
+        assert len(calls) == 3
+        calls, _ = client(monkeypatch, reply)
+        original = ths_index.replace_file
+
+        def after_replace(candidate, target):
+            original(candidate, target)
+            raise InterruptedError
+
+        with monkeypatch.context() as m:
+            m.setattr(ths_index, "replace_file", after_replace)
+            with pytest.raises(InterruptedError):
+                publish(db, member_lake, info)
+        assert [dict(r.params)["ts_code"] for r in calls] == ["Z.TI"]
+        raw = raw_ths_member_path(member_lake, DAY)
+        inode = raw.stat().st_ino
+        monkeypatch.setattr(download, "now", lambda: AT + timedelta(days=1))
+        _, proof = publish(db, member_lake, info)
+        assert raw.stat().st_ino == inode and proof["empty_codes"] == EMPTY
+        publish(db, member_lake, info, proof)
+        assert len(calls) == 1
+        with pytest.raises(ValueError, match="原运行"):
+            publish(db, member_lake, info, op="other")
+        with pytest.raises(ValueError, match="列表版本"):
+            publish(db, member_lake, {**info, "file_sha256": "other"})
+
+
+def test_cover_all_without_extra_queries_and_exact_value_comparison(
+    member_lake, monkeypatch
+):
+    rows = [FIRST, SECOND, ("A.TI", "000001.SZ", "新增", 0, None, None, None)]
+    calls, _ = client(monkeypatch, lambda *_: rows)
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake, BOARDS[:2])
+        raw, proof = publish(db, member_lake, info)
+        assert len(calls) == 1 and proof["empty_codes"] == []
+        silver, _ = publish(db, member_lake, info, proof)
+        bad = member_lake.parent / "bad.parquet"
+        io.read(db, silver).project(
+            "ts_code,con_code,'错' as con_name,weight,in_date,out_date,is_new"
+        ).write_parquet(str(bad))
+        with pytest.raises(ValueError, match="七列"):
+            io.validate_file(db, bad, proof, {"A.TI", "B.TI"}, raw=raw)
+        with pytest.raises(ValueError, match="空板块"):
+            io.validate_file(db, raw, proof, {"A.TI", "B.TI", "Z.TI"})
+
+
+def definitions(root):
+    base = isolated_definitions(root)
+    return dg.Definitions(
+        assets=[*base.assets, raw_tushare_ths_member, silver_ths_member],
+        asset_checks=[
+            *base.asset_checks,
+            raw_tushare_ths_member_partition_contract_check,
+            silver_ths_member_partition_contract_check,
+        ],
+        jobs=[*base.jobs, raw_ths_member_update_job],
+        sensors=[
+            *base.sensors,
+            raw_ths_member_update_job_sensor,
+            ths_member_trade_day_partition_sensor,
+        ],
+        resources=base.resources,
+    )
+
+
+def test_same_day_dependency_delivery_and_daily_audit(
+    member_lake, monkeypatch, tmp_path
+):
+    calls, _ = client(monkeypatch, reply)
+    defs = definitions(member_lake)
+    dg.Definitions.validate_loadable(defs)
+    assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
+    keys = {"raw_tushare_ths_member", "silver_ths_member"}
+
+    def targets():
+        return tuple(
+            t for t in targets_for_day(DATE, {DATE: True}) if t.asset_key in keys
+        )
+
+    assert len(targets()) == 2 and all(not t.requires_update for t in targets())
+    monkeypatch.setattr(listing, "FIRST_DAY", DATE)
+    monkeypatch.setattr(contract, "FIRST_DAY", DATE)
+    assert all(t.requires_update and t.exact_as_of for t in targets())
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        ctx = SimpleNamespace(
+            instance=instance, resources=SimpleNamespace(**defs.resources)
+        )
+        assert evaluate_ths_member(
+            ctx, AT + timedelta(days=1), register=True
+        ).skip_reason
+        req = evaluate_ths_member(ctx, AT, register=True)
+        assert req.dynamic_partitions_requests[0].partition_keys == [DAY]
+        instance.add_dynamic_partitions(cn_a_ths_member_trade_days.name, [DAY])
+        assert "等待同日" in str(evaluate_ths_member(ctx, AT).skip_reason)
+        assert not calls
+        instance.add_dynamic_partitions(cn_a_ths_index_trade_days.name, [DAY])
+        assert (
+            defs.resolve_job_def("raw_ths_index_update_job")
+            .execute_in_process(instance=instance, partition_key=DAY)
+            .success
+        )
+        assert evaluate_ths_member(ctx, AT).run_requests[0].partition_key == DAY
+        before = make_summary(
+            DATE, datetime.now(contract.SHANGHAI) - timedelta(seconds=1), targets(), {}
+        )
+        job = defs.resolve_job_def("raw_ths_member_update_job")
+        assert job.execute_in_process(instance=instance, partition_key=DAY).success
+        assert [r.api_name for r in calls] == [
+            "ths_index",
+            "ths_member",
+            "ths_member",
+            "ths_member",
+        ]
+        assert [dict(r.params).get("ts_code") for r in calls] == [None, None, *EMPTY]
+        assert "已交付" in str(evaluate_ths_member(ctx, AT).skip_reason)
+        with DuckDBResource().connect() as db:
+            raw = io.read(db, raw_ths_member_path(member_lake, DAY))
+            silver = io.read(db, silver_ths_member_path(member_lake, DAY))
+            assert tuple(raw.columns) == tuple(silver.columns) == FIELDS
+            assert raw.order("ts_code").fetchall() == [FIRST, SECOND]
+            assert silver.order("ts_code").fetchall() == [
+                FIRST,
+                (*SECOND[:4], date(2020, 1, 2), date(2026, 12, 10), "N"),
+            ]
+        at = max(datetime.now(contract.SHANGHAI), AT) + timedelta(days=1)
+        changes = find_audit_changes(
+            instance,
+            targets(),
+            {r["scope"]["asset_key"]: r for r in before["rows"]},
+            DATE,
+            at,
+        )
+        assert set(changes) == keys
+        evidence = load_evidence(instance, targets(), DATE, at)
+        result = make_summary(
+            DATE, at, targets(), evidence, previous=before, changed=changes
+        )
+        for row in result["rows"]:
+            assert row["update"]["status"] == "updated"
+            assert row["completeness"]["status"] == "complete"
+            assert (
+                row["completeness"]["actual_count"]
+                == row["completeness"]["expected_count"]
+                == 4
+            )
+        rawmeta = evidence[
+            contract.RAW_ASSET
+        ].materialization.asset_materialization.metadata
+        assert [
+            rawmeta[f"goldenshare/{k}"].value
+            for k in (
+                "market_rows",
+                "other_market_rows",
+                "unknown_market_rows",
+                "unlisted_rows",
+                "nonempty_boards",
+                "empty_boards",
+                "unfinished_boards",
+            )
+        ] == [5, 1, 1, 1, 2, 2, 0]
+        evidence[contract.SILVER_ASSET].checks.clear()
+        after = make_summary(DATE, at, targets(), evidence)
+        assert (
+            next(
+                r
+                for r in after["rows"]
+                if r["scope"]["asset_key"] == contract.SILVER_ASSET
+            )["completeness"]["status"]
+            == "pending"
+        )
+        assert len(calls) == 4
+
+
+def test_callbacks_take_time_but_cannot_shorten_next_request_interval(monkeypatch):
+    sent = []
+
+    def respond(req, number):
+        sent.append(clock.seconds)
+        return [FIRST] * 6000 if len(sent) < 3 else []
+
+    _, clock = client(monkeypatch, respond)
+
+    def log(message):
+        if len(sent) == 1:
+            clock.sleep(0.2)
+
+    download.MemberDownload(DAY, lambda: False, log).market()
+    assert all(round(b - a, 6) >= 0.3 for a, b in pairwise(sent))
+
+
+def test_same_day_complete_raw_not_allowed_to_use_replaced_list(
+    member_lake, monkeypatch
+):
+    client(monkeypatch, reply)
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake)
+
+        def replace_list(message):
+            if "待单查" in message:
+                silver_ths_index_path(member_lake, DAY).touch()
+
+        with pytest.raises(ValueError, match="列表版本"):
+            io.publish(
+                db,
+                member_lake,
+                "first",
+                DAY,
+                info,
+                raw_info=None,
+                cancelled=lambda: False,
+                log=replace_list,
+            )
+        assert not raw_ths_member_path(member_lake, DAY).exists()
+
+
+def test_market_restart_begins_at_zero_not_interrupted_offset(member_lake, monkeypatch):
+    def fail_on_second(req, n):
+        return (
+            [FIRST] * 6000
+            if dict(req.params)["offset"] == 0
+            else AttemptFailure(DownloadErrorCode.SOURCE_PROTOCOL)
+        )
+
+    calls, _ = client(monkeypatch, fail_on_second)
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake, BOARDS[:2])
+        with pytest.raises(DownloadError):
+            publish(db, member_lake, info)
+        assert [dict(c.params)["offset"] for c in calls] == [0, 6000]
+        calls, _ = client(monkeypatch, reply)
+        publish(db, member_lake, info)
+        assert [dict(c.params)["offset"] for c in calls] == [0]
+
+
+def test_independent_board_comparison_is_needed_for_unique_but_incomplete_input(
+    member_lake, monkeypatch
+):
+    # Missing one member of a nonempty board leaves no evidence in daily checks.
+    independent = [
+        FIRST,
+        SECOND,
+        ("A.TI", "000001.SZ", "另一成员", None, None, None, "Y"),
+    ]
+    calls, _ = client(monkeypatch, lambda *_: [SECOND, FIRST])
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake, BOARDS[:2])
+        raw, proof = publish(db, member_lake, info)
+        assert proof["nonempty_boards"] == 2 and len(calls) == 1
+        assert set(independent) - set(io.read(db, raw).fetchall()) == {independent[2]}

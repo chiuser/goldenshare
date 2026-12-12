@@ -158,19 +158,36 @@ def publish(db, root, operation, day, *, raw_info, cancelled, progress):
             )
             save_record(checkpoint, info)
 
-        if target.exists():
-            if fingerprint(target) != info["file_sha256"]:
-                raise ValueError(f"{day} 同花顺板块列表目标文件版本冲突")
-            validate_file(db, target, info["source_rows"], raw=raw if silver else None)
-        else:
-            if info["published"] or fingerprint(candidate) != info["file_sha256"]:
-                raise ValueError(f"{day} 同花顺板块列表候选文件与记录不一致")
-            if cancelled():
-                raise InterruptedError(f"{day} 同花顺板块列表发布已取消")
-            replace_file(candidate, target)
-            if fingerprint(target) != info["file_sha256"]:
-                raise ValueError(f"{day} 同花顺板块列表发布后摘要不符")
-        if not info["published"]:
-            info["published"] = True
-            save_record(checkpoint, info)
-        return target, info
+        return promote_snapshot(
+            checkpoint,
+            info,
+            candidate,
+            target,
+            cancelled,
+            f"{day} 同花顺板块列表",
+            lambda: validate_file(
+                db, target, info["source_rows"], raw=raw if silver else None
+            ),
+        )
+
+
+def promote_snapshot(
+    checkpoint, info, candidate, target, cancelled, label, validate_existing
+):
+    """Finish a checked THS snapshot, including a rename interrupted before accounting."""
+    if target.exists():
+        if fingerprint(target) != info["file_sha256"]:
+            raise ValueError(f"{label}目标文件版本冲突")
+        validate_existing()
+    else:
+        if info["published"] or fingerprint(candidate) != info["file_sha256"]:
+            raise ValueError(f"{label}候选文件与记录不一致")
+        if cancelled():
+            raise InterruptedError(f"{label}发布已取消")
+        replace_file(candidate, target)
+        if fingerprint(target) != info["file_sha256"]:
+            raise ValueError(f"{label}发布后摘要不符")
+    if not info["published"]:
+        info["published"] = True
+        save_record(checkpoint, info)
+    return target, info

@@ -85,6 +85,9 @@ cn_major_index_quantitative_structure_trade_days = dg.DynamicPartitionsDefinitio
 cn_a_ths_index_trade_days = dg.DynamicPartitionsDefinition(
     name="cn_a_ths_index_trade_days"
 )
+cn_a_ths_member_trade_days = dg.DynamicPartitionsDefinition(
+    name="cn_a_ths_member_trade_days"
+)
 cn_a_dc_index_trade_days = dg.DynamicPartitionsDefinition(
     name="cn_a_dc_index_trade_days"
 )

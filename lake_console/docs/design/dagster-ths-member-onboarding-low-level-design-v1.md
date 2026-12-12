@@ -1,19 +1,19 @@
 # DG 同花顺板块成分低层设计 v1
 
-2026-12-12 评审稿 · `ths_member` · [接入方案](dagster-ths-member-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0261_同花顺概念板块成分.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=261)
+2026-12-12 开发及隔离验收记录 · `ths_member` · [接入方案](dagster-ths-member-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0261_同花顺概念板块成分.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=261)
 
-## 1. 拟新增的资产与调用链
+## 1. 资产与调用链
 
-本稿用于评审同花顺板块成分的独立接入，尚未注册资产。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
+同花顺板块成分两层资产已在代码中登记。路径相对 [orchestrator](../../orchestrator/src/orchestrator)。复用[每日涨跌停名单](dagster-limit-list-d-onboarding-low-level-design-v1.md)的下载、单日文件和作业组织方式，按本数据集定义日期与覆盖。只写 Raw 和 Silver，不生成 Gold，不改 Prod、现有 API 或前端。
 
-| 位置 | 拟实现的职责 |
+| 位置 | 实现职责 |
 | --- | --- |
 | [下载合同](../../orchestrator/src/orchestrator/tushare_download/contracts/limit_list_d.py)同目录 `ths_member.py`、`contracts/__init__.py`、`dataset_transport_mapping.py` | 登记 `ths_member`、固定字段和模式，绑定 `http_pro`。沿用现有连接配置和重试策略，不切换 SDK |
 | [资产目录](../../orchestrator/src/orchestrator/defs/catalog/lake_assets.py)、`defs/run_contracts/ths_member.py`、`defs/paths.py` | 在 `board` 组、`QUOTE_DATA` 域登记 `raw_tushare_ths_member` 和 `silver_ths_member`，逐层登记来源、列、键、分区模型、检查、性能说明 |
 | `defs/partitions.py` 和 [板块分区注册参考](../../orchestrator/src/orchestrator/defs/sensors/dc_board_partition_sensor.py) | 独立动态分区 `cn_a_ths_member_trade_days`，用交易日历注册范围内的 ISO 日期。分区存在只证明该日期已登记 |
 | `defs/{assets,io,jobs}/ths_member.py`、`defs/checks/ths_member_checks.py`、`defs/sensors/ths_member_sensor.py`、`definitions.py` | 前置为同日 `silver_ths_index` 及其通过的检查。`raw_ths_member_update_job` 只更新目标日两层。各层资产名加 `_partition_contract_check`，与资产使用相同分区，Raw 检查通过后再生成 Silver |
 
-正式文件拟为 `/Volumes/datasource/data_lake/{raw,silver}/board/ths_member/snapshot_date=YYYY-MM-DD/part-000.parquet`。每层每天一个文件。`snapshot_date` 只在路径和元数据表示采集日，不给源记录加虚构交易日。用 `hive_partitioning=false` 验证实际列。
+正式文件路径为 `/Volumes/datasource/data_lake/{raw,silver}/board/ths_member/snapshot_date=YYYY-MM-DD/part-000.parquet`。每层每天一个文件。`snapshot_date` 只在路径和元数据表示采集日，不给源记录加虚构交易日。用 `hive_partitioning=false` 验证实际列。
 
 ### 公共下载组件
 
@@ -92,7 +92,7 @@
 
 ## 4. 调度、交付和恢复
 
-以批准的首次应采日期为起点，只能在当天请求最新值。跨日仅能使用当日已完整保存的源材料重建，不能补发历史源请求。拟设 `raw_ths_member_update_job_sensor` 和分区注册传感器，初始均为 STOPPED。参照[现有日更判断](../../orchestrator/src/orchestrator/defs/sensors/limit_list_d_sensor.py#L105)，只查目标日期、上游、两层交付状态和已有运行。已完成则跳过，部分交付或已有失败运行则指向该日恢复。通过 `build_asset_update_run_key` 以 `raw_ths_member` 和日期生成运行键，`build_run_request` 绑定分区。游标说明目标日和触发或跳过原因，不充当完成证明。
+以批准的首次应采日期为起点，只能在当天请求最新值。跨日仅能使用当日已完整保存的源材料重建，不能补发历史源请求。已定义 `raw_ths_member_update_job_sensor` 和分区注册传感器 `ths_member_trade_day_partition_sensor`，初始均为 STOPPED。参照[现有日更判断](../../orchestrator/src/orchestrator/defs/sensors/limit_list_d_sensor.py#L105)，只查目标日期、上游、两层交付状态和已有运行。已完成则跳过，部分交付或已有失败运行则指向该日恢复。通过 `build_asset_update_run_key` 以 `raw_ths_member` 和日期生成运行键，`build_run_request` 绑定分区。游标说明目标日和触发或跳过原因，不充当完成证明。
 
 按[性能治理](dagster-data-pipeline-performance-governance.md)把每次运行的候选文件单独存入 `/Volumes/datasource/data_lake_staging`。提交前核对实际字段、分区、键、行数及下述业务条件。同一文件系统逐文件 `os.replace()`，逐文件记录路径、版本、计数和完成状态。两层分别提交。中断后先对照实际文件和记录，已替换但没记账的先验文件，仅恢复未完成部分。已通过的 Raw 可供 Silver 重做，检查或事件缺失单独处理。显示中文数据集名、日期、当前阶段、进度、请求及重试数、耗时、输入输出行数和失败位置。
 
@@ -129,4 +129,44 @@
 
 隔离读回每个样本使用一个 DuckDB 连接，分阶段计时为解析已取得的源响应和准备独立预期、建连并用 `unnest` 显式类型写 Raw、读回比对、`strptime` 转日期写 Silver、读回。各阶段各执行一次写或读，读回关闭 Hive 路径推断。逐列比对无差异，读回后 `duckdb_memory()` 的临时存储为零。峰值为同进程累计值，单文件样本的均值和最大值相同。未计网络或正式调度，不作时限承诺。
 
-仅板块 `883957.TI` 的 5,585 行。各阶段依次 6.93、52.46、3.29、2.91、2.56 毫秒。两层均为 78,027 字节。读回后连接占用 90,112 字节，进程累计峰值 154.70 MiB。权重、纳入和剔除日期全空，不能据此确认非空权重精度或全市场写入成本。成分编码前补齐整批验证。
+仅板块 `883957.TI` 的 5,585 行。各阶段依次 6.93、52.46、3.29、2.91、2.56 毫秒。两层均为 78,027 字节。读回后连接占用 90,112 字节，进程累计峰值 154.70 MiB。权重、纳入和剔除日期全空，不能据此确认非空权重精度或全市场写入成本。后续整批试算见下文。
+
+## 板块成分开发前复核与实现位置
+
+- [公共下载入口](../../orchestrator/src/orchestrator/tushare_download/download_api.py)使用 [PageDownloader](../../orchestrator/src/orchestrator/tushare_download/page_download.py) 的 `_fetch` 逐页请求，成功页在提交下一页前同步触发进度回调。重试回调提供组件退避秒数。沿用公共 API，`io/ths_member_download.py` 在首个单元、后续满页和逐个补查单元共用单调时钟，按 60/200 秒的间隔扣除已花时间。重试交给组件，下一次等待从预计重试时刻起算。只控制本次作业，不代表其他客户端共享令牌的总量保证。每页、每次重试及提升前检查取消。全市场单元未完整保存则同日重取整批，禁止从偏移量拼接。
+- `asset_guards/ths_snapshot.py` 复用列表已有的单日文件、物化与成功检查绑定逻辑。列表与成分按相同键映射独立分区。成分只等同日 Silver 列表，运行时绑定其版本，读取当日列表投影一次供本步骤使用。两组传感器共用单日查询与游标逻辑，保留原列表入口，成分分区登记和日更分别使用 `index_topic / partition / partition_registration`、`index_topic / raw_silver / asset_update`。开市日及首次应交付日独立判定。
+- `io/ths_member.py` 在同日独占锁内使用根运行编号定位 staging。全市场完整响应按列绑定到 DuckDB，先核对全部七列与全市场组合键，再以当日目录区分 A 股、其他市场、市场未标明及目录外。只保留本次暂存源文件和逐文件检查点，补查成功才持久化对应空代码。重新打开已存源文件验证指纹及列表版本。空板块确认未完且跨日则停止。全部确认完成后允许跨日仅用原材料重建。候选逐键逐列核对后同设备原子提升，替换后未记账则对照摘要补记账。与列表共用提升及版本核对逻辑，无关运行不能覆盖旧交付。
+- [每日审计](dagster-daily-data-audit-low-level-design-v1.md)的 `registry.py` 和 `summary.py` 为两层采用列表相同的按采集日核验和缺失判断。检查绑定同日列表、成分 Raw 及相应文件版本，记录目标、有行、确认空、未完成数量。日审计只用同版证据，不回源，缺证据和到期未交付分别处理。
+- [Dagster 分区](https://docs.dagster.io/guides/build/partitions-and-backfills)、[资产检查](https://docs.dagster.io/guides/test/asset-checks)、[资源](https://docs.dagster.io/guides/build/external-resources)和 [Tushare 文档](https://tushare.pro/document/2?doc_id=261)与本地合同交叉核对。CodeGraph 的 explore、impact、callers、callees 和源码核对覆盖列表交付、成分上下游、传感器与两层检查、日审计刷新和通知筛选。目录与运行合同测试同步更新，不变更 Prod、前端、公共下载器或已有入口的运行方式。
+
+### 编码前隔离试算
+
+真实列表 2,517 行，实际抽查 883957.TI 返回 5,585 行，700320.TI 为空。其余板块按上次统计数量合成映射，只用于验证规模与处理流程。将 5,585 行连同 1,609 个板块的 306,406 条模拟关系、29,589 条其他市场关系和 104 条目录外关系组成 341,684 行。A 股 311,991 行，按当次规模设置 56 个空板块。该样本重复使用证券明细，文件压缩率不能推算正式磁盘容量。
+
+| 步骤 | 试算与预算 |
+| --- | --- |
+| 公共组件与限速 | 隔离传输、可控时钟，57 页和 56 次补查，第六页与首次补查各注入一次限流。共 115 次，两个偏移均原样重试，首尾相距 35.6 模拟秒，最小间隔 0.3 秒。测试进程至此耗时 2.04 秒，不含真实网络 |
+| 列绑定与筛选 | 一个隔离 DuckDB 连接，七列转为有类型的表，含模拟下载累计 3.0434 秒。一次全批重复键核对与目录关联、写筛选样本 0.0420 秒 |
+| 读回及验收 | 读回、比对、两层写入 0.0954 秒，末次 Silver 对照 0.0581 秒。三份筛选后样本均为 213,652 字节，进程峰值 872.8 MiB，末次连接统计占用 29,562,880 字节，临时存储为零。正式实现将全市场留在 staging 以便续跑，最终文件大小和时间另测 |
+| 中断及最终检查 | 仍按一个采集日执行。已完整保存源批次时仅补查剩下的板块，已确认空的不再请求。完整原材料可用后再执行不请求源。补记账只读相应检查点与当天文件。最后按当日目录及两层内容对照，不扫历史。测试覆盖部分确认、版本变化、跨日、替换后中断和正常重放 |
+
+## 开发后独立复核
+
+| 要求 | 代码与实证 |
+| --- | --- |
+| 复用下载、实际请求范围 | [源合同](../../orchestrator/src/orchestrator/tushare_download/contracts/ths_member.py)、[取数](../../orchestrator/src/orchestrator/defs/io/ths_member_download.py)经原注册表与 `http_pro`。无时点、区间、证券筛选和拼接代码输入。以同一客户端先取 `SNAPSHOT`，然后按需取 `BY_OBJECT`。公共组件保留原参数、重试与分页实现 |
+| 时序与依赖 | [传感器](../../orchestrator/src/orchestrator/defs/sensors/ths_member_sensor.py)和[资产](../../orchestrator/src/orchestrator/defs/assets/ths_member.py)都验证同日 Silver 列表的版本和成功检查，独立动态分区通过同键映射关联。未指定首日不采集，两个传感器均为 STOPPED。[任务](../../orchestrator/src/orchestrator/defs/jobs/ths_member.py)只选择成分两层及检查 |
+| 排重和范围 | [文件处理](../../orchestrator/src/orchestrator/defs/io/ths_member.py)核对全市场组合键后才筛选。第六页以第一页的非 A 股键等量替换一行，测试确认拒绝交付。单个成员可跨板块，板块可跨页重现。分开记录其他市场、市场未知和目录外行数。七列中空值原样保留，非空权重用人工边界值确认可精确表示，超限拒绝，真实非空样本仍缺 |
+| 恢复 | 全市场第二页中断后从零开始。第二个无行板块单查中断后，已完成的全市场和第一个板块均不重取。隔日只允许完整材料重建。模拟替换后中断，验证同一根运行重放不重复替换。列表文件变动、已有无关运行文件、错板和单查有行均阻止交付 |
+| 审计 | [检查](../../orchestrator/src/orchestrator/defs/checks/ths_member_checks.py)核对输入、物化和文件摘要。成分 Raw、Silver 在每日审计中单独判定。确认空与有行板块互斥且覆盖当日目标。隔离事件库验证迟到刷新、同版成功与缺检查时待核验。每日单路输入中若某板块只有一只成分漏发且没有其他重复，无法独立识别，测试保留这个反例 |
+| 限速 | 首轮慢日志反例复现了进度日志占用下一次请求间隔的问题。将限速时间记录移至回调末尾后，模拟 0.2 秒的单次日志延迟，下一页不会提前。满页后空页、跨会话、跨板块以及重试原位均通过。[专项测试](../../orchestrator/tests/test_ths_member.py)使用隔离传输，不访问正式凭据 |
+
+### 整批回放与边界
+
+在临时目录和独立 Dagster 实例创建合成开市日，替换 HTTP 连接，保留真实公共请求编码、JSON 解析、内存核算、类型转换、候选提升、两层检查以及每日审计。使用上节等规模合成样本，额外从独立输入按键排序逐列比对两份 Parquet。57 页和 56 次补查的全部偏移及代码与预期一致，未发额外请求。每层各有 311,991 个不同组合键、1,610 个有行板块，另有 56 个已确认空板块。两层每日审计均为已更新、齐备，覆盖 1,666 个目标板块。
+
+一次回放中，成分作业 9.416 秒，事件查询及刷新 0.0116 秒，至逐字段独立比对结束总计 9.762 秒。限速用可控时钟，首尾间隔 33.6 模拟秒，未计真实等待或网络。全市场临时文件 228,001 字节，两层各 213,652 字节，进程峰值 1,189.50 MiB，含样本构造和独立比对。板块成分只写当日两份正式分区的设计不变。上述数据不能当作正式运行时间或容量承诺。
+
+定向测试 108 项通过，含成分 16 项和列表 12 项。专用隔离启动器下资产治理 12 项通过。另两组仓库治理仍在原有的 `stk_limit_history_cli.py` 直接连接 DuckDB 和 15 个既有资产缺少增量检查登记处停止。两项同花顺板块成分检查均已登记。未执行正式写湖、事件登记、首日启用或发消息。
+
+2026-12-12 19:05:18（上海时间）管理员重载后，只读查询正式 DG 的 `workspaceOrError` 和两个作业各自最新一条 `runsOrError`。`orchestrator` 为 `LOADED`，板块列表、板块成分两个作业均可见，四个传感器均为 `STOPPED`，两个作业均无运行记录。此次只确认定义已加载，首日采集和真实日更性能仍待验收。

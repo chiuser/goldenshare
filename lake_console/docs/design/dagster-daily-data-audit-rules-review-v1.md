@@ -499,3 +499,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 ## 7. 同花顺板块列表
 
 `raw_tushare_ths_index` 与 `silver_ths_index` 的[更新规则](dagster-ths-index-onboarding-low-level-design-v1.md)按采集日分区和实际采集日判断。首日未确定时不要求交付。Raw 核对源请求完整、六列结构与代码唯一，Silver 与绑定的 Raw 逐列核对。各层只有对应本次物化及同版文件的阻断检查通过，才记为齐备。
+
+## 8. 同花顺板块成分
+
+`raw_tushare_ths_member` 与 `silver_ths_member` 的[检查规则](dagster-ths-member-onboarding-low-level-design-v1.md)按采集日保留。已确认空与有行的板块不能重叠，合并后必须等于同日 A 股列表。每层核对板块与成分证券组合键，Silver 逐列核对 Raw。上游缺失、检查不匹配或未确认完成时不能按齐备处理。

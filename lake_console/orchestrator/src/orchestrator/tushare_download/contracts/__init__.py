@@ -21,11 +21,13 @@ from .stk_factor_pro import STK_FACTOR_PRO_CONTRACT
 from .stk_limit import STK_LIMIT_CONTRACT
 from .sz_daily_info import SZ_DAILY_INFO_CONTRACT, SZ_DAILY_INFO_HISTORY_CONTRACT
 from .ths_index import THS_INDEX_CONTRACT
+from .ths_member import THS_MEMBER_CONTRACT
 from .top10_floatholders import TOP10_FLOAT_HOLDERS_CONTRACT
 
 CONTRACTS = (
     STK_LIMIT_CONTRACT,
     THS_INDEX_CONTRACT,
+    THS_MEMBER_CONTRACT,
     LIMIT_LIST_D_CONTRACT,
     CCTV_NEWS_CONTRACT,
     MAJOR_NEWS_CONTRACT,

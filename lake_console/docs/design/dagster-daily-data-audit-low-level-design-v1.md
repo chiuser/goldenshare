@@ -935,4 +935,8 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 
 ## 20. 同花顺板块列表
 
-[列表低层设计](dagster-ths-index-onboarding-low-level-design-v1.md)的两层共用 `registry.THS_INDEX_ASSETS`，按首日与交易日选择日期分区并启用 `exact_as_of`。保留 `evidence.py` 按分区与业务日期筛选的外连接，查到目标但未找到物化时，`summary._row` 保留按次日零点计算的状态。查不到目标证据时仍为无法确认。不能将两层加入无分区的 `DAILY_SNAPSHOTS`，该路径允许事件时刻替代实际采集日。复用同版检查与既有刷新查询，常规、迟到刷新、中断后重查均只增加两项当日目标，不增加回源、读湖或额外历史查询。验证到期前后、错误采集日、同版成功、旧版检查、缺少检查和迟到交付。
+[列表低层设计](dagster-ths-index-onboarding-low-level-design-v1.md)的两层共用 `registry.THS_SNAPSHOT_CONTRACTS`，按首日与交易日选择日期分区并启用 `exact_as_of`。保留 `evidence.py` 按分区与业务日期筛选的外连接，查到目标但未找到物化时，`summary._row` 保留按次日零点计算的状态。查不到目标证据时仍为无法确认。不能将两层加入无分区的 `DAILY_SNAPSHOTS`，该路径允许事件时刻替代实际采集日。复用同版检查与既有刷新查询，常规、迟到刷新、中断后重查均只增加两项当日目标，不增加回源、读湖或额外历史查询。验证到期前后、错误采集日、同版成功、旧版检查、缺少检查和迟到交付。
+
+## 21. 同花顺板块成分
+
+[成分设计](dagster-ths-member-onboarding-low-level-design-v1.md)与列表共用 `registry.THS_SNAPSHOT_CONTRACTS`，按资产选取对应的首日和同日分区。成分 Raw 的检查绑定当日 Silver 列表，成分 Silver 的检查同时绑定列表与成分 Raw。行数表示成员关系数，覆盖数表示有行板块加上逐一确认空的板块。使用生产检查的 `audit_coverage` 与同一版本的 `audit_file_version`，每次只增加两项当日目标。不在汇总、重查或迟到刷新中重复调用 Tushare 或读取全市场文件。

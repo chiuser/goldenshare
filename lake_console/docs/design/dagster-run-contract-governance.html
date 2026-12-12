@@ -631,6 +631,16 @@
       名称、触发和验收以<a href="dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#period-silver-sensor-classification">共享LLD §11.6</a>为准。
       当时的静态名单和直接测试已同步，正式接线结果见共享LLD第11.13节。新日更、回刷、退市清理及后续旧入口清退的分阶段结果见<a href="dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#stock-period-daily-then-history-lld">共享LLD第13节</a>。实现时同步拓扑、运行契约和现有静态定义门禁。
     </p>
+    <p id="ths-board-sensor-classification">
+      同花顺板块列表和板块成分分别由 <code>ths_index_trade_day_partition_sensor</code>、
+      <code>ths_member_trade_day_partition_sensor</code> 登记当天开市日，分类为
+      <code>index_topic / partition / partition_registration</code>。
+      <code>raw_ths_index_update_job_sensor</code> 和 <code>raw_ths_member_update_job_sensor</code>
+      的分类为 <code>index_topic / raw_silver / asset_update</code>。四个传感器均通过
+      <code>build_sensor_tags</code> 定义，默认 <code>STOPPED</code>。日更只申请当天作业，
+      <a href="dagster-ths-member-onboarding-low-level-design-v1.md">成分</a>等待同日
+      <a href="dagster-ths-index-onboarding-low-level-design-v1.md">板块列表</a> Silver 通过检查。
+    </p>
     <p id="index-basic-sensor-classification">
       指数基础信息 <code>index_basic_update_job_sensor</code> 使用
       <code>index_topic / raw_silver / asset_update</code>，由 <code>build_sensor_tags</code> 构造定义标签，默认 <code>STOPPED</code>。

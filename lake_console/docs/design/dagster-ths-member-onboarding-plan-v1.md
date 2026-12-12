@@ -1,6 +1,6 @@
 # DG 同花顺板块成分接入方案 v1
 
-2026-12-12 方案已通过，尚未开发 · `ths_member` · [低层设计](dagster-ths-member-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0261_同花顺概念板块成分.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=261)
+2026-12-12 已实现并完成隔离验收，尚未启用 · `ths_member` · [低层设计](dagster-ths-member-onboarding-low-level-design-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0261_同花顺概念板块成分.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=261)
 
 ## 1. 交付目标
 
@@ -33,8 +33,39 @@
 
 [其他接口发生过跨页重复和漏行](dagster-dc-board-data-onboarding-plan.md#L186)。本次两轮完整分页逐页一致，支持选用该方式。一次对照无法保证后续每个交易日的源数据稳定。全程检查分页结束和跨页组合键，出现重复不去重交付。不能以第 5 页、板块代码变化或历史 57 页为结束条件。
 
-每日审计分别核验两层交付、列表版本、成员唯一性和每个目标板块的结果。未完成的板块不能算作空。逐板块单查能核实整板无返回，仍不能单靠日常检查发现板块内部没有伴随重复的漏行。发现具体差异时对有关板块和分页单独复核。此次通过仅覆盖取数方式，未开发或启用正式任务。
+每日审计分别核验两层交付、列表版本、成员唯一性和每个目标板块的结果。未完成的板块不能算作空。逐板块单查能核实整板无返回，仍不能单靠日常检查发现板块内部没有伴随重复的漏行。发现具体差异时对有关板块和分页单独复核。上述专项仅验证取数方式，后续隔离验收见文末。
 
 ## 2026-12-12 开发前审计
 
 继续采用一次全市场分页，再逐个查询列表中没有返回记录的 A 股板块。Tushare MCP 标注成分在交易日 09:10 更新，仍等待同日列表 Silver 检查通过。复用全量专项对账，不把当次 57 页或 56 个空板块固定为门槛。
+
+## 板块成分开发与验收范围
+
+本步只实现列表之后的同花顺板块成分。首日由上线计划单独指定，此前两层不要求交付，分区和日更传感器保持停止。成分与列表沿用板块类传感器的分类，分区登记为 `index_topic / partition / partition_registration`，日更为 `index_topic / raw_silver / asset_update`。同日列表 Silver 和对应检查通过后才发起一次成分作业，名单变动、空板块及丢失的检查按低层设计分别验收。正式采集、登记分区、启用调度另行执行。
+
+前次真实对账已确定取数方式。本次使用 12 月 12 日的 2,517 行列表和 883957.TI、700320.TI 的真实返回核对输入。整批性能以同规模合成样本验证，不再用正式凭据重复逐板块全量请求。
+
+## 隔离验收结论
+
+板块成分已通过[独立复核](dagster-ths-member-onboarding-low-level-design-v1.md)。同规模回放中全市场分页 57 次，复核无记录板块 56 次，共 113 次。Raw 和 Silver 各 311,991 行，与隔离输入逐键逐字段一致。每日审计用当日目标板块作为覆盖单位，组合键用于核对成员行。模拟中断后只重试尚未确认的板块，跨日禁止继续采集。
+
+本次未重新联网全量拉取。历史专项的真实取数时间与本轮隔离作业耗时不能相加推算上线耗时。后续正式首采时核对实际发布时间、共享额度、网络耗时、文件大小、峰值内存及当日审计，按阶段另行授权。
+
+## 三个数据集开发完成后处理的治理问题
+
+管理员要求在同花顺板块列表、同花顺板块成分和同花顺板块日线行情全部开发完成后解决以下两项。M2 已登记，尚未修复。以 2026-12-12 的失败结果为起点，届时按最新目录复核差异。
+
+1. [每日涨跌停价格历史初始化](../../orchestrator/src/orchestrator/defs/bootstrap/stk_limit_history_cli.py#L70)在非发布分支直接调用 `duckdb.connect`。核对该分支的临时空间和扩展限制，改用统一连接入口，验证原限制仍生效并重跑[运行合同静态检查](../../orchestrator/tests/test_run_contract_static_gates.py#L2980)。
+2. [增量检查登记](../../orchestrator/tests/test_asset_check_incremental_governance.py#L1208)与资产目录不一致。下表为本轮缺少规则的 15 个资产。逐项核对现行阻断检查和日更依赖，按真实用途登记。不得跳过测试或取消阻断检查来消除差异。
+
+| 数据集 | 缺少登记的资产 |
+| --- | --- |
+| 每日涨跌停名单 | `raw_tushare_limit_list_d`、`silver_limit_list_d` |
+| 每日涨跌停价格 | `raw_tushare_stk_limit`、`silver_stk_limit` |
+| 指数成分权重、指数每日指标 | `raw_tushare_index_weight`、`raw_tushare_index_daily_basic` |
+| 沪深市场每日交易统计、深圳市场每日交易概况、深交所官网证券类别统计 | `raw_tushare_daily_info`、`raw_tushare_sz_daily_info`、`raw_szse_security_category_statistics` |
+| 融资融券交易汇总、融资融券交易明细 | `raw_tushare_margin`、`raw_tushare_margin_detail` |
+| ETF 份额规模 | `raw_tushare_etf_share_size` |
+| 新闻联播文字稿、新闻快讯、新闻通讯 | `silver_cctv_news`、`silver_news`、`silver_major_news` |
+
+两组测试均须完整运行通过，并在这里记录修复提交和验证结果后再关闭待办。

@@ -18,6 +18,7 @@ from orchestrator.defs.run_contracts.idx_factor_pro import (
     IDX_FACTOR_PRO_SOURCE_COLUMNS,
 )
 from orchestrator.defs.run_contracts import ths_index
+from orchestrator.defs.run_contracts import ths_member
 from orchestrator.defs.run_contracts.limit_list_d import RAW_TYPES as LIMIT_LIST_D_RAW_TYPES
 from orchestrator.defs.run_contracts.limit_list_d import SILVER_TYPES as LIMIT_LIST_D_SILVER_TYPES
 from orchestrator.defs.run_contracts.major_index_mins_technical import (
@@ -1352,6 +1353,14 @@ RAW_TUSHARE_THS_INDEX_SCHEMA = tuple(
 SILVER_THS_INDEX_SCHEMA = tuple(
     ColumnContract(field.name, kind, field.description)
     for field, kind in zip(ths_index.THS_INDEX_CONTRACT.fields, ths_index.SILVER_TYPES, strict=True)
+)
+RAW_TUSHARE_THS_MEMBER_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_member.THS_MEMBER_CONTRACT.fields, ths_member.RAW_TYPES, strict=True)
+)
+SILVER_THS_MEMBER_SCHEMA = tuple(
+    ColumnContract(field.name, kind, field.description)
+    for field, kind in zip(ths_member.THS_MEMBER_CONTRACT.fields, ths_member.SILVER_TYPES, strict=True)
 )
 
 

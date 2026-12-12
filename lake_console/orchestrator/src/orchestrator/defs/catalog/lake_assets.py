@@ -337,12 +337,17 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_STK_LIMIT_SCHEMA,
 )
 from orchestrator.defs.paths import raw_ths_index_path, silver_ths_index_path
+from orchestrator.defs.paths import raw_ths_member_path, silver_ths_member_path
 from orchestrator.defs.run_contracts import ths_index
+from orchestrator.defs.run_contracts import ths_member
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_TUSHARE_THS_INDEX_SCHEMA,
+    RAW_TUSHARE_THS_MEMBER_SCHEMA,
     SILVER_THS_INDEX_SCHEMA,
+    SILVER_THS_MEMBER_SCHEMA,
 )
 from orchestrator.tushare_download.contracts.ths_index import THS_INDEX_SOURCE_DOC
+from orchestrator.tushare_download.contracts.ths_member import THS_MEMBER_SOURCE_DOC
 from orchestrator.defs.run_contracts import limit_list_d
 from orchestrator.defs.run_contracts.stk_limit import (
     RAW_ASSET as STK_LIMIT_RAW,
@@ -543,7 +548,9 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_RAW_STK_LIMIT = "trade_date_partition_raw_stk_limit"
     TRADE_DATE_PARTITION_SILVER_STK_LIMIT = "trade_date_partition_silver_stk_limit"
     TRADE_DATE_PARTITION_RAW_THS_INDEX = "trade_date_partition_raw_ths_index"
+    TRADE_DATE_PARTITION_RAW_THS_MEMBER = "trade_date_partition_raw_ths_member"
     TRADE_DATE_PARTITION_SILVER_THS_INDEX = "trade_date_partition_silver_ths_index"
+    TRADE_DATE_PARTITION_SILVER_THS_MEMBER = "trade_date_partition_silver_ths_member"
     TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D = "trade_date_partition_raw_limit_list_d"
     TRADE_DATE_PARTITION_SILVER_LIMIT_LIST_D = "trade_date_partition_silver_limit_list_d"
     TRADE_DATE_PARTITION_RAW_ADJ_FACTOR = "trade_date_partition_raw_adj_factor"
@@ -1316,6 +1323,16 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModel.TRADE_DATE_PARTITION_SILVER_THS_INDEX,
         PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.SILVER,
         "ths_index", "snapshot_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_RAW_THS_MEMBER,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.RAW,
+        "ths_member", "snapshot_date", PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_SILVER_THS_MEMBER,
+        PartitionModelFamily.TRADE_DATE_PARTITION, AssetLayer.SILVER,
+        "ths_member", "snapshot_date", PartitionPhysicalLayout.PARTITION_FILE,
     ),
     _model(
         PartitionModel.TRADE_DATE_PARTITION_RAW_LIMIT_LIST_D,
@@ -2914,6 +2931,29 @@ LAKE_ASSET_CATALOG = (
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
         notes="只读同日 Raw，转换上市日期并逐列核对。",
+    ),
+    _tushare_raw_entry(
+        asset_key=ths_member.RAW_ASSET, dataset_id="ths_member",
+        data_domain=DataDomain.QUOTE_DATA, group_name="board",
+        data_contract=ths_member.RAW_CONTRACT, column_schema=RAW_TUSHARE_THS_MEMBER_SCHEMA,
+        path_template=lake_path_template(raw_ths_member_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_RAW_THS_MEMBER,
+        source_api="ths_member", source_doc=THS_MEMBER_SOURCE_DOC,
+        blocking_check_names=(ths_member.RAW_CHECK,), batch_grain="snapshot_date",
+        bootstrap_sources=(IngestionSource.TUSHARE_API,),
+        source_request_policy="All-market snapshot via 6000-row pages and object checks for absent A-share boards",
+        performance_notes="全市场分页，仅补查当日 A 股无行板块，按当日列表选取。",
+    ),
+    _derived_entry(
+        asset_key=ths_member.SILVER_ASSET, dataset_id="ths_member", layer=AssetLayer.SILVER,
+        data_domain=DataDomain.QUOTE_DATA, group_name="board",
+        data_contract=ths_member.SILVER_CONTRACT, column_schema=SILVER_THS_MEMBER_SCHEMA,
+        path_template=lake_path_template(silver_ths_member_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_SILVER_THS_MEMBER,
+        blocking_check_names=(ths_member.SILVER_CHECK,), batch_grain="snapshot_date",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+        bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
+        notes="从同日 Raw 转换纳入日、剔除日并按组合键核对。",
     ),
     _entry(
         asset_key=limit_list_d.RAW_ASSET, dataset_id="limit_list_d", layer=AssetLayer.RAW,

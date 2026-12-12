@@ -3,7 +3,7 @@
 import dagster as dg
 from dagster._core.storage.tags import PARTITION_NAME_TAG
 
-from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.asset_guards.ths_snapshot import checked_delivery
 from orchestrator.defs.io.ths_index import now
 from orchestrator.defs.jobs.ths_index import raw_ths_index_update_job
 from orchestrator.defs.partitions import cn_a_ths_index_trade_days
@@ -28,52 +28,19 @@ from orchestrator.defs.run_contracts.sensor_tags import (
 from orchestrator.defs.sensors.cn_a_trade_day_sensor import is_sse_open_day
 
 
-def _delivered(instance, root, day):
-    checks = {
-        dg.AssetCheckKey(
-            dg.AssetKey(contract.RAW_ASSET), contract.RAW_CHECK
-        ): raw_ths_index_path(root, day),
-        dg.AssetCheckKey(
-            dg.AssetKey(contract.SILVER_ASSET), contract.SILVER_CHECK
-        ): silver_ths_index_path(root, day),
-    }
-    results = {
-        item.check_key: item
-        for item in instance.event_log_storage.get_asset_check_partition_info(
-            list(checks), partition_keys=[day]
-        )
-    }
-    observed = False
-    for key, path in checks.items():
-        records = instance.fetch_materializations(
-            dg.AssetRecordsFilter(asset_key=key.asset_key, asset_partitions=[day]),
-            limit=1,
-        ).records
-        check = results.get(key)
-        if not records and not check and not path.exists():
-            continue
-        if (
-            not records
-            or not check
-            or getattr(check.latest_execution_status, "value", None) != "SUCCEEDED"
-            or check.latest_target_materialization_storage_id != records[0].storage_id
-        ):
-            return False
-        metadata = records[0].asset_materialization.metadata
-        version = stat_version(path)
-        if (
-            not version
-            or getattr(metadata.get("goldenshare/audit_file_version"), "value", None)
-            != version
-            or getattr(metadata.get("goldenshare/as_of_trade_date"), "value", None)
-            != day
-        ):
-            return False
-        observed = True
-    return len(results) == len(checks) if observed else None
-
-
-def evaluate_ths_index(context, at, *, register=False):
+def evaluate_snapshot(
+    context,
+    at,
+    *,
+    register,
+    contract,
+    label,
+    partitions,
+    job,
+    raw_path,
+    silver_path,
+    upstream_ready=None,
+):
     day = at.date().isoformat()
 
     def cursor(decision, summary, action, selected=0):
@@ -87,7 +54,7 @@ def evaluate_ths_index(context, at, *, register=False):
 
     def skip(reason, action="等待下次检查"):
         return dg.SensorResult(
-            skip_reason=f"{day} 同花顺板块列表{reason}",
+            skip_reason=f"{day} {label}{reason}",
             cursor=cursor(SensorCursorDecision.SKIP, reason, action),
         )
 
@@ -95,7 +62,6 @@ def evaluate_ths_index(context, at, *, register=False):
         return skip("未到首次应交付日")
     if not register and at.time() < contract.RELEASE_TIME:
         return skip("未到采集时间")
-    partitions = cn_a_ths_index_trade_days
     registered = context.instance.has_dynamic_partition(partitions.name, day)
     if register and registered:
         return skip("已注册")
@@ -114,28 +80,53 @@ def evaluate_ths_index(context, at, *, register=False):
                 SensorCursorDecision.REGISTER_PARTITIONS, "登记当天分区", "等待采集", 1
             ),
         )
-    delivered = _delivered(context.instance, root, day)
+    delivered = checked_delivery(
+        context.instance,
+        day,
+        {
+            dg.AssetCheckKey(
+                dg.AssetKey(contract.RAW_ASSET), contract.RAW_CHECK
+            ): raw_path(root, day),
+            dg.AssetCheckKey(
+                dg.AssetKey(contract.SILVER_ASSET), contract.SILVER_CHECK
+            ): silver_path(root, day),
+        },
+    )
     if delivered:
         return skip("两层已交付")
     if delivered is False or context.instance.get_runs(
-        filters=dg.RunsFilter(
-            job_name=raw_ths_index_update_job.name, tags={PARTITION_NAME_TAG: day}
-        ),
+        filters=dg.RunsFilter(job_name=job.name, tags={PARTITION_NAME_TAG: day}),
         limit=1,
     ):
         return skip("存在运行或交付未完成", "核对当天运行和文件，从原运行恢复")
+    if upstream_ready and not upstream_ready(context.instance, root, day):
+        return skip("等待同日板块列表 Silver 检查通过")
     return dg.SensorResult(
         run_requests=[
             build_run_request(
                 run_key=build_asset_update_run_key(
-                    subject="raw_ths_index", unit_id=day
+                    subject=job.name.removesuffix("_update_job"), unit_id=day
                 ),
                 partition_key=day,
             )
         ],
         cursor=cursor(
-            SensorCursorDecision.REQUEST_RUNS, "申请当天全市场列表", "等待两层交付", 1
+            SensorCursorDecision.REQUEST_RUNS, f"申请当天{label}", "等待两层交付", 1
         ),
+    )
+
+
+def evaluate_ths_index(context, at, *, register=False):
+    return evaluate_snapshot(
+        context,
+        at,
+        register=register,
+        contract=contract,
+        label="同花顺板块列表",
+        partitions=cn_a_ths_index_trade_days,
+        job=raw_ths_index_update_job,
+        raw_path=raw_ths_index_path,
+        silver_path=silver_ths_index_path,
     )
 
 
