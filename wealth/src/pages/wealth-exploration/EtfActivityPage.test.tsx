@@ -12,8 +12,12 @@ const HEADERS = ["今日排名", "ETF 代码", "ETF 名称", "现价（元）", 
 const MONITOR_API = "/api/v1/wealth/market/major-etf-monitor";
 const MINUTE_API = `${MONITOR_API}/minute-volume`;
 const EMPTY_MONITOR = {
-  status: "empty", tradeDate: null, oneMonthStartDate: null, trend: [], quotes: [],
-  netSubscription: { status: "empty", shareTradeDate: null, oneMonthStartDate: null, trend: [], latest: null },
+  status: "empty", tradeDate: null, watchlistCount: 16,
+  oneMonthStartDate: null, threeMonthStartDate: null, sixMonthStartDate: null, oneYearStartDate: null, trend: [], quotes: [],
+  netSubscription: {
+    status: "empty", shareTradeDate: null, oneMonthStartDate: null, threeMonthStartDate: null,
+    sixMonthStartDate: null, oneYearStartDate: null, trend: [], latest: null,
+  },
 };
 
 // DTO shape and real sample fields follow the independently checked API in LLD §3 and §8.

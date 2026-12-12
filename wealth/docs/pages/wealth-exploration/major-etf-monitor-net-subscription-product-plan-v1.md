@@ -2,7 +2,7 @@
 
 **2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
-**2026-12-12，四档 Figma 已确认，阶段一本机 API 完成独立审计，待管理员确认。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)，实际对账见 [LLD §14.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-1-audit)。§1–6 保留首版已验收口径。
+**2026-12-12，四档桌面版已通过阶段二独立审计，待整体本机验收。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)，接口对账和桌面验证见 [LLD §14.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-1-audit) 与 [§14.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-2-audit)。§1–6 保留首版已验收口径。
 
 ## 1. 目标和范围
 

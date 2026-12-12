@@ -14,6 +14,15 @@
   pointer-events: none;
 }
 
+.major-etf-trend .major-etf-ranges .range-switch {
+  width: clamp(218px, 21.3vw, 338px);
+}
+
+.major-etf-ranges .range-switch button {
+  min-width: 0;
+  white-space: nowrap;
+}
+
 .major-etf-trend > .etf-chart-legend {
   margin: 0 18px 0 0;
 }
@@ -31,7 +40,7 @@
   stroke: var(--cs-color-chart-zero-line);
 }
 
-.major-etf-trend .etf-chart-crosshair + circle {
+.major-etf-trend > .etf-chart-plot .etf-chart-crosshair + circle {
   r: 4px;
   stroke: var(--cs-color-text-primary);
 }
@@ -71,12 +80,33 @@
 .major-etf-subscription-summary {
   --cs-color-market-flat: var(--cs-color-text-secondary);
   display: grid;
-  grid-template-columns: 22% 25% repeat(3, 9%) 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2.3fr);
+  gap: 8px;
   margin: 5px 0 0;
-  min-height: 46px;
+  min-height: 50px;
 }
 
-.major-etf-subscription-summary > :last-child {
+.major-etf-subscription-summary dl {
+  background: var(--cs-color-surface-card);
+  border: 1px solid var(--cs-color-border-default);
+  border-radius: var(--cs-radius-card);
+  margin: 0;
+  min-width: 0;
+  padding: 5px clamp(5px, 0.62vw, 10px);
+}
+
+.major-etf-subscription-summary .major-etf-amount-card {
+  border-color: var(--cs-color-border-strong);
+}
+
+.major-etf-subscription-summary .major-etf-coverage-card {
+  background: var(--cs-color-bg-panel-soft);
+  display: flex;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.major-etf-coverage-card > :last-child {
   text-align: right;
 }
 
@@ -91,6 +121,7 @@
   font-weight: 600;
   line-height: 22px;
   margin: 2px 0 0;
+  white-space: nowrap;
 }
 
 .major-etf-incomplete-coverage {
@@ -101,8 +132,63 @@
   margin-top: 0;
 }
 
+.major-etf-subscription-legend {
+  align-items: center;
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11px;
+  gap: 2px 14px;
+  line-height: 15px;
+  margin-top: 3px;
+}
+
+.major-etf-subscription-legend > span {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.major-etf-subscription-legend > :nth-child(2),
+.major-etf-cumulative-readout {
+  color: var(--cs-color-brand);
+}
+
+.major-etf-cumulative-notice { margin-left: auto; }
+
+.major-etf-daily-key {
+  align-items: end;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.major-etf-daily-key::before,
+.major-etf-daily-key::after { content: ""; width: 4px; }
+.major-etf-daily-key::before { background: var(--cs-color-market-up); height: 8px; }
+.major-etf-daily-key::after { background: var(--cs-color-market-down); height: 6px; }
+
+.major-etf-cumulative-key {
+  background: var(--cs-color-brand);
+  height: 2px;
+  width: 14px;
+}
+
+.major-etf-subscription-plot svg .major-etf-cumulative-tick,
+.major-etf-subscription-plot .major-etf-cumulative-dot { fill: var(--cs-color-brand); }
+
+.major-etf-subscription-plot .major-etf-cumulative-line {
+  fill: none;
+  stroke: var(--cs-color-brand);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  vector-effect: non-scaling-stroke;
+}
+
 .major-etf-subscription-plot .etf-chart-tooltip {
-  top: 8px;
+  gap: 3px;
+  padding-block: 7px;
+  top: 4px;
 }
 
 .major-etf-subscription-bar.up { fill: var(--cs-color-market-up); }
@@ -110,6 +196,7 @@
 .major-etf-subscription-bar.flat { fill: var(--cs-color-text-secondary); }
 
 .major-etf-subscription-note {
+  flex-wrap: wrap;
   margin-top: 5px;
 }
 
@@ -174,6 +261,24 @@
   top: 0;
   z-index: 1;
 }
+
+.major-etf-sort-button {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.major-etf-sort-button:hover { color: var(--cs-color-text-primary); }
+.major-etf-quotes-scroll th[aria-sort] .major-etf-sort-button { color: var(--cs-color-brand); }
 
 .major-etf-quotes-scroll td {
   height: 34px;

@@ -27,21 +27,36 @@ export interface NetSubscriptionDay {
   unchangedCount: number;
 }
 
-export interface NetSubscription {
+export interface NetSubscriptionTrendPoint extends NetSubscriptionDay {
+  oneMonthCumulativeNetSubscriptionAmountYuan: number | null;
+  threeMonthCumulativeNetSubscriptionAmountYuan: number | null;
+  sixMonthCumulativeNetSubscriptionAmountYuan: number | null;
+  oneYearCumulativeNetSubscriptionAmountYuan: number | null;
+}
+
+interface MajorEtfWindowStarts {
+  oneMonthStartDate: string | null;
+  threeMonthStartDate: string | null;
+  sixMonthStartDate: string | null;
+  oneYearStartDate: string | null;
+}
+
+export interface NetSubscription extends MajorEtfWindowStarts {
   status: "ready" | "empty" | "unavailable";
   shareTradeDate: string | null;
-  oneMonthStartDate: string | null;
-  trend: NetSubscriptionDay[];
+  trend: NetSubscriptionTrendPoint[];
   latest: (NetSubscriptionDay & {
     fiveTradeDayNetSubscriptionAmountYuan: number | null;
     fiveTradeDayCoverageCount: number;
+    twentyTradeDayNetSubscriptionAmountYuan: number | null;
+    twentyTradeDayCoverageCount: number;
   }) | null;
 }
 
-export interface MajorEtfMonitorResponse {
+export interface MajorEtfMonitorResponse extends MajorEtfWindowStarts {
   status: "ready" | "empty";
   tradeDate: string | null;
-  oneMonthStartDate: string | null;
+  watchlistCount: number;
   trend: MajorEtfTrendPoint[];
   quotes: MajorEtfQuote[];
   netSubscription: NetSubscription;

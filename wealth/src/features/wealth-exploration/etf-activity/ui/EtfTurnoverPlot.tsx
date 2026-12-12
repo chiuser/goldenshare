@@ -40,11 +40,13 @@ interface EtfTurnoverPlotProps<Field extends string> {
   turnoverUnit: string;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
+  formatDateLabel?: (date: string) => string;
   compact?: boolean;
 }
 
 export function EtfTurnoverPlot<Field extends string>({
-  points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate, compact = false,
+  points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate,
+  formatDateLabel = (date) => date.slice(5), compact = false,
 }: EtfTurnoverPlotProps<Field>) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const { height, top, bottom, dateLabelY } = compact
@@ -91,7 +93,7 @@ export function EtfTurnoverPlot<Field extends string>({
           {labels.map((index) => (
             <g key={index}>
               <line className="etf-chart-grid" x1={x(index)} x2={x(index)} y1={top} y2={bottom} />
-              <text textAnchor="middle" x={x(index)} y={dateLabelY}>{points[index].tradeDate.slice(5)}</text>
+              <text textAnchor="middle" x={x(index)} y={dateLabelY}>{formatDateLabel(points[index].tradeDate)}</text>
             </g>
           ))}
           {series.map(({ field, color }) => {
