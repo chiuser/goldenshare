@@ -1,6 +1,6 @@
 # DG 同花顺板块列表低层设计 v1
 
-2026-12-12 开发与隔离验收记录 · `ths_index` · [接入方案](dagster-ths-index-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0259_同花顺概念和行业指数.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=259)
+2026-12-12 已保存 12 月 11 日首份历史快照，自动日更尚未启用 · `ths_index` · [接入方案](dagster-ths-index-onboarding-plan-v1.md) · [源字段](../../../docs/sources/tushare/股票数据/打板专题数据/0259_同花顺概念和行业指数.md) · [Tushare 接口说明](https://tushare.pro/document/2?doc_id=259)
 
 ## 1. 资产与调用链
 
@@ -142,3 +142,32 @@ start_ths_sensor ths_member_trade_day_partition_sensor &&
 start_ths_sensor raw_ths_index_update_job_sensor &&
 start_ths_sensor raw_ths_member_update_job_sensor
 ```
+
+## 12 月 11 日一次性历史初始化
+
+2026-12-12 管理员批准一次性例外、凭据限本次取数、两个动态分区和四份正式文件及对应物化与检查。业务分区及本次 `as_of_trade_date` 记 2026-12-11。物化同时保留 `actual_collection_date=2026-12-12`、日期依据 `date_basis` 和原始 `started_at`、`completed_at`。不声称还原周五当时发布的原版。首次应交付日不变，不改周五日报和正式调度。
+
+[列表](../../orchestrator/src/orchestrator/defs/io/ths_index.py)和[成分](../../orchestrator/src/orchestrator/defs/io/ths_member.py)的日常入口均要求当天采集。一次性脚本仅在本批暂存目录以 12 日调用原采集与候选生成逻辑。核实真实日期、列、行数、键、两层内容、空板块、文件摘要，四份齐全才整文件提升到周五路径。不修改常规作业。先用隔离实例和模拟传输验证成功、错日、冲突、中断续跑与事件幂等。
+
+工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式根 `/Volumes/datasource/data_lake`，批次目录 `/Volumes/datasource/data_lake_staging/ths_initial_20261211_from_20261212`。逐步读回再继续。本次脚本在完成验收后清理。
+
+```bash
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py plan
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py collect
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py publish
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py preview
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py register
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B /private/tmp/ths-fri.Nka3QlI5/friday.py verify
+```
+
+- plan 核对日历、冲突、空间及挂载。collect 使用公共下载器及原限速，生成已校验候选。publish 按文件用 `replace_file` 同设备原子提升，冻结清单后逐项核验并记账。相同摘要可补记，冲突不覆盖。源请求中断沿用同日检查点，完整材料保存后续跑不回源。
+- preview 只查两个分区定义、四个资产及当天检查。register 通过正式 `DagsterInstance.get()` 补登记两个独立分区，参照[历史事件机制](../../orchestrator/src/orchestrator/defs/bootstrap/limit_list_d_history_events.py)仅追加缺失物化。先列表后成分，依次执行原 Raw、Silver 检查逻辑，通过才登记绑定实际物化的检查。失败即停，不删记录，异常另行确认。verify 读回分区与物化、检查绑定和文件版本。周五最新日报已核对不含这四项，迟到刷新只查原报告范围。
+- 预算按前述样本，列表一次加成分约 113 次，实际按分页及重试计。专项中成分取数含限速约 46.695 秒。正式写入两个资产族各两份文件，最多两次分区新增、四条物化和四条检查。验收只核四份本批文件、各一条最新物化和对应检查，无历史深扫。空间按候选实测，提升不复制。恢复和验收已冻结的批次不回源。
+
+### 正式验收结果
+
+2026-12-12 上海时间 19:59:34.717144 至 19:59:34.958241，公共下载组件用一次请求取得 2,517 个不同板块，A 股 1,666 个、港股 293 个、美股 558 个。正式 Raw 和 Silver 的六列按统一日期格式双向比较，差异均为零。列表物化记录依次为 `8684689`、`8684692`，均已通过对应检查。成分结果见[同花顺板块成分低层设计](dagster-ths-member-onboarding-low-level-design-v1.md)。
+
+隔离演练通过后，正式批次共请求 114 次，无重试。两项采集及候选校验合计 50.684 秒，进程峰值内存 1,114.59 MiB。四份文件发布 0.597 秒，登记前核对 0.823 秒，登记和检查 2.096 秒，另起进程读回验证 1.745 秒。以上均为本次脚本内部计时，不含进程启动和各步骤之间的等待。批次目录的 `verified.json` 和四份发布记录可核对文件摘要及版本。
+
+正式实例读回两个分区定义，各仅有 `2026-12-11`。四项检查均绑定对应物化和正式文件版本。补入前后 12 月 11 日最新日报仍为 `0e51edae-95ec-4a17-976d-3307755f4067`，范围不含这四项资产。四个分区登记和日更传感器仍为 STOPPED，两个日更作业均无运行记录。12 月 14 日起的自动调度和次日审计仍待正式启用后验证。
