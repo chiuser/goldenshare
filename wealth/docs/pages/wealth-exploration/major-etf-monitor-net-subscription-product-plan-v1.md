@@ -2,6 +2,8 @@
 
 **2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
+**2026-12-12，区间累计折线待评审。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)。§1–6 保留首版已验收口径。
+
 ## 1. 目标和范围
 
 在「财势探查 → ETF 动态」桌面页的主要ETF（国家队）监测区，补充固定 14 只 ETF 的净申赎方向和规模。用户可以同时看场内成交的活跃度、每天的净申赎总额、近 5 个交易日累计值，以及哪些 ETF 在净申购或净赎回。金额按份额变化及单位净值估算。指标描述这组 ETF 的整体份额变化，无法识别申赎人的身份或国家队持仓。
@@ -75,3 +77,21 @@
 
 1. 沿原本地接口增加净申赎子对象和行情末列，保持一次页面请求，行情与份额按各自的数据日和可用状态展示。
 2. 对固定 14 只 ETF 每日自动筛查疑似拆分或折算，人工核实公告和 DG 换单位的日期后才影响页面计算。首版筛查条件和运行方式已评审通过，开发审计见 §4.1。当前确认事件表为空。
+
+<a id="major-etf-net-subscription-cumulative-plan"></a>
+
+## 7. 区间累计净申赎折线（待评审）
+
+在「财势探查 → ETF 动态 → 主要ETF（国家队）监测」桌面页，用一条区间累计线回答所选区间截至某天共估算净申赎多少。评审稿使用加入 `510180.SH`、`588080.SH` 后的 16 只名单。单日柱和两条累计序列须使用同一份已生效名单及同一个单日合计。图中金额是监测组合的净申赎估算。 [1 个月／3 个月交互](https://www.figma.com/proto/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?page-id=2320%3A165&node-id=2399-4661&starting-point-node-id=2399%3A4661&scaling=scale-down-width) · [中途缺数示例](https://www.figma.com/proto/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?page-id=2320%3A165&node-id=2399-7482&starting-point-node-id=2399%3A7482&scaling=scale-down-width)
+
+| 内容 | 评审口径 |
+| --- | --- |
+| 柱线与坐标 | 下方净申购额图用红绿柱显示单日金额（左轴），用金色折线显示区间累计（右轴）。两轴单位均为亿元，共用零线位置。净赎回累计允许落在零线下。上方成交额折线沿用原口径。 |
+| 区间和日期 | 1 个月／3 个月沿用以份额数据日为终点的自然月闭区间，按开市日取值。每个区间从第一个开市日的日合计开始，往当前读数日依次相加。切换区间重新选取对应序列。近 5 个及近 20 个交易日摘要仍以最新份额数据日为终点，采用各自固定交易日数。右表使用原先的行情日及份额数据日。 |
+| 读数 | 查看任一日期时，同时显示该日金额、截至该日的区间累计和已有的覆盖及方向只数。读数只影响图表选中日期，摘要、表格和表格滚动位置继续独立。 |
+| 缺数 | 区间内首次缺单日合计时，折线在前一个有效交易日结束，当日及其后的区间累计显示「—」。后续已恢复的单日柱继续画。图例旁注明首次缺数日期和最后可累计日期。若首日即缺，显示「区间累计缺数」并留空整条线。切换到起点在缺数日之后的短区间时，从短区间的首日正常累计。有效的零继续参与计算。 |
+| 数据与接口 | 沿用现有 DG 本地数据和现有页面请求。服务端从已计算的每日合计生成两个区间的累计序列，随原 API 一并返回，区间切换不再请求。无新增数据集、源请求、DG 写入或 Prod 连接。 |
+
+例如第一天净申购 10 亿元，第二天净赎回 3 亿元，第三天缺数，第四天净申购 5 亿元。累计读数是 `+10、+7、—、—` 亿元，第四天仍有 `+5` 亿元的单日柱。
+
+验收时按 1 个月和 3 个月各取同一份额数据日的本地 DG 样本，独立核对首日、末日和相同日期的两项区间累计。用缺数示例验证折线停止、后续单日柱保留、负累计与有效零可见，并确认切换区间无新增请求。先评审 Figma 和 [累计折线 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-cumulative-lld)，再进入接口与桌面实现。
