@@ -258,6 +258,14 @@
       .metric-grid,
       .flow-row { grid-template-columns: 1fr; }
     }
+    #daily-history-repair { overflow-wrap: anywhere; }
+    #daily-history-repair h3 { margin: 32px 0 12px; scroll-margin-top: 16px; }
+    #daily-history-repair li { margin-bottom: 10px; }
+    #daily-history-repair a, header a[href="#daily-history-repair"] { color: #145f57; text-underline-offset: 3px; }
+    @media (max-width: 760px) {
+      #daily-history-repair table { display: block; overflow-x: auto; }
+      #daily-history-repair th, #daily-history-repair td { min-width: 8em; }
+    }
   </style>
 </head>
 <body>
@@ -265,6 +273,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration / 2026-05-21</p>
     <h1>Stock Daily 历史迁移设计</h1>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复方案（待评审）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档单独记录 <code>daily</code> 从旧湖迁移到新湖的历史口径。它不是当前日常生产入口说明，也不是新 asset/check metadata 的通用模板。
       当前活跃入口以 <code>raw_stock_daily_update_job / silver_stock_daily_update_job</code>、<code>raw_suspend_d_update_job / silver_suspend_d_update_job</code> 和 topology 文档为准。它不是一个孤立数据集迁移，
@@ -272,6 +281,64 @@
       最终让 <code>silver_stock_daily</code> 成为后续 <code>gold_market_breadth_daily</code> 可稳定消费的标准事实资产。
     </p>
   </header>
+
+  <section id="daily-history-repair">
+    <p class="muted">2026-12-12 · 股票日线历史修复 · 方案待评审，尚未实施</p>
+    <h2>恢复退市股票在实际交易期间的日线</h2>
+    <p class="lead">从现有 Raw 恢复 241 只股票的 439,856 条行情。只处理清单中的 2,989 个交易日，保留已有行情原值。先解决交易状态判断，再以连续三个交易日验证发布和续跑，优先补齐同花顺历史研究所需的日期。</p>
+    <p>本节与<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-repair">本次详细设计</a>共同约束后续修复。原迁移记录中的“3,004 个日期已交付”指分区覆盖，不能据此判定每只股票齐备。12 月 4 日的单日恢复已经结束。本节以下旧章的当前上市过滤、历史迁移入口和执行记录仅供追溯。</p>
+    <p><a href="#daily-history-scope">修复清单</a> · <a href="#daily-history-facts">交易状态</a> · <a href="#daily-history-stages">实施顺序</a> · <a href="#daily-history-effects">下游与交付</a></p>
+
+    <h3 id="daily-history-scope">1. 修复清单与范围</h3>
+    <p>基线为 2026-12-12 完成的只读审计，覆盖 2014-01-02 至 2026-12-11 的 3,147 个交易日。2026-05-21 迁移时按仍上市的股票筛选，早已退市股票的有效历史报价被一起滤掉。现行生成 SQL 已按交易日判断生命周期。日更只选尚未登记过产出的交易日，已有文件里的漏股不会因此恢复。</p>
+    <table>
+      <thead><tr><th>已核实的数量</th><th>业务判断与动作</th></tr></thead>
+      <tbody>
+        <tr><td>股票日线 Raw 共 12,624,195 条</td><td>不重取、不覆写。北交所开市前 81,276 条、开市后个股上市前 10,153 条继续排除。3,766 条历史旧代码行情与对应新代码同日的九项数值均相同，不重复补入。</td></tr>
+        <tr><td>正式 Silver 12,089,144 条</td><td>在原审计范围内新增 439,856 条后为 12,529,000 条。预期删除、修改、冲突键均为零。九个行情字段和逐日股票名单须分别对账。</td></tr>
+        <tr><td>2014-01-02 至 2026-04-21 共 2,989 日有变化</td><td>其中 929 日的 64,123 条新增行情可通过现行股票名单检查。另 2,060 日的 375,733 条会被现行检查拦截。不能把检查失败当成 Raw 缺数去抓取行情。</td></tr>
+        <tr><td>2026-04-22 至 2026-12-11 共 158 日无变化</td><td>不打开这些行情文件做第二轮确认，不重写、不重新登记。审计截止日之后的日更不计入本项目。</td></tr>
+      </tbody>
+    </table>
+    <p><strong>唯一执行范围来自已交付审计包的逐日、逐股清单。</strong> 按清单取数，不能仅按日期区间、退市状态或跌停池推导写入名单。审计包保存在临时目录，获准准备执行时应先将核验通过的清单转存到本次受控工作目录。丢失时先找回原件，不能自动重扫。包标识、缺口和恢复办法见<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-input">输入合同</a>。</p>
+
+    <h3 id="daily-history-facts">2. 先校准哪些股票当天应当交易</h3>
+    <p>历史交易状态独立于行情是否存在。用经核准的上市区间、暂停上市、停复牌和身份映射推导应有名单；生成行情仍取自 Raw。不得因某股没有日线就认定该股停牌，也不得因审计命中了 241 只股票就永久硬编码这份股票池。</p>
+    <table>
+      <thead><tr><th>已查清的情形</th><th>建议处理</th><th>必须保留的反例</th></tr></thead>
+      <tbody>
+        <tr><td>33 只股票、34 段、7,962 个股票交易日没有成交</td><td>复用<a href="dagster-stock-technical-factor-onboarding-low-level-design-v1.md">股票日线技术因子详细设计第 22.30 节</a>的 6,609 个组合及本次补查的 1,353 个组合。落实暂停上市生效日、恢复交易或退市边界，记录证据。仅补缺失的公告边界，不能将差异首末日直接当法定日期。</td><td>30 段随后恢复交易，恢复日要有行情。另 4 段之后直接退市。首日已暂停上市、同股多段、跨年均要覆盖。</td></tr>
+        <tr><td>广道退 32 个全日停牌日</td><td>在股票日线检查中，按日期用股票身份映射将停牌源代码 839680.BJ 对应到 920680.BJ，保留原始停牌记录。不能把这 32 天补成零成交行情。</td><td>换码后的正常交易日仍须有行情；映射不得越过有效期或把两只股票合并。</td></tr>
+        <tr><td>中弘股份 000979.SZ，2018-08-28</td><td>源端现值为 10:37 起盘中停牌，原文件空时段被判作全天停牌。按<a href="https://www.szse.cn/aboutus/trends/news/t20181108_557449.html">深交所说明</a>和已核实源值处理该日交易状态。</td><td>盘中停牌仍有成交，缺行情须报错。</td></tr>
+        <tr><td>龙宇股份 603003.SH，2025-06-10</td><td>同日出现停牌与复牌标记。按<a href="https://static.cninfo.com.cn/finalpage/2025-06-10/1223826542.PDF#page=2">退市整理期交易公告</a>保留当日成交。</td><td>另外 8 个同日停复牌样本实际无行情，不能统一规定复牌标记优先。</td></tr>
+      </tbody>
+    </table>
+    <p>基线的现行应有数 12,536,992 − 7,962 − 32 + 2 = 12,529,000。最后两条已包含在 439,856 条之内。此前逐日双向核对差异为零，说明方案有依据；正式规则还须经隔离测试及候选校验。</p>
+    <p>建议将已核准依据落实到股票日线可交易范围判断中，保留共用基础计算，限定本次改动的消费者。历史修复不改当前上市快照、不重发 Raw 检查、不修改正式停复牌文件。暂停上市、当日成交状态的其他消费者如需同步调整，应另行评估，避免本次修复影响周月线、同花顺资金流及分钟线。</p>
+
+    <h3 id="daily-history-stages">3. 实施顺序、授权与成本</h3>
+    <ol>
+      <li><strong>准备规则。</strong> 原资料足以确认的事实直接引用。对证据未覆盖的法定边界逐项补证，先评审事实和适用范围，再开发共同检查、按日发布、断点续跑和事件登记。某条证据不完整时只搁置依赖它的日期，不放宽其他日期的检查。</li>
+      <li><strong>隔离验证和预览。</strong> 使用独立样本验证正反例、中断、重入及读取次数。预览仅用清单、已有回执、获准范围内的文件属性和分区登记信息。不得用预览再次执行历史审计。正式试点前核实运行环境、并发和自动下游是否会实际触发。</li>
+      <li><strong>连续三日试点。</strong> 2025-04-03、04-07、04-08，共 16,101 条原行情，新增 75 条后为 16,176 条。4 月 7 日应从 5,366 条变为 5,391 条，其中 19 只属于当日同花顺跌停池。先核对文件，再单独预览及登记对应事件；读回通过才扩展。异常案例先用隔离样本验证，正式样本在所属批次首次执行时验收。</li>
+      <li><strong>优先处理 2023-11-01 起的 598 日。</strong> 共 21,102 条，涉及 88 只股票，包含试点。试点全部完成后剩 595 日、21,027 条。其中 33 日的 416 条涉及广道退或龙宇股份的交易状态检查。完整验收后才可用正式 Silver 做这段历史研究，连板跨起始日所需前序行情另按实际窗口确认。</li>
+      <li><strong>处理更早的 2,391 日。</strong> 2014-01-02 至 2023-10-31 计 418,754 条。先覆盖早期暂停上市和中弘股份的代表日，复用已完成进度。两段总数相加即全范围，样本不得重复累计。</li>
+    </ol>
+    <p>采用既有历史直写补录模式。分批、逐日发布，只读当天必要输入，候选、回执和异常证据留在正式 Lake 外。每个变化日只做一次完整业务计算，发布时验证文件内容，登记与最终验收复用同一份结果。处理中断后从未完成步骤继续。设计预算及额外读取条件见<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-cost">读取和恢复预算</a>。</p>
+    <p><strong>本轮止于方案和详细设计。</strong> 后续代码、正式文件写入、事件登记及下游发布按各自确认范围执行。上次审计授权已用于那次核查，不是下一次全量读取的许可。即使只读，若确需另做全量审计，也须先证明局部证据不能回答问题，列明范围、开销并另获批准。</p>
+
+    <h3 id="daily-history-effects">4. 下游影响和验收顺序</h3>
+    <table>
+      <thead><tr><th>对象</th><th>判断与后续动作</th></tr></thead>
+      <tbody>
+        <tr><td>市场宽度、股票收益率分布</td><td>由股票日线直接汇总，先复用实际变化日及新增行涨跌幅分类。4 月 7 日下跌家数预期由 5,259 变为 5,284，红盘率由 1.98% 变为 1.97%。两份 Gold 正式重算和服务层同步单独验收。</td></tr>
+        <tr><td>股票前复权日线及趋势通道、神奇九转</td><td>基线样本已证实前复权日线也缺股。先按股票核对历史基准因子、前序行情及随后受影响的首条行情，再依据实际依赖推算滚动或递推结果。不得按当前交易日因子覆盖历史价格。详见<a href="dagster-stock-daily-qfq-asset-low-level-design.md">原前复权设计</a>，其中待评审项不视为已实现。</td></tr>
+        <tr><td>股票分钟线、财富市场成交额</td><td>日线参与股票覆盖和北交所收盘集合竞价校准。仅按实际变化的股票日期检查，先核实分钟行情是否已有，不能直接重建全部频率。市场成交额现有任务可能同步 Prod，禁止随本次修复启动。</td></tr>
+        <tr><td>日常数据审计、资金流、神奇九转源数据及技术因子</td><td>区分引用日线版本的覆盖检查与独立来源行情。更新日线后先识别哪些检查证据已失效，不能按旧检查通过推断仍匹配，也不能据此推断源数据缺失。</td></tr>
+      </tbody>
+    </table>
+    <p>交付按文件、Dagster 登记、下游三项分别报告。对相同基线，逐日新增键应与清单一致，已有行情不删不改，六项股票日线阻断检查与各自新文件匹配。下游只交付实际影响清单，不承诺 Gold、ClickHouse、Prod 或前端已经更新。</p>
+  </section>
 
   <section>
     <h2>1. 核心结论</h2>

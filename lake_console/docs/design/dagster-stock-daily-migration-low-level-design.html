@@ -194,6 +194,14 @@
       section { border-radius: 18px; padding: 20px; }
       .grid { grid-template-columns: 1fr; }
     }
+    #daily-history-repair { overflow-wrap: anywhere; }
+    #daily-history-repair h3 { margin: 32px 0 12px; scroll-margin-top: 16px; }
+    #daily-history-repair li { margin-bottom: 10px; }
+    #daily-history-repair a, header a[href="#daily-history-repair"] { color: #145f57; text-underline-offset: 3px; }
+    @media (max-width: 760px) {
+      #daily-history-repair table { display: block; overflow-x: auto; }
+      #daily-history-repair th, #daily-history-repair td { min-width: 8em; }
+    }
   </style>
 </head>
 <body>
@@ -201,6 +209,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration LLD / 2026-05-21</p>
     <h1>Stock Daily 历史迁移 Low Level Design</h1>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复详细设计（待评审）</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档把 <code>dagster-stock-daily-migration.html</code> 中已经拍板的历史迁移设计落成技术实现方案。
       它是历史 bootstrap 记录，不是当前日常生产入口说明；当前 Tushare API 更新、sensor、run contract 和 metadata helper 口径以 Phase 2 收口文档、topology 和 run contract governance 为准。
@@ -209,6 +218,157 @@
       旧 <code>silver_stock_daily_current_listed_only</code> 不再是正式 blocking/readiness 口径。
     </p>
   </header>
+
+  <section id="daily-history-repair">
+    <p class="muted">2026-12-12 · 股票日线历史修复 LLD · 待评审，未开发、未运行</p>
+    <h2>股票日线历史修复详细设计</h2>
+    <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。以下“拟”指后续开发。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
+    <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a></p>
+
+    <h3 id="daily-history-input">1. 入口、证据与不可越过的边界</h3>
+    <p>本节源码相对 <code>lake_console/orchestrator/src/orchestrator/defs/</code>。只读审计基线为 <code>61ec8e4cd</code>。已用 CodeGraph 的 explore、impact、callers 检查 <code>stock_trading_universe_ctes</code>、<code>publish_stock_silver_file</code>、<code>silver_stock_daily_path</code> 和检查链。路径函数的调用图漏列了生产调用方，已结合源码、任务选择、检查和测试核对。正式工作区实际加载版本、并发、在途任务和下游开关尚未核实，不能由 Git 版本推断。</p>
+    <p>一次性审计输入见下。首个摘要是 ZIP 文件字节的 SHA-256，第二个是 01 清单去掉 UTF-8 BOM 和标题、按交易日及股票代码升序、每行 <code>YYYY-MM-DD,ts_code</code> 加 LF（含末行）的 SHA-256。</p>
+    <pre><code>/private/tmp/dg-stock-daily-audit-20261212-slql06de/DG-stock-daily-review-20261212.zip
+1e6d23918f8605054858ffcb060c0054edcbc1262f3f5de02ac1a607f4c37a0c
+7ee0490e3fd48dba8a6ad1274d5954afb9346c78e4b1772e7294f7ee3247a266</code></pre>
+    <ol>
+      <li>准备阶段获准后读取原包一次，计算包摘要并在内存中取固定成员，不把临时目录当长期依赖。01 是新增键白名单，02 是逐日预期，03 是逐股汇总，04 是交易状态证据，05 是同日停复牌反例。核验清单格式、唯一键和分组总数，与 02、03 对齐。只对清单做一次校准，不查 Lake 明细。丢包、摘要不符或清单冲突先找原件并报告，禁止静默改范围或重做全量审计。</li>
+      <li>拟在 <code>/Volumes/datasource/data_lake_staging/stock_daily_history_repair/run_id=&lt;operation_id&gt;/</code> 保存已核准清单、证据版本、按月分组的日期及键、分批进度和事件回执。按交易日取清单片段，流程恢复只读相关片段。清单摘要、算法版本、交易事实版本、获准日期集合和执行标识共同定位本轮计划。不得把状态写进正式 Lake，也不创建分区、状态资产或业务库表。</li>
+      <li>摘要只能证明清单身份。原包没有每个源文件的字节摘要，也没有 2026-12-12 的完整行情值。不得假称恢复到了某一历史字节版本。新执行以处理该日时捕获的输入版本为准，与旧 Silver 逐字段比较并验证新增键。原始新增行在审计后是否发生过同键改值不能由这份清单证明。</li>
+    </ol>
+    <p>正式根为 <code>/Volumes/datasource/data_lake</code>。用 <code>paths.py</code> 按批准日期定位 <code>raw_stock_daily_path</code>、<code>silver_stock_daily_path</code>、<code>silver_stock_suspend_daily_path</code>，通过既有路径取得股票生命周期、基础信息和有需要的身份映射。唯一正式写入目标为 <code>silver/quote/stock_daily/trade_date=&lt;日期&gt;/part-000.parquet</code>。历史修复不含源请求、修改 Raw、重建基础快照、修改停复牌数据集、注册交易日或触发下游任务。</p>
+    <p>日更保留 <code>raw_stock_daily_update_job</code>、<code>silver_stock_daily_update_job</code> 和现有 sensor。后者只选择未物化的已登记分区。前者按当前上市股票池检测源站并可补缺，不得用于这次历史修复。原 <code>assets/stock_daily.py</code> 一次取一个 <code>context.partition_key</code>，多个诊断和检查会分别打开源文件。直接把它配置成一次运行处理所有日期不能消除这些读取。</p>
+    <p>拟在 <code>bootstrap/</code> 下按股票日线历史修复设置离线入口，配套独立的事件登记模块。复用项目现有直写补录模式、统一 DuckDB 连接和逐文件发布器。阶段为计划预览、指定样本或批次发布、事件预览、事件登记、汇总验收。默认仅预览，提交必须指定已确认的计划、日期批次和动作。不得在 Definitions、sensor、生产 CLI 或 Web 增加自动入口。预览、文件发布、事件登记各自有独立授权和进度，不允许一条命令顺带执行下一阶段。</p>
+
+    <h3>正式入口与读写责任</h3>
+    <table>
+      <thead><tr><th>现有入口</th><th>专项如何使用</th></tr></thead>
+      <tbody>
+        <tr><td><code>silver_stock_basic_update_job</code></td><td>日常更新上市股票基础信息与股票生命周期快照。历史执行只读，按 <code>sensors/readiness.py</code> 的快照规则与原新鲜度门禁验证。检查失败不得用当前股票列表代替历史生命周期。</td></tr>
+        <tr><td><code>stock_identity_map_update_job</code></td><td>随生命周期与曾用名更新身份快照。仅在停牌旧代码需要归一时使用，依赖现行身份映射检查，不能把缺映射扩大为全部日期的阻断。</td></tr>
+        <tr><td><code>raw_suspend_d_update_job</code>、<code>silver_suspend_d_update_job</code></td><td>交易日更新。历史程序只取正式 Silver 的日期、股票代码、停复牌类型和停牌时段，核对当日分区与停复牌输入。该日文件缺失不得按无停牌处理。保留原生产任务的类型、键和分区检查。</td></tr>
+        <tr><td><code>raw_stock_daily_update_job</code>、<code>silver_stock_daily_update_job</code></td><td>交易日增量入口不变。专项仅由历史入口发布已批准日期的 Silver。日更正常生产继续使用原上游状态门禁。两条路径共享业务规则与按目标文件的写入互斥。</td></tr>
+        <tr><td><code>daily_market_breadth_job</code>、<code>stock_return_distribution_daily_job</code>、<code>gold_stock_daily_qfq_update_job</code></td><td>现有交易日消费者，沿用各自的就绪选择和阻断检查。专项不调用，原上游未就绪不得绕过检查发布。尤其禁止顺带调用同时选择生产资产的 <code>gold_wealth_market_turnover_update_job</code>。</td></tr>
+      </tbody>
+    </table>
+    <p>配置沿用正式 Lake 与 staging 根、现有资源、连接策略和分区名称。批准日期、输入摘要、阶段与 operation_id 为本次离线操作参数，不新增环境变量、平台开关或依赖包。明确日期集须是计划子集，试点和批次共享同一总计划与已完成日期索引。执行版本、批准范围和输入凭据不能由隐含的“最新目录”决定。</p>
+    <p>来源依据为 <code>assets/stock_daily.py</code>、<code>assets/suspend_d.py</code>、<a href="../../../docs/sources/tushare/股票数据/行情数据/0027_A股日线行情.md">A 股日线行情</a>、<a href="../../../docs/sources/tushare/股票数据/行情数据/0214_每日停复牌信息.md">每日停复牌信息</a>。复用原审计对 34 段无交易日线、32 个旧码全日停牌、两条成交冲突及八条反例的源端实测，不再请求源站。</p>
+
+    <h3 id="daily-history-rules">2. 交易状态事实和历史检查</h3>
+    <p>保持 <code>duckdb_sql.py::silver_stock_daily_select</code> 现行行情语义。股票生命周期筛选人民币股票，上市日包含、退市生效日排除，股票日线从 2014-01-01 起，北交所从 2021-11-15 起。历史日期不以当前 <code>list_status='L'</code> 排除已退市股票。现行股票基础信息仍承担生产新鲜度检查，不充当历史股票池。</p>
+    <p>拟在 <code>corrections/</code> 保存有版本、可审阅的股票日线交易状态依据，按已有时段修正的组织方式维护少量事实，供 SQL 参数化读取。每条含证券代码、起日、排他止日、事实类型、依据链接、原文生效含义、核准版本。日期用 DATE，单日用当天至次日的半开区间。事实版本纳入计划和检查证据。不得从 01 清单反推应交易股票，也不得将 04 里的全部差异日直接登记成停牌。现有基金事实登记和固定全日停牌文件均有各自类型及校验合同，不直接挪用或放宽。</p>
+    <table>
+      <thead><tr><th>事实与证据</th><th>如何落到检查</th><th>不能推导的结论</th></tr></thead>
+      <tbody>
+        <tr><td>暂停上市等无交易期间</td><td>按 04 中原公告与<a href="dagster-stock-technical-factor-onboarding-low-level-design-v1.md">既有 28 股核验</a>对齐。以生效日开始，以恢复上市交易、进入退市整理期交易或退市生效日中已核实的适用边界结束。跨审计起点只裁剪查询，不改变法定起日。相同股票可有多段，边界相接且事实连续才合并。仅对证据缺失的端点补查公告，形成经确认的区间表后才能处理相应分区。</td><td>缺报价、公告发布日期、最后一条行情及下一交易日有报价都不能单独作为法定边界。对 000693.SZ 两段之间的正常交易必须保留。</td></tr>
+        <tr><td>同一证券不同代码的停牌</td><td>仅读取当日有待映射源代码的有效身份行。按 <code>source_ts_code</code> 和 <code>valid_from ≤ D &lt; valid_to</code>（空止日开放）取得唯一 <code>latest_ts_code</code>，再核对目标生命周期。已直接匹配的代码照旧，重复同义停牌按股票日期去重。先覆盖已核实的 839680.BJ → 920680.BJ；歧义影响目标日时列明原始记录并停该日。无关资产的额外记录不扩大为全日错误。</td><td>有效期外不套用，不能覆盖原列或重写行情代码。映射依据为 <code>assets/stock_identity_map.py</code> 和 <code>assets/stk_mins.py</code>。股票身份映射由生命周期与曾用名派生，无日线反向依赖。</td></tr>
+        <tr><td>000979.SZ 的 2018-08-28</td><td>检查依据保留已查实的 <code>10:37-</code> 和盘中停牌含义。原空时段 S 在该日按盘中解释；源已给同义时段时不再覆盖。依据见<a href="https://www.szse.cn/aboutus/trends/news/t20181108_557449.html">深交所说明</a>及既有接口样本。</td><td>不修改 <code>corrections/suspend_timing.py</code> 的 14 条原记录，不重建停复牌文件，不把未知时段一律处理为盘中停牌。</td></tr>
+        <tr><td>603003.SH 的 2025-06-10</td><td>依据<a href="https://static.cninfo.com.cn/finalpage/2025-06-10/1223826542.PDF#page=2">退市整理期首日公告</a>确认该股票当日应交易。只解决该日全日停牌与复牌并存的冲突，已是单独复牌或无全日停牌时结果相同。其余同日 S/R 样本按原全日停牌处理。</td><td>不能用行情是否存在裁定停牌。未来遇到与已核准事实矛盾的新输入，显示股票、日期、事实版本和原始标记，人工核实后处理，不自动改写结论。</td></tr>
+      </tbody>
+    </table>
+    <p>复用 <code>stock_trading_universe.py</code> 的上市集和停牌语义。拟抽出可接收已读取关系的股票日线专用计算，供 <code>checks/stock_daily_checks.py</code> 的 Silver 股池检查和历史批量校验共同调用。新依赖只在需要时按股票身份映射正式合同取数和校验就绪，注明检查依赖。原始停复牌标记仍保留作诊断。当前日更 Raw 预期、<code>source_readiness/stock_period.py</code>、<code>source_readiness/moneyflow_ths.py</code> 沿用其已确认口径，不全局改变共享函数默认语义。</p>
+    <pre><code>当日有效名单 = 满足生命周期、币种和市场开市规则的股票
+应有日线 = 当日有效名单 − 已核准的暂停上市区间 − 经身份与交易状态核实的全日停牌
+少报 = 应有日线 EXCEPT 候选股票
+多报 = 候选股票 EXCEPT 应有日线
+两者均为空才通过，不能只比数量。</code></pre>
+    <p>Raw 日更的 <code>_current_cny_stock_lifecycle_select</code> 使用当前股票基础信息。把它套在 2025-04-07 会将 45 条合法历史行情标为多出。历史入口校验 Raw 的字段、日期、主键冲突和实际可用性，按现行生成规则解释北交所开市前、上市前及已核实的旧代码行。不得把过去的 Raw 检查改成成功，不能用缺少旧事件触发源站回补。若正式使用方需要 Raw 与 Silver 同时就绪，应单列其真实阻断，不降低共同就绪要求。</p>
+
+    <h3 id="daily-history-checks">3. 历史文件生成和六项阻断检查</h3>
+    <p>拟将 <code>duckdb_sql.py</code> 中按路径读取与关系计算分开。原 <code>stock_daily_normalized_select</code>、<code>silver_stock_daily_select</code> 路径入口继续可用，历史程序向同一计算传入已经读过的有类型关系。<code>assets/stock_daily.py</code>、<code>checks/stock_daily_checks.py</code>、<code>checks/stock_partition_checks.py</code> 保留正式检查名称和 metadata。共用纯 SQL 规则，禁止新建另一套宽松的批处理校验。</p>
+    <ol>
+      <li>以交易月组织批准范围和事件查询，以一个交易日作为最小发布、取消和恢复单位。同一执行器顺序处理日期。已完成且目标版本未变的日期先排除。用批量读取的 <code>cn_a_stock_trade_days</code> 注册集合核对批准日期，不自动登记。按原 <code>assert_silver_stock_basic_fresh_for_stock_daily</code> 的实际检查结果和日期比较复用快照状态，不改变日更判断。合并读取已有上游事件记录，不逐日深查或补绿。保留期外拿不到的事件标为未知，分开记录文件验证与事件验证，不能把现存失败或必需前置不满足当作成功。</li>
+      <li>调用统一的 <code>connect_configured_duckdb</code>，同一连接复用生命周期、所需身份映射和规则表。按明确路径将当天 Raw、旧 Silver、停复牌各投影到一个临时关系。日期从文件内字段读取并核对分区，不用目录日期覆盖文件日期。Raw 保留 YYYYMMDD 解析、<code>change → change_amount</code> 和 DOUBLE 类型。先区分同键同值重复与同键冲突，按现行规则精确去重，冲突停止。</li>
+      <li>用完整当日 Raw 与生命周期生成整日结果。令 <code>C</code> 为重算结果，<code>S</code> 为现有正式文件，<code>K</code> 为当天已批准新增键。主键为股票代码和交易日。先判断下一条所列的已等价情形。对尚未恢复的原始分区逐项要求 <code>keys(C) − keys(S) = K</code>（两个方向均查）、<code>keys(S) − keys(C) = ∅</code>，共同键的开高低收、昨收、涨跌额、涨跌幅、成交量、成交额按 NULL 安全的逐值比较均一致。核对 02 对应日期原行数及结果行数。不能仅按总量、哈希或抽样替代逐键检查。</li>
+      <li>若本次没有原有回执但 <code>S</code> 与 <code>C</code> 已完全相同，另验 K 全部存在、结果行数及六项规则，标为“已等价、待核对来源”。不得重写或冒领为本次新增。若只恢复一部分、出现名单外变动、目标缺失或旧值被改，保留该日差异并停下，不能缩小 K 静默通过。正常生命周期文件换版不等于历史行情变化，按第 4 节处理。</li>
+      <li>通过后用 DuckDB 按交易日、股票代码稳定排序，<code>COPY</code> 生成唯一候选。候选只解码一次，复核实际 schema、业务行及与 C 的双向全列差集，重复行用 <code>EXCEPT ALL</code> 或等价多重集合判断。对该关系计算同一组正式规则。正式目标读回摘要相同才可将规则结果用于此版本；候选检查本身不代表 DG 已登记成功。释放当日业务关系后再进入下一日。</li>
+    </ol>
+    <p>六项以 <code>sensors/readiness.py::SILVER_STOCK_DAILY_BLOCKING_CHECKS</code> 为准。下表名称统一带前缀 <code>silver_stock_daily_</code>。正式字段以 <code>run_contracts/asset_column_schemas.py::SILVER_STOCK_DAILY_SCHEMA</code> 为准，保留字段顺序和类型。上游、清单及候选之间的交付校验与正式六项分开记录。</p>
+    <table>
+      <thead><tr><th>检查名称后缀</th><th>复用的事实与失败判定</th></tr></thead>
+      <tbody>
+        <tr><td><code>contract_check</code></td><td>非空、必需列、代码及日期有效、涨跌幅非空、分区内日期一致。</td></tr>
+        <tr><td><code>key_integrity_check</code></td><td>候选主键唯一，Raw 标准化后同一主键不存在多版本冲突。</td></tr>
+        <tr><td><code>value_domain_check</code></td><td>北交所日期、行情价格非负、最高最低价及开收盘关系，沿用现行价格检查。不能把此次正成交量的观察变成新增全局门槛。</td></tr>
+        <tr><td><code>lifecycle_coverage_check</code></td><td>人民币股票生命周期可匹配，达到上市日且未到退市生效日。</td></tr>
+        <tr><td><code>tradable_universe_check</code></td><td>按第 2 节构造应有股票名单。缺少、多出分别为零，使用正式规则生成诊断。</td></tr>
+        <tr><td><code>partition_allowed_check</code></td><td>股票交易日已登记、满足现行开始日及非未来日期约束。按注册集合向量化判断。</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="daily-history-resume">4. 逐文件发布、中断和重入</h3>
+    <p>复用 <code>io/stock_silver_publication.py::publish_stock_silver_file</code> 的目标路径校验、按目标互斥、空间检查、独立尝试目录、回执同步和同文件系统 <code>os.replace</code>。目标冲突维度为 <code>silver_stock_daily + trade_date</code>。历史执行一次只持有当前日写锁；日更和身份映射沿用原有规则，不添加全盘锁。实际运行前核对 DG 限流、同日写者及外部执行入口，不假定全站停服。</p>
+    <p>专项以固定执行标识定位清单，按日期复用发布器的 <code>stock_silver/silver_stock_daily/target=…/run_id=…/receipt.json</code>。在锁内取旧目标与来源版本，<code>stat_version</code> 为设备号、文件号、长度、修改时间和状态变化时间。把批准的清单片段、交易事实版本、使用的快照和当日原始文件纳入来源约束，确保缓存关系实际读取时与回执捕获的是同一版本。候选校验结果、行数、实际新增键、检查摘要写入持久回执。仅保存进度与证据，不复制旧行情作备份。</p>
+    <table>
+      <thead><tr><th>中断或冲突位置</th><th>恢复行为及读取上限</th></tr></thead>
+      <tbody>
+        <tr><td>计划未确认或尚未开始该日</td><td>只恢复批准的计划和未完成日期。没有可执行计划时不写。每个日期前、候选提交前、事件写入之间检查取消。取消后不领新单位。</td></tr>
+        <tr><td><code>building</code>，候选未通过</td><td>正式文件不动，保留失败现场。相同尝试的输入和旧目标仍相符时只重建当前日。最坏多一次当日输入、生成和验证。业务差异先解决，不能无限重试。</td></tr>
+        <tr><td><code>validated</code> 或 <code>promoting</code>，旧目标仍在</td><td>比较原输入及目标版本、候选身份和摘要。通过后继续提升，不重新计算行情。候选缺失或被改则停止，不能直接覆盖。</td></tr>
+        <tr><td>替换与回执完成之间退出</td><td>从提升意图恢复，核验目标与候选设备号、文件号、大小、修改时间和字节摘要，按现有实现允许替换造成的状态时间变化。同步父目录并补齐回执。不可中断区结束后响应取消，不再替换一次。</td></tr>
+        <tr><td><code>promoted</code>，专项进度或事件缺失</td><td>以发布回执为准补齐索引，只查该日目标版本与缺失事件。已保存正式版本相符时不重读行情。版本无法判定时才对该目标单独核验摘要；不符即报告冲突，不认领其他写者的成果。</td></tr>
+        <tr><td>快照换版或其他写者介入</td><td>已完成日不重新交给要求原来源版本的发布器。未开始日使用获准的当前依据。未完成回执若来源已换版，先查该日替换是否已经发生；未替换时只核实相关日期的有效投影，原尝试留存。投影等价且原目标未变才用新尝试处理该日；有实质偏差则报差异待确认。不篡改旧回执，不因日更导致全批失效。</td></tr>
+      </tbody>
+    </table>
+    <p>逐文件生效，无跨文件事务。发现发布错误时停止受影响批次和后续登记，保留已成功日期；依据正确来源、原审计键和批准的新方案对明确受影响日正向修正。不能恢复被替换文件的原始字节。若必须撤销新增，另列具体日期、键、当前版本和消费者处理方案，经批准再执行。不得删除事件、倒退游标或自行回滚其他业务数据。</p>
+
+    <h3 id="daily-history-events">5. Dagster 登记与下游边界</h3>
+    <p>资产仍为 <code>silver_stock_daily</code>，分区仍为 <code>cn_a_stock_trade_days</code>。不新增定时任务、自动化、分区或常驻作业。历史工具不运行日更 job，不修改当前 sensor 的 run key、游标和触发窗口。参考<a href="https://dagster.io/docs/examples/best-practices/partition-backfill-strategies">分区回填</a>、<a href="https://dagster.io/docs/guides/test/asset-checks">资产检查</a>和<a href="https://dagster.io/docs/api/dagster/external-assets-instance-api">外部物化事件</a>。分区检查的实际存储与读取须按项目所用版本做隔离验证。</p>
+    <ol>
+      <li>先用 <code>daily_data_audit/evidence.py::load_partition_evidence</code> 的精确资产与日期集合查询方式，批量取得旧物化及对应检查，保留原版本作为冲突依据。专项写前列明本批预计变化的文件和事件，核实正式实例与可影响下游的活动自动化。只有确有自动外发、交叉写入风险时才按批准范围隔离，不能默认停用所有 sensor。</li>
+      <li>文件确认后单独预览事件。参考 <code>bootstrap/limit_list_d_history_events.py</code> 的分区绑定和 <code>bootstrap/stock_suspend_confirmed_events.py</code> 的中断核对。已有通用历史物化对账以补缺记录为主，不能直接把旧物化算作新文件的交付。只接受同一资产、日期、实际文件版本及本次依据对应的成功证据。旧物化存在且已经被本次新文件替代时，须追加新物化。发现第三方更新时停止该日登记。</li>
+      <li>先预览，再经单独批准按样本、分批执行 <code>report_runless_asset_event</code>。物化记录使用正式 metadata helper，含分区、与分区同日的 <code>trade_date</code>、路径、行数、观测列、<code>audit_file_version</code>、文件摘要、计划和规则版本。取得真实物化的 storage_id、run_id、timestamp 后，才可为相同日期、同一版本提交六项检查。检查结果来自候选实测及正式文件等价证明，按真实值绑定目标，不伪造 job 成功。</li>
+      <li>逐项记意图和结果。调用返回前中断时先批量查本批相同日期、检查名和目标物化 ID。已成功的跳过，缺项才补。不能用其他版本的绿灯，失败、归属冲突或不确定写入先查明再处理。误登记只在新证据获准后追加更正。文件已经成功时事件失败不触发文件重建。</li>
+      <li>登记后按批读回“批准日期、发布回执、目标版本、新物化、六项成功绑定”的集合差。<code>verified_stock_daily</code> 还会比对实际文件版本。抽查三日试点和异常样本的 <code>silver_stock_daily_ready_for_trade_date</code>；<code>stock_daily_ready_for_trade_date</code> 另含 Raw，不混报。日后的保留策略不触发无限重补历史事件。</li>
+    </ol>
+    <table>
+      <thead><tr><th>消费入口</th><th>输出给后续工作的最小范围</th></tr></thead>
+      <tbody>
+        <tr><td><code>assets/market_breadth.py</code>、<code>assets/stock_return_distribution.py</code></td><td>逐日附实际增减键数、涨跌平和分桶变化，计算时用同一批新增行。后续按变更日分别确认 Gold、共享行情和生产同步状态。日常最近窗口无法证明旧分区已更新。</td></tr>
+        <tr><td><code>stock_daily_qfq.py</code>、<code>bootstrap/gold_stock_daily_qfq_history.py</code></td><td>按股票列变更日、上一条实际行情和后续第一条依赖该收盘价的行情需求。历史入口取截止日以前每股最后可用因子，日更入口默认按当日。现行前序查找有 20 个交易日限制，暂停上市后的首条必须专项核实，不能以零昨收掩盖缺失。分母、技术指标窗口及递推状态另行界定，不能直接调用全历史快照遍历。</td></tr>
+        <tr><td><code>assets/stk_mins.py</code>、<code>checks/stk_mins_checks.py</code>、<code>wealth_market_turnover_contract.py</code></td><td>按股票和交易日输出需重验的分钟覆盖，区分整日无成交和缺少分钟线。北交所本批仅 920680.BJ 的 915 条新增日线，单列收盘集合竞价影响；不得由一条日线推算出整日分钟线。</td></tr>
+        <tr><td><code>daily_data_audit/evidence.py</code>、<code>checks/moneyflow_daily.py</code>、<code>checks/stk_nineturn_checks.py</code></td><td>保留新旧文件版本关系，定位引用原版本的资金流、九转和分钟覆盖证据。独立技术因子、周月线及同花顺资金流不随本批自动重建。旧审计报告保留其原时间口径。</td></tr>
+      </tbody>
+    </table>
+    <p>仅按实际变化生成后续影响清单，不能从依赖关系推出每张表都缺相同数量。Gold、ClickHouse、Prod、业务页面不在写入范围。若后续需要另一个数据集的全量明细，须单独说明必要性、列和日期范围、读取次数、成本并获批准。</p>
+
+    <h3 id="daily-history-cost">6. 执行效率与恢复预算</h3>
+    <p>以下来自已保存的 02 逐日汇总和上轮文件属性，均为原基线的条件预算。试点是优先批次的子集。若部分日期已等价、被搁置或只剩事件登记，必须扣除对应的数据操作。</p>
+    <table>
+      <thead><tr><th>阶段</th><th>日期数</th><th>读取 Raw 行</th><th>旧 Silver 行</th><th>结果行</th><th>净增</th></tr></thead>
+      <tbody>
+        <tr><td>连续三日试点</td><td>3</td><td>16,176</td><td>16,101</td><td>16,176</td><td>75</td></tr>
+        <tr><td>2023-11-01 起含试点</td><td>598</td><td>3,219,150</td><td>3,198,048</td><td>3,219,150</td><td>21,102</td></tr>
+        <tr><td>更早日期</td><td>2,391</td><td>8,530,173</td><td>8,016,224</td><td>8,434,978</td><td>418,754</td></tr>
+        <tr><td>不重复合计</td><td>2,989</td><td>11,749,323</td><td>11,214,272</td><td>11,654,128</td><td>439,856</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><strong>预览。</strong> 仅消费已确认的清单、回执、批次上游状态与所需文件属性。日期文件集合按路径构造，不做全目录扫描。预览业务 Parquet 解码、源站请求、正式写入均为零。源文件缺失精确报到日期，不按缺口自动补抓。</li>
+      <li><strong>实际发布。</strong> 本批剩余需构建的日期记为 N。每日期间执行三次来源关系装载（Raw、旧 Silver、停复牌各一次），一次候选 COPY、一次候选解码，检查 SQL 只消费内存关系。合计 3N 次源文件装载、N 次写出、N 次候选解码。以所有日期均需恢复计，来源文件共 8,967 份，其原文件大小合计 535,604,713 + 521,076,632 + 4,451,702 = 1,061,133,047 字节。此为压缩文件大小之和，不能当作磁盘实读量。候选和正式文件各最多 2,989 份，提升为重命名。</li>
+      <li><strong>必需的读回。</strong> 对候选做物理类型和内容比对，再对提升后的文件做字节摘要读回，两者证明的事情不同。现有发布器在 validated 及提升前分别计算候选摘要。保持日更和身份映射行为不变。历史路径拟将候选校验与摘要结果关联，仅在同一持锁调用、同一刚完成校验的候选且身份未变时复用刚算出的摘要，正常每个候选一次字节摘要、正式目标一次字节摘要。跨进程恢复、身份变化不能复用旧摘要。若不能保证现有完整性约束，先调整方案，不得静默减少校验。</li>
+      <li><strong>复用与内存。</strong> 每份所需小型依据按当前版本在同一进程读取一次，按日期取有效投影，处理当前日后释放行情关系。每个版本变更只重新载入变化的依据。按原清单最大单日 Raw 5,498 行、旧 Silver 5,497 行、结果 5,498 行、新增 211 行；各自峰值不能相加当作不同股票数或内存上限。沿用统一连接资源和发布器可用空间检查，不安装扩展，不以 Python 逐行处理。实际峰值内存、候选压缩字节、哈希耗时与月度时长待隔离样本和获准试点测量。</li>
+      <li><strong>恢复。</strong> 正常已完成日期只看回执与文件属性，待登记只查未完成批次。重建一次未完成日最多再消耗该日一次构建预算；已校验候选恢复只核一次候选摘要和一次正式目标摘要；替换后回执中断只补一次该目标摘要。发生多次中断按各次实际状态累加。无证据支持固定重试倍率，不自动循环重试。</li>
+      <li><strong>事件。</strong> 一个资产、每个变化日一次物化和六项检查。首次全部需登记时三日为 21 条，598 日共 4,186 条，更早 2,391 日共 16,737 条，合计 2,989 + 17,934 = 20,923 条。只登记实际缺项。沿用批量证据读取，每个非空批次一次读取最新物化、一次读取绑定检查；预览、提交前复核和提交后验收各一组，提交新物化后再批量取一次 ID，通常为每批 2 + 2 + 1 + 2 = 7 次逻辑查询。若分页、断点或冲突，分别记录附加页和原因。动态分区集合按执行阶段取一次，基础信息就绪和小样本检查另计，不把逻辑查询数当作实测数据库调用数。</li>
+      <li><strong>最终验收。</strong> 汇总每批已验证的事件证据、实际新增键和文件回执，用清单做双向集合差；无需再打开全部行情文件。需确认的目标只取文件属性，只有具体版本异常才查该日。严禁重放全历史审计、全历史逐日 readiness、整库事件遍历或把未经批准的全量读取拆批伪装成局部读取。</li>
+    </ul>
+    <p>每个单位记录日期、执行阶段、成功、失败、跳过、剩余、实际新增行、SQL 分组及文件打开次数、文件读写字节口径、耗时、检查结果、取消与最后更新时间。来源重复解码、无界遍历或实际成本与模型不符时，先停相应批次定位，不能靠重复运行获取统计。</p>
+
+    <h3 id="daily-history-tests">7. 开发、测试与验收清单</h3>
+    <p>先确认交易状态依据及日线专用检查边界，再开发并隔离验证，最后依次完成预览、三日试点、优先批次和更早日期。每一步核对代码、证据、读取成本及未完成项，试点未验收前不扩大执行。以下均为拟验项目，未运行正式环境。</p>
+    <table>
+      <thead><tr><th>约束与代码位置</th><th>独立判定、反例和验证方式</th></tr></thead>
+      <tbody>
+        <tr><td>日线范围及交易状态<br><code>tests/test_stock_daily_raw_checks.py</code>，新增股票日线历史交易状态测试</td><td>用公告、04 及 05 的独立样本。上市当日、退市生效日、退市整理期、北交所开市前后、同股两次暂停和期间复牌。2014-01-02 应从 2,159 条增至 2,351 条，原应有名单排除 3 个无交易组合。2018-08-28 同时有 4 个无交易组合及 1 条盘中成交，重算应为 3,433 条。不得只用数量相抵。</td></tr>
+        <tr><td>停牌匹配和其他消费者<br><code>tests/test_stock_period_native_daily.py</code> 和 <code>tests/test_moneyflow_ths_source_readiness.py</code></td><td>2025-04-30 广道退按旧码停牌，2025-09-11 复牌有报价。2025-06-10 龙宇应有行情，2025-11-04 的 603897.SH 等另 8 例同日 S/R 不应误报缺股。覆盖多义映射、未知映射、公告矛盾、正常换版与不相关代码。原 Raw 日更、周月线和资金流必须保持原结果。</td></tr>
+        <tr><td>只增不改<br><code>tests/test_stock_silver_publication.py</code>，新增历史清单及发布测试</td><td>以迁移时仍上市过滤构造旧结果，证明退市股票有效历史会漏掉；现有 SQL 恢复。正例为三日 75 键，反例为同数错股、重复键、已有值变化、错误类型、错分区、价域异常、额外键、清单损坏、部分已补和旧文件丢失。用 2026-04-22 零变化样本验证跳过，不因此再读正式行情。</td></tr>
+        <tr><td>断点与成本<br>发布器及拟增历史入口隔离测试</td><td>验证候选写入、校验、替换前后、目录同步、专项进度保存及事件回执前后的退出。覆盖并发写同日、跨文件系统、目标被换、来源换版但历史投影相同、取消后续跑。断言重入不再发布完成日，文件解码与摘要调用数符合第 6 节。以隔离样本验证首批、一个最繁忙交易月及全部计划键的编排开销，不拿正式文件做性能测试。</td></tr>
+        <tr><td>事件与消费者<br><code>tests/test_daily_data_audit_evidence.py</code>、<code>tests/test_stock_daily_sensor.py</code>，新增修复事件测试</td><td>覆盖错实例、旧物化绿灯、错误目标 ID、无分区、失败或缺检查、物化已写但回执缺失、部分检查已落库、重复提交和当前日期日更不受影响。验证 <code>audit_file_version</code> 与正式文件一致及日常审计可读，不能只用 mock 成功作为真实 DG 验收。</td></tr>
+      </tbody>
+    </table>
+    <p><strong>最小真实验收。</strong> 获准后对三日只执行一次完整修复，先文件后事件。先在一个日期的安全边界中断，按回执恢复并处理剩余日期；只用已有证据核对重复请求不会再写。按月扩大时将 2025-04-30、2025-06-10、2014-01-02、2018-08-28 等纳入所属批次首次验收。若仅部分批准，输出完成范围和剩余清单，不宣布全部完成。</p>
+    <p><strong>收口。</strong> 对同一基线，实际新增和已等价确认的键互斥，合并后与 01 一致；旧行情无删除或改值，六项检查及绑定证据逐日齐全。分别交付文件结果、事件结果、下游待核范围、性能实测及异常处理。计划、证据、运行结果回写本节，按批准范围处理专项工具和工作目录。长期保留正式检查及交易状态依据，临时工具没有日常入口。当前仅完成设计，未启动任何任务。</p>
+  </section>
 
   <section>
     <h2>1. 依据与边界</h2>
