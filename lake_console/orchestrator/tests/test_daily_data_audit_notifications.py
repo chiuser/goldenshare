@@ -3,7 +3,7 @@ import json
 from contextlib import closing
 from datetime import date, datetime
 from http.client import IncompleteRead
-from urllib.parse import parse_qs, urlsplit
+from io import BytesIO
 
 import pytest
 
@@ -31,7 +31,6 @@ SSE = {
     MONDAY: True,
     date(2026, 12, 15): True,
 }
-ORIGIN = "https://wealth.example.test"
 NOW = datetime.fromisoformat("2026-12-12T00:10:00+08:00")
 SZ = "raw_tushare_sz_daily_info"
 ETF = "silver_etf_daily"
@@ -80,7 +79,7 @@ def _deliver(ledger, selections, receipt=ACCEPTED):
         sent.append(json.loads(body)["card"])
         return receipt
 
-    notifications.deliver_round(ledger, selections, "unused", "fixture-secret", ORIGIN, send=send)
+    notifications.deliver_round(ledger, selections, "unused", "fixture-secret", send=send)
     return sent
 
 
@@ -88,9 +87,13 @@ def _title(card):
     return card["header"]["title"]["content"]
 
 
-def _link(card):
-    button = next(item for item in card["body"]["elements"] if item["tag"] == "button")
-    return parse_qs(urlsplit(button["behaviors"][0]["default_url"]).query)
+def _card_text(card, day=DAY):
+    assert set(card) == {"schema", "header", "body"}
+    assert card["header"]["subtitle"]["content"] == f"业务日 {day} · 财势乾坤数据审计"
+    elements = card["body"]["elements"]
+    assert all(set(item) == {"tag", "text"} and item["tag"] == "div" for item in elements)
+    assert all(item["text"]["tag"] == "plain_text" for item in elements)
+    return [item["text"]["content"] for item in elements]
 
 
 def test_combines_new_asset_issues_and_deduplicates_versions(tmp_path):
@@ -107,8 +110,7 @@ def test_combines_new_asset_issues_and_deduplicates_versions(tmp_path):
         assert {item["asset"] for item in first[1]} == {SZ, ETF, "raw_tushare_dc_index"}
         card, = _deliver(ledger, [first])
         assert _title(card) == "同日异常汇总"
-        assert _link(card) == {"date": [DAY.isoformat()], "view": ["issues"]}
-        assert card["body"]["elements"][0]["text"]["content"] == "共 3 项"
+        assert _card_text(card)[0] == "共 3 项"
         assert not _round(ledger, {DAY: _ready(DAY, 12, *rows)})
 
 
@@ -136,7 +138,7 @@ def test_old_day_recovery_survives_exit_after_issue_closed(tmp_path):
         restored, = _deliver(ledger, [retry])
         assert _title(restored) == "已恢复"
         assert "原提醒 · 超期未更新" in json.dumps(restored, ensure_ascii=False)
-        assert _link(restored) == {"date": [DAY.isoformat()], "view": ["asset"], "asset_key": [SZ]}
+        assert _card_text(restored)[0].startswith(f"{SZ}｜已复验")
         assert not _round(ledger, healthy, now=later)
 
 
@@ -178,7 +180,7 @@ def test_report_unavailable_then_missing_and_readable(tmp_path):
         assert not _round(ledger, {DAY: unknown}, now=NOW.replace(minute=9))
         first, = _deliver(ledger, _round(ledger, {DAY: unknown}))
         assert _title(first) == "日报暂无法核实"
-        assert _link(first) == {"date": [DAY.isoformat()], "view": ["run"]}
+        assert "本机 DG 查询失败" in _card_text(first)[0]
         assert not _round(ledger, {DAY: unknown})
         second, = _deliver(ledger, _round(ledger, {DAY: absent}))
         assert _title(second) == "日报未生成"
@@ -242,10 +244,14 @@ def test_paused_asset_retracts_a_pending_notice_without_recovery(tmp_path, monke
         assert ledger.current_issue(DAY.isoformat(), ETF) is None
 
 
-def test_latest_success_metadata_to_signed_batch_and_readonly_status(tmp_path, monkeypatch):
-    # The event field and row shape come from the daily summary job's output metadata.
-    snapshot = _ready(DAY, 11, _row(DAY, ETF, "gap", message="缺两只"))
+def test_once_without_wealth_origin_sends_signed_text_card_and_records_receipt(tmp_path, monkeypatch, capsys):
+    # The event and identifying fields come from the daily summary job's output metadata.
+    row = _row(DAY, ETF, "gap", message="缺两只")
+    row.update(dataset_name="ETF 日线", layer="silver")
+    row["scope"]["frequency"] = "日更"
+    snapshot = _ready(DAY, 11, row)
     queries = []
+    sent_batches = []
 
     def dg_response(query, variables, deadline):
         queries.append((query, deadline))
@@ -258,35 +264,56 @@ def test_latest_success_metadata_to_signed_batch_and_readonly_status(tmp_path, m
             "metadataEntries": [{"label": "data_audit_summary", "jsonString": json.dumps(snapshot.report)}],
         }]}}
 
-    def feishu_response(_url, body):
-        payload = json.loads(body)
-        assert payload["msg_type"] == "interactive"
-        assert payload["sign"] and payload["timestamp"].isdigit()
-        assert payload["card"]["schema"] == "2.0"
-        assert _title(payload["card"]) == "确认缺口"
-        assert _link(payload["card"]) == {"date": [DAY.isoformat()], "view": ["asset"], "asset_key": [ETF]}
-        return classify_card_receipt(200, b'{"code":0}')
+    class Reply(BytesIO):
+        status = 200
+
+    class FeishuTransport:
+        def open(self, request, *, timeout):
+            assert request.full_url == "https://open.feishu.cn/open-apis/bot/v2/hook/fixture"
+            assert timeout == 5
+            payload = json.loads(request.data)
+            assert payload["msg_type"] == "interactive"
+            assert payload["sign"] and payload["timestamp"].isdigit()
+            card = payload["card"]
+            assert card["schema"] == "2.0"
+            assert _title(card) == "确认缺口"
+            details, batch_label = _card_text(card)
+            assert details == "ETF 日线 · Silver · 日更\n缺两只\n应有 10 · 实有 8 · 已确认缺少 2"
+            sent_batches.append(batch_label.removeprefix("批次 "))
+            return Reply(b'{"code":0}')
+
+    class AuditClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
 
     monkeypatch.setattr(source, "_query", dg_response)
-    path = tmp_path / "ledger.sqlite3"
-    with closing(open_ledger(path)) as conn:
-        ledger = DeliveryLedger(conn)
-        batch, = notifications.prepare_round(ledger, NOW, DAY, lambda _: SSE)
-        assert len(queries) == 2 and queries[0][1] == queries[1][1]
-        notifications.deliver_round(ledger, [batch], "unused", "fixture-secret", ORIGIN, send=feishu_response)
-    with closing(open_ledger(path, read_only=True)) as conn:
-        status = DeliveryLedger(conn).status(batch[0]["id"])
-        assert (status["status"], status["receipt_code"], status["attempts"]) == ("accepted", 0, 1)
+    monkeypatch.setattr(feishu.request, "build_opener", lambda *_: FeishuTransport())
+    monkeypatch.setattr(notifications, "datetime", AuditClock)
+    monkeypatch.setattr(notifications, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(notifications, "read_calendar", lambda _root, _day, **_settings: SSE)
+    monkeypatch.delenv("GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN", raising=False)
+    monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL", "https://open.feishu.cn/open-apis/bot/v2/hook/fixture")
+    monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET", "fixture-secret")
+    monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE", DAY.isoformat())
+    monkeypatch.setattr("sys.argv", ["audit-notifications", "--once"])
+    assert notifications.main() == 0
+    assert len(queries) == 2 and queries[0][1] == queries[1][1]
+    assert json.loads(capsys.readouterr().out) == {"processed_batches": 1}
+    batch_id, = sent_batches
+    monkeypatch.setattr("sys.argv", ["audit-notifications", "--status", batch_id])
+    assert notifications.main() == 0
+    status = json.loads(capsys.readouterr().out)
+    assert (status["status"], status["receipt_code"], status["attempts"]) == ("accepted", 0, 1)
 
 
-def test_oversized_card_keeps_total_and_link_and_incomplete_reply_is_ambiguous(monkeypatch):
+def test_oversized_card_keeps_total_and_local_review_note_and_incomplete_reply_is_ambiguous(monkeypatch):
     members = [{"asset": key, "kind": "gap", "text": "缺" * 4_000} for key in (ETF, SZ)]
-    body = notifications._body(ORIGIN, "fixture-secret", {"day": DAY.isoformat(), "category": "alerts", "id": "test"},
+    body = notifications._body("fixture-secret", {"day": DAY.isoformat(), "category": "alerts", "id": "test"},
                                members, 1797000000)
     assert len(body) <= feishu.WEBHOOK_BODY_LIMIT
     card = json.loads(body)["card"]
-    assert "共 2 项，其余 1 项见数据中心" in json.dumps(card, ensure_ascii=False)
-    assert _link(card) == {"date": [DAY.isoformat()], "view": ["issues"]}
+    assert _card_text(card)[0] == "共 2 项，其余 1 项见本机数据审计"
 
     class IncompleteTransport:
         def open(self, _request, *, timeout):
@@ -303,19 +330,19 @@ def test_preview_does_not_open_ledger_or_transport(tmp_path, monkeypatch, capsys
     input_path.write_text(json.dumps(_ready(DAY, 11, _row(DAY, ETF, "gap")).report))
     monkeypatch.setattr(notifications, "STATE_DIR", tmp_path)
     monkeypatch.setattr(notifications, "read_calendar", lambda _root, _day, **_settings: SSE)
-    monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN", ORIGIN)
+    monkeypatch.delenv("GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN", raising=False)
     monkeypatch.delenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET", raising=False)
     monkeypatch.setattr("sys.argv", ["audit-notifications", "--preview", str(input_path)])
     assert notifications.main() == 0
     card, = json.loads(capsys.readouterr().out)
     assert _title(card) == "确认缺口"
+    assert _card_text(card)[-1] == "批次 preview"
     assert set(tmp_path.iterdir()) == {input_path}
 
 
 def test_second_poll_leaves_locked_ledger_untouched(tmp_path, monkeypatch):
     monkeypatch.setattr(notifications, "STATE_DIR", tmp_path)
-    monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN", ORIGIN)
     monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL", "https://open.feishu.cn/open-apis/bot/v2/hook/fixture")
     monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET", "fixture-secret")
     monkeypatch.setenv("GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE", DAY.isoformat())
@@ -323,7 +350,7 @@ def test_second_poll_leaves_locked_ledger_untouched(tmp_path, monkeypatch):
     with (tmp_path / "poll.lock").open("a") as first:
         fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert notifications.main() == 0
-        assert not (tmp_path / "delivery.sqlite3").exists()
+        assert list(tmp_path.iterdir()) == [tmp_path / "poll.lock"]
 
 
 @pytest.mark.parametrize(("status", "payload", "expected"), [

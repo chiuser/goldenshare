@@ -10,10 +10,8 @@ from collections import defaultdict, deque
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from ipaddress import ip_address
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.parse import urlsplit
 
 import duckdb
 
@@ -57,21 +55,6 @@ STATE_DIR = Path.home() / ".goldenshare" / "data_audit_notifications"
 CHECK_AT = time(0, 10)
 _PRIORITY = {"overdue": 0, "gap": 1, "manual_review": 2}
 _LOG = logging.getLogger(__name__)
-
-
-def audit_origin(value: str) -> str:
-    url = urlsplit(value)
-    host = (url.hostname or "").rstrip(".")
-    try:
-        local = ip_address(host).is_loopback
-    except ValueError:
-        local = host.lower() == "localhost" or host.lower().endswith(".localhost")
-    if (
-        url.scheme != "https" or not host or local or url.username is not None
-        or url.path not in ("", "/") or url.query or url.fragment or url.port == 3000
-    ):
-        raise ValueError("Use an authenticated HTTPS Wealth origin for audit links")
-    return f"https://{url.netloc}"
 
 
 def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict) -> dict:
@@ -261,10 +244,10 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report):
     return selections
 
 
-def _body(origin, secret, batch, members, timestamp):
+def _body(secret, batch, members, timestamp):
     shown = len(members)
     while shown >= 0:
-        card = build_card(origin, batch["day"], batch["category"], batch["id"], members, shown=shown)
+        card = build_card(batch["day"], batch["category"], batch["id"], members, shown=shown)
         body = signed_card_body(card, timestamp, secret)
         if len(body) <= WEBHOOK_BODY_LIMIT:
             return body
@@ -272,7 +255,7 @@ def _body(origin, secret, batch, members, timestamp):
     raise ValueError("Even the audit card heading exceeds the body limit")
 
 
-def deliver_round(ledger, selections, webhook, secret, origin, *, send=send_signed_card):
+def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card):
     timestamps = deque()
     for batch, members in selections:
         now = monotonic()
@@ -286,7 +269,7 @@ def deliver_round(ledger, selections, webhook, secret, origin, *, send=send_sign
         if delay:
             sleep(delay)
         started = datetime.now(SHANGHAI)
-        body = _body(origin, secret, batch, members, int(started.timestamp()))
+        body = _body(secret, batch, members, int(started.timestamp()))
         with ledger.conn:
             ledger.sending(batch["id"], started.isoformat())
         timestamps.append(monotonic())
@@ -295,19 +278,19 @@ def deliver_round(ledger, selections, webhook, secret, origin, *, send=send_sign
             ledger.finish(batch["id"], receipt, datetime.now(SHANGHAI).isoformat())
 
 
-def _preview(path: Path, origin: str, load_calendar) -> list[dict]:
+def _preview(path: Path, load_calendar) -> list[dict]:
     report = json.loads(path.read_text())
     day = date.fromisoformat(report["business_date"])
     validate_report(report, day)
     calendar = load_calendar(day)
     findings = _asset_findings(report, calendar, None, set()) if calendar.get(day) else {}
     members = [
-        {"asset": key, "kind": kind, "text": text}
-        for key, (kind, text) in sorted(
+        {"kind": kind, "text": text}
+        for _, (kind, text) in sorted(
             findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
         ) if kind in _PRIORITY
     ]
-    return [build_card(origin, day.isoformat(), "alerts", "preview", members)] if members else []
+    return [build_card(day.isoformat(), "alerts", "preview", members)] if members else []
 
 
 def main() -> int:
@@ -323,14 +306,13 @@ def main() -> int:
                 status = DeliveryLedger(conn).status(args.status)
             print(json.dumps(status, ensure_ascii=False))
             return 0 if status else 1
-        origin = audit_origin(os.environ["GOLDENSHARE_DATA_AUDIT_WEB_ORIGIN"])
         settings = replace(DEFAULT_DUCKDB_CONNECTION_SETTINGS, temp_directory=STATE_DIR)
 
         def load_calendar(day):
             return read_calendar(Path(DEFAULT_LAKE_ROOT), day, read_settings=settings)
 
         if args.preview:
-            print(json.dumps(_preview(args.preview, origin, load_calendar), ensure_ascii=False))
+            print(json.dumps(_preview(args.preview, load_calendar), ensure_ascii=False))
             return 0
         webhook = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL"]
         secret = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET"]
@@ -346,7 +328,7 @@ def main() -> int:
             with closing(open_ledger(STATE_DIR / "delivery.sqlite3")) as conn:
                 ledger = DeliveryLedger(conn)
                 selected = prepare_round(ledger, datetime.now(SHANGHAI), start, load_calendar)
-                deliver_round(ledger, selected, webhook, secret, origin)
+                deliver_round(ledger, selected, webhook, secret)
             print(json.dumps({"processed_batches": len(selected)}))
             return 0
     except (OSError, KeyError, ValueError, TypeError, duckdb.Error, sqlite3.Error) as exc:
