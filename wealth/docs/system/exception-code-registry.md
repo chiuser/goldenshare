@@ -473,6 +473,16 @@ HTTP异常仍复用已登记XXMF_*，没有新增HTTP异常码。200响应的rea
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `WEALTH_MARKET_MARGIN_SOURCE_UNAVAILABLE` | `marketMargin` | error | false | false | HTTP 503，本地两融行情事实来源暂不可读取 | 正式 DG 根无效、读取失败、必需物理列不可用或后端读取超时 | 显示「两融数据暂不可读取，请重试」，由用户发起重试 | biz-api | Phase-1 | active |
 
+<a id="sector-margin-local-api"></a>
+
+## 板块两融榜本地 API（2026-12-12）
+
+适用于 `GET /api/v1/wealth/market/sector-margin`，已登记，随模块实施生效。目标日待齐、整卡暂无数据和单榜无上榜板块由成功响应表达。登录错误复用行情访问规则。 [接口与状态合同](../pages/market-overview/sector-margin-low-level-design-v1.md#3-汇总排序与接口)
+
+| code | module | severity | userVisible | debugOnly | meaning | trigger | frontendAction | owner | phase | status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `WEALTH_SECTOR_MARGIN_SOURCE_UNAVAILABLE` | `sectorMargin` | error | false | false | HTTP 503，本地板块两融榜数据暂不可读取 | 正式 DG 根无效、候选名单摘要不符、必需参考文件或数据文件 I/O／结构异常、后端查询失败或到期 | 显示「板块两融榜加载失败」与「重试」 | biz-api | v1 | active |
+
 <a id="weekly-review-local-api"></a>
 
 ## 每周复盘本地 API（2026-12-06）
