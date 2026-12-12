@@ -14,6 +14,7 @@ from orchestrator.defs.bootstrap import stock_daily_downstream_clickhouse as ch
 from orchestrator.defs.bootstrap import stock_daily_downstream_events as delivery
 from orchestrator.defs.bootstrap import stock_daily_downstream_minute_release as release
 from orchestrator.defs.bootstrap import stock_daily_downstream_minutes as minutes
+from orchestrator.defs.bootstrap import stock_daily_downstream_turnover as turnover
 from orchestrator.defs.bootstrap import stock_suspend_confirmed_events as storage
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.partitions import cn_a_stock_trade_days
@@ -28,6 +29,7 @@ STAGES = (
     "minutes",
     "summary",
     *release.STAGES,
+    *turnover.STAGES,
 )
 
 
@@ -164,6 +166,8 @@ def review_scope(args, batch, instance):
         raise ValueError("工作区核实记录不适用于本次执行或存在冲突")
     if args.stage == "index":
         selected = set()
+    elif args.stage in turnover.STAGES:
+        selected = {turnover.ASSET, turnover.SERVING}
     elif args.stage == "minutes" or args.stage in release.STAGES:
         selected = {
             f"{layer}_stk_mins_{f}m" for f in args.freq for layer in ("raw", "silver")
@@ -214,10 +218,17 @@ def review_scope(args, batch, instance):
     record = batch.directory / "reviews" / args.stage / (work.digest(review) + ".json")
     if not record.exists():
         work.checkpoint(record, review)
+    return review
 
 
 def execute(args, cancel, report=work.daily._print):
     pilot_pages = getattr(args, "pilot_pages", None)
+    if args.stage in turnover.STAGES and (
+        tuple(args.freq) != turnover.FREQS
+        or args.aggregate
+        or getattr(args, "pages", None)
+    ):
+        raise ValueError("成交额只使用已发布的五频分钟输入")
     if args.stage in release.STAGES and (
         tuple(args.freq) != minutes.recovery.FREQS
         or args.aggregate
@@ -267,8 +278,22 @@ def execute(args, cancel, report=work.daily._print):
             )
             if not set(items) <= registered:
                 raise ValueError("未登记的股票交易日")
+        review = {}
         if args.apply:
-            review_scope(args, batch, None if args.stage == "minutes" else instance)
+            review = review_scope(
+                args, batch, None if args.stage == "minutes" else instance
+            )
+        if args.stage in turnover.STAGES:
+            db = stack.enter_context(
+                connect_configured_duckdb(temp_policy="existing_no_spill")
+            )
+            pilot = turnover.Pilot(instance, batch, items, db, cancel, report)
+            return pilot.execute(
+                args.stage,
+                args.apply,
+                args.confirm,
+                reviewed=review.get("prod_preview"),
+            )
         if args.stage in release.STAGES:
             db = stack.enter_context(
                 connect_configured_duckdb(temp_policy="existing_no_spill")

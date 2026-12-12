@@ -141,6 +141,24 @@ def wealth_market_turnover_select_sql(
         _silver_stk_mins_source_select(input_path)
         for input_path in source_paths.minute_paths
     )
+    return turnover_relation_sql(
+        source_unions=source_unions,
+        daily_relation=read_parquet(source_paths.stock_daily_path, hive_partitioning=False),
+        selected_freqs=selected_freqs,
+        partition_key=partition_key,
+        built_at_sql=built_at_sql,
+    )
+
+
+def turnover_relation_sql(
+    *,
+    source_unions: str,
+    daily_relation: str,
+    selected_freqs: Sequence[int],
+    partition_key: str,
+    built_at_sql: str,
+) -> str:
+    """The same projection for native files and an already loaded trading day."""
     freq_values = ", ".join(f"({freq})" for freq in selected_freqs)
     return f"""
 WITH minute_source_rows AS (
@@ -154,7 +172,7 @@ daily_bse_rows AS (
     CAST(ts_code AS VARCHAR) AS ts_code,
     CAST(vol AS DECIMAL(38,4)) * 100 AS daily_vol_shares,
     CAST(amount AS DECIMAL(38,4)) * 1000 AS daily_amount_yuan
-  FROM {read_parquet(source_paths.stock_daily_path, hive_partitioning=False)}
+  FROM {daily_relation}
   WHERE ends_with(upper(trim(CAST(ts_code AS VARCHAR))),
                   {duckdb_string(WEALTH_MARKET_TURNOVER_BSE_SUFFIX)})
 ),
@@ -1014,13 +1032,29 @@ def _validate_and_summarize_bse_residuals(
     source_paths: WealthMarketTurnoverSourcePaths,
     expected_freqs: Sequence[int],
 ) -> WealthMarketTurnoverCorrectionStats:
-    residual_sql = _bse_residual_rows_sql(
-        source_paths,
-        expected_freqs=expected_freqs,
-    )
     minute_source_sql = "\nUNION ALL\n".join(
         _silver_stk_mins_source_select(path)
         for path in source_paths.minute_paths
+    )
+    return summarize_bse_relations(
+        connection=connection,
+        minute_source_sql=minute_source_sql,
+        daily_relation=read_parquet(source_paths.stock_daily_path, hive_partitioning=False),
+        expected_freqs=expected_freqs,
+    )
+
+
+def summarize_bse_relations(
+    *,
+    connection,
+    minute_source_sql: str,
+    daily_relation: str,
+    expected_freqs: Sequence[int],
+) -> WealthMarketTurnoverCorrectionStats:
+    residual_sql = _bse_residual_rows_sql(
+        minute_unions=minute_source_sql,
+        daily_relation=daily_relation,
+        expected_freqs=expected_freqs,
     )
     rows = connection.execute(
         f"""
@@ -1087,7 +1121,7 @@ def _validate_and_summarize_bse_residuals(
         connection.execute(
             f"""
             SELECT count(*)
-            FROM {read_parquet(source_paths.stock_daily_path, hive_partitioning=False)}
+            FROM {daily_relation}
             WHERE ends_with(upper(trim(CAST(ts_code AS VARCHAR))),
                             {duckdb_string(WEALTH_MARKET_TURNOVER_BSE_SUFFIX)})
             """
@@ -1110,13 +1144,11 @@ def _validate_and_summarize_bse_residuals(
 
 
 def _bse_residual_rows_sql(
-    source_paths: WealthMarketTurnoverSourcePaths,
     *,
+    minute_unions: str,
+    daily_relation: str,
     expected_freqs: Sequence[int] = STK_MINS_FREQS,
 ) -> str:
-    minute_unions = "\nUNION ALL\n".join(
-        _silver_stk_mins_source_select(path) for path in source_paths.minute_paths
-    )
     freq_values = ", ".join(f"({freq})" for freq in expected_freqs)
     return f"""
       WITH minute_source_rows AS (
@@ -1136,7 +1168,7 @@ def _bse_residual_rows_sql(
             )
             ELSE CAST(0 AS DECIMAL(38,4))
           END AS daily_average_price_yuan
-        FROM {read_parquet(source_paths.stock_daily_path, hive_partitioning=False)}
+        FROM {daily_relation}
         WHERE ends_with(upper(trim(CAST(ts_code AS VARCHAR))),
                         {duckdb_string(WEALTH_MARKET_TURNOVER_BSE_SUFFIX)})
       ),
