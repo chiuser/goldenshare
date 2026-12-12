@@ -1,6 +1,6 @@
 # 市场总览板块两融榜技术方案 v1
 
-**2026-12-12，首版口径已确认。** 在财势乾坤首页的「沪深两融概览」旁展示「板块两融榜」。行业采用东方财富二级行业，概念采用已确认的 377 个 BK 代码。用户在「行业」和「概念」之间切换，每个视图各展示融资买入额和融券卖出量前 10，默认打开行业视图。四榜共用一个数据交易日。 [产品方案](./sector-margin-product-plan-v1.md) · [交互基准](./sector-margin-benchmark-requirement-v1.md) · [LLD](./sector-margin-low-level-design-v1.md)
+**2026-12-12，页面验收通过，需求已完成。** 财势乾坤首页的「沪深两融概览」旁展示「板块两融榜」。行业采用东方财富二级行业，概念采用已确认的 377 个 BK 代码。用户在「行业」和「概念」之间切换，每个视图各展示融资买入额和融券卖出量前 10，默认打开行业视图。四榜共用一个数据交易日。 [产品方案](./sector-margin-product-plan-v1.md) · [交互基准](./sector-margin-benchmark-requirement-v1.md) · [验收与收尾](./sector-margin-low-level-design-v1.md#12-验收与收尾)
 
 ## 首页交互口径
 

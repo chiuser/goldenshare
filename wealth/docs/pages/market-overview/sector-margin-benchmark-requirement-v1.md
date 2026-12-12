@@ -1,6 +1,6 @@
 # 市场总览板块两融榜交互基准 v1
 
-**2026-12-12。** 页面位置和共享样式以现行市场总览代码为准，行业、概念和交易日范围以已确认产品方案为准。 [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2384-171) · [首页装配](../../../src/pages/market-overview/MarketOverviewPage.tsx#L1061) · [组件基线](../../system/component-guidelines-baseline.md#54-表格榜单热力图梯队) · [产品方案](./sector-margin-product-plan-v1.md)
+**2026-12-12，页面验收通过。** 页面位置和共享样式以现行市场总览代码为准，行业、概念和交易日范围以已确认产品方案为准。 [验收与收尾](./sector-margin-low-level-design-v1.md#12-验收与收尾) · [Figma 评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2384-171) · [首页装配](../../../src/pages/market-overview/MarketOverviewPage.tsx#L1061) · [组件基线](../../system/component-guidelines-baseline.md#54-表格榜单热力图梯队) · [产品方案](./sector-margin-product-plan-v1.md)
 
 ## 1. 位置与阅读顺序
 

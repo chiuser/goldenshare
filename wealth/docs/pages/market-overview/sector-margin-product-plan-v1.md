@@ -1,6 +1,6 @@
 # 市场总览板块两融榜产品方案 v1
 
-**2026-12-12，首版 377 个 BK 代码、数据齐备口径与首页接口范围已确认。** 在财势乾坤首页展示东财行业和概念的两融榜，帮助用户看出最新已披露交易日里，哪些板块的融资买入额或融券卖出量较高。每种分类各两榜，每榜最多 10 个板块。首版面向现有本地「沪深两融概览」的使用范围。 [交互基准](./sector-margin-benchmark-requirement-v1.md) · [技术方案](./sector-margin-implementation-design-v1.md) · [LLD](./sector-margin-low-level-design-v1.md)
+**2026-12-12，页面验收通过，需求已完成。** 财势乾坤首页展示东财二级行业和已确认的 377 个概念，帮助用户看出最新可用交易日里哪些板块的融资买入额或融券卖出量较高。每种分类各两榜，每榜最多 10 个板块。首版面向现有本地「沪深两融概览」的使用范围。 [交互基准](./sector-margin-benchmark-requirement-v1.md) · [技术方案](./sector-margin-implementation-design-v1.md) · [验收与收尾](./sector-margin-low-level-design-v1.md#12-验收与收尾)
 
 ## 1. 首页展示
 
