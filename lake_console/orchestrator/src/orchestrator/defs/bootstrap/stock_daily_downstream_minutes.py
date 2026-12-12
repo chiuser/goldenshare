@@ -114,9 +114,97 @@ def _finish(db, freq):
     return producer._create_silver_stk_mins_final_rows(connection=db, freq=freq)
 
 
+PILOT_DATES = ("2025-04-03", "2025-04-07", "2025-04-08")
+
+
+class PilotPages:
+    """Only the reviewed April partitions. Share verified native pages across days."""
+
+    def __init__(self, batch, view, manifest):
+        if batch.operation != "stock-daily-downstream-20261212-01" or not set(
+            batch.dates
+        ) <= set(PILOT_DATES):
+            raise ValueError("不在三日分钟试点范围")
+        self.dates = batch.dates
+        self.units = {}
+        self.loaded = {}
+        for day in self.dates:
+            for freq in view["frequencies"]:
+                unit = manifest[day][str(freq)]
+                for layer in ("raw", "silver"):
+                    key = f"{layer}_stk_mins_{freq}m"
+                    if view["days"][day]["targets"][key] != unit[layer]:
+                        raise ValueError("分钟试点输入版本已变")
+                pages = unit["pages"]
+                if not pages:
+                    raise ValueError("缺少试点缓存")
+                for page in pages:
+                    recovery.bounded_path(page["path"], batch.staging)
+                self.units[day, freq] = pages
+
+    def relation(self, db, pages, versions):
+        new = []
+        for page in pages:
+            path = page["path"]
+            version = work.files.required_version(Path(path))
+            if path not in self.loaded:
+                if work.io._digest(Path(path)) != page["sha256"]:
+                    raise ValueError("源页摘要不符")
+                new.append(path)
+                self.loaded[path] = (version, page["sha256"])
+            elif self.loaded[path] != (version, page["sha256"]):
+                raise ValueError("复用的源页已变化")
+            versions[path] = version
+        if new:
+            db.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS pilot_cache AS "
+                "SELECT *, '' AS filename FROM ds_raw_old WHERE false"
+            )
+            db.execute(
+                """INSERT INTO pilot_cache BY NAME
+                SELECT * FROM read_parquet(?,hive_partitioning=false,filename=true)
+                WHERE trade_time::DATE IN (SELECT unnest(?::DATE[]))""",
+                [new, list(self.dates)],
+            )
+        db.execute(
+            """CREATE OR REPLACE TEMP TABLE pilot_sources AS
+            SELECT unnest(?::VARCHAR[]) filename, unnest(?::VARCHAR[]) ts_code""",
+            [[p["path"] for p in pages], [p["source"] for p in pages]],
+        )
+        return "SELECT * EXCLUDE(filename) FROM pilot_cache SEMI JOIN pilot_sources USING(filename,ts_code)"
+
+
+def _pilot_session(db, day, freq):
+    # The historical files contain the BSE after-hours tail. No other row may move.
+    db.execute(
+        """CREATE OR REPLACE TEMP TABLE pilot_tail AS
+        SELECT ts_code,trade_time FROM pilot_old WHERE trade_date=?::DATE
+        AND trade_time::DATE=trade_date AND freq=? AND exchange='BSE' AND ends_with(ts_code,'.BJ')
+        AND trade_time::TIME>TIME '15:00:00' AND trade_time::TIME<=TIME '15:30:00'
+        AND ts_code NOT IN (SELECT ts_code FROM ds_codes)
+        AND ts_code NOT IN (SELECT unnest(?::VARCHAR[]))""",
+        [day, freq, sorted(work.FROZEN)],
+    )
+    counts = db.execute("""SELECT count(*),count(distinct ts_code),
+        count(distinct (ts_code,trade_time)) FROM pilot_tail""").fetchone()
+    expected = 264 * len(_pilot_tail_clocks(freq))
+    if counts != (expected, 264, expected):
+        raise ValueError("试点盘后记录与核实范围不一致")
+    db.execute("""CREATE OR REPLACE TEMP TABLE ds_old AS SELECT * FROM pilot_old
+        ANTI JOIN pilot_tail USING(ts_code,trade_time)""")
+    if _count(db, "pilot_old") - _count(db, "ds_old") != expected:
+        raise ValueError("盘后记录键重复")
+    return expected
+
+
+def _pilot_tail_clocks(freq):
+    return [f"15:{n:02}:00" for n in range(min(freq, 30), 31, min(freq, 30))]
+
+
 class MinuteDay:
-    def __init__(self, db, batch, day, entry):
+    def __init__(self, db, batch, day, entry, *, pilot=None):
         self.db, self.batch, self.day, self.entry = db, batch, day, entry
+        self.pilot = pilot
         self.directory = batch.directory / day / "minutes"
         self.sources = {}
         self.snapshots = {}
@@ -227,6 +315,8 @@ class MinuteDay:
         if freq not in recovery.FREQS:
             raise ValueError("不支持该分钟周期")
         db, day = self.db, self.day
+        if self.pilot:
+            pages = self.pilot.units[day, freq]
         cancel()
         token = work.digest(
             {
@@ -235,6 +325,7 @@ class MinuteDay:
                 "freq": freq,
                 "aggregate": aggregate,
                 "pages": pages,
+                **({"pilot": "bse-session-20261212"} if self.pilot else {}),
                 "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
             }
         )
@@ -297,9 +388,12 @@ class MinuteDay:
         versions[str(target)] = before = work.io._identity(target)
         if not before:
             return finish("missing_silver")
+        old_table = "pilot_old" if self.pilot else "ds_old"
         db.execute(
-            f"CREATE OR REPLACE TEMP TABLE ds_old AS SELECT * FROM {_read(target)}"
+            f"CREATE OR REPLACE TEMP TABLE {old_table} AS SELECT * FROM {_read(target)}"
         )
+        if self.pilot:
+            result["excluded_post_close"] = _pilot_session(db, day, freq)
         old = _silver_checks(db, "ds_old", day, freq)
         db.execute(
             """CREATE OR REPLACE TEMP TABLE ds_gaps AS
@@ -328,7 +422,9 @@ class MinuteDay:
             db.execute(
                 f"CREATE OR REPLACE TEMP TABLE ds_raw_old AS SELECT * FROM {_read(raw)}"
             )
-            inspect_relation(db, "ds_raw_old", freq, day)
+            raw_checks = inspect_relation(db, "ds_raw_old", freq, day)
+            if self.pilot:
+                result["raw_old"] = raw_checks["rows"]
             native = f"ds_native_{freq}"
             db.execute(f"""CREATE OR REPLACE TEMP TABLE {native} AS SELECT * FROM ds_raw_old r
                 SEMI JOIN ds_alias a ON r.ts_code=a.source_ts_code""")
@@ -449,22 +545,35 @@ class MinuteDay:
                 or page["freq"] != freq
             ):
                 raise ValueError("源页范围错误")
+            if self.pilot:
+                continue
             versions[str(path)] = work.files.required_version(path)
             if work.io._digest(path) != page["sha256"]:
                 raise ValueError("源页摘要不符")
-        inputs = []
-        for page in pages:
-            codes = page["sources"] if "sources" in page else [page["source"]]
-            inputs.append(
-                "SELECT * FROM "
-                + _read(Path(page["path"]))
-                + " WHERE ts_code IN ("
-                + ",".join(map(sql.duckdb_string, codes))
-                + ")"
+        gaps = "ds_gaps"
+        if self.pilot:
+            inputs = [self.pilot.relation(db, pages, versions)]
+            gaps = "pilot_raw_gaps"
+            db.execute(
+                """CREATE OR REPLACE TEMP TABLE pilot_raw_gaps AS
+                SELECT * FROM ds_gaps UNION ALL
+                SELECT '920680.BJ', ?::DATE + unnest(?::TIME[])""",
+                [self.day, _pilot_tail_clocks(freq)],
             )
+        else:
+            inputs = []
+            for page in pages:
+                codes = page["sources"] if "sources" in page else [page["source"]]
+                inputs.append(
+                    "SELECT * FROM "
+                    + _read(Path(page["path"]))
+                    + " WHERE ts_code IN ("
+                    + ",".join(map(sql.duckdb_string, codes))
+                    + ")"
+                )
         db.execute(f"""CREATE OR REPLACE TEMP TABLE ds_from_page AS
             SELECT DISTINCT r.*,a.latest_ts_code FROM ({" UNION ALL ".join(inputs)}) r
-            JOIN ds_alias a ON r.ts_code=a.source_ts_code JOIN ds_gaps g
+            JOIN ds_alias a ON r.ts_code=a.source_ts_code JOIN {gaps} g
             ON g.ts_code=a.latest_ts_code AND g.trade_time=r.trade_time
             WHERE r.freq={freq} AND NOT EXISTS(SELECT 1 FROM {native} n JOIN ds_alias b
                 ON n.ts_code=b.source_ts_code WHERE a.latest_ts_code=b.latest_ts_code AND n.trade_time=r.trade_time)""")

@@ -207,6 +207,11 @@ def review_scope(args, batch, instance):
 
 
 def execute(args, cancel, report=work.daily._print):
+    pilot_pages = getattr(args, "pilot_pages", None)
+    if pilot_pages and (
+        args.stage != "minutes" or args.aggregate or getattr(args, "pages", None)
+    ):
+        raise ValueError("三日试点缓存只允许单独用于分钟候选")
     root, staging = Path(paths.DEFAULT_LAKE_ROOT), Path(paths.DEFAULT_LAKE_STAGING_ROOT)
     for p in (root, staging):
         work.io._check_path(p)
@@ -265,6 +270,11 @@ def execute(args, cancel, report=work.daily._print):
         freqs = tuple(sorted(set(args.freq))) if args.stage == "minutes" else ()
         view = _files(batch, items, args.stage, freqs, args.aggregate)
         pages = ()
+        pilot = None
+        if pilot_pages:
+            manifest = work.read_json(pilot_pages)
+            pilot = minutes.PilotPages(batch, view, manifest)
+            view["pilot_pages_sha256"] = work.digest(manifest)
         if getattr(args, "pages", None):
             if args.stage != "minutes" or len(items) != 1 or len(freqs) != 1:
                 raise ValueError("复用来源需明确单日单频率")
@@ -275,6 +285,19 @@ def execute(args, cancel, report=work.daily._print):
         if not args.apply:
             return _preview(view)
         work.require_confirmation(view, args.confirm)
+        if pilot:
+            saved = (
+                batch.directory
+                / "reviews"
+                / "minutes"
+                / ("pilot-" + view["pilot_pages_sha256"] + ".json")
+            )
+            if not saved.exists():
+                work.checkpoint(saved, manifest)
+            else:
+                work.require_confirmation(
+                    work.read_json(saved), view["pilot_pages_sha256"]
+                )
         db = stack.enter_context(
             connect_configured_duckdb(temp_policy="existing_no_spill")
         )
@@ -298,7 +321,7 @@ def execute(args, cancel, report=work.daily._print):
             day, freq = key
             if current is None or current.day != day:
                 check(day)
-                current = minutes.MinuteDay(db, batch, day, items[day])
+                current = minutes.MinuteDay(db, batch, day, items[day], pilot=pilot)
             result = current.build(freq, cancel, aggregate=args.aggregate, pages=pages)
             pointer = current.directory / str(freq) / "latest.json"
             value = {
@@ -338,6 +361,9 @@ def main(argv=None):
         default=minutes.recovery.FREQS,
     )
     parser.add_argument("--aggregate", action="store_true")
+    parser.add_argument(
+        "--pilot-pages", type=Path, help="三日试点已核实的分钟来源和原文件版本清单"
+    )
     parser.add_argument(
         "--pages",
         type=Path,

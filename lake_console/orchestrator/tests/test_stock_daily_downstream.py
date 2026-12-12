@@ -580,6 +580,110 @@ def test_blocked_and_frozen(prepared, lab):
         minutes.MinuteDay(lab.db, b, DAY, entry).build(15, noop)
 
 
+def test_minute_pilot_native_and_session(prepared, lab, monkeypatch):
+    b, entry = minute_setup(prepared, lab)
+    db = lab.db
+    # Synthetic 60m rows. Original 264 BSE stocks have one 15:30 point each
+    # in the April pilot. Raw column order follows RAW_STK_MINS_SCHEMA.
+    minute_files(lab, 60, raw_sql(60, "000001.SZ", "15:00:00"))
+    old = work.paths.silver_stk_mins_path(lab.root, 60, DAY)
+    write(
+        db,
+        old,
+        f"""SELECT ts_code, freq, DATE '{DAY}' trade_date,trade_time,open,high,low,close,
+            vol::DOUBLE vol,amount,exchange FROM (
+            {raw_sql(60, "000001.SZ", "15:00:00")} UNION ALL
+            {raw_sql(60, "300344.SZ", "15:00:00")} UNION ALL
+            SELECT * EXCLUDE(i) REPLACE((920000+i)::VARCHAR||'.BJ' AS ts_code, 'BSE' AS exchange)
+            FROM ({raw_sql(60, "920000.BJ", "15:30:00")}) CROSS JOIN range(264) t(i)
+            )""",
+    )
+    page = lab.staging / "native.parquet"
+    write(
+        db,
+        page,
+        (
+            raw_sql(60, "920680.BJ", "15:00:00")
+            + " UNION ALL "
+            + raw_sql(60, "920680.BJ", "15:30:00")
+        ).replace("SZSE", "BSE"),
+    )
+    view = cli._files(b, {DAY: entry}, "minutes", (60,), False)
+    targets = view["days"][DAY]["targets"]
+    pages = [
+        {
+            "source": "920680.BJ",
+            "freq": 60,
+            "path": str(page),
+            "sha256": work.io._digest(page),
+        }
+    ]
+    unit = {
+        "raw": targets["raw_stk_mins_60m"],
+        "silver": targets["silver_stk_mins_60m"],
+        "pages": pages,
+    }
+    manifest = {DAY: {"60": unit}}
+    with pytest.raises(ValueError, match="试点范围"):
+        minutes.PilotPages(b, view, manifest)
+    scope = {"operation": "stock-daily-downstream-20261212-01", "staging": lab.staging}
+    with pytest.raises(ValueError, match="试点范围"):
+        minutes.PilotPages(
+            SimpleNamespace(**scope, dates=("2025-04-09",)), view, manifest
+        )
+    scope = SimpleNamespace(**scope, dates=(DAY,))
+    with pytest.raises(ValueError, match="输入版本"):
+        minutes.PilotPages(scope, view, {DAY: {"60": dict(unit, raw=None)}})
+    with pytest.raises(ValueError, match="outside"):
+        minutes.PilotPages(
+            scope,
+            view,
+            {DAY: {"60": dict(unit, pages=[dict(pages[0], path=str(old))])}},
+        )
+    with pytest.raises(ValueError, match="值域"):
+        minutes.MinuteDay(db, b, DAY, entry).build(60, noop)
+    pilot = minutes.PilotPages(scope, view, manifest)
+    day = minutes.MinuteDay(db, b, DAY, entry, pilot=pilot)
+    day._references()
+    # Supply the pilot and frozen identities in this tiny synthetic trading universe.
+    db.execute("INSERT INTO ds_tradable VALUES ('920680.BJ'), ('300344.SZ')")
+    db.execute(
+        "INSERT INTO ds_alias VALUES ('920680.BJ','920680.BJ',DATE '2014-01-01',NULL)"
+    )
+    day.aliases["920680.BJ"] = ["920680.BJ"]
+    with pytest.raises(InterruptedError):
+        day.build(60, lambda: (_ for _ in ()).throw(InterruptedError()))
+    r = day.build(60, noop)
+    assert r["raw_added"] == {"920680.BJ": ["15:00:00", "15:30:00"]}
+    assert r["excluded_post_close"] == 264 and r["raw_checks"]["rows"] == 3
+    assert r["added"] == {"920680.BJ": ["15:00:00"]}
+    assert db.execute(
+        """SELECT ts_code, trade_time::TIME::VARCHAR, amount
+        FROM read_parquet(?,hive_partitioning=false) ORDER BY ts_code""",
+        [r["candidates"]["silver"]],
+    ).fetchall() == [
+        (k, "15:00:00", 1050.0) for k in ("000001.SZ", "300344.SZ", "920680.BJ")
+    ]
+    assert work.files.required_version(old) == unit["silver"]["version"]
+    db.execute("""CREATE OR REPLACE TEMP TABLE pilot_old AS
+        SELECT * FROM pilot_old UNION ALL
+        SELECT * REPLACE(TIMESTAMP '2025-04-07 15:30:00' AS trade_time)
+        FROM pilot_old WHERE ts_code='300344.SZ'""")
+    minutes._pilot_session(db, DAY, 60)
+    with pytest.raises(ValueError, match="值域"):
+        minutes._silver_checks(db, "ds_old", DAY, 60)
+    with pytest.raises(ValueError, match="摘要"):
+        minutes.PilotPages(scope, view, manifest).relation(
+            db, [dict(pages[0], sha256="invalid")], {}
+        )
+    monkeypatch.setattr(work.io, "_digest", lambda _: pytest.fail("重复读取已验证缓存"))
+    pilot.relation(db, pages, {})
+    assert day.build(60, noop)["skipped"]
+    page.write_bytes(b"changed page")
+    with pytest.raises(ValueError, match="变化"):
+        day.build(60, noop)
+
+
 def test_cli_separate_approvals(prepared, lab, instance, monkeypatch):
     b, token, _ = prepared
     make_gold(lab)
