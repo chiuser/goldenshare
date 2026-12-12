@@ -201,6 +201,20 @@ def _pilot_tail_clocks(freq):
     return [f"15:{n:02}:00" for n in range(min(freq, 30), 31, min(freq, 30))]
 
 
+def candidate_token(day, entry, freq, aggregate, pages, pilot):
+    return work.digest(
+        {
+            "day": day,
+            "entry": entry,
+            "freq": freq,
+            "aggregate": aggregate,
+            "pages": pages,
+            **({"pilot": "bse-session-20261212"} if pilot else {}),
+            "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
+        }
+    )
+
+
 class MinuteDay:
     def __init__(self, db, batch, day, entry, *, pilot=None):
         self.db, self.batch, self.day, self.entry = db, batch, day, entry
@@ -318,17 +332,7 @@ class MinuteDay:
         if self.pilot:
             pages = self.pilot.units[day, freq]
         cancel()
-        token = work.digest(
-            {
-                "day": day,
-                "entry": self.entry,
-                "freq": freq,
-                "aggregate": aggregate,
-                "pages": pages,
-                **({"pilot": "bse-session-20261212"} if self.pilot else {}),
-                "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
-            }
-        )
+        token = candidate_token(day, self.entry, freq, aggregate, pages, self.pilot)
         folder = self.directory / str(freq) / token
         state = folder / "result.json"
         if state.exists():

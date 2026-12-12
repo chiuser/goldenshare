@@ -118,12 +118,22 @@ def _event(day, a, r, name, mat):
 
 def inspect(instance, batch, items):
     pairs = {d: gold.pair(batch, d, v) for d, v in items.items()}
-    live = events.evidence(instance, items, gold.CHECKS)
+    return inspect_records(
+        instance, pairs, gold.CHECKS, lambda d, a: _folder(batch, d, a)
+    )
+
+
+def inspect_records(
+    instance, pairs, checks, folder_for, *, verify=None, new_runless_checks=()
+):
+    live = events.evidence(
+        instance, pairs, checks, new_runless_checks=new_runless_checks
+    )
     view = {}
     for d, pair in pairs.items():
         view[d] = {}
         for a, r in pair.items():
-            folder = _folder(batch, d, a)
+            folder = folder_for(d, a)
             prior = work.read_json(folder / "prior.json")
             if prior["sha256"] != r["sha256"] or prior["input"] != r["result"]["input"]:
                 raise ValueError("发布前凭证与文件不同")
@@ -140,7 +150,7 @@ def inspect(instance, batch, items):
                 raise ValueError(f"{d} {a} 登记归属不明")
             missing = []
             if current == prior["previous"]:
-                missing = [MATERIALIZE, *gold.CHECKS[a]]
+                missing = [MATERIALIZE, *checks[a]]
             else:
                 if (
                     not current
@@ -150,7 +160,9 @@ def inspect(instance, batch, items):
                     != sha
                 ):
                     raise ValueError("最新物化和目标文件不匹配")
-                for name in gold.CHECKS[a]:
+                if verify:
+                    verify(r, bundle.materialization.asset_materialization, None)
+                for name in checks[a]:
                     record = bundle.checks.get(name)
                     if not record:
                         missing.append(name)
@@ -165,6 +177,8 @@ def inspect(instance, batch, items):
                         or events.metadata(check).get("history_receipt") != sha
                     ):
                         raise ValueError(f"{d} {name} 检查失败或绑定错误")
+                    if verify:
+                        verify(r, check, name)
             if (
                 state.get("intent") in missing
                 or set(state.get("sent", [])).intersection(missing)
@@ -177,24 +191,37 @@ def inspect(instance, batch, items):
 
 
 def register(instance, batch, items, confirmation, cancel, report):
-    view, live, pairs = inspect(instance, batch, items)
+    return register_records(
+        instance,
+        gold.CHECKS,
+        lambda: inspect(instance, batch, items),
+        lambda d, a: _folder(batch, d, a),
+        _event,
+        confirmation,
+        cancel,
+        report,
+    )
+
+
+def register_records(
+    instance, checks, read_view, folder_for, make_event, confirmation, cancel, report
+):
+    view, live, pairs = read_view()
     work.require_confirmation(view, confirmation)
 
     def send(d, a, name, mat=None):
         cancel()
         r = pairs[d][a]
         work.unchanged({**r["sources"], r["target"]: r["after"]})
-        path = _folder(batch, d, a) / "events.json"
+        path = folder_for(d, a) / "events.json"
         item = view[d][a]
         state = {
             "receipt": item["receipt"],
             "intent": name,
-            "sent": [
-                k for k in (MATERIALIZE, *gold.CHECKS[a]) if k not in item["missing"]
-            ],
+            "sent": [k for k in (MATERIALIZE, *checks[a]) if k not in item["missing"]],
         }
         work.checkpoint(path, state)
-        instance.report_runless_asset_event(_event(d, a, r, name, mat))
+        instance.report_runless_asset_event(make_event(d, a, r, name, mat))
         state["sent"].append(name)
         item["missing"].remove(name)
         work.checkpoint(path, dict(state, intent=None))
@@ -215,9 +242,7 @@ def register(instance, batch, items, confirmation, cancel, report):
                 send(d, a, MATERIALIZE)
                 new.add(d)
     if new:
-        live.update(
-            events.evidence(instance, sorted(new), dict.fromkeys(gold.CHECKS, ()))
-        )
+        live.update(events.evidence(instance, sorted(new), dict.fromkeys(checks, ())))
     wrote = bool(new)
     for d, pair in view.items():
         for a, item in pair.items():
@@ -231,13 +256,13 @@ def register(instance, batch, items, confirmation, cancel, report):
             for name in list(item["missing"]):
                 send(d, a, name, mat)
                 wrote = True
-    confirmed = inspect(instance, batch, items)[0] if wrote else view
+    confirmed = read_view()[0] if wrote else view
     for d, pair in confirmed.items():
         for a, item in pair.items():
             if item["missing"]:
                 raise ValueError("登记未完成")
-            path = _folder(batch, d, a) / "events.json"
-            done = dict(item, verified=True, checks=list(gold.CHECKS[a]))
+            path = folder_for(d, a) / "events.json"
+            done = dict(item, verified=True, checks=list(checks[a]))
             if not path.exists() or work.read_json(path) != done:
                 work.checkpoint(path, done)
     return confirmed

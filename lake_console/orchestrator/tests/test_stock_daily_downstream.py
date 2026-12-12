@@ -13,6 +13,7 @@ from orchestrator.defs.bootstrap import stock_daily_downstream_breadth as gold
 from orchestrator.defs.bootstrap import stock_daily_downstream_cli as cli
 from orchestrator.defs.bootstrap import stock_daily_downstream_clickhouse as ch
 from orchestrator.defs.bootstrap import stock_daily_downstream_events as delivery
+from orchestrator.defs.bootstrap import stock_daily_downstream_minute_release as release
 from orchestrator.defs.bootstrap import stock_daily_downstream_minutes as minutes
 from orchestrator.defs.bootstrap import stock_daily_history_events as events
 from orchestrator.defs.bootstrap import stock_daily_history_plan as plan
@@ -682,6 +683,165 @@ def test_minute_pilot_native_and_session(prepared, lab, monkeypatch):
     page.write_bytes(b"changed page")
     with pytest.raises(ValueError, match="变化"):
         day.build(60, noop)
+
+
+@pytest.fixture
+def minute_batch(prepared, lab, instance, monkeypatch):
+    # One frequency in the local instance. Real candidate builder, published daily
+    # fixture, clock values from the five 60m session endpoints for this date.
+    from dataclasses import replace
+
+    old, token, entry = prepared
+    b = replace(old, operation="stock-daily-downstream-20261212-01")
+    old.directory.rename(b.directory)
+    minute_setup((b, token, entry), lab)
+    db = lab.db
+    write(
+        db,
+        work.paths.silver_stock_identity_map_path(b.lake),
+        """SELECT ts_code AS latest_ts_code,
+        ts_code AS source_ts_code, DATE '2014-01-01' valid_from, NULL::DATE valid_to
+        FROM (VALUES ('000002.SZ'),('000003.SZ')) t(ts_code)""",
+    )
+    clocks = ("09:30:00", "10:30:00", "11:30:00", "14:00:00", "15:00:00")
+
+    def session(code):
+        return " UNION ALL ".join(raw_sql(60, code, t) for t in clocks)
+
+    old_rows = session("000001.SZ")
+    write(db, work.paths.raw_stk_mins_path(b.lake, 60, DAY), old_rows)
+    write(
+        db,
+        work.paths.silver_stk_mins_path(b.lake, 60, DAY),
+        f"""
+        SELECT ts_code, freq, DATE '{DAY}' trade_date,trade_time,open,high,low,close,
+        vol::DOUBLE vol,amount,exchange FROM ({old_rows} UNION ALL
+        SELECT * EXCLUDE(i) REPLACE((920000+i)::VARCHAR||'.BJ' AS ts_code,'BSE' AS exchange)
+        FROM ({raw_sql(60, "920000.BJ", "15:30:00")}) CROSS JOIN range(264) t(i))""",
+    )
+    pages = []
+    for code in ("000002.SZ", "000003.SZ"):
+        path = b.staging / f"{code}.parquet"
+        write(db, path, session(code))
+        pages.append(
+            {"source": code, "freq": 60, "path": str(path), "sha256": io._digest(path)}
+        )
+    items = {DAY: entry}
+    view = cli._files(b, items, "minutes", (60,), False)
+    targets = view["days"][DAY]["targets"]
+    manifest = {
+        DAY: {
+            "60": {
+                "raw": targets["raw_stk_mins_60m"],
+                "silver": targets["silver_stk_mins_60m"],
+                "pages": pages,
+            }
+        }
+    }
+    monkeypatch.setattr(release, "MANIFEST", work.digest(manifest))
+    monkeypatch.setattr(minutes.recovery, "FREQS", (60,))
+    work.checkpoint(
+        b.directory / "reviews" / "minutes" / f"pilot-{release.MANIFEST}.json", manifest
+    )
+    pilot = minutes.PilotPages(b, view, manifest)
+    r = minutes.MinuteDay(db, b, DAY, entry, pilot=pilot).build(60, noop)
+    assert r["status"] == "candidate" and r["rows"] == 10
+    work.checkpoint(
+        b.directory / DAY / "minutes" / "60" / "latest.json",
+        {"input": r["input"], "digest": work.digest(r)},
+    )
+
+    def load():
+        return release.Release(instance, b, items, db, noop)
+
+    with pytest.raises(ValueError, match="未登记"):
+        load()
+    for parts in (
+        release.cn_a_stock_mins_trade_days,
+        release.cn_a_stock_mins_silver_trade_days,
+    ):
+        instance.add_dynamic_partitions(parts.name, [DAY])
+    return b, items, load
+
+
+def test_minute_release_resume(minute_batch, instance, monkeypatch):
+    b, items, load = minute_batch
+    pilot = load()
+    view = pilot.publication()
+    assert (
+        len(view[DAY]) == 2
+        and not (pilot.folder(DAY, "raw_stk_mins_60m") / "file.json").exists()
+    )
+    with pytest.raises(ValueError, match="先发布"):
+        pilot.inspect()
+    checkpoint = work.checkpoint
+
+    def interrupt(path, state):
+        if path.name == "file.json" and state["status"] == "promoted":
+            raise InterruptedError
+        checkpoint(path, state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(work, "checkpoint", interrupt)
+        with pytest.raises(InterruptedError):
+            pilot.publish(view, lambda _: None)
+    pilot = load()
+    assert pilot.publication() == view
+    pilot.publish(view, lambda _: None)
+    assert load().publication() == {}
+    assert cli._summary(b, items)["days"][DAY]["minutes_60"]["status"] == "promoted"
+    submit = instance.report_runless_asset_event
+    sent = []
+
+    def crash(event):
+        submit(event)
+        sent.append(event)
+        if len(sent) in (1, 4):
+            raise InterruptedError
+
+    monkeypatch.setattr(instance, "report_runless_asset_event", crash)
+
+    def register_batch():
+        p = load()
+        return p.register(work.digest(p.inspect()[0]), lambda _: None)
+
+    for _ in range(2):
+        with pytest.raises(InterruptedError):
+            register_batch()
+    done = register_batch()
+    assert register_batch() == done and len(sent) == 9
+    assert all(not v["missing"] for v in done[DAY].values())
+    assert [events.metadata(event)["dagster/row_count"] for event in sent[:2]] == [
+        15,
+        15,
+    ]
+    assert events.metadata(sent[-1])["audit_coverage"]["actual_count"] == 15
+    assert cli._summary(b, items)["days"][DAY]["minutes_60"]["status"] == "verified"
+
+
+def test_minute_release_conflicts(minute_batch, lab, instance):
+    b, items, load = minute_batch
+    with pytest.raises(ValueError, match="范围"):
+        release.Release(instance, b, {"2025-04-09": items[DAY]}, lab.db, noop)
+    with pytest.raises(ValueError, match="全部五频"):
+        cli.execute(
+            SimpleNamespace(stage="publish-minutes", freq=[30], aggregate=False), noop
+        )
+    p = load()
+    instance.report_runless_asset_event(
+        events.AssetCheckEvaluation(
+            asset_key=dg.AssetKey("raw_stk_mins_60m"),
+            partition=DAY,
+            check_name="raw_stk_mins_contract_check",
+            passed=True,
+            blocking=True,
+        )
+    )
+    with pytest.raises(ValueError, match="占用"):
+        p.publication()
+    (p.folder(DAY, "silver_stk_mins_60m") / "candidate.parquet").write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="变化"):
+        load()
 
 
 def test_cli_separate_approvals(prepared, lab, instance, monkeypatch):

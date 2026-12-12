@@ -12,12 +12,23 @@ from orchestrator.defs.bootstrap import stock_daily_downstream as work
 from orchestrator.defs.bootstrap import stock_daily_downstream_breadth as gold
 from orchestrator.defs.bootstrap import stock_daily_downstream_clickhouse as ch
 from orchestrator.defs.bootstrap import stock_daily_downstream_events as delivery
+from orchestrator.defs.bootstrap import stock_daily_downstream_minute_release as release
 from orchestrator.defs.bootstrap import stock_daily_downstream_minutes as minutes
 from orchestrator.defs.bootstrap import stock_suspend_confirmed_events as storage
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.partitions import cn_a_stock_trade_days
 
-STAGES = ("index", "gold", "publish", "register", "local", "prod", "minutes", "summary")
+STAGES = (
+    "index",
+    "gold",
+    "publish",
+    "register",
+    "local",
+    "prod",
+    "minutes",
+    "summary",
+    *release.STAGES,
+)
 
 
 def _preview(data):
@@ -95,9 +106,8 @@ def _summary(batch, items):
             item = work.read_json(pointer)
             r = work.read_json(pointer.parent / item["input"] / "result.json")
             work.require_confirmation(r, item["digest"])
-            work.unchanged(r["versions"])
             states[key] = {
-                "status": r["status"],
+                "status": release.summary(pointer.parent / item["input"], r),
                 "remaining": r["pending"],
                 "added": r["rows"],
                 "frozen": r["frozen"],
@@ -154,7 +164,7 @@ def review_scope(args, batch, instance):
         raise ValueError("工作区核实记录不适用于本次执行或存在冲突")
     if args.stage == "index":
         selected = set()
-    elif args.stage == "minutes":
+    elif args.stage == "minutes" or args.stage in release.STAGES:
         selected = {
             f"{layer}_stk_mins_{f}m" for f in args.freq for layer in ("raw", "silver")
         }
@@ -208,6 +218,12 @@ def review_scope(args, batch, instance):
 
 def execute(args, cancel, report=work.daily._print):
     pilot_pages = getattr(args, "pilot_pages", None)
+    if args.stage in release.STAGES and (
+        tuple(args.freq) != minutes.recovery.FREQS
+        or args.aggregate
+        or getattr(args, "pages", None)
+    ):
+        raise ValueError("发布只接受已验证的全部五频分钟候选")
     if pilot_pages and (
         args.stage != "minutes" or args.aggregate or getattr(args, "pages", None)
     ):
@@ -253,6 +269,20 @@ def execute(args, cancel, report=work.daily._print):
                 raise ValueError("未登记的股票交易日")
         if args.apply:
             review_scope(args, batch, None if args.stage == "minutes" else instance)
+        if args.stage in release.STAGES:
+            db = stack.enter_context(
+                connect_configured_duckdb(temp_policy="existing_no_spill")
+            )
+            pilot = release.Release(instance, batch, items, db, cancel)
+            if args.stage == "publish-minutes":
+                view = pilot.publication()
+                if not args.apply:
+                    return _preview(view)
+                work.require_confirmation(view, args.confirm)
+                return pilot.publish(view, report)
+            if not args.apply:
+                return _preview(pilot.inspect()[0])
+            return pilot.register(args.confirm, report)
         if args.stage in ("local", "prod"):
             return _serving(args, stack, instance, batch, items, cancel)
         if args.stage == "publish":
