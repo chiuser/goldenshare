@@ -1249,6 +1249,13 @@
           <td>不能补上游，不能拉 Tushare，不能写 gold/silver/raw。</td>
         </tr>
         <tr>
+          <td><code>clickhouse_share_fact_market_breadth_check_refresh_job</code></td>
+          <td>只执行本机市场宽度日表的行数和日期检查、Gold 对账检查。</td>
+          <td>按交易日补检已有物化。</td>
+          <td>手动选择单日，无自动触发。</td>
+          <td>不执行资产，不改写本机或生产 ClickHouse 和湖文件。</td>
+        </tr>
+        <tr>
           <td><code>prod_clickhouse_share_fact_market_breadth_sync_job</code></td>
           <td>已实现；只选择 <code>prod_ch_share_fact_market_breadth_daily</code> + prod serving checks。</td>
           <td>把本机 ClickHouse 市场宽度 serving 分区同步到 prod ClickHouse。</td>

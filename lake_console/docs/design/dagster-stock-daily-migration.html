@@ -273,7 +273,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration / 2026-05-21</p>
     <h1>Stock Daily 历史迁移设计</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线已补齐</a>　<a href="#downstream-repair">在用下游修复方案（四阶段离线开发）</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线已补齐</a>　<a href="#downstream-repair">在用下游修复方案</a>　<a href="#downstream-pilot">三日试点与本机检查修正</a>　下方原迁移结论按当时口径保留。</p>
     <p class="lead">
       本文档单独记录 <code>daily</code> 从旧湖迁移到新湖的历史口径。它不是当前日常生产入口说明，也不是新 asset/check metadata 的通用模板。
       当前活跃入口以 <code>raw_stock_daily_update_job / silver_stock_daily_update_job</code>、<code>raw_suspend_d_update_job / silver_suspend_d_update_job</code> 和 topology 文档为准。它不是一个孤立数据集迁移，
@@ -338,7 +338,7 @@
         <tr><td>日常数据审计、资金流、神奇九转源数据及技术因子</td><td>区分引用日线版本的覆盖检查与独立来源行情。更新日线后先识别哪些检查证据已失效，不能按旧检查通过推断仍匹配，也不能据此推断源数据缺失。</td></tr>
       </tbody>
     </table>
-    <p>股票日线阶段只交付了文件、Dagster 登记和实际影响清单。以下四阶段已进入离线开发和隔离验收，正式下游数据尚未改动。</p>
+    <p>股票日线阶段交付了文件、Dagster 登记和实际影响清单。以下四阶段按该清单执行，试点进展见第 7 节。</p>
 
     <h3 id="downstream-repair">5. 恢复仍在日更的下游数据</h3>
     <p class="lead">让历史日期的市场宽度、收益率分布和市场成交额使用当时实际交易的股票。先交付不依赖分钟线的市场统计，再按真实记录补分钟线和成交额。只修确认受影响的部分，停更资产保持原状。<a href="dagster-stock-daily-migration-low-level-design.html#downstream-contract">查看实施约束、成本和验收</a>。</p>
@@ -364,7 +364,12 @@
       <li>③先按月做缺口定位和可用来源验证。4 月 7 日覆盖冻结和源表空的情况，另从结果选有本地可补记录的日期作正例。④只接收已核实的输入。保留原先的特殊日期处理决定，来源不足的日期暂缓。没有明确授权不覆盖已有异常值，不放宽整日质量检查。</li>
       <li>每一阶段都交付已更新、原值等价、按政策保留、来源不足、失败和待执行清单，列出检查及物化编号、耗时和下游对账。只从未完成处恢复。只要仍有实际缺口未解决，就保留原因和可继续的步骤，不能把“已检查”算成“已补齐”。最终抽查历史样本和未受影响的 2026-12-11，核对行情页面使用的查询结果。</li>
     </ol>
-    <p>本轮按管理员指定顺序开发公共执行与恢复、市场宽度和收益率分布、本机及生产 ClickHouse、股票分钟线缺口定位与候选生成。正式数据尚未预览和补写。<a href="dagster-stock-daily-migration-low-level-design.html#downstream-offline">离线入口和验收范围</a>单独记录。成交额、资金流、日常汇总留在后续阶段。<a href="dagster-stock-daily-migration-low-level-design.html#downstream-review">分阶段开工结论</a>列有尚待实际验证的事项。</p>
+    <p>公共执行与恢复、市场宽度和收益率分布、本机及生产 ClickHouse、股票分钟线缺口定位与候选生成已完成<a href="dagster-stock-daily-migration-low-level-design.html#downstream-offline">离线开发和隔离验收</a>。成交额、资金流、日常汇总留在后续阶段。<a href="dagster-stock-daily-migration-low-level-design.html#downstream-review">分阶段开工结论</a>列有尚待实际验证的事项。</p>
+
+    <h3 id="downstream-pilot">7. 三日试点与本机检查修正（2026-12-12）</h3>
+    <p>仅处理 2025-04-03、04-07、04-08。两份 Gold 的 6 个文件、6 条物化和 24 条检查已验收。本机 4 月 3 日实表与 Gold 一致，但原来两项检查未声明分区，记录没有交易日。离线测试曾直接提供带日期的检查，未能发现这个问题。</p>
+    <p>两项检查显式绑定同一交易日分区，原更新任务和传感器保持不变。增加手动任务 <code>clickhouse_share_fact_market_breadth_check_refresh_job</code>，仅补本机 4 月 3 日检查。保留原事件和实表，禁止重写该日、补造事件或放宽验收。按<a href="dagster-stock-daily-migration-low-level-design.html#local-check-repair">实施和恢复规则</a>验证两项检查均指向原物化后，再同步本机另两日，随后逐日同步生产。分钟线只做缺口定位和候选修复，不发布，不扩大日期。</p>
+    <p>分钟线试点前核实日常更新与候选生成共用同一收盘过滤规则。保留 15:00，排除其后的行情。同步修正仍在原文件入口寻找过滤条件的静态测试，不修改分钟行情生产逻辑。</p>
   </section>
 
   <section>

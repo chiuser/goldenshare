@@ -2409,7 +2409,16 @@ class RunContractStaticGateTests(unittest.TestCase):
         asset_path = ASSETS_DIR / "stk_mins.py"
         check_path = CHECKS_DIR / "stk_mins_checks.py"
         readiness_path = ASSET_GUARDS_DIR / "stk_mins_lake_readiness.py"
-        base_tables_source = _function_source(asset_path, "_create_silver_stk_mins_base_tables")
+        common = "_create_silver_stk_mins_base_relations"
+        candidate_path = DEFS_DIR / "bootstrap" / "stock_daily_downstream_minutes.py"
+        for path, entry, target in (
+            (asset_path, "_create_silver_stk_mins_base_tables", common),
+            (candidate_path, "_base", f"producer.{common}"),
+        ):
+            tree = ast.parse(_function_source(path, entry))
+            calls = {ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+            self.assertIn(target, calls, f"{entry} must use the shared Silver input filter")
+        base_tables_source = _function_source(asset_path, common)
         preserve_source = _function_source(
             asset_path,
             "_preserve_frozen_silver_stk_mins_rows",

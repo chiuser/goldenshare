@@ -316,7 +316,9 @@ def test_archive_and_month_filter(lab, monkeypatch):
 @pytest.fixture
 def instance(tmp_path):
     (tmp_path / "instance").mkdir()
-    with dg.DagsterInstance.local_temp(str(tmp_path / "instance")) as local:
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path / "instance"), overrides={"telemetry": {"enabled": False}}
+    ) as local:
         local.add_dynamic_partitions(history.cn_a_stock_trade_days.name, list(DAYS))
         yield local
 

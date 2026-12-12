@@ -6,20 +6,20 @@ from typing import Any
 import dagster as dg
 from dagster_clickhouse import ClickhouseResource
 
-from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.assets.clickhouse_serving import (
     CLICKHOUSE_MARKET_BREADTH_COLUMNS,
     CLICKHOUSE_MARKET_BREADTH_TABLE,
     ch_share_fact_market_breadth_daily,
 )
+from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.partitions import cn_a_stock_trade_days
 from orchestrator.defs.paths import (
     gold_market_breadth_daily_path,
     gold_stock_return_distribution_path,
 )
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 from orchestrator.defs.run_contracts.metadata import CheckScope, build_check_metadata
-
 
 CLICKHOUSE_VALUE_COLUMNS = CLICKHOUSE_MARKET_BREADTH_COLUMNS[:-1]
 BREADTH_VALUE_COLUMNS = (
@@ -508,7 +508,11 @@ def ch_share_fact_market_breadth_distribution_fields_match_gold(
     )
 
 
-@dg.asset_check(asset=ch_share_fact_market_breadth_daily, blocking=True)
+@dg.asset_check(
+    asset=ch_share_fact_market_breadth_daily,
+    partitions_def=cn_a_stock_trade_days,
+    blocking=True,
+)
 def ch_share_fact_market_breadth_contract_check(
     context: dg.AssetCheckExecutionContext,
     clickhouse: ClickhouseResource,
@@ -531,7 +535,11 @@ def ch_share_fact_market_breadth_contract_check(
     )
 
 
-@dg.asset_check(asset=ch_share_fact_market_breadth_daily, blocking=True)
+@dg.asset_check(
+    asset=ch_share_fact_market_breadth_daily,
+    partitions_def=cn_a_stock_trade_days,
+    blocking=True,
+)
 def ch_share_fact_market_breadth_gold_reconciliation_check(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,

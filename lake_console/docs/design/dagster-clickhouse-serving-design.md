@@ -567,7 +567,9 @@ ch_share_fact_market_breadth_daily[date]
 
 `ch_share_fact_market_breadth_daily` 必须有自己的 checks，不能只依赖 gold checks。
 
-第一版 checks：
+2026-12-12 修正本机市场宽度检查的交易日归属。现行 `checks/clickhouse_serving_checks.py` 将以下六条规则合并为两项阻断检查。保留名称 `ch_share_fact_market_breadth_contract_check` 和 `ch_share_fact_market_breadth_gold_reconciliation_check`。两者均显式声明与资产相同的 `partitions_def=cn_a_stock_trade_days`。此前仅绑定资产会让检查本身的分区为空。验收要求检查事件和执行记录都带有对应交易日，且指向该日最新物化。
+
+第一版检查规则如下。
 
 ```text
 ch_share_fact_market_breadth_row_count_is_one
@@ -625,6 +627,8 @@ raw_tushare_stock_daily
 原因：
 
 ClickHouse job 只负责 serving 同步，不负责补上游。
+
+若本机实表已正确且物化存在，只有检查缺失或分区为空，手动使用 `clickhouse_share_fact_market_breadth_check_refresh_job`。在原任务文件中用 `AssetSelection.checks_for_assets(ch_share_fact_market_breadth_daily)` 只选两项检查，任务和空运行配置均使用 `cn_a_stock_trade_days`。不挂 sensor 或 schedule，不执行资产，不改 ClickHouse、Gold 或生产数据。保留原同步任务、生产任务和历史事件。针对 2025 年 4 月 3 日的恢复、开销和隔离验收见[日线修复 LLD 第 18 节](dagster-stock-daily-migration-low-level-design.html#local-check-repair)。
 
 ### 10.2 现行 Continuity Sensor
 

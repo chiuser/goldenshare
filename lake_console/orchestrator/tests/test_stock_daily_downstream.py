@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import dagster as dg
 import pytest
+from sqlalchemy import text
 
 from orchestrator.defs import duckdb_sql as sql
 from orchestrator.defs.bootstrap import stock_daily_downstream as work
@@ -15,9 +16,18 @@ from orchestrator.defs.bootstrap import stock_daily_downstream_events as deliver
 from orchestrator.defs.bootstrap import stock_daily_downstream_minutes as minutes
 from orchestrator.defs.bootstrap import stock_daily_history_events as events
 from orchestrator.defs.bootstrap import stock_daily_history_plan as plan
+from orchestrator.defs.checks import clickhouse_serving_checks as local_checks
 from orchestrator.defs.io import stock_silver_publication as io
+from orchestrator.defs.jobs import (
+    clickhouse_share_fact_market_breadth_update as local_jobs,
+)
+from orchestrator.defs.resources import DuckDBResource, LakeRootResource
 
 from . import test_stock_daily_history as fixtures
+from .test_prod_clickhouse_market_breadth_batch_sync import (
+    _FakeClickHouseClient,
+    _FakeClickHouseResource,
+)
 from .test_stk_mins_gap_recovery import Provider, bars
 from .test_stock_daily_history import DAY, ITEM, OP, repair, seed, write
 
@@ -275,6 +285,138 @@ def test_serving(prepared, lab, instance, monkeypatch):
     assert advance(done)["status"] == "verified" and len(runs) == 2
     with pytest.raises(ValueError, match="上游版本"):
         advance(dict(done, source={}))
+
+
+class _LocalClient(_FakeClickHouseClient):
+    def execute(self, query, params=None, data=None):
+        # checks._fetch_clickhouse_rows selects the business columns without updated_at.
+        if isinstance(params, dict) and "trade_date" in params:
+            assert query.strip().startswith("SELECT ") and "updated_at" not in query
+            assert params["trade_date"].isoformat() == DAY
+            self.operations.append("select")
+            return [r[:-1] for r in self.rows if r[0] == params["trade_date"]]
+        return super().execute(query, params, data)
+
+
+def test_local_native_check_partitions_and_recovery(
+    prepared, lab, instance, monkeypatch
+):
+    """Run the original producer and both native checks against temporary Gold."""
+    b, items = published(prepared, lab, instance)
+    register(instance, b, items)
+    client = _LocalClient([])
+    for module in (ch.serving, local_checks):
+        monkeypatch.setattr(
+            module, "connect_configured_duckdb", lambda: nullcontext(lab.db)
+        )
+    monkeypatch.setattr(LakeRootResource, "ensure_available_for_run", lambda self: None)
+    asset = ch.serving.ch_share_fact_market_breadth_daily
+    checks = [
+        local_checks.ch_share_fact_market_breadth_contract_check,
+        local_checks.ch_share_fact_market_breadth_gold_reconciliation_check,
+    ]
+    update = local_jobs.clickhouse_share_fact_market_breadth_update_job
+    resources = {
+        "clickhouse": _FakeClickHouseResource(client),
+        "lake_root": LakeRootResource(root_path=str(lab.root)),
+        "duckdb": DuckDBResource(),
+    }
+
+    def run(job, tags):
+        defs = dg.Definitions(
+            assets=[asset], asset_checks=checks, jobs=[job], resources=resources
+        )
+        return defs.resolve_job_def(job.name).execute_in_process(
+            instance=instance, partition_key=DAY, tags=tags
+        )
+
+    def preview():
+        return ch.preview(instance, b, items, {ch.LOCAL: client}, ch.LOCAL)[DAY]
+
+    def submit(name, tags):
+        assert name == update.name
+        result = run(update, tags)
+        assert len(result.get_asset_materialization_events()) == 1
+        return result.run_id
+
+    before = preview()
+    state = ch.advance(instance, submit, b, before, plan.digest(before), noop)
+    original = state["run_id"]
+    materialization = instance.fetch_materializations(
+        dg.AssetRecordsFilter(asset_key=asset.key, asset_partitions=[DAY]), limit=1
+    ).records[0]
+    assert materialization.run_id == original
+    assert client.rows[0][1:6] == (0, 3, 0, 3, 0.0)
+    names = set(ch.CHECKS[ch.LOCAL])
+
+    def assert_partition(run_id):
+        evaluations = [
+            entry.dagster_event.event_specific_data
+            for entry in instance.all_logs(
+                run_id, of_type=dg.DagsterEventType.ASSET_CHECK_EVALUATION
+            )
+        ]
+        assert len(evaluations) == 2 and {e.check_name for e in evaluations} == names
+        for e in evaluations:
+            assert e.partition == DAY and e.blocking and e.passed
+            assert (
+                e.target_materialization_data.storage_id == materialization.storage_id
+            )
+            assert e.target_materialization_data.run_id == original
+        with instance.event_log_storage.index_connection() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT check_name, partition, materialization_event_storage_id "
+                    "FROM asset_check_executions WHERE run_id = :run"
+                ),
+                {"run": run_id},
+            ).all()
+        assert len(rows) == 2
+        assert set(rows) == {(name, DAY, materialization.storage_id) for name in names}
+        return {e.check_name: SimpleNamespace(evaluation=e) for e in evaluations}
+
+    assert_partition(original)
+    assert asset.partitions_def == cli.cn_a_stock_trade_days
+    assert all(check.partitions_def == asset.partitions_def for check in checks)
+    refresh = local_jobs.clickhouse_share_fact_market_breadth_check_refresh_job
+    assert not refresh.selection.resolve([asset])
+    assert (
+        refresh.config.partitions_def == refresh.partitions_def == asset.partitions_def
+    )
+    client.operations.clear()
+    result = run(refresh, {})
+    assert not result.get_asset_materialization_events()
+    assert client.operations == ["select"] * 6
+    records = assert_partition(result.run_id)
+    name = checks[0].check_key.name
+    good = records[name].evaluation
+    for change in (
+        {"partition": None},
+        {"partition": "2025-04-03"},
+        {"passed": False},
+        {"target_materialization_data": SimpleNamespace(storage_id=-1)},
+    ):
+        # Mutate one check only. The other successful check cannot mask a bad binding.
+        bad = SimpleNamespace(
+            **{
+                "partition": good.partition,
+                "passed": good.passed,
+                "blocking": good.blocking,
+                "target_materialization_data": good.target_materialization_data,
+                **change,
+            }
+        )
+        bundle = SimpleNamespace(
+            materialization=materialization,
+            checks={**records, name: SimpleNamespace(evaluation=bad)},
+        )
+        assert ch._proof(ch.LOCAL, DAY, bundle) is None
+    after = preview()
+    assert after["proof"] == {"id": materialization.storage_id, "run": original}
+    assert after["action"] == "verified"
+    for _ in range(2):
+        done = ch.advance(instance, pytest.fail, b, after, plan.digest(after), noop)
+        assert done["status"] == "verified" and done["run_id"] == original
 
 
 def minute_setup(prepared, lab):
