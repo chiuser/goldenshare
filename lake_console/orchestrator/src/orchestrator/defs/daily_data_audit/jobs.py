@@ -9,6 +9,12 @@ from dagster._core.storage.tags import RUN_KEY_TAG
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from orchestrator.defs.daily_data_audit.adj_factor_revision import (
+    READ_ERRORS,
+    CalendarGap,
+    next_revision,
+    revision_report,
+)
 from orchestrator.defs.daily_data_audit.board_refresh import next_board_refresh
 from orchestrator.defs.daily_data_audit.board_summary import (
     BOARD_CHECKS,
@@ -70,7 +76,11 @@ from orchestrator.defs.daily_data_audit.summary import (
 )
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.io.index_weight_raw import index_weight_runs_in_flight
-from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, gold_stock_daily_qfq_path
+from orchestrator.defs.paths import (
+    DEFAULT_LAKE_ROOT,
+    DEFAULT_LAKE_STAGING_ROOT,
+    gold_stock_daily_qfq_path,
+)
 from orchestrator.defs.run_contracts import limit_list_ths
 from orchestrator.defs.run_contracts import stock_limit_streak as streak
 from orchestrator.defs.run_contracts.run_keys import (
@@ -85,6 +95,7 @@ class SummaryConfig(dg.Config):
     board_confirmation_run_id: str | None = None
     board_recheck_run_id: str | None = None
     use_board_history: bool = False
+    revision_run_id: str | None = None
 
 
 STOCK_SNAPSHOT_INPUTS = {
@@ -158,12 +169,33 @@ def generate_data_audit_summary(
     if reason := _closed_or_unknown_day(day, calendar):
         raise dg.Failure(reason)
     context.instance.add_run_tags(context.run_id, {BUSINESS_DATE_TAG: day.isoformat()})
-    previous = read_summary(context.instance, day) if config.changed_asset_keys or config.use_board_history else None
+    previous = read_summary(context.instance, day) if (
+        config.changed_asset_keys or config.use_board_history or config.revision_run_id
+    ) else None
+
+    def emit(report):
+        section = revision_report(
+            context.instance, Path(DEFAULT_LAKE_ROOT), day, calendar, observed_at,
+            prior=(previous or {}).get("adj_factor_revision"),
+        )
+        if config.revision_run_id and (
+            config.revision_run_id not in section["evidence"]["runs"] or section["status"] == "unavailable"
+        ):
+            raise dg.Failure("无法核实该日报对应的股票复权因子复查运行")
+        report = {**report, "adj_factor_revision": section}
+        context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(report)})
+
+    if config.revision_run_id is not None:
+        if (not previous or not config.revision_run_id or config.changed_asset_keys or config.use_board_history
+                or config.board_confirmation_run_id or config.board_recheck_run_id):
+            raise dg.Failure("单独刷新股票复权因子复查栏需要已有日报及独立的复查运行编号")
+        emit({**previous, "generated_at": datetime.now(SHANGHAI).isoformat()})
+        return
     if (config.board_confirmation_run_id or config.board_recheck_run_id) and previous:
         result = _refresh_board_summary(
             context.instance, day, observed_at, previous, config,
         )
-        context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(result)})
+        emit(result)
         return
     targets = targets_for_day(day, calendar)
     active_keys = {target.asset_key for target in targets}
@@ -362,7 +394,7 @@ def generate_data_audit_summary(
         result = apply_dependent_evidence(
             result, evidence, targets, changed, previous_streak=previous_streak
         )
-    context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(result)})
+    emit(result)
 
 
 @dg.job(name=SUMMARY_JOB)
@@ -374,6 +406,7 @@ def _request(
     day: date, run_key: str, changed: list[str] | None = None,
     *, board_confirmation_run_id: str | None = None,
     board_recheck_run_id: str | None = None,
+    revision_run_id: str | None = None,
 ) -> dg.RunRequest:
     return dg.RunRequest(
         run_key=build_asset_update_run_key(subject=SUMMARY_JOB, unit_id=run_key),
@@ -385,6 +418,7 @@ def _request(
                     changed_asset_keys=changed or [],
                     board_confirmation_run_id=board_confirmation_run_id,
                     board_recheck_run_id=board_recheck_run_id,
+                    revision_run_id=revision_run_id,
                 )
             },
         ),
@@ -639,10 +673,36 @@ def daily_data_audit_summary_refresh_sensor(context: dg.SensorEvaluationContext)
             cursor = json.dumps(state)
     scopes = {previous: None} if previous is not None else {}
     scopes.update(extra)
+    reports = {day: monthly_report if day == month_end and monthly_report else read_summary(context.instance, day)
+               for day in scopes}
     requests = [
-        request for day, keys in scopes.items()
-        if (request := _report_refresh_request(
-            context, day, observed_at, keys, summary=monthly_report if day == month_end else None,
-        )) is not None
+        request for day, keys in scopes.items() if reports[day]
+        if (request := _report_refresh_request(context, day, observed_at, keys, summary=reports[day])) is not None
     ]
-    return dg.SensorResult(run_requests=requests, cursor=cursor, skip_reason=None if requests else "没有晚到产出或 Check")
+    reason = "没有晚到产出或 Check"
+    try:
+        staging = Path(DEFAULT_LAKE_ROOT).parent / Path(DEFAULT_LAKE_STAGING_ROOT).name
+        revision = next_revision(context.instance, state, calendar, observed_at, staging)
+        if revision:
+            day, run_id, position = revision
+            report = reports[day] if day in reports else read_summary(context.instance, day)
+            section = (report or {}).get("adj_factor_revision", {})
+            if run_id in section.get("evidence", {}).get("runs", []) and section["status"] != "unavailable":
+                state["revision_after"] = position
+                cursor = json.dumps(state)
+            elif report and not any(r.tags[BUSINESS_DATE_TAG] == day.isoformat() for r in requests):
+                request = _request(day, f"adj-factor-revision:{day}:{run_id}", revision_run_id=run_id)
+                existing = context.instance.get_runs(
+                    filters=dg.RunsFilter(job_name=SUMMARY_JOB, tags={RUN_KEY_TAG: request.run_key}), limit=1,
+                )
+                if not existing:
+                    requests.append(request)
+                elif existing[0].is_finished:
+                    reason = f"{day} 股票复权因子复查 {run_id} 尚未纳入日报，请核对并续办汇总 {existing[0].run_id}"
+            elif not report:
+                reason = f"{day} 股票复权因子复查等待首版日报"
+    except CalendarGap as error:
+        reason = str(error)
+    except READ_ERRORS as error:
+        reason = f"股票复权因子复查运行暂不可核实（{type(error).__name__}）"
+    return dg.SensorResult(run_requests=requests, cursor=cursor, skip_reason=None if requests else reason)

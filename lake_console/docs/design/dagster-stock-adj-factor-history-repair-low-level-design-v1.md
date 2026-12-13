@@ -1,6 +1,6 @@
 # 25股修复LLD v1：R3/R4/R5完成记录
 
-> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30.6](#adj-revision-development-20261213)常规复查、自动改值和复验已通过隔离验证，未启用。[跨日跟踪和恢复 §30.7](#adj-revision-tracking-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。日报、Wealth 和飞书尚未接入。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
+> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30.6](#adj-revision-development-20261213)常规复查、自动改值和复验已通过隔离验证，未启用。[跨日跟踪和恢复 §30.7](#adj-revision-tracking-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[日报取证 §30.8](#adj-revision-report-boundary) 已通过隔离验证，未部署。Wealth 和飞书尚未接入股票复权因子复查。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
 
 > 2026-11-25 股票复权因子历史重刷已正式完成。[§26](#adj-factor-history-refresh-lld-20261125)保留执行口径，[§26.12](#adj-factor-refresh-publish-20261125)记录 3,134 个交易日的正式发布和读回结果。对应[资产设计 §16](dagster-adj-factor-asset-design.md#adj-factor-history-refresh-plan-20261125)。原 25 股专项和 §25 的执行记录供追溯。
 
@@ -2079,3 +2079,5 @@ Raw 正式文件读回后用原 `raw_adj_factor_update_job` 的检查选择运�
 - 操作开始时按北京时间确定处理日。日期、实际本次运行、原操作运行和补合并来源分别取 `processing_date`、摘要的 `run_id`、回执的 `result.run_id` 和 `recovered[].run_id`。取证按本次回执引用定位。同一原操作的 `result.json` 会被后续复验更新，§30.7.11 的两份文件即为实证。禁止据此改写旧版结论。
 - 统计以比较时的差异、各层实际动作、发布读回和最新未结状态为准。`new`、`continued`、`resolved`、`retained` 统计事项处理过程，同一股票可能同时出现于多类。文件状态 `unchanged` 也可能伴随缺键或少返回。不能靠相加或单一文件状态判定核对一致。
 - 读取和验收统一见[日报 LLD §23](dagster-daily-data-audit-low-level-design-v1.md#adj-revision-wealth-lld)和[提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)。沿用现有作业事件及受引用的不可变凭证，不增加第二份可编辑的业务清单。暂存证据缺失只报告相应项无法核实，不在报表侧复原、清理或重新取源。
+
+[日报读取实现](../../orchestrator/src/orchestrator/defs/daily_data_audit/adj_factor_revision.py)已按上述边界完成[隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-acceptance)。作业中断后，若当时没有回执，日报不会补写。下一次复查完成恢复后，确认它的新版才使用补出的回执，按原业务日重新生成旧日报仍保留当时的待核状态。
