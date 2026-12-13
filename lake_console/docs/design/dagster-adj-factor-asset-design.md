@@ -1,5 +1,7 @@
 # Dagster Adj Factor 资产设计
 
+> 2026-12-14 [首次正式交接 §19.7](#adj-revision-live-20261214)已完成，未结 0 项。定时复查尚未开启。
+
 > 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[§19.6](#adj-revision-report-stage) 的日报生成、刷新、本机 Wealth 展示及飞书提醒已通过隔离验收，未部署。
 
 > 2026-11-25 股票复权因子历史重刷已正式发布并完成读回，覆盖 2014-01-02 至 2026-11-24 的 3,134 个交易日。Raw 和 Silver 各替换 3,133 份文件，阻塞日期为 0。执行口径见 [§16](#adj-factor-history-refresh-plan-20261125)，结果见 [§16.6](#adj-factor-history-refresh-published-20261125)。
@@ -841,3 +843,13 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 | 3. 飞书隔离回放 | 使用同版日报按原交易日合并，核对持续、撤回、已送达后的恢复和再次发生。见[提醒方案 §6.1](dagster-daily-data-audit-feishu-notification-plan-v1.md#adj-notice-plan-details)。 |
 
 已确认休市归属、当天齐备与历史结论分别展示、按原交易日和类别判重。步骤 1 已通过[日报生成、刷新和恢复的隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-acceptance)。步骤 2 已通过[本机 Wealth 读取和页面隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)。步骤 3 已完成[飞书隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)，未向飞书发送消息。此次不改变原计划复查日、源请求、自动修正条件或正式运行状态。正式交接、启用复查、真实试发和配置定时投递均另行批准。
+
+<a id="adj-revision-live-20261214"></a>
+
+### 19.7 股票复权因子正式交接和定时复查（2026-12-14）
+
+**先保证已交付的股票复权因子能持续复查。** 以 §18.4 的验收结果为起点。12 月 14 日已通过[首次正式交接](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-handoff-20261214)。重新向 Tushare 查询的 12 月 11 日 5,590 条和 11 月 24 日 5,586 条均与 Raw、Silver 一致，4 份正式文件均未改写。原 15 项保留决定继续单列，未结事项为零。日更照常运行。
+
+**定时复查安排已确认。** 从 12 月 15 日起，每个上交所开市日北京时间 00:14 复查。只查该日之前第 1、第 14 个交易日，按原顺序最多另续办 1 个未完成日期。每次定时作业最多发起 6 次源请求，含分页、失败请求和独立复验。未处理完的保留为待办。停机漏掉且从未查过的日期仍按 §19.5 登记，未经核准不批量取数。选择时间和额度的依据、故障恢复及验收见[修复 LLD §30.10](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-schedule-20261214)。
+
+**分别验收。** 复查作业按 §19.2 核对、发布、复验和登记待办，完成与否以正式运行和逐日回执为准。日报、Wealth 和飞书读取已有结果，单独处理漏跑提示和通知启用。股票周线、月线历史行情重刷及 T+14 之后的定期复查另行安排。上述工作均不作为本次定时复查的启用条件。
