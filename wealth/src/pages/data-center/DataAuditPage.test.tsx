@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, type AuditBoardReview,
-  type AuditBoardRun, type AuditDay, type AuditRow,
+  type AuditBoardRun, type AuditDay, type AuditDetail, type AuditRow, type RevisionReport,
 } from "../../features/data-center/api/dataAuditApi";
 import { clientPolicy } from "../../features/data-center/api/clientPolicy";
 import { DataCenterApiError } from "../../features/data-center/api/dataCenterApi";
@@ -34,6 +34,38 @@ const ready: AuditDay = {
   ],
 };
 
+const stockRows = ["raw_tushare_adj_factor", "silver_adj_factor"].map((key, i) => {
+  const asset = row(key, "complete", "updated");
+  return { ...asset, dataset_name: "复权因子", layer: i === 0 ? "raw" : "silver" };
+});
+
+// LLD §23.6. A single stock was corrected in both files and the separate recheck failed.
+const counts = { different: 1, corrected: 1, review: 0, repair_failed: 0, recheck_pending: 1 };
+const outcome = { raw: "changed", silver: "changed", file_status: "verified",
+  latest_status: "unverified", failed_step: "recheck" } as const;
+const checkedDay = { trade_date: "2026-11-18", planned_dates: ["2026-11-19"] };
+const processed = "2026-11-20T10:00:00+08:00";
+const revision: RevisionReport = {
+  version: 1, business_date: DAY, observed_at: checked, status: "incomplete", totals: counts,
+  last_attempt: { processing_date: DAY, planned_date: "2026-11-19", status: "FAILURE",
+    at: processed, failed_step: "recheck" },
+  current: [{ ...checkedDay, ...counts, ...outcome, last_processed_at: processed, reason: "recheck",
+    retained: 0, processing_dates: [DAY], history: [{ ...outcome, processing_date: DAY, processed_at: processed,
+      planned_dates: checkedDay.planned_dates, manual: false, confirmed: true }] }],
+  pending: [{ ...checkedDay, first_seen: processed, last_processed_at: processed, count: 1,
+    reasons: ["value"], next_steps: ["recheck"] }],
+};
+
+function stockDetail(index: number, report?: AuditDetail["adj_factor_revision"]): AuditDetail {
+  const asset = stockRows[index];
+  return { ...asset, adj_factor_revision: report, version: { target_version: null, inputs: [], rule_version: "v1" },
+    completeness: { ...asset.completeness, expected_count: null, actual_count: null, missing_count: null,
+      extra_count: null, evidence: [], samples: [], exceptions: [] } };
+}
+
+const stockDay: AuditDay = { ...ready, adj_factor_revision: revision, rows: stockRows,
+  summary: { complete: 2, gap: 0, pending: 0, not_applicable: 0 } };
+
 describe("local data audit", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -45,6 +77,150 @@ describe("local data audit", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("keeps historical revision counts off the daily metrics and shows each layer on the pinned version", async () => {
+    const day = vi.spyOn(dataAuditApi, "day").mockResolvedValue(stockDay);
+    const detail = vi.spyOn(dataAuditApi, "detail")
+      .mockResolvedValueOnce(stockDetail(0, revision)).mockResolvedValueOnce(stockDetail(1, revision));
+    render(<DataAuditPage />);
+    const table = within(await screen.findByRole("table"));
+    expect(table.getAllByRole("row")).toHaveLength(3);
+    expect(table.getAllByText("差异 1 只 · 自动修正 1 只")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "待人工确认 0" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "已确认齐备 2" })).toBeInTheDocument();
+    for (const [i, layer] of ["Raw", "Silver"].entries()) {
+      fireEvent.click(table.getAllByRole("button", { name: "查看复权因子" })[i]);
+      const panel = within(await screen.findByRole("region", { name: "股票复权因子历史复查" }));
+      expect(panel.getByText(`历史复查 · ${layer}`)).toBeInTheDocument();
+      expect(panel.getByText("本次核对")).toBeInTheDocument();
+      expect(panel.getByText("文件已修正")).toBeInTheDocument();
+      expect(panel.getByText("最新源值未核实")).toBeInTheDocument();
+      expect(panel.getByText("Raw 已修正 · Silver 已修正")).toBeInTheDocument();
+      expect(panel.getByText("仍待处理")).toBeInTheDocument();
+      expect(panel.getByText("下一步 · 补复验")).toBeInTheDocument();
+      expect(panel.getAllByText("原交易日 2026-11-18")).toHaveLength(2);
+      expect(detail).toHaveBeenLastCalledWith(DAY, stockRows[i].scope.asset_key, RUN, expect.any(AbortSignal));
+      fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    }
+    expect(day).toHaveBeenCalledTimes(1);
+    expect(detail).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "待人工确认 0" }));
+    expect(screen.getByText("没有符合筛选条件的数据集")).toBeInTheDocument();
+  });
+
+  it("reports a retained stock without presenting a manual decision as a new comparison", async () => {
+    // Isolated DG manual retention result, test_missing_stock_manual_retention_and_replay.
+    const totals = { ...counts, different: null, corrected: 0, recheck_pending: 0 };
+    const manual = { raw: "not_started", silver: "not_started", file_status: "not_requested",
+      latest_status: "not_requested", failed_step: null } as const;
+    const report: RevisionReport = {
+      ...revision, status: "not_enabled", pending: [], totals,
+      last_attempt: { processing_date: DAY, planned_date: "2026-11-19", status: "SUCCESS", failed_step: null, at: processed },
+      current: [{ ...checkedDay, ...manual, ...totals, processing_dates: [DAY], last_processed_at: processed,
+        retained: 1, reason: null, history: [{ ...manual, processing_date: DAY, processed_at: processed,
+          planned_dates: checkedDay.planned_dates, manual: true, confirmed: true }] }],
+    };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...stockDay, adj_factor_revision: report });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue(stockDetail(0, report));
+    render(<DataAuditPage />);
+    expect(await screen.findAllByText("仅登记人工决定，未重新比较")).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "查看复权因子" })[0]);
+    const panel = within(await screen.findByRole("region", { name: "股票复权因子历史复查" }));
+    expect(panel.getByText("已核定保留 1只，未计入自动修正。")).toBeInTheDocument();
+    expect(panel.getByLabelText("股票数")).toHaveTextContent("自动修正0 只");
+    expect(panel.queryByText("与最新源值一致")).toBeNull();
+  });
+
+  it("keeps previously retained stocks separate from the outstanding stocks on a later day", async () => {
+    // Same split as the DG ten-stock retention case. No new comparison on this reporting day.
+    const report: RevisionReport = { ...revision, status: "not_enabled", current: [], last_attempt: null,
+      totals: { different: null, corrected: null, review: null, repair_failed: null, recheck_pending: null },
+      pending: [{ ...checkedDay, count: 5, retained: 5, review: 5, repair_failed: 0, recheck_pending: 0,
+        reasons: ["source_missing"], next_steps: ["review"], first_seen: "2026-11-19T10:00:00+08:00",
+        last_processed_at: "2026-11-19T13:00:00+08:00" }],
+    };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...stockDay, adj_factor_revision: report });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue(stockDetail(1, report));
+    render(<DataAuditPage />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "查看复权因子" }))[1]);
+    const panel = within(await screen.findByRole("region", { name: "股票复权因子历史复查" }));
+    expect(panel.getByText("暂无本次核对记录")).toBeInTheDocument();
+    expect(panel.getByText("待处理 5只 · 源端少返回")).toBeInTheDocument();
+    expect(panel.getByText("已核定保留 5只")).toBeInTheDocument();
+    expect(panel.getByText("待人工核实 5 只")).toBeInTheDocument();
+    expect(panel.getByText("下一步 · 人工核实")).toBeInTheDocument();
+    expect(panel.queryByText(/待处理 10/)).toBeNull();
+  });
+
+  it("distinguishes an old report from unavailable evidence and never attaches it to ETF factors", async () => {
+    const old = { ...stockDay, adj_factor_revision: undefined, rows: [...stockRows, row("silver_etf_adj_factor", "complete", "updated")] };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValueOnce(old)
+      .mockResolvedValueOnce({ ...old, adj_factor_revision: { status: "unavailable" } });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValueOnce(stockDetail(0));
+    render(<DataAuditPage />);
+    expect(await screen.findAllByText("未提供历史复查结果")).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "查看复权因子" })[0]);
+    expect(await screen.findByText("股票复权因子 · Raw · 未提供历史复查结果")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findAllByText("复查结果无法核实")).toHaveLength(2);
+    expect(screen.queryByText(/差异 0/)).toBeNull();
+  });
+
+  it("shows the planned date of a missed check without inferring that no issues remain", async () => {
+    const unknown = { different: null, corrected: null, review: null, repair_failed: null, recheck_pending: null };
+    const report: RevisionReport = { ...revision, status: "not_run", last_attempt: null, pending: [], totals: unknown,
+      current: [{ ...unknown, trade_date: null, planned_dates: [DAY], failed_step: "not_run", reason: "not_run" }] };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...stockDay, adj_factor_revision: report });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue(stockDetail(0, report));
+    render(<DataAuditPage />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "查看复权因子" }))[0]);
+    const panel = within(await screen.findByRole("region", { name: "股票复权因子历史复查" }));
+    expect(panel.getByRole("heading", { level: 3 })).toHaveTextContent("应查未运行");
+    expect(panel.getByText(`计划日 ${DAY}`)).toBeInTheDocument();
+    expect(panel.getByText("待办情况未核实")).toBeInTheDocument();
+    expect(panel.queryByText("暂无待办")).toBeNull();
+  });
+
+  it("orders target days, preserves unknown counts and lists an unconfirmed target by plan date", async () => {
+    const unknown = { different: null, corrected: null, review: null, repair_failed: null, recheck_pending: null };
+    const report = { ...revision, totals: unknown, current: [
+      { ...unknown, trade_date: null, planned_dates: [DAY], failed_step: "calendar", reason: "calendar" },
+      { ...revision.current[0], trade_date: "2026-11-03" }, revision.current[0],
+    ] };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...stockDay, adj_factor_revision: report });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue(stockDetail(0, report));
+    render(<DataAuditPage search={`?date=${DAY}&view=asset&asset_key=raw_tushare_adj_factor`} />);
+    const panel = within(await screen.findByRole("region", { name: "股票复权因子历史复查" }));
+    expect(panel.getAllByRole("heading", { level: 5 }).slice(0, 3).map((h) => h.firstChild?.textContent))
+      .toEqual(["原交易日 2026-11-18", "原交易日 2026-11-03", "原交易日待确认"]);
+    expect(panel.getByText(`计划日 ${DAY}`)).toBeInTheDocument();
+    expect(panel.getByText("未能确认交易日历")).toBeInTheDocument();
+    expect(panel.getByLabelText("股票日期数")).toHaveTextContent("差异未知");
+  });
+
+  it("discards a late detail after a same-day version change and after switching dates", async () => {
+    let resolveOld!: (value: AuditDetail) => void;
+    vi.spyOn(dataAuditApi, "day").mockResolvedValueOnce(stockDay)
+      .mockResolvedValueOnce({ ...stockDay, summary_run_id: "new-run", adj_factor_revision: undefined })
+      .mockResolvedValueOnce({ ...ready, business_date: "2026-11-19" });
+    const detail = vi.spyOn(dataAuditApi, "detail")
+      .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(stockDetail(1));
+    render(<DataAuditPage />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "查看复权因子" }))[0]);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await screen.findAllByText("未提供历史复查结果");
+    fireEvent.click(screen.getAllByRole("button", { name: "查看复权因子" })[1]);
+    expect(await screen.findByText("股票复权因子 · Silver · 未提供历史复查结果")).toBeInTheDocument();
+    await act(async () => resolveOld(stockDetail(0, revision)));
+    expect(detail.mock.calls[0][3].aborted).toBe(true);
+    expect(detail.mock.calls[1][2]).toBe("new-run");
+    expect(screen.queryByText("文件已修正")).toBeNull();
+    fireEvent.change(screen.getByLabelText("业务日期"), { target: { value: "2026-11-19" } });
+    await screen.findByText("ETF 日线行情");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("filters independently, resets the update filter from the summary, and pins details", async () => {

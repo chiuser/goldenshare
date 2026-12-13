@@ -5,6 +5,7 @@ from time import monotonic
 
 import httpx
 
+from src.biz.schemas.wealth.data_center.adj_factor_revision import public_revision
 from src.biz.services.wealth.data_center.errors import DataCenterError
 from src.foundation.config.announcement_archive import DataCenterPolicy
 
@@ -173,7 +174,7 @@ class DataAuditReader:
             summary = json.loads(record)
             if summary["schema_version"] != 1 or summary["business_date"] != day.isoformat():
                 return day_response(day, "unavailable")
-            return {
+            result = {
                 **day_response(day, "ready"),
                 "summary_run_id": run_id,
                 "observed_at": summary["observed_at"],
@@ -181,6 +182,9 @@ class DataAuditReader:
                 "summary": {key: summary["summary"][key] for key in SUMMARY_STATUS_KEYS},
                 "rows": summary["rows"],
             }
+            if "adj_factor_revision" in summary:
+                result["adj_factor_revision"] = public_revision(summary["adj_factor_revision"], day)
+            return result
         except _DG_READ_ERRORS:
             return day_response(day, "unavailable")
 

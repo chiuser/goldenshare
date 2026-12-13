@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
-  completenessLabels, dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, updateLabels,
-  type AuditDay, type AuditDetail, type AuditRow, type AuditSummaryRun, type UpdateStatus,
+  completenessLabels, dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, STOCK_ADJ_FACTOR, updateLabels,
+  type AuditDay, type AuditDetail, type AuditRevision, type AuditRow, type AuditSummaryRun, type UpdateStatus,
 } from "../../features/data-center/api/dataAuditApi";
 import { clientPolicy } from "../../features/data-center/api/clientPolicy";
 import { errorMessage } from "../../features/data-center/api/dataCenterApi";
 import { BoardAuditDialog } from "../../features/data-center/ui/BoardAuditDialog";
+import { RevisionDetails, RevisionSummary } from "../../features/data-center/ui/AdjFactorRevision";
 import { Button, Empty, Field, Notice, Pagination, Panel } from "../../features/data-center/ui/primitives";
 import { DataCenterShell } from "./DataCenterShell";
 import "./data-audit-page.css";
@@ -63,6 +64,7 @@ function readAuditLink(search: string) {
 const runStatusLabels: Record<string, string> = {
   NOT_STARTED: "排队中", QUEUED: "排队中", STARTING: "启动中", STARTED: "运行中",
   SUCCESS: "运行成功", FAILURE: "运行失败", CANCELED: "已取消", CANCELING: "取消中",
+  MANAGED: "外部管理中", SUSPENDED: "已暂停",
 };
 
 function SummaryRun({ day, refresh }: { day: string; refresh: number }) {
@@ -182,7 +184,10 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
         setError(undefined);
         goToPage(0);
       }} /></Field>
-      <Button onClick={() => setRequestId((id) => id + 1)} disabled={view !== "run" && loading}>刷新</Button>
+      <Button onClick={() => {
+        if (activeSelection && STOCK_ADJ_FACTOR.includes(activeSelection.row.scope.asset_key)) closeDetails();
+        setRequestId((id) => id + 1);
+      }} disabled={view !== "run" && loading}>刷新</Button>
     </header>
     {link.invalid && <Notice>通知链接参数无效，已打开默认审计视图。</Notice>}
     {view === "run" ? <SummaryRun key={day} day={day} refresh={requestId} /> : <>
@@ -225,7 +230,7 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
               <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>{matched.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((row) =>
               <Fragment key={row.scope.asset_key}>
-                <AuditTableRow row={row} onOpen={() => openDetails(row)} />
+                <AuditTableRow row={row} revision={result.adj_factor_revision} onOpen={() => openDetails(row)} />
                 {row.completeness.components.filter((component) =>
                   component.name === "东方财富概念板块" && (!completeness || displayStatus(component) === completeness)).map((component) =>
                   <AuditTableRow key={component.name} row={row} component={component}
@@ -242,22 +247,26 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
     </>}
     {activeSelection?.board ? <BoardAuditDialog day={day} row={activeSelection.row} canOperate={result?.can_operate === true && !error}
       onClose={closeDetails} onConfirmed={() => setRequestId((id) => id + 1)} />
-      : activeSelection && <Details day={day} assetKey={activeSelection.row.scope.asset_key} name={activeSelection.row.dataset_name} run={activeSelection.run}
+      : activeSelection && activeSelection.run === result?.summary_run_id && <Details
+        key={`${day}:${activeSelection.run}:${activeSelection.row.scope.asset_key}`}
+        day={day} assetKey={activeSelection.row.scope.asset_key} name={activeSelection.row.dataset_name} run={activeSelection.run}
         onClose={closeDetails} onBoardStandard={activeSelection.row.scope.asset_key === DC_CLASSIFICATION_SILVER
           ? () => setSelection({ ...activeSelection, board: true }) : undefined} />}
     </>}
   </DataCenterShell>;
 }
 
-function AuditTableRow({ row, component, onOpen }: {
-  row: AuditRow; component?: AuditRow["completeness"]["components"][number]; onOpen: () => void;
+function AuditTableRow({ row, component, revision, onOpen }: {
+  row: AuditRow; component?: AuditRow["completeness"]["components"][number]; revision?: AuditRevision; onOpen: () => void;
 }) {
   const status = component ?? row.completeness;
   const name = component?.name ?? row.dataset_name;
   const regular = !component && status.status === "complete" && row.scope.coverage_scope === "regular_session";
   const label = displayStatus(status);
   return <tr>
-    <td>{name}</td><td>{layers[row.layer] ?? row.layer}</td><td>{row.scope.frequency ?? "—"}</td>
+    <td>{name}{!component && STOCK_ADJ_FACTOR.includes(row.scope.asset_key) &&
+      <RevisionSummary report={revision} />}</td>
+    <td>{layers[row.layer] ?? row.layer}</td><td>{row.scope.frequency ?? "—"}</td>
     <td className="dc-audit-time">{row.scope.as_of_date ?? "—"}</td>
     <td><span className={`dc-audit-status ${row.update.status}`}>{updateLabels[row.update.status]}</span></td>
     <td><span className={`dc-audit-status ${label}`}>{displayLabels[label]}{regular && "（常规时段）"}</span></td>
@@ -288,6 +297,8 @@ function Details({ day, assetKey, name, run, onClose, onBoardStandard }: {
   return <dialog className="dc-dialog dc-audit-dialog" ref={dialog} aria-labelledby="dc-audit-detail-title" onClose={onClose}>
     <div className="dc-actions"><h2 id="dc-audit-detail-title">{name}</h2><Button onClick={onClose}>关闭</Button></div>
     {error ? <Notice>{error}</Notice> : !detail ? <Empty title="正在读取审计详情…" /> : <>
+      {STOCK_ADJ_FACTOR.includes(assetKey) && <RevisionDetails report={detail.adj_factor_revision}
+        layer={layers[detail.layer]} timestamp={timestamp} runStatus={runStatusLabels} />}
       <dl className="dc-audit-detail">
         <dt>更新状态</dt><dd>{updateLabels[detail.update.status]} · {detail.update.reason.message}</dd>
         <dt>齐备状态</dt><dd>{displayLabels[displayStatus(detail.completeness)]} · {detail.completeness.reason.message}</dd>

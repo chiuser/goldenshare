@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.biz.services.wealth.data_center.data_audit import DataAuditReader
 
+_STOCK_ADJ_FACTOR = {"raw_tushare_adj_factor", "silver_adj_factor"}
+
 
 class BoardConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -31,7 +33,7 @@ def build_data_audit_router(reader: DataAuditReader, get_current_user: Callable,
             "can_operate": result["state"] == "ready" and user.is_admin,
             "rows": [
                 {
-                    **{key: value for key, value in row.items() if key != "board_review"},
+                    **{key: value for key, value in row.items() if key not in ("board_review", "adj_factor_revision")},
                     "completeness": {
                         field: row["completeness"][field]
                         for field in ("status", "reason", "checked_at", "components")
@@ -48,7 +50,10 @@ def build_data_audit_router(reader: DataAuditReader, get_current_user: Callable,
             raise HTTPException(503, detail={"message": "暂时无法读取本机 DG 总结"})
         for row in result["rows"]:
             if row["scope"]["asset_key"] == asset_key:
-                return {key: value for key, value in row.items() if key != "board_review"}
+                detail = {key: value for key, value in row.items() if key not in ("board_review", "adj_factor_revision")}
+                if asset_key in _STOCK_ADJ_FACTOR and "adj_factor_revision" in result:
+                    detail["adj_factor_revision"] = result["adj_factor_revision"]
+                return detail
         raise HTTPException(404, detail={"message": "该日没有此资产的审计结果"})
 
     @router.get("/days/{day}/summary-run", dependencies=[administrator])

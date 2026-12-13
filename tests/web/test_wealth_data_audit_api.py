@@ -174,6 +174,7 @@ def test_feature_flag_controls_card_authenticated_routes_and_production(monkeypa
         assert any(card["moduleKey"] == "data-audit" for card in modules) is exposed
         expected = 401 if exposed else 404
         assert client.get(f"{AUDIT}/days/{DAY}").status_code == expected
+        assert client.get(f"{AUDIT}/days/{DAY}/assets/raw_tushare_adj_factor").status_code == expected
         assert client.get(f"{AUDIT}/days/{DAY}/summary-run").status_code == expected
         assert client.get(RAW + "/board-standard").status_code == expected
         assert client.get(f"{AUDIT}/runs/{RECHECK_RUN}").status_code == expected
@@ -448,3 +449,136 @@ def test_industry_change_alone_cannot_trigger_source_recheck(boards):
         board["category"] = "行业板块"
     assert boards.client.post(RAW + "/board-recheck", json={"review_version": VERSION}).status_code == 409
     assert not any("mutation" in x["query"] for x in boards.requests)
+
+
+STOCK_LAYERS = ("raw_tushare_adj_factor", "silver_adj_factor")
+
+
+@pytest.fixture
+def revision():
+    # LLD §23.6. Fields checked against both runs of the isolated revision
+    # and summary jobs in test_daily_data_audit_adj_factor_revision.py.
+    at = "2026-11-20T02:00:00+00:00"
+    counts = {"different": 1, "corrected": 1, "review": 0, "repair_failed": 0, "recheck_pending": 1}
+    scope = {"trade_date": "2026-11-18", "planned_dates": ["2026-11-19"]}
+    result = {"raw": "changed", "silver": "changed", "file_status": "verified",
+              "latest_status": "unverified", "failed_step": "recheck"}
+    return {
+        "version": 1, "business_date": DAY, "status": "incomplete", "observed_at": at,
+        "last_attempt": {"processing_date": DAY, "planned_date": "2026-11-19", "status": "FAILURE",
+                         "failed_step": "recheck", "at": at, "run_id": "private-run"},
+        "totals": {**counts, "extra": "private-count"},
+        "current": [{**scope, **result, **counts, "processing_dates": [DAY], "last_processed_at": at,
+                     "reason": "recheck", "retained": 0, "source_value": "private-source",
+                     "history": [{**result, "processed_at": at, "processing_date": DAY, "confirmed": True,
+                                  "manual": False, "planned_dates": scope["planned_dates"], "path": "private-path"}]}],
+        "pending": [{**scope, "first_seen": at, "last_processed_at": at, "count": 1,
+                     "reasons": ["value"], "next_steps": ["recheck"], "decision": "private-decision"}],
+        "notifications": [{"kind": "private-notice"}], "evidence": {"confirmed": "private-signature"},
+    }
+
+
+@pytest.fixture
+def audit_versions(monkeypatch, summary):
+    # Only the DG transport and login identity are substituted. Exercise the
+    # installed local routes and the actual DataAuditReader and version filters.
+    requests = []
+    template = summary["rows"][0]
+    summary["rows"] += [
+        {**template, "scope": {"asset_key": key}, "adj_factor_revision": "private-row"}
+        for key in (*STOCK_LAYERS, "silver_etf_adj_factor")
+    ]
+    versions = {RUN: summary}
+
+    def respond(request):
+        payload = json.loads(request.content)
+        variables = payload["variables"]
+        requests.append((variables, request.extensions["timeout"]["read"]))
+        if "filter" in variables:
+            filters = variables["filter"]
+            assert filters["tags"] == [{"key": "audit/business_date", "value": DAY}]
+            assert filters["pipelineName"] == "daily_data_audit_summary_job" and filters["statuses"] == ["SUCCESS"]
+            selected, = filters.get("runIds", [next(reversed(versions))])
+            rows = [{"runId": selected}] if selected in versions else []
+            return _graphql({"runsOrError": {"__typename": "Runs", "results": rows}})
+        saved = versions[variables["id"]]
+        return _graphql({"logsForRun": {"events": [_output("generate_data_audit_summary", "data_audit_summary", saved)]}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        monkeypatch.setattr(data_audit, "DataAuditReader", lambda _client: DataAuditReader(transport))
+        app = FastAPI()
+        data_audit.install_data_audit(app, Settings(APP_ENV="local", WEALTH_LOCAL_DATA_AUDIT_ENABLED=True))
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(is_admin=False)
+        with TestClient(app) as client:
+            yield client, versions, requests
+
+
+def test_stock_revision_is_public_once_and_both_layers_read_the_selected_version(audit_versions, revision):
+    client, versions, requests = audit_versions
+    versions[RUN]["adj_factor_revision"] = revision
+    path = f"{AUDIT}/days/{DAY}"
+    before = client.get(path).json()
+    first = before["adj_factor_revision"]
+    assert first["totals"] == {"different": 1, "corrected": 1, "review": 0, "repair_failed": 0, "recheck_pending": 1}
+    assert first["current"][0]["history"][0]["latest_status"] == "unverified"
+    assert first["pending"][0]["next_steps"] == ["recheck"]
+    assert "private" not in json.dumps(before) and "notifications" not in first and "evidence" not in first
+    assert all("adj_factor_revision" not in row for row in before["rows"])
+    assert before["can_operate"] is False and before["summary"] == versions[RUN]["summary"]
+    new = str(uuid4())
+    later = json.loads(json.dumps(revision))
+    verified_at = "2026-11-20T03:00:00+00:00"
+    later.update(status="not_enabled", pending=[], observed_at="2026-11-21T00:00:00+08:00")
+    later["last_attempt"].update(status="SUCCESS", at=verified_at, failed_step=None)
+    later["totals"]["recheck_pending"] = 0
+    day = later["current"][0]
+    day.update(recheck_pending=0, latest_status="same", reason=None, failed_step=None, last_processed_at=verified_at)
+    day["history"].append({**day["history"][0], "processed_at": verified_at, "latest_status": "same", "failed_step": None})
+    versions[new] = {**versions[RUN], "adj_factor_revision": later}
+    for layer in STOCK_LAYERS:
+        detail = client.get(f"{path}/assets/{layer}", params={"summary_run_id": RUN}).json()
+        assert detail["adj_factor_revision"] == first and "private" not in json.dumps(detail)
+    assert len(requests) == 6
+    for index in (0, 2, 4):
+        assert requests[index + 1][0] == {"id": RUN}
+        assert 0 < requests[index + 1][1] <= requests[index][1] <= 4
+    latest = client.get(path).json()
+    assert latest["summary_run_id"] == new and latest["adj_factor_revision"]["pending"] == []
+    assert latest["adj_factor_revision"]["totals"]["recheck_pending"] == 0
+    history = latest["adj_factor_revision"]["current"][0]["history"]
+    assert [(event["processed_at"], event["latest_status"]) for event in history] == [
+        ("2026-11-20T02:00:00Z", "unverified"), ("2026-11-20T03:00:00Z", "same"),
+    ]
+    for layer in STOCK_LAYERS:
+        url = f"{path}/assets/{layer}"
+        assert client.get(url).json()["adj_factor_revision"] == latest["adj_factor_revision"]
+        assert client.get(url, params={"summary_run_id": str(uuid4())}).status_code == 404
+    for other in ("silver_etf_adj_factor", "silver_etf_daily"):
+        assert "adj_factor_revision" not in client.get(f"{path}/assets/{other}").json()
+
+
+def test_stock_revision_legacy_invalid_and_unknown_are_distinct(audit_versions, revision):
+    client, versions, _ = audit_versions
+    path = f"{AUDIT}/days/{DAY}"
+    detail = f"{path}/assets/silver_adj_factor"
+    for url in (path, detail):
+        assert "adj_factor_revision" not in client.get(url).json()
+    for bad in (None, {}, {**revision, "business_date": "2026-11-19"}, {**revision, "version": 2},
+                {**revision, "pending": [{**revision["pending"][0], "count": "unknown"}]},
+                {**revision, "current": [{**revision["current"][0], "history": [{"manual": False}]}]},
+                {**revision, "totals": {}}):
+        versions[RUN]["adj_factor_revision"] = bad
+        report = client.get(path).json()
+        assert report["state"] == "ready" and report["adj_factor_revision"] == {"status": "unavailable"}
+        assert client.get(detail).json()["adj_factor_revision"] == {"status": "unavailable"}
+    unknown = dict.fromkeys(("different", "corrected", "review", "repair_failed", "recheck_pending"))
+    versions[RUN]["adj_factor_revision"] = {
+        **revision, "totals": unknown, "status": "unavailable",
+        "current": [{**unknown, "trade_date": None, "planned_dates": [DAY],
+                     "reason": "calendar", "failed_step": "calendar"}],
+    }
+    section = client.get(detail).json()["adj_factor_revision"]
+    assert section["totals"] == unknown and section["current"][0]["trade_date"] is None
+    assert section["pending"][0]["count"] == 1
+    versions[RUN]["schema_version"] = 2
+    assert client.get(path).json()["state"] == "unavailable" and client.get(detail).status_code == 503

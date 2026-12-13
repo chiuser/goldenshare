@@ -6,6 +6,7 @@ const assetPath = (day: string, key: string) => `${ROOT}/days/${day}/assets/${en
 
 export const DC_CLASSIFICATION_RAW = "raw_tushare_dc_index";
 export const DC_CLASSIFICATION_SILVER = "silver_dc_index";
+export const STOCK_ADJ_FACTOR = ["raw_tushare_adj_factor", "silver_adj_factor"];
 
 export const completenessLabels = {
   complete: "已确认齐备",
@@ -49,7 +50,56 @@ export type AuditRow = {
   completeness: Completeness;
 };
 
+export type RevisionCounts = {
+  different: number | null;
+  corrected: number | null;
+  review: number | null;
+  repair_failed: number | null;
+  recheck_pending: number | null;
+};
+type RevisionDate = { trade_date: string | null; planned_dates: string[] };
+type RevisionResult = {
+  raw: "not_started" | "prepared" | "replaced" | "verified" | "changed" | "unchanged";
+  silver: RevisionResult["raw"];
+  file_status: "not_requested" | "incomplete" | "blocked" | "verified" | "unchanged";
+  latest_status: "not_requested" | "unverified" | "same" | "different" | "missing";
+  failed_step: string | null;
+};
+export type RevisionDay = RevisionDate & RevisionCounts & {
+  reason: string | null;
+  failed_step: string | null;
+} & (RevisionResult & {
+  processing_dates: string[];
+  last_processed_at: string;
+  retained: number;
+  history: (RevisionResult & {
+    processing_date: string; processed_at: string; planned_dates: string[]; confirmed: boolean; manual: boolean;
+  })[];
+} | { history?: never });
+
+export type RevisionPending = RevisionDate & {
+  count: number | null; first_seen: string; last_processed_at: string;
+  reasons: string[]; next_steps: string[];
+  review?: number | null; repair_failed?: number | null; recheck_pending?: number | null; retained?: number | null;
+};
+
+export type RevisionReport = {
+  version: 1;
+  business_date: string;
+  observed_at: string;
+  status: "not_enabled" | "not_due" | "not_run" | "running" | "complete" | "incomplete" | "unavailable";
+  last_attempt: {
+    processing_date: string; planned_date: string | null; status: string; failed_step: string | null; at: string;
+  } | null;
+  current: RevisionDay[];
+  pending: RevisionPending[];
+  totals: RevisionCounts;
+};
+
+export type AuditRevision = RevisionReport | { status: "unavailable"; version?: never };
+
 export type AuditDetail = AuditRow & {
+  adj_factor_revision?: AuditRevision;
   version: {
     target_version: string | null;
     rule_version: string;
@@ -67,6 +117,7 @@ export type AuditDetail = AuditRow & {
 };
 
 export type AuditDay = {
+  adj_factor_revision?: AuditRevision;
   state: "ready" | "not_generated" | "unavailable";
   business_date: string;
   summary_run_id: string | null;
