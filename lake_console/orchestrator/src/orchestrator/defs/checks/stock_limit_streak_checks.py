@@ -41,13 +41,7 @@ def gold_stock_limit_streak_partition_contract_check(
                 or output["audit_file_version"] != stat_version(path)
             ):
                 raise ValueError(f"{day} 连板天梯输入或输出版本不符")
-            counts = io.prepare(db, files, day, previous)
-            io.validate(db, path, day)
-            if counts != tuple(
-                output[k]
-                for k in ("output_rows", "ladder_rows", "conflicts", "unknowns")
-            ):
-                raise ValueError(f"{day} 连板天梯物化计数错误")
+            metadata = reconcile(db, files, path, day, previous, output)
     except (Error, ValueError, OSError, KeyError) as error:
         return dg.AssetCheckResult(
             passed=False,
@@ -57,18 +51,25 @@ def gold_stock_limit_streak_partition_contract_check(
                 extra_metadata={"reason": str(error)},
             ),
         )
-    return dg.AssetCheckResult(
-        passed=True,
-        metadata=build_check_metadata(
-            check_scope=CheckScope.RECONCILIATION,
-            checked_row_count=counts[0],
-            file_path=path,
-            extra_metadata={
-                "input_publications": publications,
-                "previous_trade_date": previous,
-                "ladder_rows": counts[1],
-                "conflicts": counts[2],
-                "unknowns": counts[3],
-            },
-        ),
+    return dg.AssetCheckResult(passed=True, metadata=metadata)
+
+
+def reconcile(db, files, path, day, previous, output):
+    counts = io.prepare(db, files, day, previous)
+    io.validate(db, path, day)
+    if counts != tuple(
+        output[k] for k in ("output_rows", "ladder_rows", "conflicts", "unknowns")
+    ):
+        raise ValueError(f"{day} 连板天梯物化计数错误")
+    return build_check_metadata(
+        check_scope=CheckScope.RECONCILIATION,
+        checked_row_count=counts[0],
+        file_path=path,
+        extra_metadata={
+            "input_publications": output["input_publications"],
+            "previous_trade_date": previous,
+            "ladder_rows": counts[1],
+            "conflicts": counts[2],
+            "unknowns": counts[3],
+        },
     )

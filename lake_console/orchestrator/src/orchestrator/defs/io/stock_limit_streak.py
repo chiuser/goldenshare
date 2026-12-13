@@ -205,9 +205,21 @@ def file_versions(files):
 
 
 def publish(
-    db, root, day, previous, operation, publications, cancelled, *, published_versions
+    db,
+    root,
+    day,
+    previous,
+    operation,
+    publications,
+    cancelled,
+    *,
+    published_versions,
+    initial=None,
+    history=None,
 ):
     files = input_paths(root, day, previous)
+    if initial is not None:
+        files[contract.ASSET] = initial
     target = paths.gold_stock_limit_streak_path(root, day)
     staging = root.parent / Path(paths.DEFAULT_LAKE_STAGING_ROOT).name
     folder = safe_path(staging / contract.DATASET / operation / day)
@@ -220,6 +232,8 @@ def publish(
         "input_versions": file_versions(files),
         "input_publications": publications,
     }
+    if history is not None:
+        identity["history"] = history
     for key, version in published_versions.items():
         if identity["input_versions"][key] != version:
             raise ValueError(f"{day} {key} 文件与已发布版本不符")

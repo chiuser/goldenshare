@@ -80,11 +80,13 @@ def gold_stock_limit_streak(
     context.log.info(
         f"{day} 股票收盘封板与连板天梯发布 {info['output_rows']} 行，入榜 {info['ladder_rows']} 行"
     )
-    return dg.MaterializeResult(
-        metadata=build_materialization_metadata(
-            uri=path,
-            row_count=info["output_rows"],
-            observed_columns=[c.name for c in GOLD_STOCK_LIMIT_STREAK_SCHEMA],
-            extra_metadata={**info, "audit_file_version": stat_version(path)},
-        )
+    return dg.MaterializeResult(metadata=materialization_metadata(path, info))
+
+
+def materialization_metadata(path, info):
+    return build_materialization_metadata(
+        uri=path,
+        row_count=info["output_rows"],
+        observed_columns=[c.name for c in GOLD_STOCK_LIMIT_STREAK_SCHEMA],
+        extra_metadata={**info, "audit_file_version": stat_version(path)},
     )
