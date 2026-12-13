@@ -270,6 +270,93 @@ def test_month_native_transfer(month, monkeypatch):
     assert reads == [list(dates)] + [[d] for d in dates for _ in range(2)]
 
 
+def test_bse_scope():
+    # LLD 34.16, the second day has no 60-minute gap.
+    m = pilot.minutes
+    assert m.bse_supplement("2022-08-03", 1, [{}]) == ()
+    for day, freq in (("2022-08-03", 1), ("2023-03-13", 5)):
+        with pytest.raises(ValueError, match="补充名单"):
+            m.bse_supplement(day, freq, [{"bse_missing": ["920680.BJ"]}])
+
+
+def test_month_supplement(month, lab, instance, monkeypatch):
+    m = pilot.minutes
+    b, entry = pilot.minute_setup(month, lab)
+    # Only the authorization is synthetic. Reuse the three-stock projection and
+    # the 60m session from test_month_minute_release, with an extra old code.
+    codes = ["000001.SZ"]
+    monkeypatch.setitem(m._BSE_MISSING, DAY, ((60,), work.digest(codes)))
+    identity = work.paths.silver_stock_identity_map_path(b.lake)
+    aliases = """SELECT * FROM (VALUES
+        ('000001.SZ','000011.SZ',DATE '2014-01-01',NULL::DATE),
+        ('000002.SZ','000012.SZ',DATE '2014-01-01',NULL),
+        ('000003.SZ','000003.SZ',DATE '2014-01-01',NULL)
+        ) v(latest_ts_code,source_ts_code,valid_from,valid_to)"""
+    pilot.write(lab.db, identity, aliases)
+    clocks = ["09:30:00", "10:30:00", "11:30:00", "14:00:00", "15:00:00"]
+
+    def session(code):
+        return " UNION ALL ".join(pilot.raw_sql(60, code, t) for t in clocks)
+
+    base = session("000003.SZ")
+    pilot.write(lab.db, work.paths.raw_stk_mins_path(b.lake, 60, DAY), base)
+    pilot.write(lab.db, work.paths.raw_stk_mins_path(b.lake, 1, DAY), pilot.raw_sql(1))
+    pilot.write(
+        lab.db,
+        work.paths.silver_stk_mins_path(b.lake, 60, DAY),
+        f"""SELECT ts_code,freq,DATE '{DAY}' trade_date,trade_time,open,high,
+        low,close,vol::DOUBLE vol,amount,exchange FROM ({base})""",
+    )
+    p = b.staging / "extra.parquet"
+    pilot.write(lab.db, p, session("000011.SZ") + " UNION ALL " + session("000012.SZ"))
+    page = {
+        "sources": ["000011.SZ", "000012.SZ"],
+        "freq": 60,
+        "path": str(p),
+        "sha256": work.io._digest(p),
+    }
+    pages = [dict(page, bse_missing=codes)]
+    for date, freq, group in (
+        ("2023-03-13", 60, codes),
+        (DAY, 1, codes),
+        (DAY, 60, []),
+        (DAY, 60, codes + ["000003.SZ"]),
+        (DAY, 60, sorted(work.FROZEN)),
+    ):
+        with pytest.raises(ValueError, match="补充名单"):
+            m.bse_supplement(date, freq, [{"bse_missing": group}])
+    with pytest.raises(ValueError, match="月批原生"):
+        m.candidate_token(DAY, entry, 60, True, pages, None, monthly=True)
+    cache = m.MonthPages(b, {DAY: {"60": pages}}, [60])
+    day = m.MinuteDay(lab.db, b, DAY, entry, cache=cache)
+    with pytest.raises(ValueError, match="源页范围"):
+        day.build(60, pilot.noop, pages=[page])
+    result = day.build(60, pilot.noop, pages=pages)
+    assert result["status"] == "candidate" and not result["pending"]
+    assert result["added"] == {"000001.SZ": clocks, "000002.SZ": clocks}
+    assert result["raw_added"] == {"000011.SZ": clocks, "000012.SZ": clocks}
+    assert result["coverage"]["missing_count"] == 0
+    assert day.build(60, pilot.noop, pages=pages)["skipped"]
+    day._references()
+    assert "000001.SZ" not in day.aliases
+    work.checkpoint(
+        day.directory / "60" / "latest.json",
+        {"input": result["input"], "digest": work.digest(result)},
+    )
+    # A later alias expiry must not block this date, but another source code must.
+    for parts in (
+        pilot.release.cn_a_stock_mins_trade_days,
+        pilot.release.cn_a_stock_mins_silver_trade_days,
+    ):
+        instance.add_dynamic_partitions(parts.name, [DAY])
+    pilot.write(lab.db, identity, aliases.replace("NULL::DATE", "DATE '2025-04-08'"))
+    op = pilot.release.Release(instance, b, {DAY: entry}, lab.db, pilot.noop)
+    assert set(op.pairs[DAY]) == {"raw_stk_mins_60m", "silver_stk_mins_60m"}
+    pilot.write(lab.db, identity, aliases.replace("000011.SZ", "000021.SZ"))
+    with pytest.raises(ValueError, match="当日股票身份"):
+        pilot.release.Release(instance, b, {DAY: entry}, lab.db, pilot.noop)
+
+
 @pytest.mark.parametrize(
     "use_page,raw_only,prior",
     [

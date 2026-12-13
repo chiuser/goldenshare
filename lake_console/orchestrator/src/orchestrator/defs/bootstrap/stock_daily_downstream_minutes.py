@@ -306,6 +306,29 @@ def _pilot_tail_clocks(freq):
     return [f"15:{n:02}:00" for n in range(min(freq, 30), 31, min(freq, 30))]
 
 
+# LLD 34.16: exact additional daily codes outside the stock-daily repair list.
+_BSE_MISSING = {
+    "2022-08-03": (
+        (1,),
+        "cb0bde0b789ecf40a6c899c9bdf7fcdb2a183c16cd51b38b55f52ff0e73c29e0",
+    ),
+    "2023-03-13": (
+        (1, 5, 15, 30),
+        "adb6eeb32023ea37dabfe4b39fe8a14f34ee32b259976eb01fabecb7644213a0",
+    ),
+}
+
+
+def bse_supplement(day, freq, pages):
+    if not pages or "bse_missing" not in pages[0]:
+        return ()
+    codes = tuple(sorted(pages[0]["bse_missing"]))
+    freqs, expected = _BSE_MISSING.get(day, ((), None))
+    if freq not in freqs or work.digest(codes) != expected:
+        raise ValueError("北交所补充名单与批准的日期、频率或股票不符")
+    return codes
+
+
 def candidate_token(
     day,
     entry,
@@ -318,6 +341,10 @@ def candidate_token(
     correct_open=False,
     correct_zero=False,
 ):
+    if bse_supplement(day, freq, pages) and (
+        not monthly or aggregate or correct_open or correct_zero
+    ):
+        raise ValueError("北交所补充名单仅用于月批原生行情")
     return work.digest(
         {
             "day": day,
@@ -349,9 +376,13 @@ class MinuteDay:
         self.open_rows_ready = False
         self.zero_rows_ready = False
 
-    def _references(self):
-        if self.ready:
+    def _references(self, supplement=()):
+        if self.ready and self.supplement == supplement:
             return
+        if self.ready:
+            self.one = self.one_candidate = None
+            self.one_ready = self.open_rows_ready = self.zero_rows_ready = False
+        self.supplement = supplement
         db, day, root = self.db, self.day, self.batch.lake
         projection = self.batch.directory / day / "projection.parquet"
         pair = gold.pair(self.batch, day, self.entry, published=False)
@@ -379,9 +410,10 @@ class MinuteDay:
                  AND nullif(trim(s.suspend_timing),'') IS NULL)""",
             [day, day],
         )
+        codes = set(self.entry["impact"]["codes"]).union(supplement) - work.FROZEN
         db.execute(
             "CREATE OR REPLACE TEMP TABLE ds_codes AS SELECT unnest(?::VARCHAR[]) ts_code",
-            [sorted(set(self.entry["impact"]["codes"]) - work.FROZEN)],
+            [sorted(codes)],
         )
         db.execute(
             f"""CREATE OR REPLACE TEMP TABLE ds_alias AS
@@ -585,7 +617,7 @@ class MinuteDay:
             if any(
                 work.io._identity(Path(p)) != v for p, v in result["snapshots"].items()
             ):
-                self._references()
+                self._references(bse_supplement(day, freq, pages))
                 if result["reference"] != self.reference:
                     raise ValueError("当日有效身份、上市区间或停牌已变化")
             return dict(result, skipped=True)
@@ -624,7 +656,7 @@ class MinuteDay:
 
         if not set(self.entry["impact"]["codes"]) - work.FROZEN:
             return finish("frozen_only")
-        self._references()
+        self._references(bse_supplement(day, freq, pages))
         versions.update(self.sources)
         result.update(
             aliases=self.aliases,

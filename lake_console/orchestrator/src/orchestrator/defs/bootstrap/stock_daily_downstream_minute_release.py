@@ -328,7 +328,7 @@ class Release:
                     )
                 snapshots = r["snapshots"]
                 if any(work.io._identity(Path(p)) != v for p, v in snapshots.items()):
-                    refs._references()
+                    refs._references(minutes.bse_supplement(day, f, r["pages"]))
                     if r["reference"] != refs.reference:
                         raise ValueError("当日股票身份、上市区间或停牌已变化")
                     snapshots = refs.snapshots
