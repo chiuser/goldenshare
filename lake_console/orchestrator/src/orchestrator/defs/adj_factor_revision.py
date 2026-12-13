@@ -17,6 +17,10 @@ PAGE_SIZE = TUSHARE_API_PAGE_LIMIT
 INTERVALS = (1, 14)
 
 
+class RevisionCalendarError(ValueError):
+    """The planned date is known, but the target dates cannot be selected."""
+
+
 def source_pages(client, day: str):
     return iter_tushare_pages(
         tushare=client, api_name="adj_factor", api_params={"trade_date": day.replace("-", "")},
@@ -37,15 +41,15 @@ def revision_targets(connection, root: Path, planned: date) -> dict[str, int]:
         ORDER BY trade_date DESC
     """, [planned, planned, max(INTERVALS), planned]).fetchall()
     if not rows or rows[0][0] != planned or rows[0][1] is None:
-        raise ValueError(f"Unknown SSE calendar date: {planned}")
+        raise RevisionCalendarError(f"Unknown SSE calendar date: {planned}")
     if not rows[0][1]:
         return {}
     if any(d != planned - timedelta(days=i) or opened is None
            for i, (d, opened) in enumerate(rows)):
-        raise ValueError(f"Incomplete SSE calendar through {planned}")
+        raise RevisionCalendarError(f"Incomplete SSE calendar through {planned}")
     opened = [d for d, is_open in rows[1:] if is_open]
     if len(opened) < max(INTERVALS):
-        raise ValueError(f"Insufficient SSE trading days before {planned}")
+        raise RevisionCalendarError(f"Insufficient SSE trading days before {planned}")
     return {opened[interval - 1].isoformat(): interval for interval in INTERVALS}
 
 
@@ -59,10 +63,23 @@ def observation(source: dict) -> dict:
 
 def classify_revision(connection, lake: Path, day: str) -> dict:
     """Restrict BOTH actions before either candidate is built, including manual restore cases."""
+    # The history writer omits the existence flags. Keep the cause before both
+    # layer actions are collapsed into 'review', also for the fresh comparison.
+    connection.execute("ALTER TABLE differences ADD COLUMN revision_reason VARCHAR")
+    connection.execute("""
+        UPDATE differences SET revision_reason = CASE
+            WHEN NOT raw_exists AND NOT silver_exists THEN 'missing_both'
+            WHEN NOT raw_exists THEN 'missing_raw'
+            WHEN NOT silver_exists THEN 'missing_silver'
+            WHEN list_date IS NULL THEN 'unknown_identity'
+            WHEN list_date > trade_date OR silver_action='lifecycle_conflict' THEN 'lifecycle_conflict'
+            WHEN raw_action='retain' THEN 'source_missing'
+            WHEN raw_action='update' OR silver_action='update' THEN 'value'
+        END
+    """)
     connection.execute("""
         UPDATE differences SET raw_action='review', silver_action='review'
-        WHERE NOT raw_exists OR NOT silver_exists OR list_date IS NULL OR list_date > trade_date
-           OR silver_action='lifecycle_conflict'
+        WHERE revision_reason NOT IN ('source_missing', 'value')
     """)
     counts = connection.execute("""
         SELECT count(*) FILTER (WHERE raw_action='update' OR silver_action='update'),

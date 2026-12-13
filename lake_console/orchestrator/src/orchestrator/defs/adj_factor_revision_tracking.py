@@ -1,0 +1,641 @@
+"""Cross-day evidence for stock adjustment factor revisions (LLD §30.7).
+
+A receipt belongs to the observing DG run. The mutable publication checkpoints
+belong to the original operation. Only a verified DG output advances the index.
+"""
+
+import hashlib
+import json
+import os
+from collections import Counter
+from datetime import datetime, timezone
+from uuid import UUID, uuid5
+
+import dagster as dg
+import pandas as pd
+
+from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
+from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.io.adj_factor_silver_publication import (
+    _check_path,
+    _checkpoint,
+    _sha256,
+)
+
+STARTED = "goldenshare/adj_factor_revision_started"
+_TERMINAL = [dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED]
+_COMPLETE = ("same", "different", "missing")
+
+
+def _digest(data):
+    encoded = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _signed(data):
+    return {**data, "sha256": _digest(data)}
+
+
+def _verify(data, run_id):
+    if data["run_id"] != run_id or data["sha256"] != _digest({k: v for k, v in data.items() if k != "sha256"}):
+        raise ValueError(f"Revision evidence changed: {run_id}")
+    return data
+
+
+def _read_json(path):
+    _check_path(path)
+    return history._json(path)
+
+
+def save_progress(path, result):
+    _checkpoint(path, _signed(result))
+
+
+def read_progress(path, original):
+    data = _read_json(path)
+    if "attempt_run_id" in data:
+        _verify(data, original)
+        del data["sha256"]
+    return data
+
+
+def revision_binding(original, planned, day, interval):
+    return {"run_id": original, "planned_date": planned, "day": day,
+            "interval": interval, "operation_id": str(uuid5(UUID(original), day))}
+
+
+def read_preparation(run, lake, binding):
+    day = binding["day"]
+    plan, seal = history.read_sealed_plan(run, lake)
+    if plan["days"] != [day] or any(plan["revision"][k] != v for k, v in binding.items()):
+        raise ValueError("Sealed revision differs from the original plan")
+    record = history._sealed_day(run, day, seal["days"][day])
+    history._verify_prepared_artifacts(run, record, include_candidates=False)
+    details = {"counts": record.get("counts"), "observation": record.get("observation"),
+               "difference_sha256": record.get("differences", {}).get("sha256")}
+    if "attempt" in record:
+        details["differences"] = f"{record['attempt']}/differences.parquet"
+    return record, details
+
+
+def read_publications(lake, run, record):
+    day = record["day"]
+    states = {}
+    for layer, target in history._targets(lake, day).items():
+        state = _read_json(run / day / f"{layer}-publication.json")
+        prepared = record["layers"][layer]
+        if (state["phase"] != "verified" or state["candidate"] != prepared["candidate"]
+                or state["changed"] != bool(prepared["candidate"]) or state["checks"] != prepared["checks"]):
+            raise ValueError(f"Unverified publication: {day} {layer}")
+        history._assert_identity(target, state["target"])
+        states[layer] = state
+    return states
+
+
+def layer_progress(lake, run, record):
+    """Read the existing publication checkpoints without finishing or replacing a layer."""
+    day = record["day"]
+    folder = history._attempt_path(run, record) if "attempt" in record else run / day
+    progress = {}
+    for layer, target in history._targets(lake, day).items():
+        candidate = folder / f"{layer}.parquet"
+        _, state = history._publish_state(run, day, layer, target, record["inputs"][layer],
+                                          candidate, record["layers"][layer]["candidate"])
+        if not state:
+            progress[layer] = "not_started"
+        elif state["phase"] == "prepared" and not candidate.exists():
+            progress[layer] = "replaced"
+        else:
+            progress[layer] = state["phase"]
+    return progress
+
+
+def _rows(db, path, digest):
+    _check_path(path)
+    if _sha256(path) != digest:
+        raise ValueError(f"Revision details changed: {path.name}")
+    result = db.execute(f"SELECT * FROM {read_parquet(path, hive_partitioning=False)}")
+    keys = [column[0] for column in result.description]
+    return [dict(zip(keys, row, strict=True)) for row in result.fetchall()]
+
+
+def _save_items(db, directory, records):
+    path = directory / "items.parquet"
+    _check_path(path)
+    if path.exists():
+        digest = _sha256(path)
+        if _rows(db, path, digest) != records:
+            raise ValueError("Conflicting interrupted revision items")
+        return {"run_id": directory.parent.name, "sha256": digest}
+    # Explicit types keep all-null columns stable across different kinds of failures.
+    types = dict.fromkeys(records[0], "string")
+    types.update(old_raw_value="Float64", old_silver_value="Float64", source_value="Float64",
+                 full_day_suspension_record="boolean")
+    frame = pd.DataFrame(records).astype(types)
+    db.register("revision_items", frame)
+    temporary = directory / "items.parquet.tmp"
+    _check_path(temporary)
+    history._copy_query(db, "SELECT * FROM revision_items", temporary)
+    digest = _sha256(temporary)
+    if _rows(db, temporary, digest) != records:
+        raise ValueError("Revision item readback failed")
+    os.replace(temporary, path)
+    return {"run_id": directory.parent.name, "sha256": digest}
+
+
+def _observed(outcome):
+    return outcome["pages"][-1]["received_at"]
+
+
+def _compare_items(previous, result, comparisons, run_id):
+    """Apply only complete observations; a missing code in an incomplete response proves nothing."""
+    day = result["day"]
+    active = {(r["ts_code"], r["reason"]): r for r in previous if r["state"] == "open"}
+    closed = []
+    original = {r["issue_id"] for r in active.values()}
+    # Restoring the same sealed operation advances its publication status.
+    # Its old response must never reopen a key closed by a later comparison.
+    for key, item in active.items():
+        if item["operation_id"] == result["operation_id"] and result.get("layer_progress"):
+            progress = result["layer_progress"]
+            step = item["next_step"]
+            if step == "publish" and result["file_status"] == "verified":
+                step = "recheck"
+            active[key] = {**item, "raw_status": progress["raw"], "silver_status": progress["silver"],
+                           "next_step": step}
+
+    def resolve(key, at):
+        closed.append({**active.pop(key), "state": "resolved", "next_step": None,
+                       "last_seen": at, "resolved_by": run_id})
+
+    for phase, observed, differences, covered in comparisons:
+        current = {(r["ts_code"], r["revision_reason"]): r for r in differences}
+        different = {key[0] for key in current}
+        for key, item in list(active.items()):
+            code, reason = key
+            # A newer source value after publication is a separate occurrence.
+            rechecked = phase == "latest" and reason == "value" and item["next_step"] == "recheck"
+            if observed >= item["last_seen"] and code in covered and (
+                rechecked or code not in different or reason == "source_missing"
+            ):
+                resolve(key, observed)
+
+        for key, row in current.items():
+            code, reason = key
+            old = active.get(key)
+            if old and observed < old["last_seen"]:
+                continue
+            if reason != "value":
+                step = "review"
+            elif phase == "latest":
+                step = "prepare"
+            elif result["file_status"] == "verified":
+                step = "recheck"
+            else:
+                step = "publish" if result["file_status"] == "incomplete" else "review"
+            active[key] = {
+                "issue_id": old["issue_id"] if old else _digest([day, code, reason, run_id, phase]),
+                "first_receipt": old["first_receipt"] if old else run_id,
+                "first_seen": old["first_seen"] if old else observed, "last_seen": observed,
+                "day": day, "ts_code": code, "reason": reason, "state": "open",
+                "next_step": step, "resolved_by": None, "operation_id": result["operation_id"],
+                "old_raw_value": row["old_raw_value"], "old_silver_value": row["old_silver_value"],
+                "source_value": row["source_value"], "raw_action": row["raw_action"],
+                "silver_action": row["silver_action"], "list_status": row["list_status"],
+                "raw_status": result.get("layer_progress", {}).get("raw"),
+                "silver_status": result.get("layer_progress", {}).get("silver"),
+                "list_date": str(row["list_date"]) if row["list_date"] else None,
+                "delist_date": str(row["delist_date"]) if row["delist_date"] else None,
+                "full_day_suspension_record": row.get("full_day_suspension_record"),
+            }
+
+    opened = list(active.values())
+    counts = {
+        "new": len({r["ts_code"] for r in opened if r["issue_id"] not in original}),
+        "continued": len({r["ts_code"] for r in opened if r["issue_id"] in original}),
+        "resolved": len({r["ts_code"] for r in closed}), "retained": 0,
+    }
+    return opened, closed, counts
+
+
+def _daily_problem(result, previous, now):
+    status = result["file_status"]
+    if status in ("verified", "unchanged"):
+        return {}
+    step = result.get("failed_step", "checks")
+    # Do not erase a previous failure further along if this attempt stopped earlier.
+    problems = dict(previous)
+    if result.get("observation"):
+        problems.pop("prepare", None)
+    if step == "publish":
+        problems.pop("checks", None)
+    problems[step] = {"first_seen": previous.get(step, {}).get("first_seen", now),
+                      "last_seen": now, "reason": result["reason"], "next_step": step}
+    return problems
+
+
+def _index(opened, problems, ref):
+    if not opened and not problems:
+        return None
+    seen = [row["first_seen"] for row in opened] + [p["first_seen"] for p in problems.values()]
+    return {
+        "count": None if problems else len({row["ts_code"] for row in opened}),
+        "first_seen": min(seen), "problems": problems,
+        "reasons": dict(Counter(row["reason"] for row in opened)),
+        "next_steps": sorted({row["next_step"] for row in opened} | {p["next_step"] for p in problems.values()}),
+        "items": ref if opened else None,
+    }
+
+
+def _last_runs(instance, job_name):
+    def latest(tags, limit=1):
+        return instance.get_run_records(
+            filters=dg.RunsFilter(job_name=job_name, statuses=_TERMINAL, tags=tags),
+            order_by="end_time", ascending=False, limit=limit,
+        )
+
+    latest_attempt = latest({})
+    if not latest_attempt:
+        return None, None
+    last = latest_attempt[0].dagster_run
+    attempt = {"run_id": last.run_id, "status": last.status.value}
+    # The normal query is a single tagged run. A rerun can inherit the tag
+    # before its op enters; only skip a proven pre-op cancellation.
+    skipped = 0
+    while records := latest({STARTED: "1"}, skipped + 1):
+        if len(records) <= skipped:
+            break
+        run = records[skipped].dagster_run
+        if not run.parent_run_id:
+            return attempt, run
+        parent = instance.get_run_by_id(run.parent_run_id)
+        if not parent or parent.job_name != job_name or parent.tags.get(STARTED) != "1":
+            return attempt, run
+        started = instance.get_records_for_run(
+            run.run_id, of_type=dg.DagsterEventType.STEP_START, limit=1,
+        ).records
+        if started:
+            return attempt, run
+        skipped += 1
+    return attempt, None
+
+
+def _output(instance, run_id, op_name):
+    events = instance.get_records_for_run(
+        run_id, of_type={dg.DagsterEventType.STEP_OUTPUT, dg.DagsterEventType.STEP_FAILURE},
+        limit=1, ascending=False,
+    ).records
+    if not events:
+        return None
+    event = events[0].event_log_entry.dagster_event
+    if event.step_key != op_name:
+        raise ValueError("Unexpected operation in revision run")
+    data = (event.step_output_data if event.event_type == dg.DagsterEventType.STEP_OUTPUT
+            else event.step_failure_data.user_failure_data)
+    entry = data.metadata.get("revision_summary") if data else None
+    if entry is None:
+        return None
+    summary = _verify(entry.value, run_id)
+    if summary["schema_version"] != 1:
+        raise ValueError("Unknown revision summary version")
+    return summary
+
+
+def _reference(data):
+    return {"run_id": data["run_id"], "sha256": data["sha256"]}
+
+
+class RevisionTracking:
+    """Single writer in the revision job, using that job's own DG output as the confirmed version."""
+
+    def __init__(self, context, lake, staging, original, planned):
+        self.instance = context.instance
+        self.lake = lake
+        self.run_id = context.run_id
+        self.job_name = context.job_name
+        self.op_name = context.op.name
+        self.root = staging / "adj_factor" / "revision_audit"
+        self.original = original
+        self.planned = planned
+        self.started = datetime.now(history.SHANGHAI)
+        self.directory = self.root / self.run_id
+        self.days = {}
+        self.pending = {}
+        self.coverage = {}
+        self.recovered = []
+        self.previous = None
+        self.unmerged = None
+        self.sources = []
+
+    def check_cancel(self):
+        status = self.instance.get_run_by_id(self.run_id).status
+        if status in (dg.DagsterRunStatus.CANCELING, dg.DagsterRunStatus.CANCELED):
+            raise dg.DagsterExecutionInterruptedError()
+
+    def verify_pending(self, day):
+        old = self.pending.get(day, {})
+        if receipt := old.get("receipt"):
+            path = self.root / str(UUID(receipt["run_id"])) / day / "receipt.json"
+            _check_path(path)
+            if _sha256(path) != receipt["sha256"]:
+                raise ValueError("Pending revision receipt changed")
+        if ref := old.get("items"):
+            self._items_path(day, ref)
+
+    def _attempt(self, run_id):
+        if str(UUID(run_id)) != run_id:
+            raise ValueError("Invalid tracked run ID")
+        path = self.root / run_id / "attempt.json"
+        data = _verify(_read_json(path), run_id)
+        return {**data, "sha256": _sha256(path)}
+
+    def _load(self):
+        self.latest, run = _last_runs(self.instance, self.job_name)
+        self.latest_started = run.run_id if run else None
+        if not run:
+            return
+        attempt = self._attempt(run.run_id)
+        config = run.run_config["ops"][self.op_name]["config"]
+        if (attempt["planned_date"] != config["planned_date"]
+                or attempt["target_date"] != config.get("target_date")
+                or attempt["difference_sha256"] != config.get("difference_sha256")
+                or attempt["original"] != (config.get("resume_run_id") or run.run_id)):
+            raise ValueError("Revision attempt does not match run configuration")
+        summary = _output(self.instance, run.run_id, self.op_name)
+        incomplete = []
+        if summary is None:
+            if run.status == dg.DagsterRunStatus.SUCCESS:
+                raise ValueError("Confirmed revision output unavailable")
+            self.unmerged = _reference(attempt)
+            base = attempt["previous"]
+            seen = set()
+            while True:
+                if attempt["run_id"] in seen or attempt["previous"] != base:
+                    raise ValueError("Conflicting revision history")
+                seen.add(attempt["run_id"])
+                incomplete.append(attempt)
+                link = attempt["unmerged"]
+                if not link:
+                    break
+                attempt = self._attempt(link["run_id"])
+                if _reference(attempt) != link:
+                    raise ValueError("Unconfirmed revision reference changed")
+            if base:
+                summary = _output(self.instance, base["run_id"], self.op_name)
+                if not summary or _reference(summary) != base:
+                    raise ValueError("Previous revision summary unavailable")
+        elif (summary["attempt_sha256"] != attempt["sha256"] or summary["previous"] != attempt["previous"]
+              or summary["planned_date"] != attempt["planned_date"] or summary["days"].keys() != attempt["targets"].keys()):
+            raise ValueError("Revision attempt and summary disagree")
+        if summary:
+            self.previous = _reference(summary)
+            self.pending = dict(summary["pending"])
+            self.coverage = dict(summary["coverage"])
+        for prior in reversed(incomplete):
+            self._recover(prior)
+
+    def begin(self, targets, target_date, calendar_error=None, difference_sha256=None):
+        self._load()
+        self.directory.mkdir(parents=True, exist_ok=True)
+        path = self.directory / "attempt.json"
+        if path.exists():
+            raise ValueError("Revision attempt already recorded")
+        self.attempt = {
+            "run_id": self.run_id, "original": self.original, "planned_date": self.planned,
+            "started_at": self.started.isoformat(), "previous": self.previous, "unmerged": self.unmerged,
+            "handoff_complete": False, "targets": targets, "target_date": target_date,
+            "action": "recheck" if difference_sha256 else "resume" if self.original != self.run_id else "compare",
+            "difference_sha256": difference_sha256,
+            "operations": {t: str(uuid5(UUID(self.original), t)) for t in targets},
+            "calendar_error": calendar_error,
+        }
+        _checkpoint(path, _signed(self.attempt))
+        self.attempt["sha256"] = _sha256(path)
+        self.instance.add_run_tags(self.run_id, {STARTED: "1"})
+        self._calendar(self.attempt)
+
+    def _calendar(self, attempt):
+        key = "plan:" + attempt["planned_date"]
+        if attempt["calendar_error"]:
+            first = self.pending.get(key, {}).get("first_seen", attempt["started_at"])
+            self.pending[key] = {"first_seen": first, "count": None, "reason": "calendar",
+                                 "next_steps": ["calendar"], "run_id": attempt["run_id"]}
+        elif not attempt["target_date"]:
+            self.pending.pop(key, None)
+
+    def _apply(self, receipt, digest):
+        day = receipt["result"]["day"]
+        if receipt["before"] != _digest(self.pending.get(day)):
+            raise ValueError("Stale revision receipt")
+        ref = {"run_id": receipt["run_id"], "sha256": digest}
+        if not receipt["replay"] and not receipt["unverified_evidence"]:
+            if receipt["pending"] is None:
+                self.pending.pop(day, None)
+            else:
+                self.pending[day] = {**receipt["pending"], "receipt": ref}
+            self.coverage.setdefault(receipt["result"]["planned_date"], {})[day] = {
+                **ref, "interval": receipt["result"]["interval"],
+            }
+        result = receipt["result"]
+        return {**receipt["counts"], "receipt": ref, "file_status": result["file_status"],
+                "latest_status": result["latest"]["status"], "replay": receipt["replay"],
+                "failed_step": result.get("failed_step"), "reason": result.get("reason")}
+
+    def _interrupted_result(self, attempt, day, interval):
+        """Reconcile a missing receipt from the original operation, without resuming publication."""
+        original = attempt["original"]
+        binding = revision_binding(original, attempt["planned_date"], day, interval)
+        run = self.root.parent / "history_refresh" / binding["operation_id"]
+        path = self.root / original / day / "result.json"
+        _check_path(run)
+        progress = read_progress(path, original) if path.exists() else {}
+        if progress and any(progress[k] != v for k, v in binding.items()):
+            raise ValueError("Interrupted revision scope changed")
+        completed = progress.get("file_status") == "unchanged" or progress.get("latest", {}).get("status") in _COMPLETE
+        if progress.get("attempt_run_id") != attempt["run_id"] and not completed:
+            progress = {}
+        if not (run / "sealed.json").exists():
+            if progress.get("failed_step") == "prepare":
+                return progress
+            return None
+        record, details = read_preparation(run, self.lake, binding)
+        if progress and any(progress.get(k) != v for k, v in details.items()):
+            raise ValueError("Interrupted revision preparation changed")
+        if record["status"] != "ready":
+            return progress or None
+        if progress.get("file_status") in ("verified", "unchanged"):
+            if progress["layers"] != read_publications(self.lake, run, record):
+                raise ValueError("Interrupted revision publication changed")
+            if "differences" in progress["latest"]:
+                history._assert_artifact(path.parent / "latest_differences.parquet",
+                                         progress["latest"]["differences"])
+            return progress
+        # Until the original operation has completed its own readback, even a
+        # moved candidate is only evidence of a replacement, not a verified day.
+        layers = layer_progress(self.lake, run, record)
+        return {**binding, **details, "attempt_run_id": attempt["run_id"], "layer_progress": layers,
+                "file_status": "incomplete", "latest": {"status": "not_requested"},
+                "failed_step": "publish", "reason": progress.get("reason", "interrupted")}
+
+    def _recover(self, attempt):
+        run_id = attempt["run_id"]
+        self._calendar(attempt)
+        recovered = {}
+        for day, interval in attempt["targets"].items():
+            self.check_cancel()
+            history._parse_day(day)
+            path = self.root / run_id / day / "receipt.json"
+            if not path.exists():
+                self.verify_pending(day)
+                result = self._interrupted_result(attempt, day, interval)
+                if result:
+                    self._write_receipt(attempt, result, recovering=True)
+            if not path.exists():
+                # A fresh operation creates its day folder before its first request.
+                # A resume shares its original folder, so absence alone is inconclusive there.
+                old = self.pending.get(day, {})
+                now = attempt["started_at"]
+                untouched = run_id == attempt["original"] and not path.parent.exists()
+                step = "prepare" if untouched else "verify_progress"
+                problems = dict(old.get("problems", {}))
+                problems["interrupted"] = {
+                    "first_seen": problems.get("interrupted", {}).get("first_seen", now),
+                    "last_seen": now, "reason": "not_started" if untouched else "missing_receipt", "next_step": step,
+                    "run_id": run_id, "original": attempt["original"], "planned_date": attempt["planned_date"],
+                }
+                self.pending[day] = {**old, "first_seen": old.get("first_seen", now),
+                                     "count": None, "problems": problems,
+                                     "next_steps": sorted(set(old.get("next_steps", [])) | {step})}
+                continue
+            receipt = _verify(_read_json(path), run_id)
+            result = receipt["result"]
+            if (result["day"], result["planned_date"], result["run_id"], result["interval"]) != (
+                day, attempt["planned_date"], attempt["original"], interval,
+            ) or result["operation_id"] != attempt["operations"][day]:
+                raise ValueError("Receipt belongs to a different revision scope")
+            ref = receipt["items"]
+            if ref:
+                self._items_path(day, ref)
+            recovered[day] = self._apply(receipt, _sha256(path))
+        self.recovered.append({"run_id": run_id, "days": recovered})
+
+    def _items_path(self, day, ref):
+        path = self.root / str(UUID(ref["run_id"])) / day / "items.parquet"
+        _check_path(path)
+        if _sha256(path) != ref["sha256"]:
+            raise ValueError("Revision item digest mismatch")
+        return path
+
+    def pages(self, pages, day):
+        # Keep only the codes in this response, only until this day's receipt.
+        # The existing validated comparison supplies all values and timestamps.
+        codes = set()
+        self.sources.append(codes)
+        for offset, rows in pages(day):
+            codes.update(row.get("ts_code") for row in rows)
+            yield offset, rows
+
+    def _comparisons(self, db, result, attempt, recovering):
+        day = result["day"]
+        latest = result["latest"]
+        started = datetime.fromisoformat(attempt["started_at"])
+        raw_codes = None
+
+        def covered(rows, index):
+            nonlocal raw_codes
+            if not recovering:
+                return self.sources[index]
+            # A complete comparison covers the old keys except for the missing
+            # responses, plus any source-only codes. Both layers were verified above.
+            if raw_codes is None:
+                path = history._targets(self.lake, day)["raw"]
+                keys = db.execute(f"SELECT ts_code FROM {read_parquet(path, hive_partitioning=False)}")
+                raw_codes = {code for code, in keys.fetchall()}
+                if result.get("layers"):
+                    history._assert_identity(path, result["layers"]["raw"]["target"])
+            return ((raw_codes - {r["ts_code"] for r in rows if r["source_value"] is None})
+                    | {r["ts_code"] for r in rows if r["source_value"] is not None})
+
+        if result.get("observation") and datetime.fromisoformat(_observed(result["observation"])) >= started:
+            rows = []
+            if "differences" in result:
+                path = (self.root.parent / "history_refresh" / result["operation_id"] / day
+                        / result["differences"])
+                rows = _rows(db, path, result["difference_sha256"])
+            yield "prepared", _observed(result["observation"]), rows, covered(rows, 0)
+        if latest["status"] in _COMPLETE:
+            rows = []
+            if "differences" in latest:
+                path = self.root / attempt["original"] / day / "latest_differences.parquet"
+                rows = _rows(db, path, latest["differences"]["sha256"])
+            yield "latest", _observed(latest), rows, covered(rows, -1)
+
+    def record(self, result):
+        path = self._write_receipt(self.attempt, result, recovering=False)
+        receipt = _verify(_read_json(path), self.run_id)
+        self.days[result["day"]] = self._apply(receipt, _sha256(path))
+        self.sources.clear()
+
+    def _write_receipt(self, attempt, result, *, recovering):
+        run_id = attempt["run_id"]
+        day = result["day"]
+        directory = self.root / run_id / day
+        _check_path(directory)
+        directory.mkdir(exist_ok=True)
+        path = directory / "receipt.json"
+        if path.exists():
+            raise ValueError("Revision receipt is immutable")
+        old = self.pending.get(day)
+        now = datetime.now(timezone.utc).isoformat()
+        ref = old.get("items") if old else None
+        unverified = result.get("failed_step") == "verify_progress" and bool(old)
+        replay = "attempt_run_id" in result and result["attempt_run_id"] != run_id
+        if replay or unverified:
+            pending = old
+            if unverified:
+                ref = None
+            counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
+        elif not ref and not result.get("differences") and not result["latest"].get("differences"):
+            problems = _daily_problem(result, old.get("problems", {}) if old else {}, now)
+            pending = _index([], problems, None)
+            counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
+        else:
+            with history._connect(directory) as db:
+                previous = _rows(db, self._items_path(day, ref), ref["sha256"]) if ref else []
+                previous = [row for row in previous if row["state"] == "open"]
+                opened, closed, counts = _compare_items(
+                    previous, result, self._comparisons(db, result, attempt, recovering), run_id,
+                )
+                if opened + closed != previous:
+                    ref = _save_items(db, directory, opened + closed)
+                problems = _daily_problem(result, old.get("problems", {}) if old else {}, now)
+                pending = _index(opened, problems, ref)
+        receipt = _signed({
+            "run_id": run_id, "result": result, "replay": replay, "before": _digest(old),
+            "unverified_evidence": unverified,
+            "observed_at": [] if replay else [
+                _observed(obs) for obs in (result.get("observation"), result["latest"])
+                if obs and obs.get("pages") and datetime.fromisoformat(_observed(obs)) >=
+                datetime.fromisoformat(attempt["started_at"])
+            ],
+            "recorded_at": now, "pending": pending, "items": ref, "counts": counts,
+        })
+        _checkpoint(path, receipt)
+        return path
+
+    def finish(self):
+        latest, run = _last_runs(self.instance, self.job_name)
+        if latest != self.latest or (run.run_id if run else None) != self.latest_started:
+            raise ValueError("Revision history advanced while merging")
+        if self.previous:
+            base = _output(self.instance, self.previous["run_id"], self.op_name)
+            if not base or _reference(base) != self.previous:
+                raise ValueError("Previous revision summary changed")
+        return _signed({
+            "schema_version": 1, "run_id": self.run_id, "previous": self.previous,
+            "attempt_sha256": self.attempt["sha256"], "previous_attempt": self.latest,
+            "processing_date": self.started.date().isoformat(), "planned_date": self.planned,
+            "handoff_complete": False, "first_planned_date": None, "registered_through": None,
+            "coverage": self.coverage, "days": self.days, "recovered": self.recovered,
+            "pending": self.pending, "retained": {},
+        })
