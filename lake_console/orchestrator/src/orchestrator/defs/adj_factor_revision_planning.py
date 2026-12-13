@@ -18,9 +18,10 @@ ACCEPTANCE_SHA256 = "9d993fc02372bfbd90ebbf8ece576b0d48da66331c89bae78205219dc31
 # §29.1 records delisting on both days, plus five full-day suspensions on Nov 20.
 _RETIRED = {"000016.SZ", "002731.SZ", "301139.SZ", "601059.SH", "601198.SH"}
 _HALTED = {"600185.SH", "600567.SH", "688121.SH", "688496.SH", "688798.SH"}
+ACCEPTED_RETENTIONS = {"2026-11-19": _RETIRED, "2026-11-20": _RETIRED | _HALTED}
 
 
-def accepted_history(lake, staging):
+def accepted_history(lake, staging, *, target=None):
     """Use the accepted report, not a new preparation or a scan of the 17 partitions."""
     root = staging / "adj_factor" / "history_refresh" / ACCEPTED_OPERATION
     path = root / "acceptance.json"
@@ -34,7 +35,9 @@ def accepted_history(lake, staging):
     days = {row["day"]: row for row in report["days"]}
     retained = {}
     with history._connect(staging) as db:
-        for day, expected in (("2026-11-19", _RETIRED), ("2026-11-20", _RETIRED | _HALTED)):
+        for day, expected in ACCEPTED_RETENTIONS.items():
+            if target and day != target:
+                continue
             evidence = days[day]
             details = root / evidence["differences"]
             _check_path(details)
@@ -122,6 +125,8 @@ def plan_revision(state, config, targets, original):
     """Return execution and registration evidence without moving the confirmed cursor."""
     start = config.first_planned_date
     planned = config.planned_date
+    if config.manual_decision is not None:
+        return {config.target_date: _job(original, planned, None, "manual")}, {}
     if config.target_date or not (start or state.handoff):
         action = "recheck" if config.difference_sha256 else "resume" if config.resume_run_id else "compare"
         work = {t: _job(original, planned, i, action, config.difference_sha256) for t, i in targets.items()}

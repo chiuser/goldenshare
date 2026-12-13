@@ -15,6 +15,7 @@ from orchestrator.defs.adj_factor_revision import (
     revision_targets,
     source_pages,
 )
+from orchestrator.defs.adj_factor_revision_decisions import ManualDecision
 from orchestrator.defs.adj_factor_revision_planning import FIRST_PLANNED_DATE
 from orchestrator.defs.adj_factor_revision_recovery import (
     UnconfirmedPublication,
@@ -46,6 +47,7 @@ from orchestrator.defs.stock_factor_price_checks import ADJ_FACTOR_PARTITION_SET
 class RevisionConfig(dg.Config):
     planned_date: str
     first_planned_date: str | None = None
+    manual_decision: ManualDecision | None = None
     intervals: list[int] = Field(default_factory=lambda: list(INTERVALS))
     target_date: str | None = None
     resume_run_id: str | None = None
@@ -220,6 +222,23 @@ def _check_recovery_scope(lake, root, day, task, work):
 def run_revision(*, lake: Path, staging: Path, run_id: str, config: RevisionConfig,
                  pages, is_registered, progress, tracking=None) -> list[dict]:
     _check_roots(lake, staging)
+    if config.manual_decision is not None:
+        if (not tracking or not config.target_date or tuple(config.intervals) != INTERVALS
+                or any(x is not None for x in (config.resume_run_id, config.first_planned_date,
+                                               config.difference_sha256))):
+            raise ValueError("A manual decision requires its own original plan and target")
+        day = config.target_date
+        history._parse_day(day)
+        history._parse_day(config.planned_date)
+        tracking.load_previous()
+        tracking.check_cancel()
+        tracking.begin({day: None}, config, run_id)
+        result = {**revision_binding(run_id, config.planned_date, day, None),
+                  "file_status": "not_requested", "latest": {"status": "not_requested"}}
+        tracking.record(result)
+        progress(result)
+        tracking.check_cancel()
+        return [result]
     if config.first_planned_date is not None and (
         config.first_planned_date != FIRST_PLANNED_DATE or config.target_date or config.resume_run_id or not tracking
     ):

@@ -15,7 +15,14 @@ import dagster as dg
 import pandas as pd
 
 from orchestrator.defs.adj_factor_revision import RevisionCalendarError
+from orchestrator.defs.adj_factor_revision_decisions import (
+    apply_retention,
+    decide,
+    historical_items,
+    historical_path,
+)
 from orchestrator.defs.adj_factor_revision_planning import (
+    ACCEPTED_RETENTIONS,
     accepted_history,
     plan_revision,
     with_missed,
@@ -217,6 +224,8 @@ def _compare_items(previous, result, comparisons, run_id, replaces):
             else:
                 step = "publish" if result["file_status"] == "incomplete" else "review"
             active[key] = {
+                "planned_date": old["planned_date"] if old else result["planned_date"],
+                "decision": None, "suspension_events": row.get("suspension_events"),
                 "issue_id": old["issue_id"] if old else _digest([day, code, reason, run_id, phase]),
                 "first_receipt": old["first_receipt"] if old else run_id,
                 "first_seen": old["first_seen"] if old else observed, "last_seen": observed,
@@ -258,6 +267,13 @@ def _daily_problem(result, previous, now):
         problems.pop("prepare", None)
         problems[step]["original"] = previous.get(step, {}).get("original", result["run_id"])
     return problems
+
+
+def _retention_ref(ref, decisions):
+    if not decisions:
+        return None
+    waiting = sum(row["next_step"] == "review" for row in decisions)
+    return {**ref, "count": len(decisions) - waiting, "unverified": waiting}
 
 
 def _index(opened, problems, ref):
@@ -352,6 +368,7 @@ class RevisionTracking:
         self.first_planned_date = None
         self.registered_through = None
         self.retained = {}
+        self.last_days = {}
         self.recovered = []
         self.previous = None
         self.unmerged = None
@@ -371,6 +388,11 @@ class RevisionTracking:
                 raise ValueError("Pending revision receipt changed")
         if ref := old.get("items"):
             self._items_path(day, ref)
+        decision = self.retained.get(day)
+        if decision and "operation_id" in decision:
+            historical_path(self.root.parent / "history_refresh", decision)
+        if decision and "run_id" in decision and not ref:
+            self._items_path(day, decision)
 
     def verify_coverage(self, planned, day, interval, ref):
         run_id = str(UUID(ref["run_id"]))
@@ -466,7 +488,9 @@ class RevisionTracking:
             return
         attempt = self._attempt(run.run_id)
         config = run.run_config["ops"][self.op_name]["config"]
+        submitted = config.get("manual_decision")
         if (attempt["planned_date"] != config["planned_date"]
+                or attempt["manual_decision"] != (submitted and {k: v for k, v in submitted.items() if v is not None})
                 or attempt["target_date"] != config.get("target_date")
                 or attempt["first_planned_date"] != config.get("first_planned_date")
                 or attempt["difference_sha256"] != config.get("difference_sha256")
@@ -506,6 +530,7 @@ class RevisionTracking:
             self.first_planned_date = summary["first_planned_date"]
             self.registered_through = summary["registered_through"]
             self.retained = dict(summary["retained"])
+            self.last_days = summary["days"]
         for prior in reversed(incomplete):
             self._recover(prior)
 
@@ -521,6 +546,7 @@ class RevisionTracking:
         if path.exists():
             raise ValueError("Revision attempt already recorded")
         self.attempt = {
+            "manual_decision": config.manual_decision.model_dump(exclude_none=True) if config.manual_decision else None,
             "run_id": self.run_id, "original": self.original, "planned_date": self.planned,
             "started_at": self.started.isoformat(), "previous": self.previous, "unmerged": self.unmerged,
             "handoff_complete": bool(self.handoff), "first_planned_date": config.first_planned_date,
@@ -553,14 +579,15 @@ class RevisionTracking:
                     raise ValueError("Interrupted revision handoff changed")
             self.handoff = registration["handoff"]
             self.first_planned_date = registration["first"]
-            self.retained = dict(registration["retained"])
-            # A more recent completed observation takes precedence over the historical evidence.
+            # A pre-handoff comparison already reconciled that day's historical
+            # decisions by stock, including any invalidations or new approvals.
             for planned, dates in self.coverage.items():
-                for day in self.retained.keys() & dates.keys():
+                for day in registration["retained"].keys() & dates.keys():
                     ref = dates[day]
-                    prior = self.verify_coverage(planned, day, ref["interval"], ref)
-                    if prior["observed_at"]:
-                        self.retained.pop(day)
+                    self.verify_coverage(planned, day, ref["interval"], ref)
+            for day, ref in registration["retained"].items():
+                if not self._has_observation(day):
+                    self.retained[day] = ref
         self.registered_through = registration["through"]
         self.coverage = {d: dates for d, dates in self.coverage.items() if d > self.registered_through}
         # The calendar proof includes closed dates as well as the open dates that generate work.
@@ -572,9 +599,13 @@ class RevisionTracking:
             missed = {**(old or {}).get("missed", {}), **dates}
             self.pending[day] = with_missed(old, missed, attempt["started_at"])
 
+    def _has_observation(self, day):
+        return any(dates.get(day, {}).get("observed") for dates in self.coverage.values())
+
     def _apply(self, receipt, digest):
         day = receipt["result"]["day"]
-        if receipt["before"] != _digest(self.pending.get(day)):
+        if (receipt["before"] != _digest(self.pending.get(day))
+                or receipt["before_retained"] != _digest(self.retained.get(day))):
             raise ValueError("Stale revision receipt")
         ref = {"run_id": receipt["run_id"], "sha256": digest}
         if not receipt["replay"] and not receipt["unverified_evidence"]:
@@ -583,9 +614,13 @@ class RevisionTracking:
             else:
                 self.pending[day] = {**receipt["pending"], "receipt": ref}
             planned = receipt["result"]["planned_date"]
-            if not self.registered_through or planned > self.registered_through:
-                self.coverage.setdefault(planned, {})[day] = {**ref, "interval": receipt["result"]["interval"]}
-            if receipt["observed_at"]:
+            if not receipt["manual"] and (not self.registered_through or planned > self.registered_through):
+                dates = self.coverage.setdefault(planned, {})
+                dates[day] = {**ref, "interval": receipt["result"]["interval"],
+                              "observed": bool(receipt["observed_at"]) or dates.get(day, {}).get("observed", False)}
+            if receipt["retained"]:
+                self.retained[day] = receipt["retained"]
+            else:
                 self.retained.pop(day, None)
         result = receipt["result"]
         return {**receipt["counts"], "receipt": ref, "file_status": result["file_status"],
@@ -651,6 +686,9 @@ class RevisionTracking:
             if "replaces" in task:
                 self._link_replacement(attempt, day)
             path = self.root / run_id / day / "receipt.json"
+            if task["action"] == "manual" and not path.exists():
+                # No decision was committed. Do not infer approval from the request.
+                continue
             if not path.exists():
                 self.verify_pending(day)
                 result = self._interrupted_result(attempt, day, interval)
@@ -688,6 +726,7 @@ class RevisionTracking:
             if ref:
                 self._items_path(day, ref)
             recovered[day] = self._apply(receipt, _sha256(path))
+            self.last_days[day] = recovered[day]
         self.recovered.append({"run_id": run_id, "days": recovered})
 
     def _items_path(self, day, ref):
@@ -755,6 +794,24 @@ class RevisionTracking:
         self.days[result["day"]] = self._apply(receipt, _sha256(path))
         self.sources.clear()
 
+    def _manual_items(self, db, day, ref):
+        self.verify_pending(day)
+        # No remaining issues or active decisions. A resubmission can only
+        # acknowledge the preceding receipt, never approve an older open row.
+        if not ref and day in self.last_days:
+            prior = self.last_days[day]["receipt"]
+            path = self.root / prior["run_id"] / day / "receipt.json"
+            _check_path(path)
+            if _sha256(path) != prior["sha256"]:
+                raise ValueError("Manual receipt changed")
+            ref = _read_json(path)["items"]
+        if not ref:
+            raise ValueError("No reviewable item for this date")
+        records = _rows(db, self._items_path(day, ref), ref["sha256"])
+        changed = decide(db, self.lake, self.root.parent / "history_refresh", day, self.planned,
+                         self.attempt["manual_decision"], ref, records, self.run_id)
+        return records, ref, changed
+
     def _write_receipt(self, attempt, result, *, recovering):
         run_id = attempt["run_id"]
         day = result["day"]
@@ -772,34 +829,79 @@ class RevisionTracking:
         if "replaces" in task or result.get("failed_step") == "review":
             problems.pop("publish", None)
             problems.pop("interrupted", None)
-        unverified = result.get("failed_step") == "verify_progress" and bool(old)
+        manual = task["action"] == "manual"
+        retained = self.retained.get(day)
+        history_root = self.root.parent / "history_refresh"
+        unverified = result.get("failed_step") == "verify_progress" and bool(old or retained)
         replay = "attempt_run_id" in result and result["attempt_run_id"] != run_id
-        if replay or unverified:
-            pending = old
-            if unverified:
-                ref = None
-            counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
-        elif not ref and not result.get("differences") and not result["latest"].get("differences"):
-            problems = _daily_problem(result, problems, now)
-            pending = _index([], problems, None)
-            counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
-        else:
-            with history._connect(directory) as db:
-                previous = _rows(db, self._items_path(day, ref), ref["sha256"]) if ref else []
-                previous = [row for row in previous if row["state"] == "open"]
-                opened, closed, counts = _compare_items(
-                    previous, result, self._comparisons(db, result, attempt, recovering), run_id, task.get("replaces"),
-                )
-                if opened + closed != previous:
-                    ref = _save_items(db, directory, opened + closed)
-                problems = _daily_problem(result, problems, now)
-                pending = _index(opened, problems, ref)
         observed_at = [] if replay else [
             _observed(obs) for obs in (result.get("observation"), result["latest"])
             if obs and obs.get("pages") and datetime.fromisoformat(_observed(obs)) >=
             datetime.fromisoformat(attempt["started_at"])
         ]
-        if not replay and not unverified:
+        if (observed_at and day in ACCEPTED_RETENTIONS and not self.handoff
+                and not self._has_observation(day)):
+            _, approved = accepted_history(self.lake, self.root.parent.parent, target=day)
+            retained = approved[day]
+        if retained and "run_id" in retained:
+            ref = _reference(retained)
+        pending = old
+        counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
+        if manual:
+            try:
+                with history._connect(directory) as db:
+                    records, ref, changed = self._manual_items(db, day, ref)
+                    replay = not changed
+            except (ValueError, KeyError, OSError) as error:
+                result.update(file_status="blocked", failed_step="verify_progress", reason=type(error).__name__)
+                unverified = True
+                ref = None
+            if not replay and not unverified:
+                records = [r for r in records if r["state"] != "resolved" or r["resolved_by"] == run_id]
+                with history._connect(directory) as db:
+                    ref = _save_items(db, directory, records)
+                counts["resolved"] = 1
+                held = [r for r in records if r["state"] == "retained"]
+                retained = _retention_ref(ref, held)
+                opened = [r for r in records if r["next_step"]]
+                counts["continued"] = len({r["ts_code"] for r in opened})
+                pending = _index(opened, problems, ref)
+                if pending:
+                    pending["resume"] = old["resume"]
+                pending = with_missed(pending, old.get("missed", {}), now)
+        elif replay or unverified:
+            if unverified:
+                ref = None
+        elif not ref and not result.get("differences") and not result["latest"].get("differences") and not retained:
+            problems = _daily_problem(result, problems, now)
+            pending = _index([], problems, None)
+        else:
+            with history._connect(directory) as db:
+                records = _rows(db, self._items_path(day, ref), ref["sha256"]) if ref else []
+                previous = [r for r in records if r["state"] == "open"]
+                historical = retained and "operation_id" in retained
+                if historical and observed_at:
+                    records.extend(historical_items(db, history_root, day, retained))
+                held = {r["ts_code"]: r for r in records if r["state"] == "retained"}
+                comparisons = self._comparisons(db, result, attempt, recovering)
+                if observed_at:
+                    comparisons = apply_retention(db, self.lake, day, held, comparisons)
+                opened, closed, counts = _compare_items(previous, result, comparisons, run_id, task.get("replaces"))
+                decisions = list(held.values())
+                waiting = [r for r in decisions if r["next_step"]]
+                if observed_at:
+                    counts["retained"] = len(decisions) - len(waiting)
+                updated = opened + closed + decisions
+                if not updated:
+                    ref = None
+                    if observed_at:
+                        retained = None
+                elif updated != [r for r in records if r["state"] != "resolved"]:
+                    ref = _save_items(db, directory, updated)
+                    retained = _retention_ref(ref, decisions)
+                problems = _daily_problem(result, problems, now)
+                pending = _index(opened + waiting, problems, ref)
+        if not manual and not replay and not unverified:
             if pending:
                 resume = {k: v for k, v in task.items() if k not in ("replaces", "retry_replacement")}
                 if result.get("failed_step") in ("prepare", "review") and (
@@ -816,6 +918,7 @@ class RevisionTracking:
             pending = with_missed(pending, missed, now)
         receipt = _signed({
             "run_id": run_id, "result": result, "replay": replay, "before": _digest(old),
+            "manual": manual, "before_retained": _digest(self.retained.get(day)), "retained": retained,
             "replaces": task.get("replaces"),
             "unverified_evidence": unverified,
             "observed_at": observed_at, "plans": task["plans"],
