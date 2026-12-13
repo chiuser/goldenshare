@@ -19,6 +19,7 @@ from orchestrator.defs.duckdb_connection import (
 )
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
 from orchestrator.defs.io import etf_share_size_raw as raw
+from orchestrator.defs.io.etf_share_size_delivery import etf_share_size_delivery_states
 from orchestrator.defs.jobs.etf_share_size_update import (
     raw_tushare_etf_share_size_update_job,
 )
@@ -178,12 +179,15 @@ def install_source(monkeypatch):
     return install
 
 
-def run_day(isolated, day=DAY, *, batch=None, parent=None):
+def run_day(isolated, day=DAY, *, batch=None, parent=None, correction=None):
     _, _, job, instance = isolated
+    config = {"history_batch_id": batch}
+    if correction is not None:
+        config["correction"] = correction
     return job.execute_in_process(
         partition_key=day,
         instance=instance,
-        run_config={"ops": {ASSET: {"config": {"history_batch_id": batch}}}},
+        run_config={"ops": {ASSET: {"config": config}}},
         tags={"dagster/parent_run_id": parent} if parent else {},
         raise_on_error=False,
     )
@@ -416,6 +420,105 @@ def test_repeat_and_conflict_keep_exact_existing_file(isolated, install_source):
     install_source(lambda *_: [row()[:5] + (Decimal("0.12345679"),) + row()[6:]])
     assert not run_day(isolated).success
     assert (target.stat().st_ino, target.read_bytes()) == initial
+
+
+def test_correction_only_fills_one_etf_and_resumes_after_promotion(
+    isolated, install_source, monkeypatch
+):
+    lake, database, _, instance = isolated
+    previous = row()[:4] + (None, None) + row()[6:]
+    other = (previous[0], "588080.SH", *previous[2:])
+    install_source(lambda *_: [previous, other])
+    original = run_day(isolated)
+    original_metadata = assert_checks(original, isolated, DAY)
+    corrected = (
+        *previous[:4],
+        Decimal("8981183.4464"),
+        Decimal("1.3795"),
+        *previous[6:],
+    )
+    other_updated = (*other[:4], Decimal(100), Decimal(2), *other[6:])
+    calls = install_source(lambda *_: [corrected, other_updated])
+    approval = {
+        "original_run_id": original.run_id,
+        "ts_code": previous[1],
+        "nav": "1.3795",
+        "total_size": "8981183.4464",
+    }
+
+    write_json = raw._write_json
+
+    def interrupt_checkpoint(path, value):
+        if path.name == "checkpoint.json":
+            raise OSError("interrupted after atomic promotion")
+        return write_json(path, value)
+
+    monkeypatch.setattr(raw, "_write_json", interrupt_checkpoint)
+    interrupted = run_day(isolated, correction=approval)
+    assert (
+        not interrupted.success and not interrupted.get_asset_materialization_events()
+    )
+    assert len(calls) == 1
+    assert etf_share_size_delivery_states(instance, lake, [DAY]) == {DAY: "conflict"}
+    target = raw_etf_share_size_path(lake, DAY)
+    with database.connect() as connection:
+        assert connection.execute(
+            f"SELECT * FROM {read_parquet(target, hive_partitioning=False)} ORDER BY ts_code"
+        ).fetchall() == [corrected, other]
+    assert not run_day(
+        isolated, correction={**approval, "nav": "1.2"}, parent=interrupted.run_id
+    ).success
+    monkeypatch.setattr(raw, "_write_json", write_json)
+    denied = install_source(lambda *_: pytest.fail("resume must not request Tushare"))
+    resumed = run_day(isolated, correction=approval, parent=interrupted.run_id)
+    metadata = assert_checks(resumed, isolated, DAY)
+    assert not denied
+    assert (
+        metadata["goldenshare/source"].value
+        == original_metadata["goldenshare/source"].value
+    )
+    assert metadata["goldenshare/source_correction"].value["ts_code"] == previous[1]
+    assert etf_share_size_delivery_states(instance, lake, [DAY]) == {DAY: "ready"}
+
+
+@pytest.mark.parametrize("problem", ["source_value", "original_file", "non_null"])
+def test_correction_mismatch_leaves_published_partition_unchanged(
+    isolated, install_source, problem
+):
+    lake, _, _, _ = isolated
+    value = row() if problem == "non_null" else row()[:4] + (None, None) + row()[6:]
+    install_source(lambda *_: [value])
+    originally_published = run_day(isolated)
+    metadata = assert_checks(originally_published, isolated, DAY)
+    run_id = originally_published.run_id
+    if problem == "original_file":
+        initial_delivery = (
+            etf_share_size_staging_root(lake)
+            / "runs"
+            / run_id
+            / f"trade_date={DAY}"
+            / "delivery.json"
+        )
+        delivery = json.loads(initial_delivery.read_text())
+        delivery["file_sha256"] = "0" * 64
+        initial_delivery.write_text(json.dumps(delivery))
+    calls = install_source(lambda *_: [(*value[:4], 10, Decimal("1.7"), *value[6:])])
+    result = run_day(
+        isolated,
+        correction={
+            "original_run_id": run_id,
+            "ts_code": value[1],
+            "nav": "1.3795",
+            "total_size": "10",
+        },
+    )
+    assert not result.success and not result.get_asset_materialization_events()
+    assert len(calls) == (1 if problem == "source_value" else 0)
+    target = raw_etf_share_size_path(lake, DAY)
+    assert (
+        raw.etf_share_size_file_sha256(target)
+        == metadata["goldenshare/file_sha256"].value
+    )
 
 
 def test_partition_guards_and_same_day_lock_run_before_source(isolated, install_source):

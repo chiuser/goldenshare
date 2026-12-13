@@ -7,7 +7,7 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from operator import itemgetter
 
 import pandas as pd
@@ -410,7 +410,46 @@ def validate_history_delivery(delivery, batch_id, window_id, window, marker, day
     )
 
 
-def verify_etf_share_size_file(connection, path, day, source):
+def _correction_amounts(correction):
+    try:
+        nav = _exact_decimal(
+            Decimal(correction["nav"]), ETF_SHARE_SIZE_FIELDS.index("nav")
+        )
+        total = _exact_decimal(
+            Decimal(correction["total_size"]), ETF_SHARE_SIZE_FIELDS.index("total_size")
+        )
+    except (InvalidOperation, ValueError) as error:
+        raise EtfShareSizeError("ETF 份额规模批准补值的数值或精度无效") from error
+    if nav <= 0 or total <= 0:
+        raise EtfShareSizeError("ETF 份额规模批准补值必须为正数")
+    return total, nav
+
+
+def _verify_correction(connection, path, day, source, file, correction):
+    fresh = correction["fresh_source"]
+    validate_etf_share_size_receipt(fresh, (day,), mode=DownloadMode.BY_POINT)
+    relation = read_parquet(path, hive_partitioning=False)
+    code = correction["ts_code"]
+    values = connection.execute(
+        f"SELECT total_size, nav FROM {relation} WHERE ts_code = ?", [code]
+    ).fetchall()
+    if (
+        values != [_correction_amounts(correction)]
+        or file.source_digest != correction["published_digest"]
+    ):
+        raise EtfShareSizeError(f"{day} ETF 份额规模正式文件与批准的补值不符")
+    restored = connection.execute(
+        f"""SELECT * REPLACE (
+                CASE WHEN ts_code = ? THEN NULL ELSE total_size END AS total_size,
+                CASE WHEN ts_code = ? THEN NULL ELSE nav END AS nav
+              ) FROM {relation} ORDER BY trade_date, ts_code""",
+        [code, code],
+    )
+    if _row_digest(_cursor_rows(restored)) != source["source_digest"]:
+        raise EtfShareSizeError(f"{day} ETF 份额规模候选修改了批准范围外的数据")
+
+
+def verify_etf_share_size_file(connection, path, day, source, *, correction=None):
     file = inspect_etf_share_size_file(connection, path)
     if (
         file.trade_dates != (day.replace("-", ""),)
@@ -418,14 +457,84 @@ def verify_etf_share_size_file(connection, path, day, source):
         < file.row_count
         == source["source_row_count"]
         <= source["window_row_count"]
-        or file.source_digest != source["source_digest"]
+        or (correction is None and file.source_digest != source["source_digest"])
     ):
         raise EtfShareSizeError(
             f"{day} ETF 份额规模文件与封存源不符，实际 {file.row_count} 行、"
             f"交易日 {file.trade_dates}、摘要 {file.source_digest}，"
             f"预期 {source['source_row_count']} 行、摘要 {source['source_digest']}"
         )
+    if correction is not None:
+        _verify_correction(connection, path, day, source, file, correction)
     return file
+
+
+def _prepare_correction(
+    connection, staging, target, checkpoint_dir, day, run_id, correction
+):
+    original = _read_json(
+        _run_directory(staging, correction["original_run_id"], day) / "delivery.json"
+    )
+    if (
+        original["day"] != day
+        or original["history_batch_id"] is not None
+        or "correction" in original
+    ):
+        raise EtfShareSizeError(f"{day} ETF 份额规模更正须以该日首次发布为依据")
+    if (
+        not target.is_file()
+        or etf_share_size_file_sha256(target) != original["file_sha256"]
+    ):
+        raise EtfShareSizeError(f"{day} ETF 份额规模更正前的正式文件身份与原发布不符")
+    source = original["source"]
+    validate_etf_share_size_receipt(source, (day,), mode=DownloadMode.BY_POINT)
+    verify_etf_share_size_file(connection, target, day, source)
+    relation = read_parquet(target, hive_partitioning=False)
+    code = correction["ts_code"]
+    expected = _correction_amounts(correction)
+    original_row = connection.execute(
+        f"SELECT {_COLUMNS} FROM {relation} WHERE ts_code = ?", [code]
+    ).fetchone()
+    if original_row is None or original_row[4:6] != (None, None):
+        raise EtfShareSizeError(f"{day} {code} 的原单位净值和总规模须均为空")
+    rows, fresh = download_etf_share_size_unit(
+        DownloadTask(ETF_SHARE_SIZE_DATASET, DownloadMode.BY_POINT, points=(day,)),
+        (day,),
+        diagnostics=checkpoint_dir / "failure.json",
+    )
+    fresh_row = next((row for row in rows if row[1] == code), None)
+    if fresh_row != (*original_row[:4], *expected, *original_row[6:]):
+        raise EtfShareSizeError(f"{day} {code} 的源回包与批准的两项补值不符")
+
+    connection.execute(
+        """CREATE TEMP TABLE etf_share_size_correction AS
+        SELECT ?::VARCHAR AS ts_code, ?::DECIMAL(24,6) AS total_size, ?::DECIMAL(18,8) AS nav""",
+        [code, *expected],
+    )
+    candidate = checkpoint_dir / "part-000.parquet"
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    connection.execute(
+        copy_query_to_parquet(
+            f"""SELECT base.* REPLACE (coalesce(c.total_size, base.total_size) AS total_size,
+                                   coalesce(c.nav, base.nav) AS nav)
+        FROM {relation} base LEFT JOIN etf_share_size_correction c USING (ts_code)
+        ORDER BY base.trade_date, base.ts_code""",
+            candidate,
+        )
+    )
+    published = inspect_etf_share_size_file(connection, candidate)
+    evidence = {
+        **correction,
+        "original_file_sha256": original["file_sha256"],
+        "fresh_source": {**fresh, "source_digest": etf_share_size_rows_digest(rows)},
+        "published_digest": published.source_digest,
+    }
+    return candidate, {
+        **original,
+        "candidate_run_id": run_id,
+        "file_sha256": etf_share_size_file_sha256(candidate),
+        "correction": evidence,
+    }
 
 
 @contextmanager
@@ -449,12 +558,15 @@ def publish_etf_share_size_day(
     log,
     previous_run_id=None,
     history_batch_id=None,
+    correction=None,
 ):
     day = etf_share_size_iso_day(day)
     if day < ETF_SHARE_SIZE_HISTORY_START:
         raise EtfShareSizeError(f"{day} 早于 ETF 份额规模历史起点")
     if history_batch_id is None and day <= ETF_SHARE_SIZE_HISTORY_END:
         raise EtfShareSizeError(f"{day} ETF 份额规模历史分区必须提供 history_batch_id")
+    if history_batch_id is not None and correction is not None:
+        raise EtfShareSizeError("ETF 份额规模单日更正不可与历史批次一起提交")
     target = raw_etf_share_size_path(lake_root, day)
     staging = etf_share_size_staging_root(lake_root)
     with etf_share_size_day_lock(staging, day), duckdb.connect() as connection:
@@ -479,9 +591,24 @@ def publish_etf_share_size_day(
                 delivery = _read_json(previous_delivery)
                 if delivery["day"] != day or delivery["history_batch_id"] is not None:
                     raise EtfShareSizeError("ETF 份额规模原运行交付记录不属于本分区")
+                previous_correction = delivery.get("correction")
+                if (correction is None) != (previous_correction is None) or (
+                    correction is not None
+                    and any(
+                        previous_correction.get(key) != value
+                        for key, value in correction.items()
+                    )
+                ):
+                    raise EtfShareSizeError(
+                        "ETF 份额规模续跑须保持原已批准的更正范围及数值"
+                    )
                 candidate = (
                     _run_directory(staging, delivery["candidate_run_id"], day)
                     / "part-000.parquet"
+                )
+            elif correction is not None:
+                candidate, delivery = _prepare_correction(
+                    connection, staging, target, checkpoint_dir, day, run_id, correction
                 )
             else:
                 rows, source = download_etf_share_size_unit(
@@ -515,14 +642,26 @@ def publish_etf_share_size_delivery(
     day = delivery["day"]
     history_batch_id = delivery["history_batch_id"]
     source = delivery["source"]
+    correction = delivery.get("correction")
     candidate_exists = candidate.is_file()
     if candidate_exists:
-        verify_etf_share_size_file(connection, candidate, day, source)
+        verify_etf_share_size_file(
+            connection, candidate, day, source, correction=correction
+        )
         if etf_share_size_file_sha256(candidate) != delivery["file_sha256"]:
             raise EtfShareSizeError(f"{day} ETF 份额规模候选文件指纹不符")
-    if target.exists():
+    if correction is not None and not target.is_file():
+        raise EtfShareSizeError(f"{day} ETF 份额规模更正须保有原正式文件")
+    replace_original = (
+        correction is not None
+        and candidate_exists
+        and etf_share_size_file_sha256(target) == correction["original_file_sha256"]
+    )
+    if target.exists() and not replace_original:
         try:
-            file = verify_etf_share_size_file(connection, target, day, source)
+            file = verify_etf_share_size_file(
+                connection, target, day, source, correction=correction
+            )
         except EtfShareSizeError as error:
             raise EtfShareSizeError(
                 f"{day} ETF 份额规模正式文件冲突：{error}"
@@ -541,7 +680,9 @@ def publish_etf_share_size_delivery(
         target_hash = etf_share_size_file_sha256(target)
         if target_hash != delivery["file_sha256"]:
             raise EtfShareSizeError(f"{day} ETF 份额规模正式文件提升后指纹不符")
-        file = verify_etf_share_size_file(connection, target, day, source)
+        file = verify_etf_share_size_file(
+            connection, target, day, source, correction=correction
+        )
         log.info("%s ETF 份额规模发布 %s 行至 %s", day, file.row_count, target)
     file_version = stat_version(target)
     _write_json(
@@ -552,6 +693,7 @@ def publish_etf_share_size_delivery(
             "source_digest": file.source_digest,
             "file_version": file_version,
             "run_id": run_id,
+            **({"correction": correction} if correction is not None else {}),
         },
     )
     metadata = build_materialization_metadata(
@@ -563,6 +705,7 @@ def publish_etf_share_size_delivery(
             "source": source,
             "file_sha256": target_hash,
             "audit_file_version": file_version,
+            **({"source_correction": correction} if correction is not None else {}),
             **(
                 {"history_batch_id": history_batch_id}
                 if history_batch_id is not None

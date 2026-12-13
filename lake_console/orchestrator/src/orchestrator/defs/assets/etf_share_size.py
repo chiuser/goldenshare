@@ -30,8 +30,16 @@ from orchestrator.tushare_download.contracts.etf_share_size import (
 )
 
 
+class EtfShareSizeCorrectionConfig(dg.Config):
+    original_run_id: str
+    ts_code: str
+    nav: str
+    total_size: str
+
+
 class EtfShareSizeConfig(dg.Config):
     history_batch_id: str | None = None
+    correction: EtfShareSizeCorrectionConfig | None = None
 
 
 @dg.asset(
@@ -70,5 +78,8 @@ def raw_tushare_etf_share_size(
         log=context.log,
         previous_run_id=context.run.get_parent_run_id(),
         history_batch_id=config.history_batch_id,
+        correction=config.correction.model_dump()
+        if config.correction is not None
+        else None,
     )
     return dg.MaterializeResult(metadata=metadata)

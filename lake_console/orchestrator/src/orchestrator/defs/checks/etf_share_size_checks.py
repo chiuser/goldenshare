@@ -13,6 +13,7 @@ from orchestrator.defs.io.etf_share_size_raw import (
     etf_share_size_file_sha256,
     inspect_etf_share_size_file,
     validate_etf_share_size_receipt,
+    verify_etf_share_size_file,
 )
 from orchestrator.defs.partitions import cn_a_etf_share_size_trade_days
 from orchestrator.defs.paths import raw_etf_share_size_path
@@ -37,7 +38,7 @@ def _latest_run_materialization(context):
     return records[0].asset_materialization if records else None
 
 
-def _coverage_reason(path, day, file, materialization, file_sha256):
+def _coverage_reason(path, day, file, materialization, file_sha256, duckdb):
     if materialization is None:
         return "本运行没有同日物化证据"
     if materialization.asset_key != _ASSET or materialization.partition != day:
@@ -54,6 +55,16 @@ def _coverage_reason(path, day, file, materialization, file_sha256):
     try:
         days = tuple(source["days"]) if mode == DownloadMode.BY_RANGE else (day,)
         validate_etf_share_size_receipt(source, days, mode=mode)
+        correction = metadata.get("goldenshare/source_correction")
+        source_digest = source["source_digest"]
+        if correction is not None:
+            if mode != DownloadMode.BY_POINT or duckdb is None:
+                return "单日更正缺少物理对账条件"
+            with duckdb.connect() as connection:
+                verify_etf_share_size_file(
+                    connection, path, day, source, correction=correction
+                )
+            source_digest = correction["published_digest"]
         if (
             day in days
             and metadata.get("dagster/uri") == str(path)
@@ -68,7 +79,7 @@ def _coverage_reason(path, day, file, materialization, file_sha256):
                 mode == DownloadMode.BY_RANGE
                 or file.row_count == source["window_row_count"]
             )
-            and file.source_digest == source["source_digest"]
+            and file.source_digest == source_digest
             and stat_version(path) == metadata.get("goldenshare/audit_file_version")
             and (
                 file_sha256
@@ -78,18 +89,32 @@ def _coverage_reason(path, day, file, materialization, file_sha256):
             == metadata.get("goldenshare/file_sha256")
         ):
             return None
-    except (EtfShareSizeError, KeyError, TypeError, OSError) as error:
+    except (
+        EtfShareSizeError,
+        KeyError,
+        TypeError,
+        OSError,
+        duckdb_package.Error,
+    ) as error:
         return f"来源或文件证据不完整：{error}"
     return "正式文件与物化记录的日期、源行数、内容或文件指纹不符"
 
 
 def etf_share_size_check_result(
-    *, name, path, day, file, materialization=None, file_sha256=None, schema_reason=None
+    *,
+    name,
+    path,
+    day,
+    file,
+    materialization=None,
+    file_sha256=None,
+    schema_reason=None,
+    duckdb=None,
 ):
     reconciliation = name == ETF_SHARE_SIZE_CHECKS[1]
     reason = schema_reason
     if reconciliation and file is not None:
-        reason = _coverage_reason(path, day, file, materialization, file_sha256)
+        reason = _coverage_reason(path, day, file, materialization, file_sha256, duckdb)
     return dg.AssetCheckResult(
         asset_key=_ASSET,
         check_name=name,
@@ -146,4 +171,5 @@ def etf_share_size_raw_checks(
                 file=file,
                 materialization=materialization,
                 schema_reason=schema_reason,
+                duckdb=duckdb,
             )
