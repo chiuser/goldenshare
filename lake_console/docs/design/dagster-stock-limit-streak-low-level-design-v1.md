@@ -274,7 +274,7 @@ env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldensha
 
 **本轮结果。** 2026-12-13 经管理员批准执行一次。36 批、713 个交易日完成。股票未复权日线重核 143 天、每日停复牌重核 713 天，全部通过。其余按上述物化、检查和文件版本核对通过。已登记的交易日可用。未发现已有 Gold 文件、物化或检查，待生成 713 份。可用空间 2,663,673,933,824 字节。首日 73 只需要前态，其中 7 只停牌。计划摘要为 `a8d0aa3921abe910ab1dc79d12f88e58e09d35459affe848a3fc7624ff0e1ba2`。未修改正式湖、上游或事件。
 
-### 6.8 M10.4.2 物理文件执行（待单独批准）
+### 6.8 M10.4.2 物理文件执行（2026-12-13 已批准首日，验收通过后分月写入及终验）
 
 目标只写 `gold_stock_limit_streak`。工作目录、实例及连接边界同第 6.7 节。正式写入仅在 `/Volumes/datasource/data_lake/gold/breadth/stock_limit_streak/` 和 `/Volumes/datasource/data_lake_staging/stock_limit_streak/history-2024-01-02-2026-12-11/`。计划、跨年证据、候选和日检查点在后者，审批范围不含上游、分区、物化、检查事件、传感器或重载。执行前核实无冲突运行。停止时保留检查点，复核相同计划和输入，版本不一致即停。
 
@@ -292,6 +292,46 @@ env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldensha
 env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history audit --end 2026-12-11 --all-months
 ```
 
+**文件验收（2026-12-13）。** 首日重新预演的计划摘要与第 6.7 节一致。公共下载组件对 2023-12-19 至 12-29 的 9 个交易日各请求一次，零重试。首日 5,335 行，包含 7 行全日停牌，19 只入榜，四列摘要与第 6.6 节一致。亚世光电价格次数和天梯均为 9，严格次数下限 1。分月完成后另起进程执行 `audit`，713 份共 3,874,839 行，14,247 条天梯的四列 SHA-256 为 `ff3ce21aa058486a3eeaff2b078879aa2abde542d15addc78f44daac6c068ce0`，与 M10.2 相同。2025-10-22 ST 华通封板、天梯为 2。发布与独立读回的 36 个月末累计交易日数、行数和天梯条数逐月一致。36 个月的处理计时相加，发布 60.308 秒、独立复核 37.569 秒，不含启动、首日和月外准备。未登记事件。
+
+### 6.9 M10.4.3 历史物化和检查（待单独批准）
+
+目标为已验收的 713 份文件建立可供日更读取的正式记录。工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。用第 6.4 节的历史入口和 [事件实现](../../orchestrator/src/orchestrator/defs/bootstrap/stock_limit_streak_history_events.py) 读已冻结的计划。只允许为股票收盘封板与连板天梯这一个资产补 713 条物化及同一个阻断检查的 713 条成功记录，复用已有分区。无取价、写文件、改上游、运行任务、部署、启用调度或重算历史审计。执行前复核运行冲突。错版、重号、失败、错绑或前日不匹配即停，保留已登记记录，绝不删除或覆盖。按第 6.4 节原计划复核中断月后仅补缺项，涉及另一次全范围终验须在批准范围内。
+
+**读取及查询开销。** 每轮核对 3,565 份 Silver、交易日历及两份股票快照共 267,554,112 字节，跨年日线和每日停复牌 18 份共 2,177,897 字节，713 份 Gold 共 55,414,501 字节，713 份检查点 2,280,932 字节，计划 69,868 字节和跨年证据 8,545 字节，合计 327,505,855 字节。以文件大小计，非实际磁盘读取量。下列三轮各一次，另有两次首日处理，每次只复核首日对应输入、输出和计划、快照、前态，列举目标目录。中断月最多 23 日加上月末承接，复用原证据，不超过同一整轮文件范围。查询次数以下仅统计业务查询，不含数据库写入和连接管理。
+
+1. **只读预演。** 36 月 × 5＋2＝182 次查询，逐月检查计划、文件、上游和登记冲突，独立核对第 6.8 节摘要。
+
+```sh
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history events --end 2026-12-11 --all-months
+```
+
+2. **首日登记和独立读回。** 仅在预演通过后执行。写 1 条物化，定点读回编号再写 1 条绑定检查，随后确认分区、来源版本、行数、摘要及检查目标。一共 10＋7 次查询。
+
+```sh
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history events --end 2026-12-11 --first --apply a8d0aa3921abe910ab1dc79d12f88e58e09d35459affe848a3fc7624ff0e1ba2
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history verify --end 2026-12-11 --first
+```
+
+3. **分月登记和独立终验。** 首日验收通过后复核首日，登记余下 712 条物化和 712 条绑定检查。预计 182＋2（首日单独核对）＋712（新编号）＋72（月末）＝968 次查询。单月续跑为 2 次快照查询、5 次当月查询、2 次登记后核对，另计新物化次数和非首月上月末 2 次或首月首日 2 次查询。独立终验 182 次，核对 713 个开市日逐日一一对应、前一交易日物化编号、检查绑定及天梯摘要。另按资产做数据库计数和日期边界抽查，供 M10.5 判断。
+
+```sh
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history events --end 2026-12-11 --all-months --apply a8d0aa3921abe910ab1dc79d12f88e58e09d35459affe848a3fc7624ff0e1ba2
+env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -I -B -m orchestrator.defs.bootstrap.stock_limit_streak_history verify --end 2026-12-11 --all-months
+```
+
 ## 7. M10.5 交接
 
 历史末日验收通过后，重新核对交接前是否新增开市日。发现空档须先补齐，再确定传感器和每日审计共用的首日。重载、启用和首两次自动运行的核实另行确认。
+
+### 7.1 部署前的配置与隔离回归（待确认）
+
+**范围和前提。** 第 6.9 节正式验证通过后，在工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator` 修改[首日配置](../../orchestrator/src/orchestrator/defs/run_contracts/stock_limit_streak.py)的 `FIRST_DAY` 为 `date(2026, 12, 14)`，补[隔离回归](../../orchestrator/tests/test_stock_limit_streak.py)，同步运行合同和拓扑的交接状态。日期来自第 6.8 节末日、上交所日历 2026-12-11 至 15 日及第 6.9 节末日登记。首日须有真实前日物化和通过的绑定检查。无目标分区或运行冲突。部署延迟时重新核对间隔和缺失日期，不挪动首日掩盖空档。
+
+**影响。** CodeGraph explore 定位后核对[传感器](../../orchestrator/src/orchestrator/defs/sensors/stock_limit_streak.py)、[资产](../../orchestrator/src/orchestrator/defs/assets/stock_limit_streak.py)、[检查读取](../../orchestrator/src/orchestrator/defs/asset_guards/stock_limit_streak.py)和[每日审计](../../orchestrator/src/orchestrator/defs/daily_data_audit/registry.py)。三处首日判断读取同一配置，时间取[同花顺榜单](../../orchestrator/src/orchestrator/defs/run_contracts/limit_list_ths.py)的 19:30。每日审计按次日零点判定。原有 `gold_stock_limit_streak_update_job_sensor` 仍默认关闭，无新分区登记传感器。无 API、前端、资产字段、Prod 或其他作业变更。部署之前不连接正式实例执行传感器或检查，不写湖、登记、重载、启用或手工触发。
+
+**验证。** 在项目虚拟环境以 `-I -B`、禁用 pytest 缓存、清除正式实例目录及源站凭据环境变量运行。使用本任务在 `/private/tmp` 的独立临时目录。新增测试先验证原配置无法交接，再核对真实配置下 11 至 13 日不提交、不要求交付，14、15 日的日期选择、19:30 边界、前日、上游延迟和重复评估。用正式日历的有界观察值构造日期，替代上游运行，隔离实例验证真实事件读取，复用现有用例验证单日作业、检查和审计。回归历史、日更、同花顺榜单、传感器标签和审计适用范围，执行修改文件完整 Ruff、全目录 E9/F63/F7/F82、文档及差异检查。失败仅重测隔离范围。
+
+**预算和交接。** 本步只读正式末日和下一开市日的定点证据及相关计数，不重新读取 713 个历史分区。隔离样本为 5 个自然日，3 个开市日，2 次日更，按第 5.5 节每次评估最多两批。单日任务及补验沿用第 5.5 节，同一测试失败重做一轮该测试，正式请求、登记和写文件均为零。通过后停在部署前。管理员重载后应核对正式代码位置、资产、作业、默认关闭状态、历史承接和冲突运行。单独批准后才能启用该传感器。真实验收按开市日分别核验输入版本、物化、绑定检查、文件和次日日报。实际部署及启用命令待对应阶段确认。
+
+**部署范围预审（2026-12-13）。** 正式代码位置上次加载为北京时间 12 月 13 日 02:08，按名称查询连板天梯传感器返回未找到。已运行的同花顺板块列表、板块成分、板块日线行情、涨跌停榜单各两项传感器及每日审计刷新传感器均在运行。重载涉及整个 orchestrator。上次加载后有股票复权因子复查及市场宽度相关提交，本轮核对时工作区另有股票复权因子复查、股票日线下游历史工具修改。不能只凭提交时间判断运行中的代码内容，部署前须复核实际工作区和运行状态。
