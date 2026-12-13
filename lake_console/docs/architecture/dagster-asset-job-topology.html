@@ -425,6 +425,17 @@
     </div>
 
 
+    <div class="note" id="stock-limit-streak">
+      <strong>股票收盘封板与连板天梯（已实现，待历史初始化和启用）</strong>
+      <code>gold_stock_limit_streak_update_job_sensor</code> 使用
+      <code>derived_metric / gold / asset_update</code> 分类，复用 <code>cn_a_stock_trade_days</code>。
+      当日股票未复权日线、每日涨跌停价格、每日停复牌、每日涨跌停名单、同花顺涨跌停榜单、
+      股票代码映射及前一开市日的结果通过检查后，才提交 <code>gold_stock_limit_streak_update_job</code>。
+      作业仅选择 <code>gold_stock_limit_streak</code> 和该分区的阻断检查。
+      传感器默认关闭，正式日更与每日审计首日共用一个配置。
+      见<a href="../design/dagster-stock-limit-streak-plan-v1.md">自主计算方案</a>。
+    </div>
+
     <div class="note" id="period-silver-planned-automation">
       <strong>2026-10-17 周/月Silver自动更新接线记录（历史）</strong>
       周线计划链为 <code>raw_tushare_stk_period_bar_adj_week</code> 完成通知 →

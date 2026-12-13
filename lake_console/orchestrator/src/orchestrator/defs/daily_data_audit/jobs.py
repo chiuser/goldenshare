@@ -72,6 +72,7 @@ from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.io.index_weight_raw import index_weight_runs_in_flight
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, gold_stock_daily_qfq_path
 from orchestrator.defs.run_contracts import limit_list_ths
+from orchestrator.defs.run_contracts import stock_limit_streak as streak
 from orchestrator.defs.run_contracts.run_keys import (
     build_asset_update_run_key,
     build_batch_id,
@@ -229,8 +230,16 @@ def generate_data_audit_summary(
     )
     evidence = {}
     previous_stock_basic = None
+    previous_streak = (None, None)
     try:
         evidence = load_evidence(context.instance, selected, day, observed_at)
+        if streak.ASSET in evidence and evidence[streak.ASSET].materialization:
+            prior_day = max((d for d, opened in calendar.items() if d < day and opened), default=None)
+            current = next(t for t in selected if t.asset_key == streak.ASSET)
+            if prior_day and current.requires_update:
+                prior = replace(current, partition=prior_day.isoformat(), expected_date=prior_day)
+                earlier = load_partition_evidence(context.instance, (prior,), prior_day, observed_at)
+                previous_streak = (prior.partition, earlier.get((streak.ASSET, prior.partition)))
         if STOCK_BASIC_RAW in evidence and calendar.get(day):
             previous_day = max(
                 (
@@ -350,7 +359,9 @@ def generate_data_audit_summary(
         )
         result = apply_board_summary(result, evidence, review, review["standard"], board_changes)
     if not previous or changed:
-        result = apply_dependent_evidence(result, evidence, targets, changed)
+        result = apply_dependent_evidence(
+            result, evidence, targets, changed, previous_streak=previous_streak
+        )
     context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(result)})
 
 
@@ -494,9 +505,14 @@ def _report_refresh_request(context, day, observed_at, only_keys=None, *, summar
     )
     rows = {target.asset_key: rows[target.asset_key] for target in targets}
     weight_partitions = index_weight_audit_partitions(day) if INDEX_WEIGHT_ASSET in rows else ()
+    watch = {INDEX_WEIGHT_ASSET: weight_partitions}
+    if streak.ASSET in rows and rows[streak.ASSET]["update"]["status"] == "updated":
+        prior = rows[streak.ASSET]["version"].get("previous_trade_date")
+        if prior:
+            watch[streak.ASSET] = (day.isoformat(), prior)
     changes = find_audit_changes(
         context.instance, targets, rows, day, observed_at,
-        partitions_by_asset={INDEX_WEIGHT_ASSET: weight_partitions},
+        partitions_by_asset=watch,
     )
     deadlines = {
         key: update["deadline_at"]

@@ -1005,6 +1005,8 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
         "inputs": [],
         "rule_version": target.entry.data_contract,
     }
+    if key == "gold_stock_limit_streak" and record:
+        version["previous_trade_date"] = details.get("previous_trade_date")
     update = _update(target, day, observed_at, record, actual)
     if (
         evidence is None

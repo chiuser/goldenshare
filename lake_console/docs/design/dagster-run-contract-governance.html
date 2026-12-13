@@ -499,7 +499,7 @@
       </tr>
       <tr>
         <td><code>derived_metric</code>（衍生指标）</td>
-        <td><code>market_breadth</code>、<code>stock_return_distribution</code></td>
+        <td><code>market_breadth</code>、<code>stock_return_distribution</code>、<code>stock_limit_streak</code></td>
         <td>市场宽度和股票涨跌幅分布由湖内标准层资产计算得到，不直接对应 Tushare 源目录。归为衍生指标，表达其作为正式层分析产物的性质。</td>
       </tr>
       </tbody>
@@ -514,6 +514,11 @@
     </div>
 
     <h3>5.2 Sensor Definition Tags 第一版字段</h3>
+    <p>股票收盘封板与连板天梯使用 <code>gold_stock_limit_streak_update_job_sensor</code>。
+      通过 <code>build_sensor_tags</code> 登记 <code>goldenshare/sensor_domain=derived_metric</code>、
+      <code>goldenshare/sensor_target_layer=gold</code> 和 <code>goldenshare/sensor_role=asset_update</code>。
+      复用股票开市日分区，按资产和日期去重。当前首日留空，默认关闭。
+      见<a href="dagster-stock-limit-streak-low-level-design-v1.md">连板天梯低层设计</a>。</p>
     <p>
       Sensor definition tags 用于 Dagster Automation 页面搜索和过滤 sensor，不写入 run records，也不改变 sensor 的触发逻辑。Automation 页面仍按 code location 显示 <code>orchestrator</code> 折叠组；本项目只承诺通过 tags 过滤，不承诺目录式分组。
     </p>

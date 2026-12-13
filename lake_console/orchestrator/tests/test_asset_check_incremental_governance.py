@@ -1033,6 +1033,11 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         phase="P4",
         retention_allowed=True,
     ),
+    "gold_stock_limit_streak": _rules(
+        ("gold_stock_limit_streak_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="stock-limit-streak",
+        readiness=True, retention_allowed=False,
+    ),
     "gold_stock_return_distribution": _rules(
         GOLD_STOCK_RETURN_DISTRIBUTION_CHECKS,
         category=MOVE_TO_SENSOR_LAKE_READINESS,
@@ -1207,6 +1212,10 @@ def _readiness_check_pairs() -> set[tuple[str, str]]:
     # their contract to evaluate_snapshot, which queries the two layer checks.
     pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in ths_daily_sensor.LAYERS)
     pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in limit_list_ths_sensor.LAYERS)
+    from orchestrator.defs.run_contracts import stock_limit_streak
+    checks = _catalog_blocking_checks_by_asset()
+    for asset in (stock_limit_streak.ASSET, *stock_limit_streak.INPUTS):
+        pairs.update((asset, name) for name in checks[asset])
     for sensor in (ths_index_sensor, ths_member_sensor):
         source = sensor.contract
         pairs.add((source.RAW_ASSET, source.RAW_CHECK))

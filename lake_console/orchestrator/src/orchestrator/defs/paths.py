@@ -1134,6 +1134,13 @@ def gold_market_breadth_daily_path(root: Path, partition_key: str) -> Path:
     )
 
 
+def gold_stock_limit_streak_path(root: Path, partition_key: str) -> Path:
+    return lake_path(
+        root, GOLD, "breadth", "stock_limit_streak",
+        f"trade_date={partition_key}", "part-000.parquet",
+    )
+
+
 def gold_stock_return_distribution_path(root: Path, partition_key: str) -> Path:
     return lake_path(
         root,

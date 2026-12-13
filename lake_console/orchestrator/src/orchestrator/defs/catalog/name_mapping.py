@@ -87,6 +87,7 @@ DATASET_CHINESE_NAMES = MappingProxyType(
         "market_major_indices": "主要指数名单",
         "market_major_indices_daily": "主要指数日线",
         "market_breadth": "市场宽度",
+        "stock_limit_streak": "股票收盘封板与连板天梯",
         "stock_return_distribution": "股票涨跌幅分布",
         "wealth_market_turnover": "财富市场成交额快照",
         "ch_share_fact_market_breadth_daily": "ClickHouse 市场宽度日表",

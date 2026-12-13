@@ -74,6 +74,7 @@ from orchestrator.defs.paths import (
     gold_stock_daily_qfq_path,
     gold_stock_daily_trend_channel_path,
     gold_stock_daily_trend_channel_state_path,
+    gold_stock_limit_streak_path,
     gold_stock_return_distribution_path,
     gold_wealth_market_turnover_path,
     lake_path_template,
@@ -189,6 +190,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     GOLD_STOCK_DAILY_QFQ_SCHEMA,
     GOLD_STOCK_DAILY_TREND_CHANNEL_SCHEMA,
     GOLD_STOCK_DAILY_TREND_CHANNEL_STATE_SCHEMA,
+    GOLD_STOCK_LIMIT_STREAK_SCHEMA,
     GOLD_STOCK_RETURN_DISTRIBUTION_SCHEMA,
     GOLD_WEALTH_MARKET_TURNOVER_SCHEMA,
     PROD_CORE_INDEX_DAILY_NINETURN_SCHEMA,
@@ -686,6 +688,7 @@ class PartitionModel(str, Enum):
     TRADE_DATE_PARTITION_GOLD_MARKET_BREADTH = (
         "trade_date_partition_gold_market_breadth"
     )
+    TRADE_DATE_PARTITION_GOLD_STOCK_LIMIT_STREAK = "trade_date_partition_gold_stock_limit_streak"
     TRADE_DATE_PARTITION_GOLD_STOCK_RETURN_DISTRIBUTION = (
         "trade_date_partition_gold_stock_return_distribution"
     )
@@ -1807,6 +1810,14 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModelFamily.TRADE_DATE_PARTITION,
         AssetLayer.GOLD,
         "market_breadth",
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_GOLD_STOCK_LIMIT_STREAK,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.GOLD,
+        "stock_limit_streak",
         "trade_date",
         PartitionPhysicalLayout.PARTITION_FILE,
     ),
@@ -4065,6 +4076,22 @@ LAKE_ASSET_CATALOG += (
         ),
         partition_model=PartitionModel.TRADE_DATE_PARTITION_GOLD_MARKET_BREADTH,
         blocking_check_names=GOLD_MARKET_BREADTH_CHECKS,
+        batch_grain="trade_date",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+    ),
+    _derived_entry(
+        asset_key="gold_stock_limit_streak",
+        dataset_id="stock_limit_streak",
+        layer=AssetLayer.GOLD,
+        data_domain=DataDomain.DERIVED_METRIC,
+        group_name="breadth",
+        data_contract="stock_limit_streak",
+        column_schema=GOLD_STOCK_LIMIT_STREAK_SCHEMA,
+        path_template=lake_path_template(
+            gold_stock_limit_streak_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+        ),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_GOLD_STOCK_LIMIT_STREAK,
+        blocking_check_names=("gold_stock_limit_streak_partition_contract_check",),
         batch_grain="trade_date",
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
     ),

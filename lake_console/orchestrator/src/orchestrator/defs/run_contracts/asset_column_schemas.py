@@ -1064,6 +1064,29 @@ GOLD_MARKET_BREADTH_DAILY_SCHEMA = (
     ColumnContract("red_rate", "DOUBLE", "上涨股票数量占总数的百分比，保留两位小数"),
 )
 
+GOLD_STOCK_LIMIT_STREAK_SCHEMA = (
+    ColumnContract("trade_date", "DATE", "开市日"),
+    ColumnContract("ts_code", "VARCHAR", "日线股票代码"),
+    ColumnContract("is_suspended", "BOOLEAN", "全日停牌，承接上日状态"),
+    ColumnContract("name", "VARCHAR", "当日名单股票名称"),
+    ColumnContract("source_ts_code", "VARCHAR", "当日名单股票原代码"),
+    ColumnContract("close", "DECIMAL(18,4)", "未复权收盘价"),
+    ColumnContract("up_limit", "DECIMAL(18,4)", "当日涨停价原值"),
+    ColumnContract("in_daily_up", "BOOLEAN", "每日涨跌停名单涨停"),
+    ColumnContract("in_daily_open", "BOOLEAN", "每日涨跌停名单炸板"),
+    ColumnContract("in_ths_up", "BOOLEAN", "同花顺涨停池"),
+    ColumnContract("in_ths_open", "BOOLEAN", "同花顺炸板池"),
+    ColumnContract("in_ths_streak", "BOOLEAN", "同花顺连板池"),
+    ColumnContract("seal_status", "VARCHAR", "收盘封板证据分类"),
+    ColumnContract("sealed_days", "INTEGER", "连续封板次数或已知下限"),
+    ColumnContract("sealed_days_is_lower_bound", "BOOLEAN", "连续封板次数仅为已知下限"),
+    ColumnContract("price_limit_days", "INTEGER", "连续收于涨停价次数"),
+    ColumnContract("ladder_days", "INTEGER", "自主计算天梯次数，未入榜为空"),
+    ColumnContract("ths_tag", "VARCHAR", "同花顺原标签"),
+    ColumnContract("ths_days", "INTEGER", "同花顺标签天数"),
+    ColumnContract("ths_boards", "INTEGER", "同花顺标签涨停次数"),
+)
+
 GOLD_STOCK_RETURN_DISTRIBUTION_SCHEMA = (
     ColumnContract("trade_date", "DATE", "交易日"),
     ColumnContract("down_gt_10_count", "BIGINT", "pct_chg 小于 -10% 的股票数量"),

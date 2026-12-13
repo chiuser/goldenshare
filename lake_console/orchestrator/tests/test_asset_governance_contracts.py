@@ -191,6 +191,7 @@ from orchestrator.defs.assets.stock_daily_trend_channel import (
 )
 from orchestrator.defs.assets.stock_identity_map import silver_stock_identity_map
 from orchestrator.defs.assets.stock_lifecycle import silver_stock_lifecycle
+from orchestrator.defs.assets.stock_limit_streak import gold_stock_limit_streak
 from orchestrator.defs.assets.stock_monthly import (
     raw_tushare_stk_period_bar_adj_month,
     silver_stock_monthly,
@@ -457,6 +458,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_etf_adj_factor,
     gold_market_major_indices_daily,
     gold_market_breadth_daily,
+    gold_stock_limit_streak,
     gold_stock_return_distribution,
     gold_wealth_market_turnover,
     prod_core_wealth_market_turnover,

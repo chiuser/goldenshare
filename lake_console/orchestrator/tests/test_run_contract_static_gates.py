@@ -239,6 +239,7 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/stock_mins_trade_day_sensor.py:stock_mins_trade_day_sensor",
         "sensors/stock_namechange_sensor.py:raw_namechange_update_job_sensor",
         "sensors/stock_namechange_sensor.py:silver_namechange_update_job_sensor",
+        "sensors/stock_limit_streak.py:gold_stock_limit_streak_update_job_sensor",
         "sensors/stock_return_distribution_continuity_sensor.py:stock_return_distribution_continuity_sensor",
         "sensors/stock_trade_day_sensor.py:stock_trade_day_sensor",
         "sensors/suspend_d_sensor.py:raw_suspend_d_update_job_sensor",
@@ -3190,6 +3191,7 @@ def use_nested_resource(context):
                                     "ths_index_sensor.py",  # Read the one existing job partition.
                                     "ths_daily_sensor.py",  # Read the one existing job partition.
                                     "limit_list_ths_sensor.py",  # Read the one existing job partition.
+                                    "stock_limit_streak.py",  # Filter existing runs for this job and trade day.
                                 }
                             )
                         ):

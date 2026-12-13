@@ -13,6 +13,7 @@ from orchestrator.defs.daily_data_audit.evidence import metadata
 from orchestrator.defs.daily_data_audit.index_minute_audit import (
     INDEX_MINUTE_GOLD_INPUTS,
 )
+from orchestrator.defs.run_contracts import stock_limit_streak as streak
 from orchestrator.defs.run_contracts.adj_factor import (
     ADJ_FACTOR_RETIRED_RETENTION_START_DATE,
 )
@@ -59,6 +60,7 @@ DEPENDENT_INPUTS = {
     },
     "gold_market_breadth_daily": (STOCK_DAILY,),
     "gold_stock_return_distribution": (STOCK_DAILY,),
+    streak.ASSET: streak.INPUTS,
     "gold_wealth_market_turnover": (
         STOCK_DAILY, *(f"silver_stk_mins_{freq}m" for freq in (1, 5, 15, 30, 60)),
     ),
@@ -154,7 +156,40 @@ def _adj_factor_reconciliation(evidence, rows, day):
     return None
 
 
-def apply_dependent_evidence(report, evidence, targets, changed):
+def _streak_evidence(row, rows, evidence, check_names, previous):
+    """The earlier Gold partition is not the current asset, even with the same key."""
+    day = row["scope"]["business_date"]
+    fields = metadata(evidence[streak.ASSET].materialization.asset_materialization)
+    ids = fields.get("input_publications", {})
+    prior_day, prior = previous
+    result = row["completeness"]
+    if not prior_day or fields.get("previous_trade_date") != prior_day:
+        result["reason"] = {"code": "version_mismatch", "message": f"前一开市日应为 {prior_day}"}
+        return
+    inputs = []
+    for key in (*streak.INPUTS, streak.ASSET):
+        previous_day = key == streak.ASSET
+        bundle = prior if previous_day else evidence.get(key)
+        scope = (
+            {**row["scope"], "business_date": prior_day, "partition_key": prior_day, "as_of_date": prior_day}
+            if previous_day else rows[key]["scope"]
+        )
+        label = f"{prior_day if previous_day else day} {key}"
+        # Suspend-daily is update-only. Its three blocking checks still have to pass.
+        if (not bundle or not bundle.materialization or not check_names[key]
+                or not all(_passing_check(bundle, name) for name in check_names[key])
+                or (not previous_day and rows[key]["update"]["status"] != "updated")):
+            result["reason"] = {"code": "upstream_pending", "message": f"{label} 缺少交付或检查未通过"}
+            return
+        if ids.get(key) != bundle.materialization.storage_id:
+            result["reason"] = {"code": "version_mismatch", "message": f"{label} 发布版本已变化"}
+            return
+        inputs.append({"asset_key": key, "scope": scope, "target_version": f"dg-materialization:{ids[key]}"})
+    row["version"]["inputs"] = inputs
+    result.update(status="complete", reason={"code": "check_passed", "message": "已核对当日输入及前一开市日连板状态"})
+
+
+def apply_dependent_evidence(report, evidence, targets, changed, *, previous_streak=(None, None)):
     rows = {row["scope"]["asset_key"]: row for row in report["rows"]}
     check_names = {target.asset_key: target.check_names for target in targets}
     recalculated = changed or rows.keys()
@@ -170,6 +205,9 @@ def apply_dependent_evidence(report, evidence, targets, changed):
             row["completeness"]["reason"] = {
                 "code": "not_verified", "message": "缺少本次发布通过的生产 Check",
             }
+            continue
+        if key == streak.ASSET:
+            _streak_evidence(row, rows, evidence, check_names, previous_streak)
             continue
         required = (*inputs, TREND) if key == TREND_STATE else inputs
         if any(rows.get(source, {}).get("completeness", {}).get("status") != "complete"
