@@ -800,6 +800,68 @@ def test_coverage_versions_and_zero_volume(lab, tmp_path):
     assert f._coverage_action(dict(target, version=[9]), [7]) == "compare"
 
 
+@pytest.mark.parametrize("asset, count", [(cli.ch.LOCAL, 2), (cli.ch.PROD, 4)])
+def test_native_month_jobs(asset, count, monkeypatch, instance):
+    # Actual job selections from jobs/*market_breadth*. Only replace the external execution.
+    ch = cli.ch
+    calls = []
+
+    def execute(job, **kwargs):
+        calls.append((job, kwargs))
+        return SimpleNamespace(run_id=str(len(calls)))
+
+    monkeypatch.setattr(dg.JobDefinition, "execute_in_process", execute)
+    submit = ch.partition_submitter(instance, asset)
+    for i, name in enumerate((ch.JOBS[asset], ch.JOBS[asset], ch.REFRESH[asset])):
+        day = APRIL[i]
+        tags = {"dagster/partition": day, "repair/operation": "test"}
+        assert submit(name, tags) == str(i + 1)
+        job, kwargs = calls[-1]
+        assert job.name == name
+        assert kwargs == {
+            "instance": instance,
+            "partition_key": day,
+            "tags": tags,
+            "raise_on_error": False,
+        }
+        assert job.asset_layer.executable_asset_keys == (
+            {dg.AssetKey(asset)} if i < 2 else set()
+        )
+        assert len(job.nodes) == count + int(i < 2)
+        assert all(
+            asset + "_" + check in {node.name for node in job.nodes}
+            for check in ch.CHECKS[asset]
+        )
+    assert calls[0][0] is calls[1][0]
+
+
+def test_native_month_instance_identity(tmp_path, monkeypatch):
+    s = cli.storage
+    monkeypatch.setattr(s, "_INSTANCE_HOME", tmp_path)
+    monkeypatch.delenv("DAGSTER_HOME", raising=False)
+    with ExitStack() as stack:
+        with pytest.raises(ValueError, match="目录"):
+            cli._job_instance(stack, "storage")
+        monkeypatch.setenv("DAGSTER_HOME", str(tmp_path))
+        monkeypatch.setattr(s, "_instance_configuration", lambda _: ("", tmp_path, 1))
+        seen = []
+        monkeypatch.setattr(s.publication, "_verify_evidence", seen.append)
+        monkeypatch.setattr(s, "_storage_identity", lambda url: url)
+        ins = SimpleNamespace(
+            is_persistent=True,
+            root_directory=str(tmp_path),
+            event_log_storage=SimpleNamespace(postgres_url="storage"),
+            run_storage=SimpleNamespace(postgres_url="wrong"),
+            schedule_storage=SimpleNamespace(postgres_url="storage"),
+        )
+        monkeypatch.setattr(dg.DagsterInstance, "get", lambda: nullcontext(ins))
+        with pytest.raises(ValueError, match="存储"):
+            cli._job_instance(stack, "storage")
+        ins.run_storage.postgres_url = "storage"
+        assert cli._job_instance(stack, "storage") is ins
+        assert seen == [1]
+
+
 def test_monthly_offline_cli(month, lab, instance, monkeypatch):
     b, token, _ = month
     pilot.make_gold(lab)
@@ -824,6 +886,10 @@ def test_monthly_offline_cli(month, lab, instance, monkeypatch):
     def run():
         return cli.execute(args, pilot.noop, lambda _: None)
 
+    args.stage, args.apply, args.in_process = "gold", False, True
+    with pytest.raises(ValueError, match="市场宽度"):
+        run()
+    args.in_process = False
     for stage in ("gold", "publish", "register"):
         args.stage = stage
         args.apply = False

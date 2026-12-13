@@ -277,6 +277,34 @@ def _summary(batch, items):
     return result
 
 
+def _job_instance(stack, sid):
+    import dagster as dg
+
+    if os.environ.get("DAGSTER_HOME") != str(storage._INSTANCE_HOME):
+        raise ValueError("正式作业实例目录不一致")
+    plan = SimpleNamespace(
+        instance_home=storage._INSTANCE_HOME,
+        storage_identity=dict.fromkeys(("event", "run", "schedule"), sid),
+    )
+    _, root, proof = storage._instance_configuration(plan)
+    instance = stack.enter_context(dg.DagsterInstance.get())
+    if (
+        not instance.is_persistent
+        or instance.root_directory != str(root)
+        or any(
+            storage._storage_identity(store.postgres_url) != sid
+            for store in (
+                instance.event_log_storage,
+                instance.run_storage,
+                instance.schedule_storage,
+            )
+        )
+    ):
+        raise ValueError("原生作业存储身份不一致")
+    storage.publication._verify_evidence(proof)
+    return instance
+
+
 def _serving(args, stack, instance, batch, items, cancel, report):
     asset = ch.LOCAL if args.stage == "local" else ch.PROD
     if args.apply and not batch.monthly and len(items) != 1:
@@ -312,7 +340,9 @@ def _serving(args, stack, instance, batch, items, cancel, report):
     if batch.monthly:
         return ch.advance_month(
             instance,
-            submit,
+            ch.partition_submitter(instance, asset)
+            if getattr(args, "in_process", False)
+            else submit,
             batch,
             items,
             clients,
@@ -480,6 +510,9 @@ def execute(args, cancel, report=work.daily._print):
     if args.apply and not (args.environment_reviewed and args.confirm):
         raise ValueError("写入前必须核实工作区、生产入口、并发与外发风险并确认预览")
     monthly = getattr(args, "monthly", False)
+    in_process = getattr(args, "in_process", False)
+    if in_process and args.stage not in ("local", "prod"):
+        raise ValueError("进程内执行仅用于市场宽度同步")
     if monthly and args.stage != "index":
         raise ValueError("--monthly 仅用于冻结月计划")
     sid = storage._storage_identity(args.storage)
@@ -492,6 +525,8 @@ def execute(args, cancel, report=work.daily._print):
     if not args.plan:
         raise ValueError("缺少已冻结计划摘要")
     batch, items = batch.open_inputs(args.plan)
+    if in_process and not batch.monthly:
+        raise ValueError("进程内执行仅用于月计划的两端市场宽度同步")
     if args.stage == "moneyflow" and not batch.monthly:
         raise ValueError("资金流复核只接受月计划")
     if batch.monthly and pilot_pages:
@@ -504,7 +539,9 @@ def execute(args, cancel, report=work.daily._print):
             if batch.monthly:
                 _observe_stage(batch, args.stage, stack, report)
         cancel()
-        if args.stage != "minutes":
+        if in_process and args.apply:
+            instance = _job_instance(stack, sid)
+        elif args.stage != "minutes":
             instance = stack.enter_context(
                 storage.existing_event_instance(
                     plan=SimpleNamespace(
@@ -515,6 +552,7 @@ def execute(args, cancel, report=work.daily._print):
                     )
                 )
             )
+        if args.stage != "minutes":
             registered = set(
                 instance.get_dynamic_partitions(cn_a_stock_trade_days.name)
             )
@@ -682,6 +720,11 @@ def main(argv=None):
         help="Verified workspace review JSON for this exact stage and preview",
     )
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--in-process",
+        action="store_true",
+        help="月计划市场宽度同步在本进程逐日执行原生作业",
+    )
     parser.add_argument(
         "--freq",
         type=int,

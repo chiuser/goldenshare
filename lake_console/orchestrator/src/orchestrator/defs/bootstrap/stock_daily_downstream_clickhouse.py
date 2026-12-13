@@ -179,6 +179,50 @@ def _find(instance, job, tags):
     return runs[0] if runs else None
 
 
+def partition_submitter(instance, asset):
+    """Resolve the original jobs once for a serial month, including check-only runs."""
+    from orchestrator.defs import resources
+    from orchestrator.defs.checks import (
+        clickhouse_serving_checks as local_checks,
+    )
+    from orchestrator.defs.checks import (
+        prod_clickhouse_serving_checks as prod_checks,
+    )
+    from orchestrator.defs.jobs import (
+        clickhouse_share_fact_market_breadth_update as local_jobs,
+    )
+    from orchestrator.defs.jobs import (
+        prod_clickhouse_share_fact_market_breadth_sync as prod_jobs,
+    )
+
+    jobs, checks = (
+        (local_jobs, local_checks) if asset == LOCAL else (prod_jobs, prod_checks)
+    )
+    defs = dg.Definitions.merge(
+        resources.defs,
+        dg.Definitions(
+            assets=[getattr(serving, asset)],
+            asset_checks=[getattr(checks, name) for name in CHECKS[asset]],
+            jobs=[getattr(jobs, name) for name in (JOBS[asset], REFRESH[asset])],
+        ),
+    )
+    resolved = {}
+
+    def submit(job, tags):
+        if job not in resolved:
+            resolved[job] = defs.resolve_job_def(job)
+        result = resolved[job].execute_in_process(
+            instance=instance,
+            partition_key=tags["dagster/partition"],
+            tags=tags,
+            raise_on_error=False,
+        )
+        # advance() reconciles the persisted run, checks and table even on failure.
+        return result.run_id
+
+    return submit
+
+
 def advance(instance, submit, batch, item, confirmation, cancel):
     """Re-read preview for exactly one day immediately before this call under the writer lock."""
     work.require_confirmation(item, confirmation)
