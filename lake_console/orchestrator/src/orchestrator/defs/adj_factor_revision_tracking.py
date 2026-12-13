@@ -14,6 +14,12 @@ from uuid import UUID, uuid5
 import dagster as dg
 import pandas as pd
 
+from orchestrator.defs.adj_factor_revision import RevisionCalendarError
+from orchestrator.defs.adj_factor_revision_planning import (
+    accepted_history,
+    plan_revision,
+    with_missed,
+)
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
 from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.io.adj_factor_silver_publication import (
@@ -175,6 +181,11 @@ def _compare_items(previous, result, comparisons, run_id):
             code, reason = key
             # A newer source value after publication is a separate occurrence.
             rechecked = phase == "latest" and reason == "value" and item["next_step"] == "recheck"
+            if rechecked and code not in covered and observed >= item["last_seen"]:
+                # This response is complete, but has no value for this key. The
+                # same sealed recheck cannot supply another observation.
+                active[key] = {**item, "next_step": "review", "last_seen": observed}
+                continue
             if observed >= item["last_seen"] and code in covered and (
                 rechecked or code not in different or reason == "source_missing"
             ):
@@ -322,6 +333,10 @@ class RevisionTracking:
         self.days = {}
         self.pending = {}
         self.coverage = {}
+        self.handoff = None
+        self.first_planned_date = None
+        self.registered_through = None
+        self.retained = {}
         self.recovered = []
         self.previous = None
         self.unmerged = None
@@ -342,6 +357,26 @@ class RevisionTracking:
         if ref := old.get("items"):
             self._items_path(day, ref)
 
+    def verify_coverage(self, planned, day, interval, ref):
+        run_id = str(UUID(ref["run_id"]))
+        path = self.root / run_id / day / "receipt.json"
+        receipt = _verify(_read_json(path), run_id)
+        result = receipt["result"]
+        if (_sha256(path) != ref["sha256"] or ref["interval"] != interval
+                or (result["planned_date"], result["day"], result["interval"]) != (planned, day, interval)
+                or receipt["replay"] or receipt["unverified_evidence"]):
+            raise ValueError("Unconfirmed advance revision coverage")
+        if receipt["items"]:
+            self._items_path(day, receipt["items"])
+        return receipt
+
+    def resume_original(self, day):
+        attempt = self._attempt(self.original)
+        task = attempt["work"][day]
+        if task["planned_date"] != self.planned:
+            raise ValueError("Recovery plan date differs from the original")
+        return task["original"]
+
     def _attempt(self, run_id):
         if str(UUID(run_id)) != run_id:
             raise ValueError("Invalid tracked run ID")
@@ -358,6 +393,7 @@ class RevisionTracking:
         config = run.run_config["ops"][self.op_name]["config"]
         if (attempt["planned_date"] != config["planned_date"]
                 or attempt["target_date"] != config.get("target_date")
+                or attempt["first_planned_date"] != config.get("first_planned_date")
                 or attempt["difference_sha256"] != config.get("difference_sha256")
                 or attempt["original"] != (config.get("resume_run_id") or run.run_id)):
             raise ValueError("Revision attempt does not match run configuration")
@@ -391,11 +427,21 @@ class RevisionTracking:
             self.previous = _reference(summary)
             self.pending = dict(summary["pending"])
             self.coverage = dict(summary["coverage"])
+            self.handoff = summary["handoff"]
+            self.first_planned_date = summary["first_planned_date"]
+            self.registered_through = summary["registered_through"]
+            self.retained = dict(summary["retained"])
         for prior in reversed(incomplete):
             self._recover(prior)
 
-    def begin(self, targets, target_date, calendar_error=None, difference_sha256=None):
+    def begin(self, targets, config, original, calendar_error=None):
         self._load()
+        work, registration = {}, {}
+        if not calendar_error:
+            try:
+                work, registration = plan_revision(self, config, targets, original)
+            except RevisionCalendarError as error:
+                calendar_error = str(error)
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / "attempt.json"
         if path.exists():
@@ -403,16 +449,17 @@ class RevisionTracking:
         self.attempt = {
             "run_id": self.run_id, "original": self.original, "planned_date": self.planned,
             "started_at": self.started.isoformat(), "previous": self.previous, "unmerged": self.unmerged,
-            "handoff_complete": False, "targets": targets, "target_date": target_date,
-            "action": "recheck" if difference_sha256 else "resume" if self.original != self.run_id else "compare",
-            "difference_sha256": difference_sha256,
-            "operations": {t: str(uuid5(UUID(self.original), t)) for t in targets},
+            "handoff_complete": bool(self.handoff), "first_planned_date": config.first_planned_date,
+            "targets": {t: w["interval"] for t, w in work.items()}, "target_date": config.target_date,
+            "difference_sha256": config.difference_sha256, "work": work, "registration": registration,
+            "operations": {t: str(uuid5(UUID(w["original"]), t)) for t, w in work.items()},
             "calendar_error": calendar_error,
         }
         _checkpoint(path, _signed(self.attempt))
         self.attempt["sha256"] = _sha256(path)
         self.instance.add_run_tags(self.run_id, {STARTED: "1"})
         self._calendar(self.attempt)
+        return work
 
     def _calendar(self, attempt):
         key = "plan:" + attempt["planned_date"]
@@ -422,6 +469,34 @@ class RevisionTracking:
                                  "next_steps": ["calendar"], "run_id": attempt["run_id"]}
         elif not attempt["target_date"]:
             self.pending.pop(key, None)
+        registration = attempt["registration"]
+        if not registration:
+            return
+        if "handoff" in registration:
+            if attempt["run_id"] != self.run_id:
+                evidence, retained = accepted_history(self.lake, self.root.parent.parent)
+                if (registration["handoff"], registration["retained"]) != (evidence, retained):
+                    raise ValueError("Interrupted revision handoff changed")
+            self.handoff = registration["handoff"]
+            self.first_planned_date = registration["first"]
+            self.retained = dict(registration["retained"])
+            # A more recent completed observation takes precedence over the historical evidence.
+            for planned, dates in self.coverage.items():
+                for day in self.retained.keys() & dates.keys():
+                    ref = dates[day]
+                    prior = self.verify_coverage(planned, day, ref["interval"], ref)
+                    if prior["observed_at"]:
+                        self.retained.pop(day)
+        self.registered_through = registration["through"]
+        self.coverage = {d: dates for d, dates in self.coverage.items() if d > self.registered_through}
+        # The calendar proof includes closed dates as well as the open dates that generate work.
+        for key in list(self.pending):
+            if key.startswith("plan:") and registration["calendar_start"] <= key[5:] <= self.registered_through:
+                self.pending.pop(key)
+        for day, dates in registration["missed"].items():
+            old = self.pending.get(day)
+            missed = {**(old or {}).get("missed", {}), **dates}
+            self.pending[day] = with_missed(old, missed, attempt["started_at"])
 
     def _apply(self, receipt, digest):
         day = receipt["result"]["day"]
@@ -433,9 +508,11 @@ class RevisionTracking:
                 self.pending.pop(day, None)
             else:
                 self.pending[day] = {**receipt["pending"], "receipt": ref}
-            self.coverage.setdefault(receipt["result"]["planned_date"], {})[day] = {
-                **ref, "interval": receipt["result"]["interval"],
-            }
+            planned = receipt["result"]["planned_date"]
+            if not self.registered_through or planned > self.registered_through:
+                self.coverage.setdefault(planned, {})[day] = {**ref, "interval": receipt["result"]["interval"]}
+            if receipt["observed_at"]:
+                self.retained.pop(day, None)
         result = receipt["result"]
         return {**receipt["counts"], "receipt": ref, "file_status": result["file_status"],
                 "latest_status": result["latest"]["status"], "replay": receipt["replay"],
@@ -443,16 +520,17 @@ class RevisionTracking:
 
     def _interrupted_result(self, attempt, day, interval):
         """Reconcile a missing receipt from the original operation, without resuming publication."""
-        original = attempt["original"]
-        binding = revision_binding(original, attempt["planned_date"], day, interval)
+        task = attempt["work"][day]
+        original = task["original"]
+        binding = revision_binding(original, task["planned_date"], day, interval)
         run = self.root.parent / "history_refresh" / binding["operation_id"]
         path = self.root / original / day / "result.json"
         _check_path(run)
         progress = read_progress(path, original) if path.exists() else {}
         if progress and any(progress[k] != v for k, v in binding.items()):
             raise ValueError("Interrupted revision scope changed")
-        completed = progress.get("file_status") == "unchanged" or progress.get("latest", {}).get("status") in _COMPLETE
-        if progress.get("attempt_run_id") != attempt["run_id"] and not completed:
+        published = progress.get("file_status") in ("unchanged", "verified")
+        if progress.get("attempt_run_id") != attempt["run_id"] and not published:
             progress = {}
         if not (run / "sealed.json").exists():
             if progress.get("failed_step") == "prepare":
@@ -484,6 +562,7 @@ class RevisionTracking:
         for day, interval in attempt["targets"].items():
             self.check_cancel()
             history._parse_day(day)
+            task = attempt["work"][day]
             path = self.root / run_id / day / "receipt.json"
             if not path.exists():
                 self.verify_pending(day)
@@ -495,22 +574,27 @@ class RevisionTracking:
                 # A resume shares its original folder, so absence alone is inconclusive there.
                 old = self.pending.get(day, {})
                 now = attempt["started_at"]
-                untouched = run_id == attempt["original"] and not path.parent.exists()
-                step = "prepare" if untouched else "verify_progress"
+                untouched = task["action"] in ("compare", "prepare") and not (
+                    self.root / task["original"] / day
+                ).exists()
+                restart = task["action"] in ("compare", "prepare") and not (
+                    self.root.parent / "history_refresh" / attempt["operations"][day] / "sealed.json"
+                ).exists()
+                step = "prepare" if restart else "verify_progress"
                 problems = dict(old.get("problems", {}))
                 problems["interrupted"] = {
                     "first_seen": problems.get("interrupted", {}).get("first_seen", now),
                     "last_seen": now, "reason": "not_started" if untouched else "missing_receipt", "next_step": step,
-                    "run_id": run_id, "original": attempt["original"], "planned_date": attempt["planned_date"],
+                    "run_id": run_id, "original": task["original"], "planned_date": task["planned_date"],
                 }
                 self.pending[day] = {**old, "first_seen": old.get("first_seen", now),
-                                     "count": None, "problems": problems,
+                                     "count": None, "problems": problems, "resume": task,
                                      "next_steps": sorted(set(old.get("next_steps", [])) | {step})}
                 continue
             receipt = _verify(_read_json(path), run_id)
             result = receipt["result"]
             if (result["day"], result["planned_date"], result["run_id"], result["interval"]) != (
-                day, attempt["planned_date"], attempt["original"], interval,
+                day, task["planned_date"], task["original"], interval,
             ) or result["operation_id"] != attempt["operations"][day]:
                 raise ValueError("Receipt belongs to a different revision scope")
             ref = receipt["items"]
@@ -566,7 +650,7 @@ class RevisionTracking:
         if latest["status"] in _COMPLETE:
             rows = []
             if "differences" in latest:
-                path = self.root / attempt["original"] / day / "latest_differences.parquet"
+                path = self.root / result["run_id"] / day / "latest_differences.parquet"
                 rows = _rows(db, path, latest["differences"]["sha256"])
             yield "latest", _observed(latest), rows, covered(rows, -1)
 
@@ -610,14 +694,26 @@ class RevisionTracking:
                     ref = _save_items(db, directory, opened + closed)
                 problems = _daily_problem(result, old.get("problems", {}) if old else {}, now)
                 pending = _index(opened, problems, ref)
+        task = attempt["work"][day]
+        observed_at = [] if replay else [
+            _observed(obs) for obs in (result.get("observation"), result["latest"])
+            if obs and obs.get("pages") and datetime.fromisoformat(_observed(obs)) >=
+            datetime.fromisoformat(attempt["started_at"])
+        ]
+        if not replay and not unverified:
+            if pending:
+                pending["resume"] = {**task, "difference_sha256": result.get("difference_sha256")}
+            missed = dict((old or {}).get("missed", {}))
+            if observed_at:
+                for planned in task["plans"]:
+                    missed.pop(planned, None)
+            elif len(task["plans"]) > 1:
+                missed.update({d: i for d, i in task["plans"].items() if d != task["planned_date"]})
+            pending = with_missed(pending, missed, now)
         receipt = _signed({
             "run_id": run_id, "result": result, "replay": replay, "before": _digest(old),
             "unverified_evidence": unverified,
-            "observed_at": [] if replay else [
-                _observed(obs) for obs in (result.get("observation"), result["latest"])
-                if obs and obs.get("pages") and datetime.fromisoformat(_observed(obs)) >=
-                datetime.fromisoformat(attempt["started_at"])
-            ],
+            "observed_at": observed_at, "plans": task["plans"],
             "recorded_at": now, "pending": pending, "items": ref, "counts": counts,
         })
         _checkpoint(path, receipt)
@@ -635,7 +731,8 @@ class RevisionTracking:
             "schema_version": 1, "run_id": self.run_id, "previous": self.previous,
             "attempt_sha256": self.attempt["sha256"], "previous_attempt": self.latest,
             "processing_date": self.started.date().isoformat(), "planned_date": self.planned,
-            "handoff_complete": False, "first_planned_date": None, "registered_through": None,
+            "handoff_complete": bool(self.handoff), "first_planned_date": self.first_planned_date,
+            "registered_through": self.registered_through, "handoff": self.handoff,
             "coverage": self.coverage, "days": self.days, "recovered": self.recovered,
-            "pending": self.pending, "retained": {},
+            "pending": self.pending, "retained": self.retained,
         })

@@ -15,6 +15,7 @@ from orchestrator.defs.adj_factor_revision import (
     revision_targets,
     source_pages,
 )
+from orchestrator.defs.adj_factor_revision_planning import FIRST_PLANNED_DATE
 from orchestrator.defs.adj_factor_revision_tracking import (
     RevisionTracking,
     layer_progress,
@@ -40,6 +41,7 @@ from orchestrator.defs.stock_factor_price_checks import ADJ_FACTOR_PARTITION_SET
 
 class RevisionConfig(dg.Config):
     planned_date: str
+    first_planned_date: str | None = None
     intervals: list[int] = Field(default_factory=lambda: list(INTERVALS))
     target_date: str | None = None
     resume_run_id: str | None = None
@@ -190,40 +192,70 @@ def _audit_day(lake, staging, folder, binding, pages, registered, expected_diges
     return result
 
 
+def _check_recovery_scope(lake, root, day, task, work):
+    planned = task["planned_date"]
+    path = root / "scope.json"
+    if task["action"] == "prepare" and not path.exists():
+        group = {d: w["interval"] for d, w in work.items() if w["original"] == task["original"]}
+        with history._connect(lake) as db:
+            expected = revision_targets(db, lake, history._parse_day(planned))
+        if any(expected.get(d) != interval for d, interval in group.items()):
+            raise ValueError("Recovery dates differ from the original calendar")
+        root.mkdir(exist_ok=True)
+        _checkpoint(path, {"planned_date": planned, "targets": group})
+    scope = history._json(path)
+    if scope["planned_date"] != planned or scope["targets"].get(day) != task["interval"]:
+        raise ValueError("Recovery target differs from the original plan")
+
+
 def run_revision(*, lake: Path, staging: Path, run_id: str, config: RevisionConfig,
                  pages, is_registered, progress, tracking=None) -> list[dict]:
     _check_roots(lake, staging)
+    if config.first_planned_date is not None and (
+        config.first_planned_date != FIRST_PLANNED_DATE or config.target_date or config.resume_run_id or not tracking
+    ):
+        raise ValueError("The approved handoff date applies only to a regular DG revision")
     original = config.resume_run_id if config.resume_run_id is not None else run_id
     if str(UUID(original)) != original:
         raise ValueError("Invalid revision run ID")
+    if tracking and config.resume_run_id and config.target_date:
+        original = tracking.resume_original(config.target_date)
     root = staging / "adj_factor" / "revision_audit" / original
     _check_path(root)
+    calendar_error = None
     try:
         targets = _scope(lake, root, config)
     except RevisionCalendarError as error:
         if tracking is None:
             raise
-        tracking.begin({}, config.target_date, str(error))
-        raise dg.Failure(description=str(error), metadata={
-            "planned_date": config.planned_date, "targets": dg.MetadataValue.json([]),
-            "revision_summary": dg.MetadataValue.json(tracking.finish()),
-        }) from error
+        targets, calendar_error = {}, str(error)
     if tracking:
-        tracking.begin(targets, config.target_date, difference_sha256=config.difference_sha256)
+        work = tracking.begin(targets, config, original, calendar_error)
+        if tracking.attempt["calendar_error"]:
+            raise dg.Failure(description=tracking.attempt["calendar_error"], metadata={
+                "planned_date": config.planned_date, "targets": dg.MetadataValue.json([]),
+                "revision_summary": dg.MetadataValue.json(tracking.finish()),
+            })
+    else:
+        work = {day: {"original": original, "planned_date": config.planned_date, "interval": interval,
+                      "difference_sha256": config.difference_sha256} for day, interval in targets.items()}
     cancel = tracking.check_cancel if tracking else history._noop
     results = []
-    for day, interval in targets.items():
+    for day, task in work.items():
         cancel()
         history._parse_day(day)
-        binding = revision_binding(original, config.planned_date, day, interval)
-        folder = root / day
+        binding = revision_binding(task["original"], task["planned_date"], day, task["interval"])
+        operation_root = root.parent / task["original"]
+        folder = operation_root / day
         _check_path(folder)
-        folder.mkdir(exist_ok=True)
         try:
             if tracking:
                 tracking.verify_pending(day)
+            if operation_root != root:
+                _check_recovery_scope(lake, operation_root, day, task, work)
+            folder.mkdir(exist_ok=True)
             result = _audit_day(lake, staging, folder, binding, pages,
-                                {day} if is_registered(day) else set(), config.difference_sha256, run_id, cancel)
+                                {day} if is_registered(day) else set(), task["difference_sha256"], run_id, cancel)
         except (ValueError, OSError) as error:
             if not tracking:
                 raise
