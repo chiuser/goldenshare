@@ -348,14 +348,16 @@ env -u TUSHARE_TOKEN -u TUSHARE_BASE_URL DAGSTER_HOME=/Users/congming/.goldensha
 3. **每日审计与回归。** 14、15 日对应本分区，交付截止分别为 15、16 日零点。股票收盘封板与连板天梯、同花顺涨跌停榜单、传感器标签、每日审计及目录相关测试共 59 项通过。修改文件 Ruff、格式及全目录 E9/F63/F7/F82 通过。隔离加载完整项目定义通过，日更作业只写本资产，检查已登记，传感器默认关闭。
 4. **正式边界。** 部署前正式 DG 尚未加载本传感器。管理员重载后需核对 `gold_stock_limit_streak_update_job_sensor` 再另行启用。尚未进行正式日更或真实交易日验收。
 
-### 7.3 管理员重载后核验与日更启用（待批准启用）
+### 7.3 管理员重载后核验与日更启用（已按批准范围启用）
 
 **核验。** 2026-12-13 北京时间 21:04:34，正式 `orchestrator` 已由管理员重载。只读查询确认代码位置为 `LOADED`，资产 `gold_stock_limit_streak` 和作业 `gold_stock_limit_streak_update_job` 已加载，`gold_stock_limit_streak_update_job_sensor` 为 `STOPPED`。所需守护进程健康，原有同花顺四项数据集的八个传感器和每日审计刷新传感器均在运行。正式库仍有 713 条物化和 713 条正确绑定的成功检查。12 月 11 日检查事件 8957430 指向物化 8957429。未见在途冲突或本日更作业的运行。
 
-**启用范围。** 获准后在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 操作本机 DG Web，目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。先核对状态，只有本传感器尚未运行且无冲突时才提交一次启用。复用开市日分区，不再重载、启用其他调度、手工触发、修改历史文件或补写历史日报。
+**启用范围。** 管理员已批准在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 操作本机 DG Web，目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。先核对状态，只有本传感器尚未运行且无冲突时才提交一次启用。复用开市日分区，不再重载、启用其他调度、手工触发、修改历史文件或补写历史日报。
 
 ```sh
 curl -fsS -H 'Content-Type: application/json' --data-binary '{"query":"mutation { startSensor(sensorSelector:{repositoryLocationName:\"orchestrator\",repositoryName:\"__repository__\",sensorName:\"gold_stock_limit_streak_update_job_sensor\"}) { __typename ... on Sensor { name sensorState { status } } } }"}' http://127.0.0.1:3000/graphql
 ```
 
-**影响和验收。** 12 月 14 日起按第 5.4 至 5.5 节等同日五份 Silver、代码映射及前一开市日 Gold 通过检查。每轮最多申请一日，写一份 Gold 和对应检查点，产生物化及阻断检查，不发起源请求。启用后只读核对状态、首次自动评估、运行记录和历史计数。首日前应跳过。响应中断时先读回状态，不重复启用。异常时停止后续操作，保留记录和检查点，需停用或人工恢复时另行确认。首两个开市日按第 7.1 节分别验收，不能以周末跳过代替。
+**影响和验收。** 12 月 14 日起按第 5.4 至 5.5 节等待当日五份 Silver、代码映射及前一开市日 Gold 通过检查。每轮最多申请一日，写一份 Gold 和对应检查点，产生物化及阻断检查，不发起源请求。启用后只读核对状态、首次自动评估、运行记录和历史计数。首日前应跳过。响应中断时先读回状态，不重复启用。异常时停止后续操作，保留记录和检查点，需停用或人工恢复时另行确认。首两个开市日按第 7.1 节分别验收，不能以周末跳过代替。
+
+**启用结果（2026-12-13）。** 启用前再次核实唯一目标作业、守护进程及运行状态。管理员批准后只提交一次启用，正式 DG 返回 `RUNNING`。北京时间 21:06:51 的首次自动评估为 `SKIPPED`，运行编号列表为空。跳过原因“尚未启用日更”是传感器判断当天早于 12 月 14 日首日时的提示。独立读回确认本作业运行数为 0，仍为 713 条物化、713 条正确绑定的成功检查，12 月 13 至 15 日均无新 Gold 文件。原有八个同花顺传感器、每日审计刷新传感器和北京时间零点的每日审计计划均在运行。真实交付与每日审计仍须按第 7.1 节核验。
