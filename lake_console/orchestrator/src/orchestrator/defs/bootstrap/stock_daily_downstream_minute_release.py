@@ -116,6 +116,7 @@ def _monthly_unit(batch, day, freq, entry):
         monthly=True,
         correct_open=r.get("correct_open", False),
         correct_zero=r.get("correct_zero", False),
+        supplement=r.get("supplement"),
     )
     if (
         not r.get("monthly")
@@ -328,7 +329,9 @@ class Release:
                     )
                 snapshots = r["snapshots"]
                 if any(work.io._identity(Path(p)) != v for p, v in snapshots.items()):
-                    refs._references(minutes.bse_supplement(day, f, r["pages"]))
+                    refs._references(
+                        minutes.bse_supplement(day, f, r["pages"], r.get("supplement"))
+                    )
                     if r["reference"] != refs.reference:
                         raise ValueError("当日股票身份、上市区间或停牌已变化")
                     snapshots = refs.snapshots

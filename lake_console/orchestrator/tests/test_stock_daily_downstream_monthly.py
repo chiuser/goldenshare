@@ -279,6 +279,42 @@ def test_bse_scope():
             m.bse_supplement(day, freq, [{"bse_missing": ["920680.BJ"]}])
 
 
+def test_bound_supplement(month, lab):
+    m = pilot.minutes
+    b, entry = pilot.minute_setup(month, lab)
+    # First two standard codes from the 2022-03-15 preview. Synthetic date,
+    # frequency and pointer exercise binding without accessing the real lake.
+    unit = {
+        "day": DAY,
+        "freq": 60,
+        "codes": ["920000.BJ", "920010.BJ"],
+        "prior": {"input": "old", "digest": "original"},
+    }
+    assert m.bse_supplement(DAY, 60, [], unit) == ("920000.BJ", "920010.BJ")
+    for wrong in (
+        dict(unit, day="2022-03-15"),
+        dict(unit, freq=1),
+        dict(unit, codes=["000001.SZ"]),
+        dict(unit, codes=["920000.BJ"] * 2),
+    ):
+        with pytest.raises(ValueError, match="补充名单"):
+            m.bse_supplement(DAY, 60, [], wrong)
+    args = (DAY, entry, 60, False, [], None)
+    token = m.candidate_token(*args, monthly=True, supplement=unit)
+    assert token != m.candidate_token(*args, monthly=True)
+    with pytest.raises(ValueError, match="月批原生"):
+        m.candidate_token(*args, monthly=True, supplement=unit, correct_open=True)
+    day = m.MinuteDay(lab.db, b, DAY, entry)
+    with pytest.raises(ValueError, match="原候选"):
+        day.build(60, pilot.noop, supplement=unit)
+    pointer = day.directory / "60" / "latest.json"
+    work.checkpoint(pointer, unit["prior"])
+    result = day.build(60, pilot.noop, supplement=unit)
+    assert result["supplement"] == unit and result["input"] == token
+    work.checkpoint(pointer, {"input": token, "digest": work.digest(result)})
+    assert day.build(60, pilot.noop, supplement=unit)["skipped"]
+
+
 def test_month_supplement(month, lab, instance, monkeypatch):
     m = pilot.minutes
     b, entry = pilot.minute_setup(month, lab)

@@ -319,7 +319,18 @@ _BSE_MISSING = {
 }
 
 
-def bse_supplement(day, freq, pages):
+def bse_supplement(day, freq, pages, supplement=None):
+    if supplement is not None:
+        codes = tuple(supplement["codes"])
+        if (
+            (pages and "bse_missing" in pages[0])
+            or (day, freq) != (supplement["day"], supplement["freq"])
+            or not codes
+            or list(codes) != sorted(set(codes) - work.FROZEN)
+            or not all(code.endswith(".BJ") for code in codes)
+        ):
+            raise ValueError("北交所补充名单的日期、频率或代码不符")
+        return codes
     if not pages or "bse_missing" not in pages[0]:
         return ()
     codes = tuple(sorted(pages[0]["bse_missing"]))
@@ -340,8 +351,9 @@ def candidate_token(
     monthly=False,
     correct_open=False,
     correct_zero=False,
+    supplement=None,
 ):
-    if bse_supplement(day, freq, pages) and (
+    if bse_supplement(day, freq, pages, supplement) and (
         not monthly or aggregate or correct_open or correct_zero
     ):
         raise ValueError("北交所补充名单仅用于月批原生行情")
@@ -354,6 +366,7 @@ def candidate_token(
             **({"correct_open": True} if correct_open else {}),
             **({"correct_zero": True} if correct_zero else {}),
             "pages": pages,
+            **({"supplement": supplement} if supplement else {}),
             **({"pilot": "bse-session-20261212"} if pilot else {}),
             "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
             **({"monthly_rules": 1, "bse": "(15:00,15:30]"} if monthly else {}),
@@ -577,6 +590,7 @@ class MinuteDay:
         aggregate=False,
         correct_open=False,
         correct_zero=False,
+        supplement=None,
     ):
         if freq not in recovery.FREQS:
             raise ValueError("不支持该分钟周期")
@@ -606,7 +620,13 @@ class MinuteDay:
             monthly=monthly,
             correct_open=correct_open,
             correct_zero=correct_zero,
+            supplement=supplement,
         )
+        if supplement and (
+            not pointer.exists()
+            or (current["input"] != token and current != supplement["prior"])
+        ):
+            raise ValueError("补充名单的原候选已变化")
         folder = self.directory / str(freq) / token
         state = folder / "result.json"
         if state.exists():
@@ -617,7 +637,7 @@ class MinuteDay:
             if any(
                 work.io._identity(Path(p)) != v for p, v in result["snapshots"].items()
             ):
-                self._references(bse_supplement(day, freq, pages))
+                self._references(bse_supplement(day, freq, pages, supplement))
                 if result["reference"] != self.reference:
                     raise ValueError("当日有效身份、上市区间或停牌已变化")
             return dict(result, skipped=True)
@@ -637,6 +657,8 @@ class MinuteDay:
             "rows": 0,
         }
         result.update(pages=list(pages), aggregate=aggregate)
+        if supplement:
+            result["supplement"] = supplement
         if correct_open:
             result["correct_open"] = True
         if correct_zero:
@@ -656,7 +678,7 @@ class MinuteDay:
 
         if not set(self.entry["impact"]["codes"]) - work.FROZEN:
             return finish("frozen_only")
-        self._references(bse_supplement(day, freq, pages))
+        self._references(bse_supplement(day, freq, pages, supplement))
         versions.update(self.sources)
         result.update(
             aliases=self.aliases,

@@ -549,6 +549,25 @@ def execute(args, cancel, report=work.daily._print):
     if not args.plan:
         raise ValueError("缺少已冻结计划摘要")
     batch, items = batch.open_inputs(args.plan)
+    supplements = {}
+    if getattr(args, "supplement", None):
+        manifest = work.read_json(args.supplement)
+        if (
+            not batch.monthly
+            or args.stage != "minutes"
+            or args.aggregate
+            or correct_open
+            or correct_zero
+            or pilot_pages
+            or manifest["plan"] != args.plan
+        ):
+            raise ValueError("补充名单仅接受原月计划和原生分钟行情")
+        for unit in manifest["units"]:
+            key = unit["day"], unit["freq"]
+            if key in supplements or key[0] not in items or key[1] not in args.freq:
+                raise ValueError("重复或范围外的分钟补充名单")
+            minutes.bse_supplement(*key, (), unit)
+            supplements[key] = unit
     if correct_zero and not batch.monthly:
         raise ValueError("零价修正仅接受已冻结的单月清单")
     if correct_open and not batch.monthly:
@@ -652,6 +671,8 @@ def execute(args, cancel, report=work.daily._print):
             )
         freqs = tuple(sorted(set(args.freq))) if args.stage == "minutes" else ()
         view = _files(batch, items, args.stage, freqs, args.aggregate)
+        if supplements:
+            view["supplements"] = list(supplements.values())
         if correct_open:
             view["correct_open"] = True
         if correct_zero:
@@ -725,6 +746,7 @@ def execute(args, cancel, report=work.daily._print):
                 pages=selected,
                 correct_open=correct_open,
                 correct_zero=correct_zero,
+                supplement=supplements.get(key),
             )
             pointer = current.directory / str(freq) / "latest.json"
             value = {
@@ -794,6 +816,9 @@ def main(argv=None):
         "--pages",
         type=Path,
         help="已核实的 Raw 缓存清单。月计划按日期和频率索引，原入口限单日单频率",
+    )
+    parser.add_argument(
+        "--supplement", type=Path, help="按原月计划确认的北交所分钟补充名单"
     )
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--location", default="orchestrator")
