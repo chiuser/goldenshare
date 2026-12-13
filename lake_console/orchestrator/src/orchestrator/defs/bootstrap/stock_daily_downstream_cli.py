@@ -497,6 +497,11 @@ def review_scope(args, batch, instance, stack=None, report=None):
 
 def execute(args, cancel, report=work.daily._print):
     correct_open = getattr(args, "correct_open", False)
+    correct_zero = getattr(args, "correct_zero", False)
+    if correct_zero and (
+        args.stage != "minutes" or args.aggregate or correct_open or 1 in args.freq
+    ):
+        raise ValueError("零价修正仅用于单独的粗频分钟候选，不允许聚合填缺")
     if correct_open and (args.stage != "minutes" or args.aggregate or 1 in args.freq):
         raise ValueError("开盘修正仅用于分钟候选中的粗频，不允许聚合填缺")
     batch_serving = getattr(args, "batch_serving", False)
@@ -544,6 +549,8 @@ def execute(args, cancel, report=work.daily._print):
     if not args.plan:
         raise ValueError("缺少已冻结计划摘要")
     batch, items = batch.open_inputs(args.plan)
+    if correct_zero and not batch.monthly:
+        raise ValueError("零价修正仅接受已冻结的单月清单")
     if correct_open and not batch.monthly:
         raise ValueError("开盘修正仅接受已冻结的单月清单")
     if batch_serving and not batch.monthly:
@@ -647,6 +654,8 @@ def execute(args, cancel, report=work.daily._print):
         view = _files(batch, items, args.stage, freqs, args.aggregate)
         if correct_open:
             view["correct_open"] = True
+        if correct_zero:
+            view["correct_zero"] = True
         pages = ()
         pilot = None
         if pilot_pages:
@@ -715,6 +724,7 @@ def execute(args, cancel, report=work.daily._print):
                 aggregate=args.aggregate,
                 pages=selected,
                 correct_open=correct_open,
+                correct_zero=correct_zero,
             )
             pointer = current.directory / str(freq) / "latest.json"
             value = {
@@ -767,6 +777,11 @@ def main(argv=None):
         default=minutes.recovery.FREQS,
     )
     parser.add_argument("--aggregate", action="store_true")
+    parser.add_argument(
+        "--correct-zero",
+        action="store_true",
+        help="用同股同日完整一分钟记录修正已有零价时点，成交量和成交额必须一致",
+    )
     parser.add_argument(
         "--correct-open",
         action="store_true",

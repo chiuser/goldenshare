@@ -115,6 +115,7 @@ def _monthly_unit(batch, day, freq, entry):
         False,
         monthly=True,
         correct_open=r.get("correct_open", False),
+        correct_zero=r.get("correct_zero", False),
     )
     if (
         not r.get("monthly")

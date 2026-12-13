@@ -1170,3 +1170,102 @@ def test_correct_open_scope():
                 ),
                 pilot.noop,
             )
+
+
+def _zero_day(month, lab, wrong=""):
+    # 2015-06-02 300309.SZ, LLD §34.5. The rest of the day is a flat synthetic series.
+    b, entry = pilot.minute_setup(month, lab)
+    ticks = sorted(pilot.minutes.source.expected_clocks(1))
+    if wrong == "missing":
+        ticks.pop()
+    clocks = ",".join(f"'{v}'" for v in ticks)
+    one = f"""WITH ticks AS (SELECT t::TIME AS clock,
+        IF(t::TIME<TIME '09:32:00',29.04,31.94)::DOUBLE price,
+        CASE WHEN t IN ('09:32:00','09:33:00') THEN 300 WHEN t='09:35:00' THEN 5700 ELSE 0 END::BIGINT v
+        FROM unnest([{clocks}]) u(t))
+        SELECT r.* REPLACE(DATE '{DAY}'+clock AS trade_time,
+        price AS open,price AS high,price AS low,price AS close,
+        v AS vol,CASE v WHEN 300 THEN 9582 WHEN 5700 THEN 182058 ELSE 0 END::DOUBLE AS amount)
+        FROM ({pilot.raw_sql(1)}) r,ticks"""
+    pilot.minute_files(lab, 1, one)
+    for f in (5, 15):
+        k = f"09:{30 + f}:00"
+        q = f"""SELECT r.* REPLACE(DATE '{DAY}'+clock::TIME AS trade_time,o::DOUBLE AS open,
+        h::DOUBLE AS high,l::DOUBLE AS low,h::DOUBLE AS close,
+        v::BIGINT AS vol,a::DOUBLE AS amount)
+        FROM ({pilot.raw_sql(f)}) r,(VALUES
+            ('09:30:00',0,0,0,0,0),
+            ('{k}',0,31.94,0,{6299 if wrong == "volume" else 6300},{201221 if wrong == "amount" else 201222}),
+            ('11:30:00',{33 if wrong == "nonzero" else 31},32,30,300,9600)) t(clock,o,h,l,v,a)"""
+        pilot.minute_files(lab, f, q)
+    day = pilot.minutes.MinuteDay(lab.db, b, DAY, entry)
+    day._references()
+    lab.db.execute(
+        "INSERT INTO ds_stops BY NAME SELECT '000002.SZ' ts_code, ? suspend_type, '09:30-13:00' suspend_timing",
+        ["S" if wrong == "suspended" else "R"],
+    )
+    return day
+
+
+def test_correct_zero(month, lab, monkeypatch):
+    day = _zero_day(month, lab)
+    with pytest.raises(RuntimeError, match="could not be recomputed"):
+        day.build(5, pilot.noop)
+    loads = []
+    load = day._load_raw
+
+    def counted(freq, path):
+        loads.append(freq)
+        return load(freq, path)
+
+    monkeypatch.setattr(day, "_load_raw", counted)
+    for f in (5, 15):
+        rec = day.build(f, pilot.noop, correct_zero=True)
+        assert rec["corrected_zero"] == {"000002.SZ": ["09:30:00", f"09:{30 + f}:00"]}
+        assert rec["pending"] and rec["rows"] == 3 and "raw" not in rec["candidates"]
+        assert rec["normalization"]["missing_source_fallback_row_count"] == 0
+        assert rec["normalization"]["recomputed_row_count"] == 2
+        assert lab.db.execute(
+            """SELECT open,high,low,close,vol,amount FROM read_parquet(?)
+          WHERE ts_code='000002.SZ' ORDER BY trade_time""",
+            [rec["candidates"]["silver"]],
+        ).fetchall() == [
+            (29.04, 29.04, 29.04, 29.04, 0, 0),
+            (29.04, 31.94, 29.04, 31.94, 6300, 201222),
+            (31, 32, 30, 32, 300, 9600),
+        ]
+        assert lab.db.execute(
+            "SELECT count(*) FROM read_parquet(?) WHERE open=0",
+            [str(work.paths.raw_stk_mins_path(lab.root, f, DAY))],
+        ).fetchone() == (2,)
+        assert day.build(f, pilot.noop, correct_zero=True)["skipped"]
+    assert loads.count(1) == 1
+
+
+@pytest.mark.parametrize(
+    "wrong", ["volume", "amount", "missing", "suspended", "nonzero"]
+)
+def test_correct_zero_rejects(month, lab, wrong):
+    day = _zero_day(month, lab, wrong)
+    with pytest.raises(ValueError, match="零价修正"):
+        day.build(5, pilot.noop, correct_zero=True)
+
+
+def test_correct_zero_scope():
+    for stage, freq, aggregate, opening in [
+        ("publish-minutes", (5,), False, False),
+        ("minutes", (1,), False, False),
+        ("minutes", (5,), True, False),
+        ("minutes", (5,), False, True),
+    ]:
+        with pytest.raises(ValueError, match="零价修正"):
+            cli.execute(
+                SimpleNamespace(
+                    stage=stage,
+                    freq=freq,
+                    aggregate=aggregate,
+                    correct_zero=True,
+                    correct_open=opening,
+                ),
+                pilot.noop,
+            )
