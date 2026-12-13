@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1、2 已通过隔离验收，尚未启用。
+> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1 至 3 已通过隔离验收，尚未启用。
 
 > 2026-11-25 股票复权因子历史重刷已正式发布并完成读回，覆盖 2014-01-02 至 2026-11-24 的 3,134 个交易日。Raw 和 Silver 各替换 3,133 份文件，阻塞日期为 0。执行口径见 [§16](#adj-factor-history-refresh-plan-20261125)，结果见 [§16.6](#adj-factor-history-refresh-published-20261125)。
 
@@ -784,7 +784,7 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 
 <a id="adj-revision-tracking-plan-20261213"></a>
 
-### 19.5 跨日跟踪和恢复（2026-12-13，步骤 1、2 已通过隔离验收）
+### 19.5 跨日跟踪和恢复（2026-12-13，步骤 1 至 3 已通过隔离验收）
 
 **目标。** 复查作业下次运行时，能找到此前漏查、只修了一部分或仍需人工判断的事项，接着上次完成的步骤处理。运营能分清本次做了什么、哪些已经解决、还剩什么。沿用 §19.1–19.3 的业务规则，具体实现和测试见[修复 LLD §30.7](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-tracking-20261213)。
 
@@ -816,4 +816,6 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 
 隔离模拟 12 月 16 日首次交接，应查 6 组。此前已查过 12 月 14 日计划中的 12 月 11 日，扣除后还需 5 组。本次处理当天到期的 2 组，另 3 组按原计划日和交易日登记待补。停机期间的集中补查范围和共享额度未核定，未集中取源。详见[修复 LLD §30.7.8](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-tracking-step2-20261213)。
 
-正式环境未交接、未注册定时复查。下一步处理股票生命周期文件换版后的恢复，人工结案与保留决定复用、整体验收另行实施。
+**步骤 3 已通过隔离验收（2026-12-13）。** 模拟 12 月 11 日的股票复权因子 Raw 文件刚替换就中断，随后股票生命周期文件换版。恢复时核实 Raw 已经写对，重新取数后只替换 Silver，再独立复验。若日更已经修好 Silver，核实日更凭证和文件后只需重新比较一次。两层都已按原计划写好并读回的，只补欠缺的汇总和复验。无法证实旧提交的日期保留待人工核实，其他日期继续。详见[修复 LLD §30.7.9](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-tracking-step3-20261213)。
+
+正式环境未交接、未注册定时复查。下一步处理单项人工结案和保留决定复用，之后进行整体验收。

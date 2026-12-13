@@ -78,7 +78,7 @@ def _job(original, planned, interval, action, digest=None):
 
 def _resume(entry):
     pending = entry.get("resume")
-    if not pending:
+    if not pending or "review" in entry.get("problems", {}):
         return None
     steps = entry["next_steps"]
     if "publish" in steps:
@@ -102,6 +102,9 @@ def _work(state, due):
         for day, old in days.items():
             planned = old["planned_date"]
             original = old["original"]
+            if action == "prepare" and "retry_replacement" in old:
+                work[day] = dict(old)
+                continue
             if action == "prepare":
                 original = str(uuid5(UUID(state.run_id), planned)) if planned != state.planned else state.run_id
             work[day] = _job(original, planned, old["interval"], action,
@@ -121,8 +124,12 @@ def plan_revision(state, config, targets, original):
     planned = config.planned_date
     if config.target_date or not (start or state.handoff):
         action = "recheck" if config.difference_sha256 else "resume" if config.resume_run_id else "compare"
-        return {t: _job(original, planned, i, action, config.difference_sha256)
-                for t, i in targets.items()}, {}
+        work = {t: _job(original, planned, i, action, config.difference_sha256) for t, i in targets.items()}
+        if action == "resume":
+            prior = state.pending.get(config.target_date, {}).get("resume", {})
+            if prior.get("original") == original and "retry_replacement" in prior:
+                work[config.target_date]["retry_replacement"] = prior["retry_replacement"]
+        return work, {}
     if planned < FIRST_PLANNED_DATE or not targets:
         return {}, {}
     if state.registered_through and planned <= state.registered_through:

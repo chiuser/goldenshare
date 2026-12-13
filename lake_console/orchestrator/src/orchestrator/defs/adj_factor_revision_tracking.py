@@ -27,6 +27,7 @@ from orchestrator.defs.io.adj_factor_silver_publication import (
     _checkpoint,
     _sha256,
 )
+from orchestrator.defs.paths import silver_stock_lifecycle_path
 
 STARTED = "goldenshare/adj_factor_revision_started"
 _TERMINAL = [dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED]
@@ -153,7 +154,7 @@ def _observed(outcome):
     return outcome["pages"][-1]["received_at"]
 
 
-def _compare_items(previous, result, comparisons, run_id):
+def _compare_items(previous, result, comparisons, run_id, replaces):
     """Apply only complete observations; a missing code in an incomplete response proves nothing."""
     day = result["day"]
     active = {(r["ts_code"], r["reason"]): r for r in previous if r["state"] == "open"}
@@ -162,6 +163,17 @@ def _compare_items(previous, result, comparisons, run_id):
     # Restoring the same sealed operation advances its publication status.
     # Its old response must never reopen a key closed by a later comparison.
     for key, item in active.items():
+        if result.get("failed_step") == "review" or (
+            replaces and item["operation_id"] == replaces["operation_id"] and item["next_step"] == "publish"
+        ):
+            # The superseded candidate is no longer an action. Only a fresh
+            # comparison below can make this key eligible for another write.
+            step = "prepare" if result.get("failed_step") == "prepare" else "review"
+            active[key] = {**item, "next_step": step}
+            if replaces and item["operation_id"] == replaces["operation_id"]:
+                progress = replaces["layer_progress"]
+                active[key].update(raw_status=progress["raw"], silver_status=progress["silver"])
+            continue
         if item["operation_id"] == result["operation_id"] and result.get("layer_progress"):
             progress = result["layer_progress"]
             step = item["next_step"]
@@ -242,6 +254,9 @@ def _daily_problem(result, previous, now):
         problems.pop("checks", None)
     problems[step] = {"first_seen": previous.get(step, {}).get("first_seen", now),
                       "last_seen": now, "reason": result["reason"], "next_step": step}
+    if step == "review":
+        problems.pop("prepare", None)
+        problems[step]["original"] = previous.get(step, {}).get("original", result["run_id"])
     return problems
 
 
@@ -375,7 +390,67 @@ class RevisionTracking:
         task = attempt["work"][day]
         if task["planned_date"] != self.planned:
             raise ValueError("Recovery plan date differs from the original")
-        return task["original"]
+        original = task["original"]
+        seen = set()
+        while True:
+            path = self.root / original / day / "result.json"
+            if not path.exists():
+                return original
+            link = read_progress(path, original).get("successor")
+            if not link:
+                return original
+            successor = self._attempt(link["run_id"])["work"][day]
+            old = revision_binding(original, self.planned, day, task["interval"])
+            if (original in seen or successor["original"] != link["original"]
+                    or any(successor["replaces"][k] != v for k, v in old.items())):
+                raise ValueError("Invalid revision successor")
+            seen.add(original)
+            original = successor["original"]
+
+    def _link_replacement(self, attempt, day):
+        task = attempt["work"][day]
+        prior = task["replaces"]
+        old = prior["run_id"]
+        binding = revision_binding(old, prior["planned_date"], day, prior["interval"])
+        path = self.root / old / day / "result.json"
+        result = read_progress(path, old) if path.exists() else {
+            **binding, "attempt_run_id": attempt["run_id"], "file_status": "incomplete",
+            "latest": {"status": "not_requested"},
+        }
+        link = {"run_id": attempt["run_id"], "original": task["original"]}
+        if (any(result[k] != value for k, value in binding.items())
+                or result.get("successor", link) != link or result["file_status"] != "incomplete"):
+            raise ValueError("Conflicting revision replacement")
+        scope = self.root / task["original"] / "scope.json"
+        if not scope.exists():
+            old_scope = _read_json(self.root / old / "scope.json")
+            if old_scope["planned_date"] != task["planned_date"] or old_scope["targets"].get(day) != task["interval"]:
+                raise ValueError("Conflicting original revision dates")
+            scope.parent.mkdir(exist_ok=True)
+            _checkpoint(scope, {"planned_date": task["planned_date"], "targets": {day: task["interval"]}})
+        if "successor" not in result:
+            save_progress(path, {**result, "successor": link})
+
+    def replace_operation(self, day, evidence):
+        # Persist the forward and backward references before any new source request.
+        original = str(uuid5(UUID(self.run_id), f"lifecycle/{day}"))
+        task = self.attempt["work"][day]
+        task.update(original=original, action="prepare", difference_sha256=None, replaces=evidence)
+        self.attempt["operations"][day] = str(uuid5(UUID(original), day))
+        path = self.directory / "attempt.json"
+        data = {k: v for k, v in self.attempt.items() if k != "sha256"}
+        _checkpoint(path, _signed(data))
+        self.attempt["sha256"] = _sha256(path)
+        self._link_replacement(self.attempt, day)
+        return revision_binding(original, task["planned_date"], day, task["interval"])
+
+    def replacement_evidence(self, day, task):
+        if "retry_replacement" not in task:
+            return task.get("replaces")
+        prior = self._attempt(task["retry_replacement"])["work"][day]
+        if any(prior[k] != task[k] for k in ("original", "planned_date", "interval")):
+            raise ValueError("Replacement retry differs from the confirmed operation")
+        return prior["replaces"]
 
     def _attempt(self, run_id):
         if str(UUID(run_id)) != run_id:
@@ -384,7 +459,7 @@ class RevisionTracking:
         data = _verify(_read_json(path), run_id)
         return {**data, "sha256": _sha256(path)}
 
-    def _load(self):
+    def load_previous(self):
         self.latest, run = _last_runs(self.instance, self.job_name)
         self.latest_started = run.run_id if run else None
         if not run:
@@ -435,7 +510,6 @@ class RevisionTracking:
             self._recover(prior)
 
     def begin(self, targets, config, original, calendar_error=None):
-        self._load()
         work, registration = {}, {}
         if not calendar_error:
             try:
@@ -535,6 +609,9 @@ class RevisionTracking:
         if not (run / "sealed.json").exists():
             if progress.get("failed_step") == "prepare":
                 return progress
+            if "replaces" in task or "retry_replacement" in task:
+                return {**binding, "attempt_run_id": attempt["run_id"], "file_status": "incomplete",
+                        "latest": {"status": "not_requested"}, "failed_step": "prepare", "reason": "interrupted"}
             return None
         record, details = read_preparation(run, self.lake, binding)
         if progress and any(progress.get(k) != v for k, v in details.items()):
@@ -550,7 +627,15 @@ class RevisionTracking:
             return progress
         # Until the original operation has completed its own readback, even a
         # moved candidate is only evidence of a replacement, not a verified day.
-        layers = layer_progress(self.lake, run, record)
+        try:
+            layers = layer_progress(self.lake, run, record)
+        except (history.AdjFactorHistoryRefreshError, OSError):
+            # A different writer may have replaced Silver while this run was
+            # down. Only the recovery operation checks its publication evidence.
+            plan, _ = history.read_sealed_plan(run, self.lake)
+            if plan["lifecycle"] == history._identity(silver_stock_lifecycle_path(self.lake)):
+                raise
+            layers = {"raw": "unconfirmed", "silver": "unconfirmed"}
         return {**binding, **details, "attempt_run_id": attempt["run_id"], "layer_progress": layers,
                 "file_status": "incomplete", "latest": {"status": "not_requested"},
                 "failed_step": "publish", "reason": progress.get("reason", "interrupted")}
@@ -563,6 +648,8 @@ class RevisionTracking:
             self.check_cancel()
             history._parse_day(day)
             task = attempt["work"][day]
+            if "replaces" in task:
+                self._link_replacement(attempt, day)
             path = self.root / run_id / day / "receipt.json"
             if not path.exists():
                 self.verify_pending(day)
@@ -629,6 +716,14 @@ class RevisionTracking:
             nonlocal raw_codes
             if not recovering:
                 return self.sources[index]
+            if result.get("layer_progress", {}).get("raw") == "unconfirmed":
+                # read_preparation checked the sealed response. The current Raw
+                # may have been replaced and cannot establish the original keys.
+                if "differences" not in result:
+                    return set()
+                folder = self.root.parent / "history_refresh" / result["operation_id"] / day
+                source = _read_json((folder / result["differences"]).parent / "source.json")
+                return {row["ts_code"] for row in source["rows"]}
             # A complete comparison covers the old keys except for the missing
             # responses, plus any source-only codes. Both layers were verified above.
             if raw_codes is None:
@@ -672,6 +767,11 @@ class RevisionTracking:
         old = self.pending.get(day)
         now = datetime.now(timezone.utc).isoformat()
         ref = old.get("items") if old else None
+        task = attempt["work"][day]
+        problems = dict((old or {}).get("problems", {}))
+        if "replaces" in task or result.get("failed_step") == "review":
+            problems.pop("publish", None)
+            problems.pop("interrupted", None)
         unverified = result.get("failed_step") == "verify_progress" and bool(old)
         replay = "attempt_run_id" in result and result["attempt_run_id"] != run_id
         if replay or unverified:
@@ -680,7 +780,7 @@ class RevisionTracking:
                 ref = None
             counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
         elif not ref and not result.get("differences") and not result["latest"].get("differences"):
-            problems = _daily_problem(result, old.get("problems", {}) if old else {}, now)
+            problems = _daily_problem(result, problems, now)
             pending = _index([], problems, None)
             counts = {"new": 0, "continued": 0, "resolved": 0, "retained": 0}
         else:
@@ -688,13 +788,12 @@ class RevisionTracking:
                 previous = _rows(db, self._items_path(day, ref), ref["sha256"]) if ref else []
                 previous = [row for row in previous if row["state"] == "open"]
                 opened, closed, counts = _compare_items(
-                    previous, result, self._comparisons(db, result, attempt, recovering), run_id,
+                    previous, result, self._comparisons(db, result, attempt, recovering), run_id, task.get("replaces"),
                 )
                 if opened + closed != previous:
                     ref = _save_items(db, directory, opened + closed)
-                problems = _daily_problem(result, old.get("problems", {}) if old else {}, now)
+                problems = _daily_problem(result, problems, now)
                 pending = _index(opened, problems, ref)
-        task = attempt["work"][day]
         observed_at = [] if replay else [
             _observed(obs) for obs in (result.get("observation"), result["latest"])
             if obs and obs.get("pages") and datetime.fromisoformat(_observed(obs)) >=
@@ -702,7 +801,12 @@ class RevisionTracking:
         ]
         if not replay and not unverified:
             if pending:
-                pending["resume"] = {**task, "difference_sha256": result.get("difference_sha256")}
+                resume = {k: v for k, v in task.items() if k not in ("replaces", "retry_replacement")}
+                if result.get("failed_step") in ("prepare", "review") and (
+                    "replaces" in task or "retry_replacement" in task
+                ):
+                    resume["retry_replacement"] = task.get("retry_replacement", run_id)
+                pending["resume"] = {**resume, "difference_sha256": result.get("difference_sha256")}
             missed = dict((old or {}).get("missed", {}))
             if observed_at:
                 for planned in task["plans"]:
@@ -712,6 +816,7 @@ class RevisionTracking:
             pending = with_missed(pending, missed, now)
         receipt = _signed({
             "run_id": run_id, "result": result, "replay": replay, "before": _digest(old),
+            "replaces": task.get("replaces"),
             "unverified_evidence": unverified,
             "observed_at": observed_at, "plans": task["plans"],
             "recorded_at": now, "pending": pending, "items": ref, "counts": counts,

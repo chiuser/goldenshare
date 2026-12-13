@@ -16,6 +16,10 @@ from orchestrator.defs.adj_factor_revision import (
     source_pages,
 )
 from orchestrator.defs.adj_factor_revision_planning import FIRST_PLANNED_DATE
+from orchestrator.defs.adj_factor_revision_recovery import (
+    UnconfirmedPublication,
+    reconcile_lifecycle,
+)
 from orchestrator.defs.adj_factor_revision_tracking import (
     RevisionTracking,
     layer_progress,
@@ -82,12 +86,14 @@ def _scope(lake, root, config):
     return targets
 
 
-def _prepare(lake, staging, binding, pages, registered, cancel):
+def _prepare(lake, staging, binding, pages, registered, cancel, replaces=None):
     day = binding["day"]
     inputs = {k: history._identity(p) for k, p in history._targets(lake, day).items()}
     revision = {**binding, "inputs": inputs,
                 "calendar": history._identity(silver_trade_calendar_path(lake)),
                 "lifecycle": history._identity(silver_stock_lifecycle_path(lake))}
+    if replaces and any(revision[k] != replaces[k] for k in ("calendar", "inputs")):
+        raise UnconfirmedPublication("changed_replacement_inputs")
     history.prepare_history_refresh(
         lake=lake, staging=staging, operation_id=binding["operation_id"], start=day, end=day,
         pages=pages, registered=registered, revision=revision, cancel=cancel,
@@ -117,13 +123,14 @@ def _recheck(lake, folder, day, layers, pages, observed, cancel):
     return latest
 
 
-def _audit_day(lake, staging, folder, binding, pages, registered, expected_digest, attempt_run_id, cancel):
+def _audit_day(lake, staging, folder, binding, pages, registered, expected_digest, attempt_run_id, cancel,
+               replaces=None):
     day, operation = binding["day"], binding["operation_id"]
     run = staging / "adj_factor" / "history_refresh" / operation
     _check_path(run)
     path = folder / "result.json"
     prior = read_progress(path, binding["run_id"]) if path.exists() else {}
-    if prior and any(prior[key] != value for key, value in binding.items()):
+    if prior and ("successor" in prior or any(prior[key] != value for key, value in binding.items())):
         raise ValueError("Prior revision belongs to another plan")
     if prior.get("file_status") == "verified" and prior["latest"]["status"] == "unverified" and not expected_digest:
         raise ValueError("Recheck requires the original difference digest")
@@ -141,7 +148,7 @@ def _audit_day(lake, staging, folder, binding, pages, registered, expected_diges
         if not (run / "sealed.json").exists():
             if prior.get("file_status") in ("verified", "unchanged") or expected_digest is not None:
                 raise ValueError("Missing sealed evidence for published revision")
-            _prepare(lake, staging, binding, pages, registered, cancel)
+            _prepare(lake, staging, binding, pages, registered, cancel, replaces)
         record, details = read_preparation(run, lake, binding)
         result.update(details)
         if expected_digest is not None and result["difference_sha256"] != expected_digest:
@@ -179,6 +186,8 @@ def _audit_day(lake, staging, folder, binding, pages, registered, expected_diges
             result["latest"] = {"status": "unverified"}
             save_progress(path, result)
             result["latest"] = _recheck(lake, folder, day, layers, pages, result["observation"], cancel)
+    except UnconfirmedPublication:
+        raise
     except Exception as error:
         # A provider or storage failure is scoped to one target. Never persist SDK credentials.
         if prior.get("file_status") in ("verified", "unchanged") and step != "recheck":
@@ -218,6 +227,8 @@ def run_revision(*, lake: Path, staging: Path, run_id: str, config: RevisionConf
     original = config.resume_run_id if config.resume_run_id is not None else run_id
     if str(UUID(original)) != original:
         raise ValueError("Invalid revision run ID")
+    if tracking:
+        tracking.load_previous()
     if tracking and config.resume_run_id and config.target_date:
         original = tracking.resume_original(config.target_date)
     root = staging / "adj_factor" / "revision_audit" / original
@@ -251,11 +262,39 @@ def run_revision(*, lake: Path, staging: Path, run_id: str, config: RevisionConf
         try:
             if tracking:
                 tracking.verify_pending(day)
+                pending = tracking.pending.get(day, {})
+                review = pending.get("problems", {}).get("review")
+                if review and review["original"] != task["original"]:
+                    raise UnconfirmedPublication(review["reason"])
+                prior = pending.get("resume", {})
+                if ("publish" in pending.get("next_steps", []) or "retry_replacement" in prior) and (
+                    task["original"] != prior["original"]
+                ):
+                    raise ValueError("Resume the unfinished publication with its original run")
             if operation_root != root:
                 _check_recovery_scope(lake, operation_root, day, task, work)
+            registered = {day} if is_registered(day) else set()
+            if tracking and registered and task["action"] in ("publish", "resume"):
+                seal = staging / "adj_factor" / "history_refresh" / binding["operation_id"] / "sealed.json"
+                sealed_before = "publish" in pending.get("next_steps", []) or (
+                    review and "retry_replacement" not in task
+                )
+                if sealed_before and not seal.exists():
+                    raise UnconfirmedPublication("missing_original_seal")
+                replaced = reconcile_lifecycle(tracking.instance, lake, staging, binding, cancel)
+                if replaced:
+                    binding = tracking.replace_operation(day, replaced)
+                    operation_root = root.parent / task["original"]
+                    _check_recovery_scope(lake, operation_root, day, task, work)
+                    folder = operation_root / day
+                    _check_path(folder)
             folder.mkdir(exist_ok=True)
-            result = _audit_day(lake, staging, folder, binding, pages,
-                                {day} if is_registered(day) else set(), task["difference_sha256"], run_id, cancel)
+            evidence = tracking.replacement_evidence(day, task) if tracking else None
+            result = _audit_day(lake, staging, folder, binding, pages, registered, task["difference_sha256"],
+                                run_id, cancel, evidence)
+        except UnconfirmedPublication as error:
+            result = {**binding, "attempt_run_id": run_id, "file_status": "blocked",
+                      "latest": {"status": "not_requested"}, "failed_step": "review", "reason": str(error)}
         except (ValueError, OSError) as error:
             if not tracking:
                 raise
