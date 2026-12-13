@@ -93,7 +93,7 @@ def _resume(entry):
     return None
 
 
-def _work(state, due):
+def _work(state, due, targets):
     work = {}
     # One original operation per D. No queue for manual review, blocked checks
     # or outage dates for which no catch-up quota has been established.
@@ -101,8 +101,16 @@ def _work(state, due):
     for day, entry in state.pending.items():
         if action := _resume(entry):
             groups[action][day] = entry["resume"]
+    # The calendar pair still belongs to this plan after interrupted registration,
+    # even when there are no newly due dates. Only other days use the recovery slot.
+    extra_selected = False
     for action, days in groups.items():
-        for day, old in days.items():
+        for day in sorted(days) if state.scheduled else days:
+            if state.scheduled and day not in targets:
+                if extra_selected:
+                    continue
+                extra_selected = True
+            old = days[day]
             planned = old["planned_date"]
             original = old["original"]
             if action == "prepare" and "retry_replacement" in old:
@@ -141,7 +149,7 @@ def plan_revision(state, config, targets, original):
         # A recovered attempt registered its dates before all receipts were written.
         # Continue unfinished steps on a retry, without scheduling the dates again.
         if planned == state.registered_through and state.recovered:
-            return _work(state, {}), {}
+            return _work(state, {}, targets), {}
         return {}, {}
     first = (history._parse_day(state.registered_through) + timedelta(days=1)
              if state.registered_through else history._parse_day(FIRST_PLANNED_DATE))
@@ -161,7 +169,7 @@ def plan_revision(state, config, targets, original):
                 due[day] = interval
             else:
                 registration["missed"].setdefault(day, {})[plan] = interval
-    work = _work(state, due)
+    work = _work(state, due, targets)
     # A fresh response can serve several due comparisons for the same T.
     for day, task in work.items():
         task["plans"].update(state.pending.get(day, {}).get("missed", {}))

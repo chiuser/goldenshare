@@ -347,6 +347,10 @@ def _reference(data):
     return {"run_id": data["run_id"], "sha256": data["sha256"]}
 
 
+class RevisionRequestLimit(RuntimeError):
+    """LLD §30.10 limits a scheduled run to six Tushare requests, including rechecks."""
+
+
 class RevisionTracking:
     """Single writer in the revision job, using that job's own DG output as the confirmed version."""
 
@@ -355,6 +359,8 @@ class RevisionTracking:
         self.lake = lake
         self.run_id = context.run_id
         self.job_name = context.job_name
+        self.scheduled = context.run.tags.get("dagster/schedule_name") == "raw_adj_factor_revision_audit_schedule"
+        self.requests_remaining = 6 if self.scheduled else None
         self.op_name = context.op.name
         self.root = staging / "adj_factor" / "revision_audit"
         self.original = original
@@ -741,7 +747,17 @@ class RevisionTracking:
         # The existing validated comparison supplies all values and timestamps.
         codes = set()
         self.sources.append(codes)
-        for offset, rows in pages(day):
+        # iter_tushare_pages calls the provider once per next(), including on errors.
+        iterator = iter(pages(day))
+        while True:
+            if self.requests_remaining is not None:
+                if not self.requests_remaining:
+                    raise RevisionRequestLimit(day)
+                self.requests_remaining -= 1
+            page = next(iterator, None)
+            if page is None:
+                return
+            offset, rows = page
             codes.update(row.get("ts_code") for row in rows)
             yield offset, rows
 

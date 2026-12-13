@@ -51,9 +51,9 @@ def audit(case, monkeypatch):
     with dg.DagsterInstance.ephemeral(tempdir=str(case["lake"].parent)) as instance:
         instance.add_dynamic_partitions(ADJ_FACTOR_PARTITION_SET, [RECENT, OLDER, FRIDAY])
 
-        def run(planned=PLAN, **extra):
+        def run(planned=PLAN, *, tags=None, **extra):
             result = raw_adj_factor_revision_audit_job.execute_in_process(
-                instance=instance, raise_on_error=False,
+                instance=instance, tags=tags, raise_on_error=False,
                 resources={"lake_root": LakeRootResource(root_path=str(case["lake"])),
                            "tushare": TushareResource(token="isolated")},
                 run_config={"ops": {OP: {"config": {"planned_date": planned, **extra}}}},

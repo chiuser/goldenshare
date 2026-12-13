@@ -1,5 +1,6 @@
-"""Build the disabled revision schedule once an execution time is approved."""
+"""Scheduled stock adjustment factor revisions after the 2026-12-14 handoff."""
 
+from datetime import date
 from pathlib import Path
 
 import dagster as dg
@@ -11,7 +12,9 @@ from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
 from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
 
 
-def build_revision_schedule(cron_schedule: str, *, lake: Path = Path(DEFAULT_LAKE_ROOT)):
+def build_revision_schedule(
+    cron_schedule: str, *, lake: Path = Path(DEFAULT_LAKE_ROOT), start_date: date | None = None,
+):
     @dg.schedule(
         job=raw_adj_factor_revision_audit_job,
         cron_schedule=cron_schedule,
@@ -20,6 +23,8 @@ def build_revision_schedule(cron_schedule: str, *, lake: Path = Path(DEFAULT_LAK
     )
     def raw_adj_factor_revision_audit_schedule(context: dg.ScheduleEvaluationContext):
         planned = context.scheduled_execution_time.astimezone(SHANGHAI).date()
+        if start_date and planned < start_date:
+            return dg.SkipReason(f"{planned} 尚未开始定时复查")
         with _connect(lake) as connection:
             if not revision_targets(connection, lake, planned):
                 return dg.SkipReason(f"{planned} 上交所休市")
@@ -32,3 +37,6 @@ def build_revision_schedule(cron_schedule: str, *, lake: Path = Path(DEFAULT_LAK
         )
 
     return raw_adj_factor_revision_audit_schedule
+
+
+raw_adj_factor_revision_audit_schedule = build_revision_schedule("14 0 * * *", start_date=date(2026, 12, 15))
