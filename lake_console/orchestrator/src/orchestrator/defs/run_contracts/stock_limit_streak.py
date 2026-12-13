@@ -6,7 +6,7 @@ ASSET = "gold_stock_limit_streak"
 DATASET = "stock_limit_streak"
 CHECK = f"{ASSET}_partition_contract_check"
 JOB = f"{ASSET}_update_job"
-FIRST_DAY: date | None = None
+FIRST_DAY: date | None = date(2026, 12, 14)
 DAILY = (
     "silver_stock_daily",
     "silver_stk_limit",

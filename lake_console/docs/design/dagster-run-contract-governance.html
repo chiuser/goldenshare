@@ -517,7 +517,7 @@
     <p>股票收盘封板与连板天梯使用 <code>gold_stock_limit_streak_update_job_sensor</code>。
       通过 <code>build_sensor_tags</code> 登记 <code>goldenshare/sensor_domain=derived_metric</code>、
       <code>goldenshare/sensor_target_layer=gold</code> 和 <code>goldenshare/sensor_role=asset_update</code>。
-      复用股票开市日分区，按资产和日期去重。当前首日留空，默认关闭。
+      复用股票开市日分区，按资产和日期去重。日更和每日审计从 2026-12-14 起适用，传感器默认关闭。
       见<a href="dagster-stock-limit-streak-low-level-design-v1.md">连板天梯低层设计</a>。</p>
     <p>
       Sensor definition tags 用于 Dagster Automation 页面搜索和过滤 sensor，不写入 run records，也不改变 sensor 的触发逻辑。Automation 页面仍按 code location 显示 <code>orchestrator</code> 折叠组；本项目只承诺通过 tags 过滤，不承诺目录式分组。

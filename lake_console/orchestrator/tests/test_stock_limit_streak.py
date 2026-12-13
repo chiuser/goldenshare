@@ -50,7 +50,7 @@ def write(db, path, sql):
     db.sql(sql).write_parquet(str(path))
 
 
-def setup_day(lake, day=DAY, previous=PREV, *, seed=True):
+def setup_day(lake, day=DAY, previous=PREV, *, seed=True, price=19.1, tag="2天2板"):
     root, db = lake
     files = io.input_paths(root, day, previous)
     write(
@@ -76,11 +76,11 @@ def setup_day(lake, day=DAY, previous=PREV, *, seed=True):
     for key, sql in zip(
         c.DAILY,
         [
-            "SELECT '002602.SZ' ts_code,19.1::DOUBLE AS close",
-            "SELECT '002602.SZ' ts_code,19.1::DECIMAL(18,4) up_limit,'STK' asset_type",
+            f"SELECT '002602.SZ' ts_code,{price}::DOUBLE AS close",
+            f"SELECT '002602.SZ' ts_code,{price}::DECIMAL(18,4) up_limit,'STK' asset_type",
             "SELECT '' ts_code,'S' suspend_type,NULL::VARCHAR suspend_timing WHERE false",
             """SELECT '' ts_code,'' AS name,'U' AS "limit" WHERE false""",
-            """SELECT '002602.SZ' ts_code,'ST华通' AS name,unnest(['涨停池','连扳池']) limit_type,'2天2板' tag""",
+            f"""SELECT '002602.SZ' ts_code,'ST华通' AS name,unnest(['涨停池','连扳池']) limit_type,'{tag}' tag""",
         ],
         strict=True,
     ):
@@ -251,6 +251,85 @@ def publish_events(instance, key, day, passed=True):
         checks=[(name, passed) for name in item.check_names],
         legacy_checks=key == "silver_stock_daily",
     )
+
+
+def test_december_handover_and_first_two_open_days(lake, tmp_path, monkeypatch):
+    from dagster._core.test_utils import freeze_time
+
+    from orchestrator.defs.asset_guards import stock_limit_streak as guards
+
+    # LLD §7.1: observed SSE calendar. The two stock rows are synthetic, with
+    # one prior seal on Friday. Neither the price nor the tag is a forecast.
+    root, db = lake
+    assert c.FIRST_DAY == date(2026, 12, 14)
+    prior, first, second = "2026-12-11", "2026-12-14", "2026-12-15"
+    setup_day(lake, first, prior)
+    setup_day(lake, second, first, seed=False, price=20.06, tag="3天3板")
+    write(
+        db,
+        paths.silver_trade_calendar_path(root),
+        """SELECT 'SSE' exchange, d::DATE trade_date, opened is_open FROM (VALUES
+        ('2026-12-11',true),('2026-12-12',false),('2026-12-13',false),
+        ('2026-12-14',true),('2026-12-15',true)) t(d,opened)""",
+    )
+    defs = definitions(root)
+    job = defs.resolve_job_def(c.JOB)
+    calendar = {date(2026, 12, n): n not in (12, 13) for n in range(11, 16)}
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        ctx = SimpleNamespace(
+            instance=instance, resources=SimpleNamespace(**defs.resources)
+        )
+        instance.add_dynamic_partitions(
+            cn_a_stock_trade_days.name, [prior, first, second]
+        )
+        tick = partial(sensor.evaluate_stock_limit_streak, ctx)
+        for day in calendar:
+            key = day.isoformat()
+            at = datetime(2026, 12, day.day, 19, 30, tzinfo=registry.SHANGHAI)
+            audit = next(
+                t
+                for t in registry.targets_for_day(day, calendar)
+                if t.asset_key == c.ASSET
+            )
+            if key not in (first, second):
+                assert audit.requires_update is False
+                assert not tick(at).run_requests
+                continue
+            assert audit.requires_update and audit.partition == key
+            assert audit.deadline_at == datetime(
+                2026, 12, day.day + 1, tzinfo=registry.SHANGHAI
+            )
+            if key == first:
+                assert prior in str(tick(at).skip_reason)
+                with freeze_time(at - timedelta(days=1)):
+                    publish_events(instance, c.ASSET, prior)
+            with freeze_time(at - timedelta(minutes=1)):
+                for asset in c.INPUTS:
+                    if asset != "silver_limit_list_ths":
+                        publish_events(instance, asset, key)
+            if key == second:
+                assert "silver_limit_list_ths" in str(tick(at).skip_reason)
+                at += timedelta(minutes=5)
+            with freeze_time(at - timedelta(seconds=2)):
+                publish_events(instance, "silver_limit_list_ths", key)
+            if key == first:
+                assert not tick(at - timedelta(seconds=1)).run_requests
+            (request,) = tick(at).run_requests
+            assert (request.partition_key, request.run_key) == (key, f"{c.ASSET}:{key}")
+            # The guard reads the system clock independently of Dagster's clock.
+            with freeze_time(at), monkeypatch.context() as clock:
+                clock.setattr(guards, "datetime", SimpleNamespace(now=at.astimezone))
+                run = job.execute_in_process(instance=instance, partition_key=key)
+            (check,) = run.get_asset_check_evaluations()
+            assert run.success and check.passed and check.partition == key
+            assert "均已有通过检查" in str(tick(at + timedelta(minutes=1)).skip_reason)
+            count = 2 if key == first else 3
+            assert db.execute(
+                "SELECT sealed_days,price_limit_days,ladder_days FROM read_parquet(?)",
+                [str(paths.gold_stock_limit_streak_path(root, key))],
+            ).fetchall() == [(count, count, count)]
 
 
 def test_real_job_and_check_binding(lake, tmp_path, monkeypatch):
