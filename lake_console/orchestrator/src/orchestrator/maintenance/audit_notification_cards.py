@@ -15,6 +15,9 @@ TITLES = {
     "unavailable": ("日报暂无法核实", "purple"),
     "recovered": ("已恢复", "green"),
     "combined": ("同日异常汇总", "grey"),
+    "revision_manual_review": ("股票复权因子待人工核实", "blue"),
+    "revision_repair_failed": ("股票复权因子修正失败", "red"),
+    "revision_audit_failed": ("股票复权因子复查失败", "orange"),
 }
 FOLLOW_UP = {
     "overdue": "在本机核对原作业和数据源。",
@@ -24,6 +27,9 @@ FOLLOW_UP = {
     "unavailable": "先核对本机 DG 服务，再查看当日日报。",
     "recovered": "在本机数据审计查看当日复验结果。",
     "combined": "在本机数据审计按业务日和数据集核对。",
+    "revision_manual_review": "在本机数据审计查看股票复权因子历史复查。",
+    "revision_repair_failed": "在本机数据审计核对 Raw、Silver 处理进度。",
+    "revision_audit_failed": "在本机数据审计核对股票复权因子复查进度。",
 }
 REPORT_ASSET = "daily_data_audit_summary_job"
 
@@ -34,13 +40,18 @@ class CardNotice:
     detail: str = ""
     fields: dict[str, str] = field(default_factory=dict)
 
-    def encode(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
+    def encode(self, *, revision=None) -> str:
+        content = asdict(self)
+        if revision is not None:
+            content["revision"] = revision
+        return json.dumps(content, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
     def decode(cls, text: str) -> "CardNotice":
         if text.startswith("{"):
-            return cls(**json.loads(text))
+            content = json.loads(text)
+            content.pop("revision", None)
+            return cls(**content)
         # Recovery batches saved before the layout change already contain their final text.
         subject, _, detail = text.partition("\n")
         return cls(subject, detail)
@@ -88,6 +99,63 @@ def asset_notice(row: dict, kind: str, *, report_time: str = "") -> CardNotice:
         ) if quality.get(key) is not None
     }
     return CardNotice(name, quality["reason"]["message"], fields)
+
+
+_REVISION_STEPS = {
+    "calendar": ("交易日历不完整", "核实交易日历"),
+    "not_run": ("应查未运行", "核实计划执行情况"),
+    "prepare": ("取源或准备失败", "重新取源核对"),
+    "recheck": ("复验请求失败", "补复验"),
+    "interrupted": ("复查中断", "核实中断进度"),
+    "verify_progress": ("提交进度待核实", "核实发布进度"),
+    "checks": ("候选文件检查失败", "核实检查结果"),
+    "publish": ("文件发布失败", "接续文件发布"),
+}
+_REVISION_REASONS = {
+    "source_missing": "源端少返回", "unknown_identity": "股票身份待核实",
+    "lifecycle_conflict": "上市或退市日期冲突", "missing_raw": "Raw 缺少记录",
+    "missing_silver": "Silver 缺少记录", "missing_both": "两层均缺少记录", "value": "复权因子值有差异",
+}
+_LAYERS = {
+    "not_started": "未开始", "prepared": "已准备", "replaced": "已替换待核实",
+    "verified": "已核实", "changed": "已修正", "unchanged": "未改动",
+}
+
+
+def revision_notice(event, row=None):
+    target = "原交易日" if event["scope"] == "target" else "计划复查日"
+    title = f"股票复权因子 · {target} {event['date']}"
+    kind, step = event["kind"], event["step"]
+    count = event["count"]
+    fields = {"最近处理": card_time(event["last_processed_at"]),
+              "涉及股票": "未知" if count is None else f"{count:,} 只"}
+    if event["state"] == "resolved":
+        fields["仍待处理"] = fields.pop("涉及股票")
+        outcome = {
+            "manual_review": "人工核实已完成", "repair_failed": "文件修正已核实", "audit_failed": "复查失败已解除",
+        }[kind]
+        if kind == "manual_review" and "source_missing" in event["reasons"]:
+            if event.get("retained"):
+                outcome = "源端少返回，已按人工决定保留原值"
+            elif row and row.get("retained") and row["last_processed_at"] == event["last_processed_at"]:
+                outcome = f"源端少返回已核实，该日已核定保留 {row['retained']:,} 只"
+        if event["scope"] == "plan":
+            outcome = "计划复查日已核实"
+        return CardNotice(f"{title} · {outcome}", "该类待办已清零。", fields)
+    if kind == "manual_review":
+        reason, action = "需要人工决定", "人工核实"
+    elif kind == "repair_failed":
+        reason, action = _REVISION_STEPS[step if step in {"publish", "checks", "verify_progress"} else "publish"]
+    else:
+        reason, action = _REVISION_STEPS.get(step, ("复查未完成", "核实执行进度"))
+    if step == "recheck" and kind == "audit_failed" and event.get("file_status") == "verified":
+        action = "文件已修正，只需补复验"
+    details = [reason, *(_REVISION_REASONS[r] for r in event["reasons"] if r in _REVISION_REASONS)]
+    if row and row.get("raw") in _LAYERS and row.get("silver") in _LAYERS:
+        details.append(f"Raw {_LAYERS[row['raw']]}，Silver {_LAYERS[row['silver']]}")
+    if event.get("latest_status") == "unverified":
+        details.append("最新源值未核实")
+    return CardNotice(f"{title} · {action}", "。".join(details), fields)
 
 
 def _text(content: str) -> dict:

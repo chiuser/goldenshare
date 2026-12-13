@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 from http.client import IncompleteRead
 from io import BytesIO
+from uuid import uuid4
 
 import dagster as dg
 import pytest
@@ -24,6 +25,7 @@ from orchestrator.maintenance.audit_notification_source import (
     ReportRead,
     validate_report,
 )
+from tests import test_daily_data_audit_adj_factor_revision as producer
 
 DAY = date(2026, 12, 11)
 MONDAY = date(2026, 12, 14)
@@ -530,3 +532,525 @@ def test_dg_reader_separates_missing_from_corrupt_or_unreachable(monkeypatch):
 
     monkeypatch.setattr(source, "_query", failed)
     assert source.read_report(DAY, None).state == "unavailable"
+
+# §14. Isolated DG fixtures use temporary roots, a private instance and the test provider.
+case = producer.case
+audit = producer.audit
+automatic = producer.automatic
+reports = producer.reports
+TUESDAY = date(2026, 12, 15)
+WEDNESDAY = date(2026, 12, 16)
+REVISION = "adj_factor_revision"
+TARGET = "2026-12-11"
+AUDIT = "adj_factor_revision/audit_failed"
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    with closing(open_ledger(tmp_path / "replay.sqlite3")) as db:
+        yield DeliveryLedger(db)
+
+
+def _poll(ledger, latest, *older, directed=None, queried=None, verify=_no_publications):
+    day = date.fromisoformat(latest.report["business_date"])
+    by_date = {date.fromisoformat(s.report["business_date"]): s for s in (latest, *older)}
+    calendar = {**SSE, TUESDAY: True, WEDNESDAY: True}
+
+    def fetch(requested, known):
+        if queried is not None:
+            queried.append((requested, known))
+        snap = by_date.get(requested)
+        if not snap:
+            return ReportRead("not_generated")
+        return ReportRead("unchanged", known) if known == snap.run_id else snap
+
+    return notifications.prepare_round(
+        ledger, datetime.combine(day + timedelta(days=1), NOW.time(), registry.SHANGHAI),
+        MONDAY, lambda _: calendar, fetch, verify_overdue=verify, revision_day=directed,
+    )
+
+
+def _event(day, *, target=TARGET, kind="audit_failed", count=1, hour=10, closed=False, step="recheck"):
+    # Literal fields and times from _notices and _target in daily_data_audit/adj_factor_revision.py.
+    at = f"{day}T{hour:02}:00:00+08:00"
+    return {
+        "scope": "target", "date": target, "kind": kind, "step": step, "state": "resolved" if closed else "open",
+        "count": 0 if closed else count, "first_seen": "2026-12-14T10:00:00+08:00", "last_processed_at": at,
+        "file_status": "verified", "latest_status": "same" if closed else "unverified",
+        "reasons": ["value"], "next_steps": [step], "evidence": {"run_id": str(uuid4()), "sha256": "b" * 64},
+    }
+
+
+def _snapshot(day, version, *events, rows=()):
+    snap = _ready(day, version, *(rows or [_row(day, ETF, "complete")]))
+    snap.report["generated_at"] = f"{day + timedelta(days=1)}T00:{version:02}:00+08:00"
+    receipts = {}
+    for event in events:
+        if event["scope"] == "target":
+            receipts.setdefault(event["date"], []).append(event["evidence"])
+    snap.report[REVISION] = {
+        "version": 1, "status": "not_enabled", "business_date": day.isoformat(),
+        "observed_at": snap.report["generated_at"], "notifications": list(events), "current": [], "pending": [],
+        "totals": dict.fromkeys(("different", "corrected", "review", "repair_failed", "recheck_pending")),
+        "evidence": {"confirmed": {"run_id": str(uuid4()), "sha256": "a" * 64},
+                     "receipts": receipts, "attempts": [], "runs": []},
+    }
+    return snap
+
+
+def test_revision_real_summary_cross_day_recheck_and_receipt(ledger, reports, automatic):
+    _, instance, root, responses, calls = automatic
+    target = producer.RECENT
+    responses[target] = [producer.NEW, RuntimeError("private"), producer.NEW]
+
+    def read(day):
+        report = reports.generate(day)
+        validate_report(report, day)
+        run = instance.get_runs(filters=dg.RunsFilter(job_name=producer.jobs.SUMMARY_JOB), limit=1)[0]
+        return ReportRead("ready", run.run_id, report)
+
+    failed = reports.revise(MONDAY, target_date=target)
+    assert not failed.success
+    before = read(MONDAY)
+    batches = _poll(ledger, before)
+    entries = [m for _, members in batches for m in members if m["asset"] == AUDIT]
+    assert len(entries) == 1 and entries[0]["day"] == "2026-12-03"
+    assert entries[0]["summary_run_id"] == before.run_id
+    assert ledger.tracked_assets(MONDAY.isoformat()).isdisjoint({AUDIT})
+    assert ledger.next_old_day(date(2026, 12, 1), TUESDAY, {MONDAY}) is None
+    # The temporary lake contains no ordinary delivery events. Keep the real large batch,
+    # then exercise the normal pre-send withdrawal for independently published assets.
+    mixed, = batches
+    body = notifications._body("fixture", *mixed, 123)
+    assert len(body) <= feishu.WEBHOOK_BODY_LIMIT
+    assert any("其余" in text for text in _card_text(json.loads(body)["card"], MONDAY))
+
+    def published(_day, _calendar, _now, keys):
+        assert AUDIT not in keys and keys
+        return keys
+
+    alarm, = _poll(ledger, before, verify=published)
+    assert alarm[0]["id"] == mixed[0]["id"] and [m["asset"] for m in alarm[1]] == [AUDIT]
+    cards = _deliver(ledger, [alarm])
+    text = " ".join(t for c in cards for t in _card_text(c, MONDAY))
+    assert "文件已修正，只需补复验" in text and "原交易日 2026-12-03" in text
+    assert not any(x in text for x in ("private", failed.run_id, before.run_id, "sha256", producer.samples.CATL))
+    carry = read(TUESDAY)
+    assert not _poll(ledger, carry, before, verify=published)
+    digest = json.loads((root / failed.run_id / target / "receipt.json").read_bytes())["result"]["difference_sha256"]
+    assert reports.revise(TUESDAY, target_date=target, resume_run_id=failed.run_id, difference_sha256=digest).success
+    after = read(TUESDAY)
+    recovery, = _poll(ledger, after, before, verify=published)
+    assert recovery[0]["day"] == TUESDAY.isoformat() and recovery[0]["category"] == "recovery"
+    assert recovery[1][0]["issue_id"] == entries[0]["issue_id"]
+    assert recovery[1][0]["summary_run_id"] == after.run_id
+    card, = _deliver(ledger, [recovery])
+    assert "复查失败已解除" in " ".join(_card_text(card, TUESDAY))
+    assert not _poll(ledger, after, before, verify=published)
+    assert calls == [target] * 3
+
+
+def test_revision_quantity_decreases_then_recovers_with_other_date_still_open(ledger):
+    first = _snapshot(MONDAY, 1, _event(MONDAY, count=2))
+    alarm, = _poll(ledger, first)
+    issue_id = alarm[1][0]["issue_id"]
+    card, = _deliver(ledger, [alarm])
+    assert "2 只" in _card_text(card, MONDAY)
+    smaller = _snapshot(TUESDAY, 2, _event(TUESDAY))
+    assert not _poll(ledger, smaller, first)
+    saved = ledger.revision_issue(TARGET, AUDIT)
+    assert saved["id"] == issue_id and saved["summary_run_id"] == smaller.run_id
+    assert json.loads(saved["text"])["revision"]["count"] == 1
+    assert "2 只" in json.loads(saved["text"])["fields"].values()
+    after = _snapshot(TUESDAY, 3, _event(TUESDAY, closed=True, hour=11), _event(TUESDAY, target="2026-11-24"))
+    batches = _poll(ledger, after, first)
+    assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
+        "alerts": ["2026-11-24"], "recovery": [TARGET],
+    }
+    assert len(_deliver(ledger, batches)) == 2
+    assert not _poll(ledger, smaller, first)
+    assert not ledger.current_issue(TARGET, AUDIT)
+
+
+def test_revision_group_order_retain_and_mixed_asset_withdrawal(ledger):
+    manual = dict(_event(MONDAY, kind="manual_review", step="review"), reasons=["source_missing"])
+    failure = _event(MONDAY, step="prepare", count=None)
+    gap = _row(MONDAY, ETF, "gap")
+    first = _snapshot(MONDAY, 1, manual, failure, rows=[gap])
+    alarm, = _poll(ledger, first)
+    assert [m["kind"] for m in alarm[1]] == ["gap", "revision_audit_failed", "revision_manual_review"]
+    later = _snapshot(MONDAY, 2, manual, _event(MONDAY, hour=11, closed=True), rows=[gap])
+    updated, = _poll(ledger, later)
+    assert updated[0]["id"] == alarm[0]["id"]
+    assert [m["kind"] for m in updated[1]] == ["gap", "revision_manual_review"]
+    card, = _deliver(ledger, [updated])
+    assert "股票复权因子待人工核实" in " ".join(_card_text(card, MONDAY))
+    retained = dict(_event(MONDAY, kind="manual_review", step="review", closed=True, hour=12),
+                    retained=True, reasons=["source_missing"], file_status="not_requested", latest_status="not_requested")
+    recovery, = _poll(ledger, _snapshot(MONDAY, 3, retained, rows=[gap]))
+    card, = _deliver(ledger, [recovery])
+    text = " ".join(_card_text(card, MONDAY))
+    assert "按人工决定保留原值" in text and "一致" not in text
+    assert len(ledger.open_revisions()) == 0
+
+@pytest.mark.parametrize("defect", ["old", "version", "date", "count", "evidence", "status", "unverified", "missing"])
+def test_revision_bad_or_absent_proof_holds_pending_and_preserves_ordinary_alerts(ledger, defect):
+    first = _snapshot(MONDAY, 1, _event(MONDAY))
+    batch, = _poll(ledger, first)
+    invalid = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True), rows=[_row(TUESDAY, ETF, "gap")])
+    section = invalid.report[REVISION]
+    if defect == "old":
+        del invalid.report[REVISION]
+    elif defect == "version":
+        section["version"] = 2
+    elif defect == "date":
+        section["business_date"] = MONDAY.isoformat()
+    elif defect == "count":
+        section["notifications"][0]["count"] = False
+    elif defect == "evidence":
+        section["evidence"]["receipts"] = {}
+    elif defect == "status":
+        section["status"] = "unavailable"
+    elif defect == "unverified":
+        section["notifications"][0]["state"] = "unverified"
+    else:
+        section["notifications"] = []
+    ordinary, = _poll(ledger, invalid, first)
+    assert ordinary[1][0]["asset"] == ETF and len(ordinary[1]) == 1
+    assert ledger.status(batch[0]["id"])["status"] == "pending"
+    assert ledger.current_issue(TARGET, AUDIT)["summary_run_id"] == first.run_id
+
+
+def test_revision_old_batch_uses_latest_run_and_original_retry_limit(ledger):
+    first = _snapshot(MONDAY, 1, _event(MONDAY, count=2))
+    alarm, = _poll(ledger, first)
+    _deliver(ledger, [alarm], CardReceipt("retryable", 11232))
+    current = _snapshot(TUESDAY, 2, _event(TUESDAY))
+    queried = []
+    retry, = _poll(ledger, current, first, queried=queried)
+    assert queried == [(TUESDAY, None), (MONDAY, None)]
+    assert retry[0]["id"] == alarm[0]["id"] and retry[0]["day"] == MONDAY.isoformat()
+    assert retry[1][0]["summary_run_id"] == current.run_id
+    card, = _deliver(ledger, [retry], CardReceipt("retryable", 11232))
+    assert "1 只" in _card_text(card, MONDAY)
+    assert ledger.status(retry[0]["id"])["status"] == "rejected"
+    assert not _poll(ledger, _snapshot(TUESDAY, 3, _event(TUESDAY, closed=True)), first)
+
+
+def test_revision_indeterminate_after_exit_cannot_send_or_recover(ledger):
+    initial = _snapshot(MONDAY, 1, _event(MONDAY))
+    alarm, = _poll(ledger, initial)
+
+    def exit_after_send(*_args):
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        notifications.deliver_round(ledger, [alarm], "unused", "fixture", send=exit_after_send)
+    assert not _poll(ledger, initial)
+    assert ledger.status(alarm[0]["id"])["status"] == "indeterminate"
+    assert not _poll(ledger, _snapshot(MONDAY, 2, _event(MONDAY, closed=True, hour=11)))
+    assert not ledger.open_revisions()
+
+
+def test_revision_directed_old_day_only_resolves_with_latest_report(ledger):
+    initial = _snapshot(MONDAY, 1, _event(MONDAY))
+    _deliver(ledger, _poll(ledger, initial))
+    skipped = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True), _event(TUESDAY, target="2026-11-24"))
+    latest = _snapshot(WEDNESDAY, 3)
+    assert not _poll(ledger, latest, skipped)  # ETF-only read cannot release stock revisions.
+    assert ledger.current_issue(TARGET, AUDIT)
+    broken = _snapshot(WEDNESDAY, 4)
+    del broken.report[REVISION]
+    assert not _poll(ledger, broken, skipped, directed=TUESDAY)
+    assert ledger.current_issue(TARGET, AUDIT)
+    seen = []
+    found, = _poll(ledger, _snapshot(WEDNESDAY, 5), skipped, directed=TUESDAY, queried=seen)
+    assert seen == [(WEDNESDAY, None), (TUESDAY, None)]
+    assert found[0]["category"] == "recovery" and found[0]["day"] == TUESDAY.isoformat()
+    assert not ledger.open_revisions() and found[1][0]["summary_run_id"] == skipped.run_id
+    retried, = _poll(ledger, _snapshot(WEDNESDAY, 5), skipped)
+    assert retried[0]["id"] == found[0]["id"]
+    _deliver(ledger, [retried])
+    assert not _poll(ledger, _snapshot(WEDNESDAY, 5), skipped, directed=TUESDAY)
+
+
+def test_revision_prior_close_cannot_override_a_current_failure(ledger):
+    first = _snapshot(MONDAY, 1, _event(MONDAY))
+    alarm, = _poll(ledger, first)
+    _deliver(ledger, [alarm])
+    old = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True))
+    active = _snapshot(WEDNESDAY, 3, _event(WEDNESDAY))
+    assert not _poll(ledger, active, old, directed=TUESDAY)
+    assert ledger.current_issue(TARGET, AUDIT)["id"] == alarm[1][0]["issue_id"]
+
+
+def test_revision_recurrence_supersedes_unsent_recovery_and_replayed_alert(ledger):
+    initial = _snapshot(MONDAY, 1, _event(MONDAY))
+    alarm, = _poll(ledger, initial)
+    _deliver(ledger, [alarm])
+    settled = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True))
+    recovery, = _poll(ledger, settled, initial)
+    stale = _snapshot(TUESDAY, 3, *initial.report[REVISION]["notifications"])
+    assert not _poll(ledger, stale, initial)
+    reopened = _snapshot(WEDNESDAY, 4, _event(WEDNESDAY))
+    next_alarm, = _poll(ledger, reopened, settled)
+    assert next_alarm[1][0]["issue_id"] != alarm[1][0]["issue_id"]
+    assert ledger.status(recovery[0]["id"])["status"] == "canceled"
+    _deliver(ledger, [next_alarm])
+    assert not _poll(ledger, reopened, settled)
+
+
+def test_revision_resolution_before_first_observation_and_same_day_recurrence(ledger):
+    first = _snapshot(MONDAY, 1, _event(MONDAY, closed=True, hour=11))
+    assert not _poll(ledger, first)
+    alarm, = _poll(ledger, _snapshot(MONDAY, 2, _event(MONDAY, hour=12)))
+    _deliver(ledger, [alarm])
+    again = _snapshot(MONDAY, 3, _event(MONDAY, closed=True, hour=13), _event(MONDAY, hour=14))
+    next_alarm, = _poll(ledger, again)
+    assert next_alarm[1][0]["issue_id"] != alarm[1][0]["issue_id"]
+    assert next_alarm[0]["category"] == "alerts"
+    _deliver(ledger, [next_alarm])
+    assert not _poll(ledger, _snapshot(MONDAY, 4, *again.report[REVISION]["notifications"]))
+
+
+def test_revision_rollback_and_never_sent_withdrawal(ledger, monkeypatch):
+    first = _snapshot(MONDAY, 1, _event(MONDAY))
+    queue = ledger.queue
+
+    def interrupt(*args):
+        queue(*args)
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "queue", interrupt)
+        with pytest.raises(InterruptedError):
+            _poll(ledger, first)
+    assert not ledger.open_revisions() and not ledger.review(MONDAY.isoformat())
+    alarm, = _poll(ledger, first)
+    settled = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True))
+    assert not _poll(ledger, settled, first)
+    assert ledger.status(alarm[0]["id"])["status"] == "canceled"
+    assert not ledger.open_revisions() and not ledger.pending_revisions()
+
+def test_revision_real_plan_calendar_resolves_separately_from_two_target_dates(ledger, reports, case, automatic):
+    # Missing 26 Nov prevents the 14 Dec plan from identifying either date.
+    producer.samples.calendar(case["lake"], date(2026, 12, 23), exclude=[date(2026, 11, 26)])
+    assert not reports.revise(MONDAY, "2026-12-14", first_planned_date="2026-12-14").success
+    first = ReportRead("ready", "plan", reports.generate(MONDAY))
+    published = lambda _day, _cal, _now, keys: keys
+    alarm, = _poll(ledger, first, verify=published)
+    card, = _deliver(ledger, [alarm])
+    assert "计划复查日 2026-12-14" in " ".join(_card_text(card, MONDAY))
+    assert "未知" in _card_text(card, MONDAY)
+    producer.samples.calendar(case["lake"], date(2026, 12, 23))
+    automatic[3][TARGET] = [RuntimeError("offline")]
+    assert not reports.revise(TUESDAY, "2026-12-14", first_planned_date="2026-12-14").success
+    after = ReportRead("ready", "two-targets", reports.generate(TUESDAY))
+    batches = _poll(ledger, after, first, verify=published)
+    assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
+        "recovery": ["2026-12-14"], "alerts": [TARGET],
+    }
+    assert ledger.current_issue(TARGET, AUDIT)["id"] != alarm[1][0]["issue_id"]
+    assert len(_deliver(ledger, batches)) == 2
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_revision_plan_moves_only_when_a_single_target_is_bound(ledger, existing):
+    # One confirmed target for an earlier plan, based on the DG calendar and receipt formats.
+    plan = dict(_event(MONDAY, target=MONDAY.isoformat(), step="calendar", count=None),
+                scope="plan", reasons=[], next_steps=["calendar"])
+    initial = _snapshot(MONDAY, 1, plan, *([_event(MONDAY)] if existing else []))
+    initial.report[REVISION]["evidence"]["confirmed"] = plan["evidence"]
+    _deliver(ledger, _poll(ledger, initial))
+    issue = ledger.current_issue(MONDAY.isoformat(), REVISION + "/plan/calendar")
+    active = ledger.current_issue(TARGET, AUDIT) if existing else issue
+    assert not _poll(ledger, _snapshot(MONDAY, 2))
+    assert ledger.current_issue(MONDAY.isoformat(), REVISION + "/plan/calendar")
+    final = dict(plan, state="resolved", count=0, evidence={"run_id": str(uuid4()), "sha256": "c" * 64})
+    pending = _event(TUESDAY, step="prepare", count=None)
+    pending["evidence"]["run_id"] = final["evidence"]["run_id"]
+    mapped = _snapshot(TUESDAY, 3, final, pending)
+    section = mapped.report[REVISION]
+    section["evidence"].update(confirmed=final["evidence"], runs=[final["evidence"]["run_id"]], attempts=[{
+        "run_id": final["evidence"]["run_id"], "at": "2026-12-15T10:00:00+08:00", "status": "FAILURE",
+        "failed_step": "prepare", "planned_date": "2026-12-14", "processing_date": "2026-12-15",
+    }])
+    section["current"] = [{
+        **section["totals"], "trade_date": TARGET, "planned_dates": ["2026-12-14"],
+        "history": [{"confirmed": True, "manual": False, "planned_dates": ["2026-12-14"]}],
+    }]
+    assert not _poll(ledger, mapped, initial)
+    assert not ledger.current_issue(MONDAY.isoformat(), REVISION + "/plan/calendar")
+    assert ledger.current_issue(TARGET, AUDIT)["id"] == active["id"]
+    assert ledger.last_accepted_kind(issue["id"]) == "revision_audit_failed"
+
+
+def test_revision_ordinary_waiting_and_automatic_correction_silent(ledger, reports, automatic):
+    automatic[3][producer.RECENT] = [producer.NEW, producer.NEW]
+    assert reports.revise(MONDAY, target_date=producer.RECENT).success
+    actual = reports.generate(MONDAY)
+    assert actual[REVISION]["totals"]["corrected"] == 1
+    assert not _poll(ledger, ReportRead("ready", "auto", actual), verify=lambda *args: args[-1])
+    waiting = _snapshot(MONDAY, 2)
+    waiting.report[REVISION]["status"] = "running"
+    waiting.report[REVISION]["totals"]["recheck_pending"] = 1
+    assert not _poll(ledger, waiting)
+
+
+def test_revision_missed_regular_plan_alert_only_when_due(ledger, reports, case, automatic):
+    calendar = producer.jobs.read_calendar(case["lake"], MONDAY)
+    at = datetime(2026, 12, 15, 1, tzinfo=registry.SHANGHAI)
+    for version, due in enumerate((False, None, True), start=1):
+        skipped = _snapshot(MONDAY, version)
+        skipped.report[REVISION] = producer.revision.revision_report(
+            automatic[1], case["lake"], MONDAY, calendar, at, due=due,
+        )
+        if not due:
+            assert not _poll(ledger, skipped)
+    alert, = _poll(ledger, skipped)
+    card, = _deliver(ledger, [alert])
+    assert "应查未运行" in _card_text(card, MONDAY)
+
+
+def test_revision_repair_then_recheck_failure_and_proven_group_recovery(ledger):
+    problem = dict(_event(MONDAY, kind="repair_failed", step="publish"), file_status="incomplete")
+    first = _snapshot(MONDAY, 1, problem)
+    card, = _deliver(ledger, _poll(ledger, first))
+    assert "文件发布失败" in " ".join(_card_text(card, MONDAY))
+    repaired = dict(_event(MONDAY, hour=11, kind="repair_failed", step="publish", closed=True),
+                    latest_status="unverified")
+    outcome = _snapshot(MONDAY, 2, repaired, _event(MONDAY, hour=11))
+    batches = _poll(ledger, outcome)
+    sent = {_title(card): " ".join(_card_text(card, MONDAY)) for card in _deliver(ledger, batches)}
+    assert "文件修正已核实" in sent["已恢复"] and "复验通过" not in sent["已恢复"]
+    assert "文件已修正，只需补复验" in sent["股票复权因子复查失败"]
+
+def test_revision_preview_only_open_groups_and_no_ledger(tmp_path):
+    path = tmp_path / "summary.json"
+    data = _snapshot(MONDAY, 1, _event(MONDAY, closed=True), _event(MONDAY, target="2026-11-24")).report
+    path.write_text(json.dumps(data))
+    card, = notifications._preview(path, lambda _: SSE)
+    text = " ".join(_card_text(card, MONDAY))
+    assert "2026-11-24" in text and "2026-12-11" not in text
+    data[REVISION]["notifications"].pop()
+    path.write_text(json.dumps(data))
+    assert not notifications._preview(path, lambda _: SSE)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_revision_count_unknown_and_confirmed_file_progress_do_not_change_daily_readiness(ledger):
+    data = _snapshot(MONDAY, 1, _event(MONDAY, count=None, kind="repair_failed", step="publish"))
+    group, = data.report[REVISION]["notifications"]
+    group.update(file_status="incomplete", latest_status="not_requested")
+    data.report[REVISION]["current"] = [{
+        **data.report[REVISION]["totals"], "trade_date": TARGET, "planned_dates": ["2026-12-14"],
+        "raw": "replaced", "silver": "not_started",
+    }]
+    card, = _deliver(ledger, _poll(ledger, data))
+    text = " ".join(_card_text(card, MONDAY))
+    assert "Raw 已替换待核实，Silver 未开始" in text and "未知" in text
+    assert not ledger.tracked_assets(MONDAY.isoformat())
+
+
+def test_revision_only_releases_confirmed_latest_or_positive_directed_evidence(ledger):
+    alarm, = _poll(ledger, _snapshot(MONDAY, 1, _event(MONDAY)))
+    _deliver(ledger, [alarm])
+    no_change = _snapshot(TUESDAY, 2, _event(TUESDAY, target="2026-11-24"))
+    new, = _poll(ledger, no_change)
+    assert new[1][0]["day"] == "2026-11-24"
+    _deliver(ledger, [new])
+    newer = _snapshot(TUESDAY, 3, _event(TUESDAY, hour=12))
+    assert not _poll(ledger, newer)
+    stale = _snapshot(TUESDAY, 4, _event(TUESDAY, hour=11, closed=True))
+    assert not _poll(ledger, stale)
+    assert ledger.current_issue(TARGET, AUDIT)["summary_run_id"] == newer.run_id
+    assert len(ledger.open_revisions()) == 2
+
+
+def test_revision_queued_recovery_survives_ledger_reopen(tmp_path):
+    path = tmp_path / "resume.sqlite3"
+    first = _snapshot(MONDAY, 1, _event(MONDAY))
+    cleared = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True))
+    with closing(open_ledger(path)) as db:
+        ledger = DeliveryLedger(db)
+        _deliver(ledger, _poll(ledger, first))
+        saved, = _poll(ledger, cleared, first)
+    with closing(open_ledger(path)) as db:
+        ledger = DeliveryLedger(db)
+        retried, = _poll(ledger, cleared, first)
+        assert retried[0]["id"] == saved[0]["id"]
+        _deliver(ledger, [retried])
+        assert not _poll(ledger, cleared, first)
+        assert ledger.status(saved[0]["id"])["attempts"] == 1
+
+def test_revision_four_day_query_and_transaction_budget(ledger, monkeypatch):
+    # Latest, ETF, month end and a designated older report. Only the latest opens alerts.
+    month = date(2026, 11, 30)
+    cal = {**SSE, TUESDAY: True, WEDNESDAY: True, month: True}
+    snaps = {day: _snapshot(day, 1, _event(day, target=day.isoformat())) for day in (MONDAY, TUESDAY, WEDNESDAY)}
+    snaps[month] = _snapshot(month, 1)
+    ids = {snap.run_id: snap for snap in snaps.values()}
+    runs, outputs, sql = [], [], []
+
+    def query(document, variables, deadline):
+        if document == source._RUNS:
+            day = date.fromisoformat(variables["filter"]["tags"][0]["value"])
+            runs.append((day, deadline))
+            return {"runsOrError": {"__typename": "Runs", "results": [{"runId": snaps[day].run_id}]}}
+        assert document == source._OUTPUT
+        outputs.append((variables["id"], deadline))
+        report = ids[variables["id"]].report
+        return {"logsForRun": {"events": [{
+            "stepKey": "generate_data_audit_summary",
+            "metadataEntries": [{"label": "data_audit_summary", "jsonString": json.dumps(report)}],
+        }]}}
+
+    monkeypatch.setattr(source, "_query", query)
+    ledger.conn.set_trace_callback(sql.append)
+    now = datetime(2026, 12, 17, 0, 10, tzinfo=registry.SHANGHAI)
+    selections = notifications.prepare_round(
+        ledger, now, month, lambda _: cal, revision_day=MONDAY,
+        verify_overdue=lambda *_: pytest.fail("No publication lookup for stock revisions"),
+    )
+    assert [day for day, _ in runs] == [WEDNESDAY, TUESDAY, month, MONDAY]
+    assert [(snaps[d].run_id, deadline) for d, deadline in runs] == outputs
+    assert len(selections) == len(ledger.open_revisions()) == 1
+    assert selections[0][1][0]["day"] == WEDNESDAY.isoformat()
+    assert len(_deliver(ledger, selections)) == 1
+    assert sql.count("COMMIT") == 3
+
+def test_revision_retained_stocks_are_not_reported_as_source_matches(ledger, reports, automatic, case):
+    decisions = producer.decisions
+    decisions.historical(case, automatic)
+    assert reports.revise(MONDAY, "2026-12-14", first_planned_date="2026-12-14").success
+    target = decisions.NOV20
+    path = producer.samples.silver_stock_suspend_daily_path(case["lake"], target)
+    path.rename(path.with_suffix(".unavailable"))
+    reports.revise(MONDAY, "2026-12-10", hour=13, target_date=target)
+    partial = ReportRead("ready", "partial", reports.generate(MONDAY))
+    card, = _deliver(ledger, _poll(ledger, partial, verify=lambda *args: args[-1]))
+    assert "5 只" in _card_text(card, MONDAY)
+    decisions.suspension(case, day=target, codes=decisions.HALTED)
+    assert reports.revise(TUESDAY, "2026-12-10", target_date=target).success
+    done = ReportRead("ready", "complete", reports.generate(TUESDAY))
+    restored, = _deliver(ledger, _poll(ledger, done, partial, verify=lambda *args: args[-1]))
+    text = " ".join(_card_text(restored, TUESDAY))
+    assert "该日已核定保留 10 只" in text and "一致" not in text
+
+@pytest.mark.parametrize("same_receipt", [True, False])
+def test_revision_cross_day_pending_card_only_carries_layers_for_the_same_receipt(ledger, same_receipt):
+    original = _event(MONDAY)
+    first = _snapshot(MONDAY, 1, original)
+    first.report[REVISION]["current"] = [{
+        **first.report[REVISION]["totals"], "trade_date": TARGET, "planned_dates": ["2026-12-14"],
+        "raw": "changed", "silver": "unchanged",
+    }]
+    pending, = _poll(ledger, first)
+    later = _snapshot(TUESDAY, 2, original if same_receipt else _event(TUESDAY))
+    if same_receipt:
+        later.report[REVISION]["evidence"]["receipts"] = {}
+        later.report[REVISION]["pending"] = [{"trade_date": TARGET, "planned_dates": ["2026-12-14"], "count": 1}]
+    resumed, = _poll(ledger, later, first)
+    assert resumed[0]["id"] == pending[0]["id"]
+    card, = _deliver(ledger, [resumed])
+    assert ("Raw 已修正，Silver 未改动" in " ".join(_card_text(card, MONDAY))) is same_receipt

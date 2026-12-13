@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import HTTPException
@@ -9,6 +10,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 from urllib import request
+from uuid import UUID
 
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -143,6 +145,130 @@ def validate_report(report: dict, day: date) -> None:
                 raise TypeError("Invalid audit component reason")
             if component["status"] not in {"complete", "gap", "pending", "not_applicable"}:
                 raise ValueError("Unknown audit component status")
+
+
+def _valid_ref(ref):
+    return (isinstance(ref, dict) and str(UUID(ref["run_id"])) == ref["run_id"]
+            and re.fullmatch("[0-9a-f]{64}", ref["sha256"]))
+
+
+def _count(value):
+    if value is not None and (type(value) is not int or value < 0):
+        raise ValueError("Invalid revision count")
+
+
+def _validate_revision(section, day):
+    if (type(section["version"]) is not int or section["version"] != 1 or section["business_date"] != day
+            or section["status"] not in {"not_enabled", "not_due", "not_run", "running", "complete", "incomplete"}):
+        raise ValueError("Unverified revision report")
+    _timestamp(section["observed_at"])
+    evidence = section["evidence"]
+    confirmed = evidence["confirmed"]
+    if confirmed is not None and not _valid_ref(confirmed):
+        raise ValueError("Invalid revision reference")
+    if not all(isinstance(section[key], list) for key in ("current", "pending", "notifications")):
+        raise TypeError("Invalid revision groups")
+    counts = ("different", "corrected", "review", "repair_failed", "recheck_pending")
+    for key in counts:
+        _count(section["totals"][key])
+    for row in section["current"]:
+        for key in counts:
+            _count(row[key])
+        if "retained" in row:
+            _count(row["retained"])
+            _timestamp(row["last_processed_at"])
+    for row in section["current"] + section["pending"]:
+        if row["trade_date"] is not None:
+            date.fromisoformat(row["trade_date"])
+        if not isinstance(row["planned_dates"], list):
+            raise TypeError("Missing planned dates")
+        for plan in row["planned_dates"]:
+            date.fromisoformat(plan)
+        for event in row.get("history", []):
+            if type(event["confirmed"]) is not bool or type(event["manual"]) is not bool:
+                raise ValueError("Invalid processing evidence")
+            for plan in event["planned_dates"]:
+                date.fromisoformat(plan)
+        for layer in ("raw", "silver"):
+            if layer in row and not isinstance(row[layer], str):
+                raise TypeError("Invalid layer progress")
+    pending = {row["trade_date"] for row in section["pending"]}
+    for row in section["pending"]:
+        _count(row["count"])
+    if (not isinstance(evidence["receipts"], dict) or not isinstance(evidence["runs"], list)
+            or not all(isinstance(r, str) for r in evidence["runs"])):
+        raise TypeError("Invalid revision references")
+    for target, refs in evidence["receipts"].items():
+        date.fromisoformat(target)
+        if not isinstance(refs, list) or not all(_valid_ref(ref) for ref in refs):
+            raise ValueError("Invalid target receipts")
+    attempts = {attempt["run_id"]: attempt for attempt in evidence["attempts"]}
+    for attempt in attempts.values():
+        _timestamp(attempt["at"])
+        if attempt["planned_date"] is not None:
+            date.fromisoformat(attempt["planned_date"])
+        if not isinstance(attempt["status"], str):
+            raise TypeError("Invalid revision attempt")
+    _validate_groups(section, attempts, pending)
+
+
+def _validate_groups(section, attempts, pending):
+    evidence = section["evidence"]
+    confirmed = evidence["confirmed"]
+    for notice in section["notifications"]:
+        scope, target, kind = notice["scope"], notice["date"], notice["kind"]
+        date.fromisoformat(target)
+        state, count, step, ref = notice["state"], notice["count"], notice["step"], notice["evidence"]
+        _count(count)
+        if (scope not in {"plan", "target"} or kind not in {"manual_review", "repair_failed", "audit_failed"}
+                or step not in {None, "prepare", "recheck", "publish", "checks", "calendar", "interrupted",
+                                "verify_progress", "review", "not_run"}
+                or (scope == "plan" and step not in {"calendar", "interrupted", "not_run"})
+                or state not in {"open", "unverified", "resolved"}
+                or (state == "resolved" and count != 0) or (state == "open" and count == 0)
+                or not isinstance(notice["reasons"], list) or not isinstance(notice["next_steps"], list)
+                or not all(isinstance(k, str) for k in notice["reasons"] + notice["next_steps"])
+                or type(notice.get("retained", False)) is not bool):
+            raise ValueError("Invalid revision notice")
+        for key in ("first_seen", "last_processed_at"):
+            _timestamp(notice[key])
+        if datetime.fromisoformat(notice["first_seen"]) > datetime.fromisoformat(notice["last_processed_at"]):
+            raise ValueError("Invalid revision chronology")
+        if state == "unverified":
+            continue
+        if scope == "target":
+            receipts = evidence["receipts"].get(target, [])
+            # Carried issues retain their original receipt, outside today's work.
+            carried = state == "open" and target in pending and confirmed and not receipts
+            if not _valid_ref(ref) or not (ref in receipts or carried):
+                raise ValueError("Missing stock date evidence")
+            if state == "resolved" and not confirmed:
+                raise ValueError("Unconfirmed resolution")
+            if state == "open" and not confirmed and step != "interrupted":
+                raise ValueError("Unconfirmed alert")
+        elif scope == "plan" and kind == "audit_failed" and step in {"calendar", "not_run", "interrupted"}:
+            if step == "not_run" and state == "open":
+                if section["status"] != "not_run" or target != section["business_date"]:
+                    raise ValueError("Missing regular obligation")
+            elif step == "interrupted" and state == "open":
+                if attempts[ref["run_id"]]["failed_step"] != step:
+                    raise ValueError("Missing interrupted attempt")
+            elif not _valid_ref(ref) or (state == "resolved" and ref != confirmed):
+                raise ValueError("Missing plan confirmation")
+        else:
+            raise ValueError("Unknown revision scope")
+
+
+def read_revision(report):
+    """A broken optional section cannot suppress ordinary delivery findings."""
+    section = report.get("adj_factor_revision")
+    if section is None:
+        return None
+    try:
+        _validate_revision(section, report["business_date"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return section
 
 
 def _query(query: str, variables: dict, deadline: float) -> dict:

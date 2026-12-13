@@ -48,6 +48,11 @@ from orchestrator.maintenance.audit_notification_ledger import (
     delivery_category,
     open_ledger,
 )
+from orchestrator.maintenance.audit_notification_revision import (
+    PREFIX,
+    RevisionRound,
+    preview_revisions,
+)
 from orchestrator.maintenance.audit_notification_source import (
     read_overdue_publications,
     read_report,
@@ -60,7 +65,7 @@ _PRIORITY = {"overdue": 0, "gap": 1, "manual_review": 2}
 _LOG = logging.getLogger(__name__)
 
 
-def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict) -> dict:
+def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict, revision_day=None) -> dict:
     if today - timedelta(days=1) not in calendar:
         _LOG.warning("交易日历缺少 %s，无法确定本轮业务日期", today - timedelta(days=1))
         return {}
@@ -74,7 +79,10 @@ def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict) ->
         review = ledger.review(month_end.isoformat())
         if month_end != previous and (review is None or not review["month_complete"]):
             scopes.setdefault(month_end, set()).add(INDEX_WEIGHT_ASSET)
-    old = ledger.next_old_day(start, today, set(scopes))
+    if revision_day and previous and start <= revision_day < previous and revision_day not in scopes:
+        old = revision_day
+    else:
+        old = ledger.next_old_day(start, today, set(scopes))
     if old is not None:
         scopes[old] = set()
     return scopes
@@ -134,13 +142,21 @@ def _report_finding(ledger, day, snapshot, now, review, scoped):
     return snapshot.state, CardNotice(subject, snapshot.diagnosis, fields)
 
 
-def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
+def _delivery_members(ledger, day, findings, timestamp, run_id, revisions, *, select):
     """Check pending members before releasing slots or choosing this round's sends."""
     eligible = {}
     for batch in ledger.batches(day):
         ready = []
         held = False
         for member in ledger.members(batch["id"]):
+            if member["asset"].startswith(PREFIX):
+                verified = revisions.member(member)
+                if not verified:
+                    held = True
+                elif select:
+                    member["text"], member["summary_run_id"] = verified
+                    ready.append(member)
+                continue
             result = findings.get(member["asset"])
             if result is None:
                 held = True
@@ -150,6 +166,7 @@ def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
                 # Keep recovery evidence from the report that closed the issue.
                 if member["kind"] != "recovered":
                     member["text"] = result[1].encode()
+                    member["summary_run_id"] = run_id
                 ready.append(member)
         ledger.cancel_empty(batch["id"], timestamp)
         if ready and not held:
@@ -157,11 +174,11 @@ def _delivery_members(ledger, day, findings, timestamp, run_id, *, select):
     for batch, members in eligible.values():
         for member in members:
             if member["kind"] != "recovered":
-                ledger.update_member(batch["id"], member["issue_id"], member["text"], run_id)
+                ledger.update_member(batch["id"], member["issue_id"], member["text"], member["summary_run_id"])
     return eligible
 
 
-def _record_findings(ledger, day, findings, run_id, timestamp):
+def _record_findings(ledger, day, findings, run_id, timestamp, revision_members):
     groups = defaultdict(list)
     for key, (kind, message) in sorted(
         findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
@@ -183,6 +200,8 @@ def _record_findings(ledger, day, findings, run_id, timestamp):
         issue_id = ledger.open_issue(day, key, kind, run_id)
         if not ledger.has_notice(issue_id, kind):
             groups[delivery_category(key, kind)].append((issue_id, kind, message.encode()))
+    for member in revision_members:
+        groups[delivery_category(PREFIX, member[1])].append(member)
     for category, members in groups.items():
         ledger.queue(day, members, category, timestamp, run_id)
 
@@ -207,7 +226,7 @@ def _recheck_overdue(ledger, batches, day, calendar, now, verify_overdue):
             yield batch, members
 
 
-def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue):
+def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue, revision_day=None):
     """Commit the plan before releasing any batch to the network."""
     now = now.astimezone(SHANGHAI)
     timestamp = now.isoformat()
@@ -221,7 +240,8 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
         ledger.recover_interrupted(timestamp)
         if calendar is None:
             return selections
-        for day, selected in _scopes(ledger, now.date(), start, calendar).items():
+        revisions = RevisionRound(ledger, timestamp)
+        for day, selected in _scopes(ledger, now.date(), start, calendar, revision_day).items():
             label = day.isoformat()
             ledger.checked(label, timestamp)
             try:
@@ -232,13 +252,16 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             if day_calendar.get(day) is not True:
                 continue
             review = ledger.review(label)
-            known = None if ledger.batches(label) else review["run_id"]
+            directed = day == revision_day and selected is not None
+            needs_revision = directed or (selected is None and (revision_day or ledger.pending_revisions()))
+            known = None if needs_revision or ledger.batches(label) else review["run_id"]
             snapshot = fetch_report(day, known)
             if snapshot.state == "unchanged":
                 continue
             if snapshot.state == "unavailable":
                 _LOG.warning("日报 %s 暂无法核实：%s", label, snapshot.diagnosis)
             findings = {}
+            revision_members = []
             if snapshot.state == "ready":
                 generated = snapshot.report["generated_at"]
                 if review["generated_at"] and (
@@ -248,6 +271,8 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                 ):
                     continue
                 findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
+                if selected is None or directed:
+                    revision_members = revisions.reconcile(snapshot.report, snapshot.run_id, directed=directed)
                 ledger.save_report(label, snapshot.run_id, generated)
                 if day == audit_refresh_dates(now.date(), day_calendar)[2]:
                     for row in snapshot.report["rows"]:
@@ -263,9 +288,9 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             )
             if diagnostic:
                 findings[REPORT_ASSET] = diagnostic
-            _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=False)
-            _record_findings(ledger, label, findings, snapshot.run_id, timestamp)
-            batches = _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, select=True)
+            _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, revisions, select=False)
+            _record_findings(ledger, label, findings, snapshot.run_id, timestamp, revision_members)
+            batches = _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, revisions, select=True)
             selections.extend(_recheck_overdue(ledger, batches.values(), day, day_calendar, now, verify_overdue))
     return selections
 
@@ -316,6 +341,8 @@ def _preview(path: Path, load_calendar) -> list[dict]:
             findings.items(), key=lambda item: (_PRIORITY.get(item[1][0], 3), item[0])
         ) if kind in _PRIORITY
     ]
+    if calendar.get(day):
+        members.extend(preview_revisions(report))
     return [build_card(day.isoformat(), "alerts", "preview", members)] if members else []
 
 

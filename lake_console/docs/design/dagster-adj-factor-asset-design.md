@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[§19.6](#adj-revision-report-stage) 的日报生成、刷新和本机 Wealth 展示已通过隔离验收，未部署。
+> 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[§19.6](#adj-revision-report-stage) 的日报生成、刷新、本机 Wealth 展示及飞书提醒已通过隔离验收，未部署。
 
 > 2026-11-25 股票复权因子历史重刷已正式发布并完成读回，覆盖 2014-01-02 至 2026-11-24 的 3,134 个交易日。Raw 和 Silver 各替换 3,133 份文件，阻塞日期为 0。执行口径见 [§16](#adj-factor-history-refresh-plan-20261125)，结果见 [§16.6](#adj-factor-history-refresh-published-20261125)。
 
@@ -840,4 +840,4 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 | 2. 本机 Wealth | 日报列表和两层详情读取相同版本。验收旧日报、授权、未知数量和刷新切换，页面只读。见[日报 LLD §23](dagster-daily-data-audit-low-level-design-v1.md#adj-revision-wealth-lld)。 |
 | 3. 飞书隔离回放 | 使用同版日报按原交易日合并，核对持续、撤回、已送达后的恢复和再次发生。见[提醒方案 §6.1](dagster-daily-data-audit-feishu-notification-plan-v1.md#adj-notice-plan-details)。 |
 
-已确认休市归属、当天齐备与历史结论分别展示、按原交易日和类别判重。步骤 1 已通过[日报生成、刷新和恢复的隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-acceptance)。步骤 2 已通过[本机 Wealth 读取和页面隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)。步骤 3 飞书隔离回放尚未实施。未验收的消费端不启用。此次不改变原计划复查日、源请求、自动修正条件或正式运行状态。正式交接、启用复查、真实试发和配置定时投递均另行批准。
+已确认休市归属、当天齐备与历史结论分别展示、按原交易日和类别判重。步骤 1 已通过[日报生成、刷新和恢复的隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-acceptance)。步骤 2 已通过[本机 Wealth 读取和页面隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)。步骤 3 已完成[飞书隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)，未向飞书发送消息。此次不改变原计划复查日、源请求、自动修正条件或正式运行状态。正式交接、启用复查、真实试发和配置定时投递均另行批准。

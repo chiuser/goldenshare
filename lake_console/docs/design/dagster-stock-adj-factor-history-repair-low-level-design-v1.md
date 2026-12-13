@@ -1,6 +1,6 @@
 # 25股修复LLD v1：R3/R4/R5完成记录
 
-> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30.6](#adj-revision-development-20261213)常规复查、自动改值和复验已通过隔离验证，未启用。[跨日跟踪和恢复 §30.7](#adj-revision-tracking-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[日报取证 §30.8](#adj-revision-report-boundary) 已通过隔离验证，未部署。[本机 Wealth 展示](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)已通过隔离验收，未部署。飞书尚未接入股票复权因子复查。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
+> 2026-12-13 [第一步 §29.5](#adj-revision-accepted-20261213)已完成正式修正、文件验收和改动日源值复查。[第二步 §30.6](#adj-revision-development-20261213)常规复查、自动改值和复验已通过隔离验证，未启用。[跨日跟踪和恢复 §30.7](#adj-revision-tracking-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[日报取证 §30.8](#adj-revision-report-boundary) 已通过隔离验证，未部署。[本机 Wealth 展示](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)已通过隔离验收，未部署。[飞书提醒](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)已完成隔离回放，未试发、未启用。对应[资产设计 §18–19](dagster-adj-factor-asset-design.md#adj-revision-plan-20261213)。
 
 > 2026-11-25 股票复权因子历史重刷已正式完成。[§26](#adj-factor-history-refresh-lld-20261125)保留执行口径，[§26.12](#adj-factor-refresh-publish-20261125)记录 3,134 个交易日的正式发布和读回结果。对应[资产设计 §16](dagster-adj-factor-asset-design.md#adj-factor-history-refresh-plan-20261125)。原 25 股专项和 §25 的执行记录供追溯。
 

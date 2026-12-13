@@ -47,7 +47,7 @@
 
 <a id="adj-revision-feishu-plan"></a>
 
-## 6. 股票复权因子历史修订提醒（2026-12-13 确认，待实施）
+## 6. 股票复权因子历史修订提醒（2026-12-13 已通过隔离回放）
 
 [日报中的股票复权因子复查](dagster-daily-data-audit-wealth-data-center-plan-v1.md#adj-revision-wealth-plan)沿用现有无链接卡片和送达记录。仅在需要人工处理、文件修正失败或复查失败时通知。核对一致、正常自动修正、正在等本轮复验及有依据保留的少返回记录保持静默。复验请求失败属于复查失败，卡片说明文件是否已经修好，不能提示重复改值。
 
@@ -68,3 +68,7 @@
 | 只有旧版日报、结果不可读或本次没查该日 | 不能据此关闭或重发。日报本身不可用仍走原有规则 |
 
 飞书依赖已生成的有效日报，不新增盘中或休市日的直接推送。正式接入前先用替代发送端和临时账本跑通[提醒 LLD §14.1 起](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-details)。不调整收件人、定时配置或重试上限。
+
+**步骤 3 结果。** [隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)中，同一交易日 5,402 只股票两层已修正且复验请求失败，合成一项复查失败。首次模拟限流，次日沿原批次重试并确认接收。补验同值后仅发一条模拟恢复，重新打开账本没有重发。缺少证据时保留待核。复查事项不占普通历史资产的轮询名额。已知处理日可在原有旧日期名额中定向复核，未增加命令行参数。
+
+本次没有使用正式收件人、机器人、投递账本或定时启动项。[提醒 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md) §9 至 §13 的既有试发和单日验收只覆盖当时的提醒内容，股票复权因子复查提醒尚未真实试发。

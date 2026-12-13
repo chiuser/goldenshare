@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS issue (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS open_issue ON issue(day, asset) WHERE status='open';
 CREATE INDEX IF NOT EXISTS open_issue_day ON issue(day) WHERE status='open';
+CREATE INDEX IF NOT EXISTS revision_group ON issue(day, asset, id) WHERE asset GLOB 'adj_factor_revision/*';
 CREATE TABLE IF NOT EXISTS delivery (
     id TEXT PRIMARY KEY, day TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS member (
     active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(delivery_id, issue_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS reserved_notice ON member(issue_id, kind) WHERE active=1;
+CREATE INDEX IF NOT EXISTS revision_member ON member(issue_id) WHERE kind GLOB 'revision_*';
 CREATE TABLE IF NOT EXISTS review (
     day TEXT PRIMARY KEY, checked_at TEXT NOT NULL, run_id TEXT, generated_at TEXT,
     month_complete INTEGER NOT NULL DEFAULT 0
@@ -76,7 +78,7 @@ class DeliveryLedger:
         exclusion = f"AND work.day NOT IN ({placeholders})" if current else ""
         row = self.conn.execute(
             """SELECT work.day FROM (
-                 SELECT day FROM issue WHERE status='open'
+                 SELECT day FROM issue WHERE status='open' AND asset NOT GLOB 'adj_factor_revision/*'
                  UNION SELECT day FROM delivery WHERE status IN ('pending','retryable')
                ) AS work LEFT JOIN review ON review.day=work.day
                WHERE work.day>=? AND work.day<? """ + exclusion +
@@ -87,10 +89,11 @@ class DeliveryLedger:
 
     def tracked_assets(self, day: str) -> set[str]:
         return {row["asset"] for row in self.conn.execute(
-            """SELECT asset FROM issue WHERE day=? AND status='open'
+            """SELECT asset FROM issue WHERE day=? AND status='open' AND asset NOT GLOB 'adj_factor_revision/*'
                UNION SELECT issue.asset FROM delivery
                JOIN member ON member.delivery_id=delivery.id JOIN issue ON issue.id=member.issue_id
-               WHERE delivery.day=? AND delivery.status IN ('pending','retryable') AND member.active=1""",
+               WHERE delivery.day=? AND delivery.status IN ('pending','retryable') AND member.active=1
+               AND issue.asset NOT GLOB 'adj_factor_revision/*'""",
             (day, day),
         )}
 
@@ -109,6 +112,49 @@ class DeliveryLedger:
         return self.conn.execute(
             "SELECT * FROM issue WHERE day=? AND asset=? AND status='open'", (day, asset)
         ).fetchone()
+
+    def pending_revisions(self) -> bool:
+        return self.conn.execute(
+            """SELECT 1 FROM delivery JOIN member ON member.delivery_id=delivery.id
+               JOIN issue ON issue.id=member.issue_id
+               WHERE delivery.status IN ('pending','retryable') AND member.active=1
+               AND issue.asset GLOB 'adj_factor_revision/*' LIMIT 1"""
+        ).fetchone() is not None
+
+    def open_revisions(self):
+        return self.conn.execute(
+            "SELECT * FROM issue WHERE status='open' AND asset GLOB 'adj_factor_revision/*'"
+        ).fetchall()
+
+    def revision_issue(self, day, asset):
+        # Include withdrawn alerts. A stale report must not reopen a closed occurrence.
+        return self.conn.execute(
+            """SELECT i.*, m.delivery_id, m.text FROM issue i JOIN member m ON m.issue_id=i.id
+               WHERE i.id=coalesce((SELECT id FROM issue WHERE day=?1 AND asset=?2 AND status='open'),
+                                   (SELECT id FROM issue WHERE day=?1 AND asset=?2 AND asset GLOB 'adj_factor_revision/*'
+                                    ORDER BY id DESC LIMIT 1))
+               AND m.kind GLOB 'revision_*'""", (day, asset),
+        ).fetchone()
+
+    def move_revision(self, issue_id, day, asset):
+        self.conn.execute("UPDATE issue SET day=?, asset=? WHERE id=?", (day, asset, issue_id))
+
+    def save_revision(self, issue, text, run_id):
+        # The original delivery's run ID and rendered content remain the receipt for that send.
+        self.conn.execute("UPDATE issue SET summary_run_id=? WHERE id=?", (run_id, issue["id"]))
+        self.conn.execute(
+            "UPDATE member SET text=? WHERE delivery_id=? AND issue_id=?",
+            (text, issue["delivery_id"], issue["id"]),
+        )
+
+    def cancel_pending(self, issue_id, timestamp):
+        rows = self.conn.execute(
+            """SELECT delivery.id FROM member JOIN delivery ON delivery.id=member.delivery_id
+               WHERE issue_id=? AND active=1 AND delivery.status IN ('pending','retryable')""", (issue_id,)
+        ).fetchall()
+        for row in rows:
+            self.withdraw_member(row["id"], issue_id)
+            self.cancel_empty(row["id"], timestamp)
 
     def end_issue(self, issue_id: int, state: str, run_id: str | None) -> None:
         self.conn.execute("UPDATE issue SET status=?, summary_run_id=? WHERE id=?", (state, run_id, issue_id))
@@ -150,7 +196,7 @@ class DeliveryLedger:
 
     def members(self, batch_id: str) -> list[dict]:
         return [dict(row) for row in self.conn.execute(
-            """SELECT member.issue_id, issue.asset, member.kind, member.text
+            """SELECT member.issue_id, issue.day, issue.asset, member.kind, member.text, member.summary_run_id
                FROM member JOIN issue ON issue.id=member.issue_id
                WHERE delivery_id=? AND active=1 ORDER BY member.rowid""", (batch_id,)
         )]

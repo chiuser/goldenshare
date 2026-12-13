@@ -960,7 +960,7 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 
 ### 23.1 开发前核对与实施范围（2026-12-13，已确认）
 
-目标是[日报方案 §13.1](dagster-daily-data-audit-wealth-data-center-plan-v1.md#adj-report-plan-details)中的「本次核对」「仍待处理」。第一步只开发并隔离验收日报生成、刷新和可选字段。第二步同步修改本机 API 和 Wealth，第三步按[提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)隔离回放。三步共用下述结果。步骤 1 已完成[日报隔离验收](#adj-report-acceptance)，步骤 2 已完成[本机 Wealth 隔离验收](#adj-report-wealth-acceptance)。步骤 3 尚未实施。正式运行环境未变更。
+目标是[日报方案 §13.1](dagster-daily-data-audit-wealth-data-center-plan-v1.md#adj-report-plan-details)中的「本次核对」「仍待处理」。第一步只开发并隔离验收日报生成、刷新和可选字段。第二步同步修改本机 API 和 Wealth，第三步按[提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)隔离回放。三步共用下述结果。步骤 1 已完成[日报隔离验收](#adj-report-acceptance)，步骤 2 已完成[本机 Wealth 隔离验收](#adj-report-wealth-acceptance)。步骤 3 已通过[飞书隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)。正式运行环境未变更。
 
 **现状。** 2026-12-13 按 [DataAuditReader](../../../src/biz/services/wealth/data_center/data_audit.py) 的作业名、业务日标签、成功状态查询本机 DG。2026-12-11 对应[日报运行](http://127.0.0.1:3000/runs/7218375a-3a38-4d3f-b1e0-64aafbd1e00d)生成于 12 月 13 日 08:09:39 北京时间。一次定位、一次读事件，现有上限 32 条内返回 16 条，日报 JSON 为 493,293 个 UTF-8 字节。178 行中齐备 136、有缺口 0、待确认 20、不适用 22。股票复权因子两行均为已更新、齐备。没有历史复查字段。该样本只证明当时的输出形态，不能拿这次行数要求其他版本也有 178 行。
 
@@ -1127,4 +1127,4 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 
 **回归和限制。** 接口及子系统依赖测试共 23 项通过，指定 Ruff 规则通过。Wealth 类型检查、[页面专项测试](../../../wealth/src/pages/data-center/DataAuditPage.test.tsx) 28 项、全量 197 个文件 1,825 项及构建通过。全量已包含页面专项。保留测试框架警告和构建大于 500 kB 的分块提示。本次未改打包配置。
 
-首次临时工程未按原相对路径放置自选股测试夹具，首次浏览器验收未提供页头 Logo，首次额外核验股票日线行情误用了资产键 `raw_tushare_daily`。分别恢复临时工程引用、由浏览器从仓库读取原图、按实际日报使用 `raw_tushare_stock_daily` 后复测。失败轮次不计入通过依据。未部署、未启用正式复查、未向正式实例或 Lake 写入，未实施飞书回放或投递。
+首次临时工程未按原相对路径放置自选股测试夹具，首次浏览器验收未提供页头 Logo，首次额外核验股票日线行情误用了资产键 `raw_tushare_daily`。分别恢复临时工程引用、由浏览器从仓库读取原图、按实际日报使用 `raw_tushare_stock_daily` 后复测。失败轮次不计入通过依据。未部署、未启用正式复查、未向正式实例或 Lake 写入。步骤 2 不包括飞书回放或投递。

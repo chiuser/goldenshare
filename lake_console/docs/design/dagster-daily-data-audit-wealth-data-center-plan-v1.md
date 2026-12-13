@@ -259,4 +259,4 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 
 **步骤 1 结果。** 在[日报隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-acceptance)中，同一份输入生成的 179 条资产记录和原统计逐项一致。5,402 只股票改值后复验失败，当天显示已修正 5,402 只、未完成复验 5,402 只。次日只补验，自动修正数为 0，历史待办清零。正式日报尚未部署这项变更。
 
-**步骤 2 结果。** [本机 Wealth 隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)已通过。在 12 月 14 日的隔离样本里，一只股票两层均已修正，复验请求失败。列表和两个详情都显示修正 1 只、复验未完成 1 只。同日补验通过后刷新，修正仍为 1 只，复验未完成为 0，待办消失。按原版本仍可查看失败。取源失败时数量显示未知，跨日保留原交易日与首次发现时间。仅扩展股票复权因子两行，未改变原资产统计、筛选和权限。尚未部署，飞书隔离回放留待步骤 3。
+**步骤 2 结果。** [本机 Wealth 隔离验收](dagster-daily-data-audit-low-level-design-v1.md#adj-report-wealth-acceptance)已通过。在 12 月 14 日的隔离样本里，一只股票两层均已修正，复验请求失败。列表和两个详情都显示修正 1 只、复验未完成 1 只。同日补验通过后刷新，修正仍为 1 只，复验未完成为 0，待办消失。按原版本仍可查看失败。取源失败时数量显示未知，跨日保留原交易日与首次发现时间。仅扩展股票复权因子两行，未改变原资产统计、筛选和权限。尚未部署。步骤 3 已完成[飞书隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)，未真实投递。
