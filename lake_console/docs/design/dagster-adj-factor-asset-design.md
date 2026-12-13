@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-14 [首次正式交接 §19.7](#adj-revision-live-20261214)已完成，未结 0 项。定时复查尚未开启。
+> 2026-12-14 [首次正式交接 §19.7](#adj-revision-live-20261214)已完成，未结 0 项。定时复查已开启，首次自动触发预计为北京时间 12 月 15 日 00:14，届时按实际回执验收。
 
 > 2026-12-13 [第一步 §18.4](#adj-revision-published-20261213)已发布并验收通过，17 个交易日无未结事项。[第二步 §19.4](#adj-revision-development-plan-20261213)的常规复查、改值和复验已通过隔离验证，尚未启用。[跨日跟踪和恢复 §19.5](#adj-revision-tracking-plan-20261213)中的步骤 1 至 5 已通过隔离验收，尚未启用。[§19.6](#adj-revision-report-stage) 的日报生成、刷新、本机 Wealth 展示及飞书提醒已通过隔离验收，未部署。
 
@@ -846,7 +846,7 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 
 <a id="adj-revision-live-20261214"></a>
 
-### 19.7 股票复权因子正式交接和定时复查（2026-12-14）
+### 19.7 股票复权因子正式交接和定时复查（2026-12-14 已启用）
 
 **先保证已交付的股票复权因子能持续复查。** 以 §18.4 的验收结果为起点。12 月 14 日已通过[首次正式交接](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-handoff-20261214)。重新向 Tushare 查询的 12 月 11 日 5,590 条和 11 月 24 日 5,586 条均与 Raw、Silver 一致，4 份正式文件均未改写。原 15 项保留决定继续单列，未结事项为零。日更照常运行。
 
