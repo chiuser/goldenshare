@@ -323,6 +323,7 @@ docs/
 - [DG 每日涨跌停名单接入方案 v1（19 个 Raw 字段，待评审）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-limit-list-d-onboarding-plan-v1.md)
 - [DG 每日涨跌停名单低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-limit-list-d-onboarding-low-level-design-v1.md)
 - [DG 同花顺涨跌停榜单接入方案 v1（M9.5 日更已启用，待交易日验收）](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-limit-list-ths-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-limit-list-ths-onboarding-low-level-design-v1.md)
+- [DG 股票收盘封板与连板天梯自主计算方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-stock-limit-streak-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-stock-limit-streak-low-level-design-v1.md)
 - [DG 同花顺板块列表接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-index-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-index-onboarding-low-level-design-v1.md)
 - [DG 同花顺板块成分接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-member-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-member-onboarding-low-level-design-v1.md)
 - [DG 同花顺板块日线行情接入方案 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-daily-onboarding-plan-v1.md) · [低层设计 v1](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-ths-daily-onboarding-low-level-design-v1.md)
