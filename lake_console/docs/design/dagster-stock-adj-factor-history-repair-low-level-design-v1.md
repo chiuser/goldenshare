@@ -2068,3 +2068,14 @@ Raw 正式文件读回后用原 `raw_adj_factor_update_job` 的检查选择运�
 **正式交接依据与范围。** 只读复核 §29.5 的正式验收摘要与配置一致，17 个交易日均通过，34 份文件已验收，原记录替换 26 份，待处理、待核、阻塞和复验差异均为 0。只按验收记录指向的 11 月 19 日、20 日两份差异文件核对摘要及保留记录，分别为 5、10 只不同股票，两层原值相同且无源值。未重新扫描正式历史文件。正式队列配置同时运行上限为 1，正式复查作业运行计数为 0。隔离加载当前完整定义，复查作业唯一，未注册定时复查。
 
 **回归与限制。** 在 `lake_console/orchestrator` 执行 `tests/test_adj_factor_*.py`，277 项测试、18 个子测试通过，77.89 秒。313 条弃用警告来自 Dagster 上下文和 Pydantic 兼容调用。全项目指定 Ruff 规则及新增文件检查通过。生命周期换版和人工登记分别见 §30.7.9、§30.7.10 的专项测量。本次只证明隔离场景和上述只读事实，未请求真实源，未正式交接、启用、写入或通知。正式启用前仍须核定共享额度、补查范围和执行时刻。
+
+<a id="adj-revision-report-boundary"></a>
+
+### 30.8 复查向日报交付的依据（2026-12-13，已确认）
+
+对应[方案 §19.6](dagster-adj-factor-asset-design.md#adj-revision-report-stage)。§30.7 的结果仍由复查作业独占写入。日报、Wealth 和飞书都不运行 `RevisionTracking.load_previous()` 或 `_recover()`。后者在回执缺失时可能补写文件，读取页面和报表没有这项权限。
+
+- [操作入口](../../orchestrator/src/orchestrator/defs/ops/adj_factor_revision.py)将 `revision_summary` 放在成功的步骤输出，或有完整汇总的显式失败事件。读取沿用[跨日跟踪](../../orchestrator/src/orchestrator/defs/adj_factor_revision_tracking.py)中只读的 `_output`、签名及引用核验。区分最近尝试与最近确认的索引，`previous_attempt` 不能代替 `previous`。
+- 操作开始时按北京时间确定处理日。日期、实际本次运行、原操作运行和补合并来源分别取 `processing_date`、摘要的 `run_id`、回执的 `result.run_id` 和 `recovered[].run_id`。取证按本次回执引用定位。同一原操作的 `result.json` 会被后续复验更新，§30.7.11 的两份文件即为实证。禁止据此改写旧版结论。
+- 统计以比较时的差异、各层实际动作、发布读回和最新未结状态为准。`new`、`continued`、`resolved`、`retained` 统计事项处理过程，同一股票可能同时出现于多类。文件状态 `unchanged` 也可能伴随缺键或少返回。不能靠相加或单一文件状态判定核对一致。
+- 读取和验收统一见[日报 LLD §23](dagster-daily-data-audit-low-level-design-v1.md#adj-revision-wealth-lld)和[提醒 LLD §14](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-revision-feishu-lld)。沿用现有作业事件及受引用的不可变凭证，不增加第二份可编辑的业务清单。暂存证据缺失只报告相应项无法核实，不在报表侧复原、清理或重新取源。
