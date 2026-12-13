@@ -198,10 +198,11 @@ def _source_result(status, *, count=None, message=None, board=None):
     return result
 
 
-def _request_source(downloader, contract, day, code, budget):
+def download_checked_rows(downloader, contract, day, code, budget, *, reserve=None):
+    """Return one complete, validated code/day for review or historical repair."""
     reason = budget.before_request(space_requests=bool(budget.request_count))
     if reason:
-        return _source_result("failed", message=reason)
+        raise ValueError(reason)
     page_limit = (
         DC_INDEX_PAGE_LIMIT
         if contract is DC_INDEX_REVIEW_CONTRACT
@@ -233,7 +234,11 @@ def _request_source(downloader, contract, day, code, budget):
             )
         if reason:
             raise DownloadCancelled()
+        if reserve and (retry or next_page):
+            reserve(progress.request_count, progress.retry_count, retry)
 
+    if reserve:
+        reserve(0, 0, False)
     session = downloader.download(
         task,
         control=DownloadControl(is_cancelled=budget.expired),
@@ -245,15 +250,21 @@ def _request_source(downloader, contract, day, code, budget):
         summary = session.summary
         if summary.status != DownloadStatus.SUCCEEDED or not summary.download_complete:
             raise ValueError("源端分页未完整返回")
+        return rows
     except DownloadError as error:
         if error.code.name == "CANCELLED" and not reason:
             reason = "核查超时"
-        return _source_result("failed", message=reason or str(error))
-    except ValueError as error:
-        return _source_result("failed", message=str(error))
+        raise ValueError(reason or str(error)) from error
     finally:
         budget.request_count += session.summary.request_count
         budget.retry_count += session.summary.retry_count
+
+
+def _request_source(downloader, contract, day, code, budget):
+    try:
+        rows = download_checked_rows(downloader, contract, day, code, budget)
+    except ValueError as error:
+        return _source_result("failed", message=str(error))
     return _source_result(
         "success" if rows else "not_returned",
         count=len(rows),
