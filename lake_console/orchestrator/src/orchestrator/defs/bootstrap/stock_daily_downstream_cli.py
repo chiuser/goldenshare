@@ -319,6 +319,17 @@ def _serving(args, stack, instance, batch, items, cancel, report):
         config["port"] = int(config["port"])
         resource = ch.serving.ClickhouseResource(**config)
         clients[target] = stack.enter_context(resource.get_connection())
+    if getattr(args, "batch_serving", False):
+        from orchestrator.defs.bootstrap import (
+            stock_daily_downstream_serving as serving,
+        )
+
+        view = serving.preview(instance, batch, items, clients, asset)
+        if not args.apply:
+            return _preview(view)
+        return serving.advance(
+            instance, batch, clients, asset, view, args.confirm, cancel, report
+        )
     preview = ch.month_view if batch.monthly else ch.preview
     view = preview(instance, batch, items, clients, asset)
     if not args.apply and batch.monthly:
@@ -485,6 +496,14 @@ def review_scope(args, batch, instance, stack=None, report=None):
 
 
 def execute(args, cancel, report=work.daily._print):
+    correct_open = getattr(args, "correct_open", False)
+    if correct_open and (args.stage != "minutes" or args.aggregate or 1 in args.freq):
+        raise ValueError("开盘修正仅用于分钟候选中的粗频，不允许聚合填缺")
+    batch_serving = getattr(args, "batch_serving", False)
+    if batch_serving and (
+        args.stage not in ("local", "prod") or getattr(args, "in_process", False)
+    ):
+        raise ValueError("批量同步仅用于两端市场宽度，不与逐日作业混用")
     pilot_pages = getattr(args, "pilot_pages", None)
     if args.stage in turnover.STAGES and (
         tuple(args.freq) != turnover.FREQS
@@ -525,6 +544,10 @@ def execute(args, cancel, report=work.daily._print):
     if not args.plan:
         raise ValueError("缺少已冻结计划摘要")
     batch, items = batch.open_inputs(args.plan)
+    if correct_open and not batch.monthly:
+        raise ValueError("开盘修正仅接受已冻结的单月清单")
+    if batch_serving and not batch.monthly:
+        raise ValueError("批量同步仅接受已冻结的单月清单")
     if in_process and not batch.monthly:
         raise ValueError("进程内执行仅用于月计划的两端市场宽度同步")
     if args.stage == "moneyflow" and not batch.monthly:
@@ -622,6 +645,8 @@ def execute(args, cancel, report=work.daily._print):
             )
         freqs = tuple(sorted(set(args.freq))) if args.stage == "minutes" else ()
         view = _files(batch, items, args.stage, freqs, args.aggregate)
+        if correct_open:
+            view["correct_open"] = True
         pages = ()
         pilot = None
         if pilot_pages:
@@ -685,7 +710,11 @@ def execute(args, cancel, report=work.daily._print):
                 )
             selected = cache.units.get((day, freq), []) if cache else pages
             result = current.build(
-                freq, cancel, aggregate=args.aggregate, pages=selected
+                freq,
+                cancel,
+                aggregate=args.aggregate,
+                pages=selected,
+                correct_open=correct_open,
             )
             pointer = current.directory / str(freq) / "latest.json"
             value = {
@@ -721,6 +750,11 @@ def main(argv=None):
     )
     parser.add_argument("--apply", action="store_true")
     parser.add_argument(
+        "--batch-serving",
+        action="store_true",
+        help="离线月计划批量写入市场宽度，逐日核实并登记",
+    )
+    parser.add_argument(
         "--in-process",
         action="store_true",
         help="月计划市场宽度同步在本进程逐日执行原生作业",
@@ -733,6 +767,11 @@ def main(argv=None):
         default=minutes.recovery.FREQS,
     )
     parser.add_argument("--aggregate", action="store_true")
+    parser.add_argument(
+        "--correct-open",
+        action="store_true",
+        help="用同股完整一分钟行情核实并修正新增粗频开盘价格，不推算缺失记录",
+    )
     parser.add_argument(
         "--pilot-pages", type=Path, help="三日试点已核实的分钟来源和原文件版本清单"
     )

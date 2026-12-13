@@ -1,4 +1,4 @@
-"""Plan both serving copies independently. Only the existing partition jobs write."""
+"""Plan both serving copies independently and retain per-date job evidence."""
 
 from datetime import datetime
 from time import sleep
@@ -71,31 +71,26 @@ def _row(day, rows):
     return group[0] if group else None
 
 
+def row_matches(asset, target, expected, local=None):
+    if not target or {k: v for k, v in target.items() if k != "updated_at"} != expected:
+        return False
+    return (
+        asset == LOCAL
+        or bool(local)
+        and datetime.fromisoformat(target["updated_at"])
+        >= datetime.fromisoformat(local["updated_at"])
+    )
+
+
 def classify(asset, target, expected, proof, local=None):
     if asset == PROD and not local:
         return "wait_local"
-    if not target or {k: v for k, v in target.items() if k != "updated_at"} != expected:
-        return "sync"
-    if asset == PROD and datetime.fromisoformat(
-        target["updated_at"]
-    ) < datetime.fromisoformat(local["updated_at"]):
+    if not row_matches(asset, target, expected, local):
         return "sync"
     return "verified" if proof else "evidence_pending"
 
 
-def preview(instance, batch, items, clients, asset):
-    confirmed, _, pairs = delivery.inspect(instance, batch, items)
-    for day, pair in confirmed.items():
-        for name, item in pair.items():
-            path = batch.directory / day / name / "events.json"
-            if (
-                item["missing"]
-                or not path.exists()
-                or work.read_json(path)
-                != dict(item, verified=True, checks=list(gold.CHECKS[name]))
-            ):
-                raise ValueError("两份 Gold 尚未登记验收")
-    scope = (LOCAL,) if asset == LOCAL else (LOCAL, PROD)
+def serving_evidence(instance, scope):
     from orchestrator.defs.daily_data_audit.evidence import (
         _load_scoped_partition_evidence,
     )
@@ -108,16 +103,32 @@ def preview(instance, batch, items, clients, asset):
             d,
             events.date.fromisoformat(d),
             True,
-            CHECKS[a],
+            names,
             False,
             "日更",
         )
-        for a in scope
-        for d in items
+        for d, assets in scope.items()
+        for a, names in assets.items()
     }
-    live = _load_scoped_partition_evidence(
+    return _load_scoped_partition_evidence(
         instance, keys, now.date(), now, require_unambiguous_checks=True
     )
+
+
+def preview(instance, batch, items, clients, asset, *, batch_serving=False):
+    confirmed, _, pairs = delivery.inspect(instance, batch, items)
+    for day, pair in confirmed.items():
+        for name, item in pair.items():
+            path = batch.directory / day / name / "events.json"
+            if (
+                item["missing"]
+                or not path.exists()
+                or work.read_json(path)
+                != dict(item, verified=True, checks=list(gold.CHECKS[name]))
+            ):
+                raise ValueError("两份 Gold 尚未登记验收")
+    scope = (LOCAL,) if asset == LOCAL else (LOCAL, PROD)
+    live = serving_evidence(instance, {d: {a: CHECKS[a] for a in scope} for d in items})
     rows = {
         a: serving.fetch_clickhouse_market_breadth_rows_for_partitions(
             clients[a], tuple(items)
@@ -143,6 +154,9 @@ def preview(instance, batch, items, clients, asset):
         proof = _proof(asset, day, live[asset, day])
         action = classify(asset, target, expected, proof, local)
         extra = {}
+        if batch_serving:
+            extra["previous"] = events.materialization_id(live[asset, day])
+            source["versions"] = {r["target"]: r["after"] for r in pair.values()}
         job = JOBS[asset]
         if batch.monthly:
             bundle = live[asset, day]
@@ -300,7 +314,7 @@ def advance(instance, submit, batch, item, confirmation, cancel):
     return state
 
 
-def month_view(instance, batch, items, clients, asset):
+def month_view(instance, batch, items, clients, asset, *, batch_serving=False):
     pending, done = {}, {}
     for day, entry in items.items():
         path = batch.directory / day / asset / "sync.json"
@@ -311,7 +325,10 @@ def month_view(instance, batch, items, clients, asset):
             done[day] = {"action": "complete", "receipt": work.digest(saved)}
         else:
             pending[day] = entry
-    fresh = preview(instance, batch, pending, clients, asset) if pending else {}
+    options = {"batch_serving": True} if batch_serving else {}
+    fresh = (
+        preview(instance, batch, pending, clients, asset, **options) if pending else {}
+    )
     return {d: done[d] if d in done else fresh[d] for d in items}
 
 

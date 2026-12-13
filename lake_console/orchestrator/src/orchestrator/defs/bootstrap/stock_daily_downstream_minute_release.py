@@ -107,7 +107,14 @@ def _monthly_unit(batch, day, freq, entry):
     if r["status"] != "candidate" or r["pending"]:
         return None
     token = minutes.candidate_token(
-        day, entry, freq, r["aggregate"], r["pages"], False, monthly=True
+        day,
+        entry,
+        freq,
+        r["aggregate"],
+        r["pages"],
+        False,
+        monthly=True,
+        correct_open=r.get("correct_open", False),
     )
     if (
         not r.get("monthly")

@@ -306,13 +306,16 @@ def _pilot_tail_clocks(freq):
     return [f"15:{n:02}:00" for n in range(min(freq, 30), 31, min(freq, 30))]
 
 
-def candidate_token(day, entry, freq, aggregate, pages, pilot, *, monthly=False):
+def candidate_token(
+    day, entry, freq, aggregate, pages, pilot, *, monthly=False, correct_open=False
+):
     return work.digest(
         {
             "day": day,
             "entry": entry,
             "freq": freq,
             "aggregate": aggregate,
+            **({"correct_open": True} if correct_open else {}),
             "pages": pages,
             **({"pilot": "bse-session-20261212"} if pilot else {}),
             "policy": SILVER_STK_MINS_FREEZE_POLICY_VERSION,
@@ -333,6 +336,7 @@ class MinuteDay:
         self.one = None
         self.one_candidate = None
         self.one_ready = False
+        self.open_rows_ready = False
 
     def _references(self):
         if self.ready:
@@ -452,7 +456,41 @@ class MinuteDay:
             [sorted(source.expected_clocks(1))],
         )
 
-    def build(self, freq, cancel, *, pages=(), aggregate=False):
+    def _opening_inputs(self, versions, result):
+        """Supply the producer only the opening ticks for newly covered invalid bars."""
+        db = self.db
+        db.execute("""CREATE OR REPLACE TEMP TABLE ds_bad_open AS
+            SELECT ts_code, trade_time, vol, amount FROM target_filtered
+            SEMI JOIN ds_gaps USING(ts_code,trade_time)
+            WHERE trade_time::TIME=TIME '09:30:00' AND (open<low OR open>high)""")
+        result["corrected_open"] = _group(db, "ds_bad_open")
+        if not result["corrected_open"]:
+            db.execute(
+                "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
+            )
+            self.one_ready = False
+            return
+        if not self.open_rows_ready:
+            self._one_minute(versions)
+            db.execute(
+                """CREATE OR REPLACE TEMP TABLE ds_checked_open AS
+                SELECT * FROM one_minute_filtered
+                QUALIFY count(*) OVER (PARTITION BY ts_code)=?
+                    AND trade_time::TIME=TIME '09:30:00'""",
+                [len(source.expected_clocks(1))],
+            )
+            self.open_rows_ready = True
+        versions[str(paths.raw_stk_mins_path(self.batch.lake, 1, self.day))] = self.one
+        if self.one_candidate:
+            result["minute_parent"] = self.one_candidate[1]
+        db.execute("""CREATE OR REPLACE TEMP TABLE one_minute_filtered AS
+            SELECT o.* FROM ds_checked_open o
+            JOIN ds_bad_open b USING(ts_code,trade_time,vol,amount)""")
+        self.one_ready = False
+        if _count(db, "one_minute_filtered") != len(result["corrected_open"]):
+            raise ValueError("开盘修正缺完整一分钟来源或量额不符")
+
+    def build(self, freq, cancel, *, pages=(), aggregate=False, correct_open=False):
         if freq not in recovery.FREQS:
             raise ValueError("不支持该分钟周期")
         db, day = self.db, self.day
@@ -472,7 +510,14 @@ class MinuteDay:
                     work.require_confirmation(saved, current["digest"])
                     return dict(saved, skipped=True)
         token = candidate_token(
-            day, self.entry, freq, aggregate, pages, self.pilot, monthly=monthly
+            day,
+            self.entry,
+            freq,
+            aggregate,
+            pages,
+            self.pilot,
+            monthly=monthly,
+            correct_open=correct_open,
         )
         folder = self.directory / str(freq) / token
         state = folder / "result.json"
@@ -504,6 +549,8 @@ class MinuteDay:
             "rows": 0,
         }
         result.update(pages=list(pages), aggregate=aggregate)
+        if correct_open:
+            result["correct_open"] = True
 
         def finish(status):
             work.unchanged({**versions, **result["snapshots"]})
@@ -614,12 +661,19 @@ class MinuteDay:
                         result["raw_sha256"],
                     )
         _base(db, day, native, "target", freq == 1)
-        if freq != 1 and not aggregate:
+        if correct_open:
+            self._opening_inputs(versions, result)
+        elif freq != 1 and not aggregate:
             self.one_ready = False
             db.execute(
                 "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
             )
         counts = _finish(db, freq)
+        if correct_open and (
+            counts["missing_source_fallback_row_count"]
+            or counts["recomputed_row_count"] != len(result["corrected_open"])
+        ):
+            raise ValueError("开盘修正不得填缺或重算其他时点")
         db.execute("""CREATE OR REPLACE TEMP TABLE ds_add AS SELECT r.* FROM silver_final_rows r
             SEMI JOIN ds_gaps USING(ts_code,trade_time)""")
         added = _count(db, "ds_add")

@@ -215,9 +215,10 @@ def inspect_records(
     new_runless_checks=(),
     monthly=False,
     group=None,
+    load_evidence=scoped_evidence,
 ):
     live = (
-        scoped_evidence(
+        load_evidence(
             instance, {day: {a: checks[a] for a in pair} for day, pair in pairs.items()}
         )
         if monthly
@@ -312,8 +313,22 @@ def register(instance, batch, items, confirmation, cancel, report):
     )
 
 
+def _verify_file(record):
+    work.unchanged({**record["sources"], record["target"]: record["after"]})
+
+
 def register_records(
-    instance, checks, read_view, folder_for, make_event, confirmation, cancel, report
+    instance,
+    checks,
+    read_view,
+    folder_for,
+    make_event,
+    confirmation,
+    cancel,
+    report,
+    *,
+    load_evidence=scoped_evidence,
+    verify_target=_verify_file,
 ):
     view, live, pairs = read_view()
     work.require_confirmation(view, confirmation)
@@ -321,7 +336,7 @@ def register_records(
     def send(d, a, name, mat=None):
         cancel()
         r = pairs[d][a]
-        work.unchanged({**r["sources"], r["target"]: r["after"]})
+        verify_target(r)
         path = folder_for(d, a) / "events.json"
         item = view[d][a]
         state = {
@@ -351,7 +366,7 @@ def register_records(
                 send(d, a, MATERIALIZE)
                 new.setdefault(d, {})[a] = ()
     if new:
-        live.update(scoped_evidence(instance, new))
+        live.update(load_evidence(instance, new))
     wrote = bool(new)
     for d, pair in view.items():
         for a, item in pair.items():

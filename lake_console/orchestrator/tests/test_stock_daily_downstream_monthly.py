@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import dagster as dg
 import pytest
 
+from orchestrator.defs.bootstrap import stock_daily_downstream_serving as serving
+
 from . import test_stock_daily_downstream as pilot
 from . import test_stock_daily_downstream_turnover as turnover_lab
 from .test_stock_daily_downstream import (
@@ -933,3 +935,238 @@ def test_monthly_sparse_evidence(instance):
         {day: {asset: ()} for day, asset in zip(APRIL[:2], assets, strict=True)},
     )
     assert set(rows) == {(assets[0], APRIL[0]), (assets[1], APRIL[1])}
+
+
+@pytest.fixture
+def serving_month(month, lab, instance):
+    # Real Gold writer + local_temp event store. Only ClickHouse transport is replaced.
+    b, _, entry = month
+    pilot.make_gold(lab)
+    items = {DAY: entry}
+    gold.prepare(lab.db, b, DAY, entry, {DAY}, pilot.noop)
+    view = delivery.publication_view(instance, b, items)
+    delivery.publish(instance, b, items, work.digest(view), pilot.noop, lambda _: None)
+    pilot.register(instance, b, items)
+    return b, items, {a: pilot._FakeClickHouseClient([]) for a in pilot.ch.CHECKS}
+
+
+def _batch(instance, b, clients, asset, v):
+    return serving.advance(
+        instance, b, clients, asset, v, work.digest(v), pilot.noop, lambda _: None
+    )
+
+
+def test_serving_batch_readback(serving_month, instance, monkeypatch):
+    b, items, clients = serving_month
+    ch = pilot.ch
+
+    def preview(a):
+        return serving.preview(instance, b, items, clients, a)
+
+    with pytest.raises(ValueError, match="本机"):
+        _batch(instance, b, clients, ch.PROD, preview(ch.PROD))
+    assert not clients[ch.PROD].insert_batches
+    view = preview(ch.LOCAL)
+    assert not (b.directory / DAY / ch.LOCAL).exists()
+    with pytest.raises(ValueError, match="预览"):
+        serving.advance(
+            instance, b, clients, ch.LOCAL, view, "bad", pilot.noop, lambda _: None
+        )
+    assert not clients[ch.LOCAL].insert_batches
+
+    # A crash just after the instance recorded the first materialization.
+    original = instance.report_runless_asset_event
+
+    def crash(event):
+        original(event)
+        raise InterruptedError()
+
+    monkeypatch.setattr(instance, "report_runless_asset_event", crash)
+    with pytest.raises(InterruptedError):
+        _batch(instance, b, clients, ch.LOCAL, view)
+    monkeypatch.setattr(instance, "report_runless_asset_event", original)
+    assert preview(ch.LOCAL)[DAY]["action"] == "register"
+    for a, n in [(ch.LOCAL, 2), (ch.PROD, 4)]:
+        assert _batch(instance, b, clients, a, preview(a))["rows"] == 1
+        assert _batch(instance, b, clients, a, preview(a))["skipped"] == 1
+        assert len(clients[a].insert_batches) == 1
+        # Three negative daily returns in the independent test_stock_daily_history fixture.
+        row = clients[a].rows[0]
+        assert (
+            row[0].isoformat() == DAY and row[1:6] == (0, 3, 0, 3, 0.0) and row[7] == 3
+        )
+        result = work.read_json(b.directory / DAY / a / "sync.json")
+        live = ch.serving_evidence(instance, {DAY: {a: ch.CHECKS[a]}})[a, DAY]
+        assert result["status"] == "verified" and len(result["proof"]["check_ids"]) == n
+        assert ch._proof(a, DAY, live)["id"] == result["proof"]["id"]
+    assert clients[ch.PROD].rows == clients[ch.LOCAL].rows
+    assert ch.preview(instance, b, items, clients, ch.PROD)[DAY]["action"] == "verified"
+
+
+@pytest.mark.parametrize("wrong", ["time", "field"])
+def test_serving_batch_wrong_readback(serving_month, instance, monkeypatch, wrong):
+    b, items, clients = serving_month
+    ch = pilot.ch
+    for a in [ch.LOCAL, ch.PROD]:
+        v = serving.preview(instance, b, items, clients, a)
+        if a == ch.LOCAL:
+            _batch(instance, b, clients, a, v)
+            continue
+        apply = ch.serving._replace_clickhouse_partitions
+
+        def changed(client, *args, apply=apply):
+            apply(client, *args)
+            row = list(client.rows[0])
+            if wrong == "time":
+                row[-1] -= timedelta(seconds=1)
+            else:
+                row[1] += 1
+            client.rows[0] = tuple(row)
+
+        monkeypatch.setattr(ch.serving, "_replace_clickhouse_partitions", changed)
+        with pytest.raises(ValueError, match="实表"):
+            _batch(instance, b, clients, a, v)
+        with pytest.raises(ValueError, match="冲突"):
+            serving.preview(instance, b, items, clients, a)
+        assert not (b.directory / DAY / a / "events.json").exists()
+
+
+def test_serving_batch_recover_subset(serving_month, instance):
+    b, items, clients = serving_month
+    a = pilot.ch.LOCAL
+    view = serving.preview(instance, b, items, clients, a)
+
+    # Transport-only exercise of a sparse group, independent of real Gold evidence above.
+    def row(d):
+        item = view[DAY]
+        source = item["source"]
+        return dict(
+            item,
+            day=d,
+            source=dict(source, expected=dict(source["expected"], trade_date=d)),
+        )
+
+    d1, d2 = APRIL[0], APRIL[-1]
+    targets = {d: row(d) for d in (d1, d2)}
+    other = serving._values(serving._intent(row(APRIL[1]))["row"])
+    c = clients[a]
+    c.rows = [other]
+    c.skip_insert_dates = {d2}
+    with pytest.raises(RuntimeError, match="exactly one"):
+        _batch(instance, b, clients, a, targets)
+    assert len(c.insert_batches) == 1 and len(c.insert_batches[0]) == 2
+    assert other in c.rows
+    assert not (b.directory / d1 / a / "events.json").exists()
+    c.skip_insert_dates.clear()
+    for d, v in targets.items():
+        stored = work.read_json(b.directory / d / a / "prior.json")
+        v["intent"] = work.digest(stored)
+        if d == d1:
+            v.update(action="register", before=stored["row"])
+    assert _batch(instance, b, clients, a, targets)["rows"] == 2
+    assert c.insert_batches[1] == [c.insert_batches[0][1]]
+    assert other in c.rows
+
+
+def test_serving_batch_blocked(serving_month, instance):
+    b, items, clients = serving_month
+    a = pilot.ch.LOCAL
+    instance.report_runless_asset_event(
+        events.AssetCheckEvaluation(
+            asset_key=dg.AssetKey(a),
+            partition=DAY,
+            check_name=pilot.ch.CHECKS[a][0],
+            passed=True,
+            blocking=True,
+        )
+    )
+    view = serving.preview(instance, b, items, clients, a)
+    with pytest.raises(ValueError, match="冲突"):
+        _batch(instance, b, clients, a, view)
+    assert "delete" not in clients[a].operations
+    for stage, job in [("gold", False), ("local", True)]:
+        with pytest.raises(ValueError, match="批量同步"):
+            cli.execute(
+                SimpleNamespace(stage=stage, batch_serving=True, in_process=job),
+                pilot.noop,
+            )
+
+
+def _opening_lab(month, lab, count=241, wrong=""):
+    # Monthly fixture uses the native Raw stock-minute columns and historical alias.
+    b, entry = pilot.minute_setup(month, lab)
+    clocks = sorted(pilot.minutes.source.expected_clocks(1))[:count]
+    data = ",".join(f"'{v}'" for v in clocks)
+    one = pilot.raw_sql(1)
+    if wrong == "vol":
+        one = one.replace("100::BIGINT", "99::BIGINT")
+    if wrong == "amount":
+        one = one.replace("1050::DOUBLE", "1049::DOUBLE")
+    pilot.minute_files(
+        lab,
+        1,
+        f"SELECT r.* REPLACE(DATE '{DAY}'+t::TIME AS trade_time) FROM ({one}) r,unnest([{data}]) u(t)",
+    )
+    for f in (5, 15):
+        # Like 2017-01-03, opening price outside the range. A later valid bar differs from 1m.
+        bad = pilot.raw_sql(f).replace("10::DOUBLE low", "11::DOUBLE low")
+        normal = pilot.raw_sql(f, clock=f"09:{30 + f}:00").replace(
+            "11::DOUBLE high", "12::DOUBLE high"
+        )
+        pilot.minute_files(lab, f, bad + " UNION ALL " + normal)
+    return pilot.minutes.MinuteDay(lab.db, b, DAY, entry)
+
+
+def test_correct_open(month, lab, monkeypatch):
+    day = _opening_lab(month, lab)
+    with pytest.raises(RuntimeError, match="could not be recomputed"):
+        day.build(5, pilot.noop)
+    loads = []
+    original = day._load_raw
+
+    def load(freq, path):
+        loads.append(freq)
+        return original(freq, path)
+
+    monkeypatch.setattr(day, "_load_raw", load)
+    for f in (5, 15):
+        result = day.build(f, pilot.noop, correct_open=True)
+        assert result["corrected_open"] == {"000002.SZ": ["09:30:00"]}
+        assert result["normalization"]["recomputed_row_count"] == 1
+        assert result["normalization"]["missing_source_fallback_row_count"] == 0
+        assert result["pending"] and result["rows"] == 2 and not result.get("derived")
+        assert "raw" not in result["candidates"]
+        assert lab.db.execute(
+            """SELECT open,high,low,close,vol,amount FROM read_parquet(?)
+            WHERE ts_code='000002.SZ' ORDER BY trade_time""",
+            [result["candidates"]["silver"]],
+        ).fetchall() == [(10, 11, 10, 11, 100, 1050), (10, 12, 10, 11, 100, 1050)]
+        assert lab.db.execute(
+            """SELECT open,high,low FROM read_parquet(?)
+            WHERE trade_time::TIME=TIME '09:30:00'""",
+            [str(work.paths.raw_stk_mins_path(lab.root, f, DAY))],
+        ).fetchall() == [(10, 11, 11)]
+        assert day.build(f, pilot.noop, correct_open=True)["skipped"]
+    assert loads.count(1) == 1
+
+
+@pytest.mark.parametrize("count,wrong", [(240, ""), (241, "vol"), (241, "amount")])
+def test_correct_open_incomplete(month, lab, count, wrong):
+    day = _opening_lab(month, lab, count, wrong)
+    with pytest.raises(ValueError, match="缺完整一分钟来源或量额不符"):
+        day.build(5, pilot.noop, correct_open=True)
+
+
+def test_correct_open_scope():
+    for stage, freq, aggregate in [
+        ("publish-minutes", (5,), False),
+        ("minutes", (1, 5), False),
+        ("minutes", (5,), True),
+    ]:
+        with pytest.raises(ValueError, match="开盘修正"):
+            cli.execute(
+                SimpleNamespace(
+                    stage=stage, freq=freq, aggregate=aggregate, correct_open=True
+                ),
+                pilot.noop,
+            )
