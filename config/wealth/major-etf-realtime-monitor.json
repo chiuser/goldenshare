@@ -8,5 +8,7 @@
     {"name": "创业板指", "codes": ["159915.SZ", "159977.SZ"]},
     {"name": "科创50", "codes": ["588000.SH", "588080.SH"]}
   ],
-  "activations": []
+  "activations": [
+    {"effective_trade_date": "2026-12-14", "watchlist_version": "16"}
+  ]
 }
