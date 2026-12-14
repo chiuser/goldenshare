@@ -199,6 +199,84 @@ def test_monthly_candidate_from_cached_pages_and_restart(isolated, day, code):
         assert restarted.build(freq, lambda: None, pages=pages)["skipped"]
 
 
+def test_june_low_corrections_keep_raw_and_turnover(isolated):
+    # RAW_STK_MINS_SCHEMA, LLD 34.49. Two actual 09:32 bars, synthetic
+    # surrounding quotes and an unrelated stock already in both layers.
+    day = "2014-06-03"
+    _stops(isolated, day, "000003.SZ")
+    unit = _references(isolated, day, "600077.SH", "600806.SH")
+    peer = f"""SELECT '000002.SZ' ts_code,1 freq,TIMESTAMP '{day} 09:32' trade_time,
+        10::DOUBLE AS open,10::DOUBLE AS close,10::DOUBLE high,10::DOUBLE low,
+        100::BIGINT vol,1000::DOUBLE amount,'SZSE' exchange,10::DOUBLE vwap"""
+    write(isolated.db, paths.raw_stk_mins_path(isolated.root, 1, day), peer)
+    write(
+        isolated.db,
+        paths.silver_stk_mins_path(isolated.root, 1, day),
+        f"""SELECT ts_code,freq,DATE '{day}' trade_date,trade_time,open,high,low,
+        close,vol::DOUBLE vol,amount,exchange FROM ({peer})""",
+    )
+    pages = []
+    for code, price, last, shares, amount in (
+        ("600077.SH", 3.76, 3.75, 6000, 22505),
+        ("600806.SH", 4.24, 4.24, 2000, 8480),
+    ):
+        page = isolated.staging / f"{code}.parquet"
+        write(
+            isolated.db,
+            page,
+            f"""WITH ticks AS (SELECT i m FROM range(121) r(i)
+                UNION ALL SELECT i FROM range(211,331) r(i))
+            SELECT '{code}' ts_code,1 freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+                {price}::DOUBLE AS open,IF(m=2,{last},{price})::DOUBLE AS close,
+                {price}::DOUBLE high,IF(m=2,0,{price})::DOUBLE low,
+                IF(m=2,{shares},0)::BIGINT vol,IF(m=2,{amount},0)::DOUBLE amount,
+                'SSE' exchange,IF(m=2,{amount}/{shares},0)::DOUBLE vwap FROM ticks""",
+        )
+        pages.append(
+            {
+                "source": code,
+                "freq": 1,
+                "path": str(page),
+                "sha256": minutes.work.io._digest(page),
+            }
+        )
+    result = unit.build(1, lambda: None, pages=pages)
+    assert result["status"] == "candidate" and result["rows"] == 482
+    for layer, path in result["candidates"].items():
+        assert isolated.db.execute(
+            """SELECT ts_code,open,high,low,close,vol,amount FROM read_parquet(?)
+            WHERE trade_time::TIME=TIME '09:32' ORDER BY ts_code""",
+            [path],
+        ).fetchall() == [
+            ("000002.SZ", 10, 10, 10, 10, 100, 1000),
+            (
+                "600077.SH",
+                3.76,
+                3.76,
+                3.75 if layer == "silver" else 0,
+                3.75,
+                6000,
+                22505,
+            ),
+            (
+                "600806.SH",
+                4.24,
+                4.24,
+                4.24 if layer == "silver" else 0,
+                4.24,
+                2000,
+                8480,
+            ),
+        ]
+    assert isolated.db.execute(
+        """SELECT count(*) FROM read_parquet(?) r JOIN read_parquet(?) s USING(ts_code,trade_time)
+        WHERE r.low<>s.low""",
+        [result["candidates"]["raw"], result["candidates"]["silver"]],
+    ).fetchone() == (2,)
+    restarted = minutes.MinuteDay(None, unit.batch, day, unit.entry)
+    assert restarted.build(1, lambda: None, pages=pages)["skipped"]
+
+
 def _plan(lab, day, code, stop, freq=1):
     silver = paths.silver_stk_mins_path(lab.root, freq, day)
     write(

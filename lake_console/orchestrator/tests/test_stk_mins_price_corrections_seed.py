@@ -48,7 +48,7 @@ class StkMinsPriceCorrectionSeedTests(unittest.TestCase):
     def test_current_seed_loads_expected_rows(self) -> None:
         catalog = seed_module.load_stk_mins_price_correction_catalog()
 
-        self.assertEqual(len(catalog.rows), 5)
+        self.assertEqual(len(catalog.rows), 7)
         self.assertEqual(
             frozenset(row.trade_date.isoformat() for row in catalog.rows),
             seed_module.STK_MINS_PRICE_CORRECTION_DATES,
@@ -60,6 +60,33 @@ class StkMinsPriceCorrectionSeedTests(unittest.TestCase):
         self.assertEqual(
             catalog.corrections_for_partition(freq=5, trade_date="2014-06-03"),
             (),
+        )
+
+    def test_june_low_corrections_are_limited_to_two_minutes(self) -> None:
+        # LLD 34.49. Each close equals the low of its 09:31–09:35 interval.
+        catalog = seed_module.load_stk_mins_price_correction_catalog()
+        self.assertEqual(
+            [
+                (
+                    r.freq,
+                    r.trade_date,
+                    r.ts_code,
+                    r.trade_time,
+                    r.open,
+                    r.high,
+                    r.low,
+                    r.close,
+                )
+                for r in catalog.rows
+                if r.ts_code in ("600077.SH", "600806.SH")
+            ],
+            [
+                (1, date(2014, 6, 3), "600077.SH", time(9, 32), 3.76, 3.76, 3.75, 3.75),
+                (1, date(2014, 6, 3), "600806.SH", time(9, 32), 4.24, 4.24, 4.24, 4.24),
+            ],
+        )
+        self.assertEqual(
+            catalog.corrections_for_partition(freq=1, trade_date="2014-06-04"), ()
         )
 
     def test_daily_guard_does_not_load_catalog(self) -> None:
