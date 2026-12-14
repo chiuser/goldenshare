@@ -1,6 +1,6 @@
 """Calendar and handoff evidence for the stock adjustment factor audit (LLD §30.7)."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid5
 
 from orchestrator.defs.adj_factor_revision import (
@@ -13,6 +13,7 @@ from orchestrator.defs.io.adj_factor_silver_publication import _check_path, _sha
 from orchestrator.defs.paths import silver_trade_calendar_path
 
 FIRST_PLANNED_DATE = "2026-12-14"
+SCHEDULE_START = datetime(2026, 12, 15, 0, 14, tzinfo=history.SHANGHAI)
 ACCEPTED_OPERATION = "a1f1cea2-eb9c-4c22-8cf8-11fd263bb327"
 ACCEPTANCE_SHA256 = "9d993fc02372bfbd90ebbf8ece576b0d48da66331c89bae78205219dc317ba46"
 # §29.1 records delisting on both days, plus five full-day suspensions on Nov 20.

@@ -636,7 +636,11 @@ def test_revision_real_summary_cross_day_recheck_and_receipt(ledger, reports, au
     assert "文件已修正，只需补复验" in text and "原交易日 2026-12-03" in text
     assert not any(x in text for x in ("private", failed.run_id, before.run_id, "sha256", producer.samples.CATL))
     carry = read(TUESDAY)
-    assert not _poll(ledger, carry, before, verify=published)
+    # Only the earlier target has been handled. Tuesday's separate regular
+    # plan is missing and must not be resolved by that target's recheck.
+    missed, = _poll(ledger, carry, before, verify=published)
+    assert [m["asset"] for m in missed[1]] == ["adj_factor_revision/plan/not_run"]
+    _deliver(ledger, [missed])
     digest = json.loads((root / failed.run_id / target / "receipt.json").read_bytes())["result"]["difference_sha256"]
     assert reports.revise(TUESDAY, target_date=target, resume_run_id=failed.run_id, difference_sha256=digest).success
     after = read(TUESDAY)
@@ -644,6 +648,7 @@ def test_revision_real_summary_cross_day_recheck_and_receipt(ledger, reports, au
     assert recovery[0]["day"] == TUESDAY.isoformat() and recovery[0]["category"] == "recovery"
     assert recovery[1][0]["issue_id"] == entries[0]["issue_id"]
     assert recovery[1][0]["summary_run_id"] == after.run_id
+    assert ledger.current_issue("2026-12-15", "adj_factor_revision/plan/not_run")
     card, = _deliver(ledger, [recovery])
     assert "复查失败已解除" in " ".join(_card_text(card, TUESDAY))
     assert not _poll(ledger, after, before, verify=published)
@@ -848,7 +853,7 @@ def test_revision_real_plan_calendar_resolves_separately_from_two_target_dates(l
     after = ReportRead("ready", "two-targets", reports.generate(TUESDAY))
     batches = _poll(ledger, after, first, verify=published)
     assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
-        "recovery": ["2026-12-14"], "alerts": [TARGET],
+        "recovery": ["2026-12-14"], "alerts": [TARGET, "2026-12-15"],
     }
     assert ledger.current_issue(TARGET, AUDIT)["id"] != alarm[1][0]["issue_id"]
     assert len(_deliver(ledger, batches)) == 2
@@ -897,19 +902,22 @@ def test_revision_ordinary_waiting_and_automatic_correction_silent(ledger, repor
     assert not _poll(ledger, waiting)
 
 
-def test_revision_missed_regular_plan_alert_only_when_due(ledger, reports, case, automatic):
-    calendar = producer.jobs.read_calendar(case["lake"], MONDAY)
-    at = datetime(2026, 12, 15, 1, tzinfo=registry.SHANGHAI)
-    for version, due in enumerate((False, None, True), start=1):
-        skipped = _snapshot(MONDAY, version)
-        skipped.report[REVISION] = producer.revision.revision_report(
-            automatic[1], case["lake"], MONDAY, calendar, at, due=due,
-        )
-        if not due:
-            assert not _poll(ledger, skipped)
-    alert, = _poll(ledger, skipped)
+def test_revision_missed_regular_plan_alert_only_when_due(ledger, reports):
+    def snapshot(day, version, **options):
+        skipped = _snapshot(day, version)
+        skipped.report[REVISION] = reports.generate(day, **options)[REVISION]
+        return skipped
+
+    assert not _poll(ledger, snapshot(MONDAY, 1))
+    at = datetime(2026, 12, 15, 0, 13, 59, tzinfo=registry.SHANGHAI)
+    assert not _poll(ledger, snapshot(TUESDAY, 2, at=at))
+    alert, = _poll(ledger, snapshot(TUESDAY, 3))
     card, = _deliver(ledger, [alert])
-    assert "应查未运行" in _card_text(card, MONDAY)
+    assert "应查未运行" in _card_text(card, TUESDAY)
+    assert not _poll(ledger, snapshot(TUESDAY, 4, hour=1))
+    assert reports.revise(WEDNESDAY, "2026-12-16").success
+    assert not _poll(ledger, snapshot(WEDNESDAY, 5))
+    assert ledger.current_issue("2026-12-15", "adj_factor_revision/plan/not_run")
 
 
 def test_revision_repair_then_recheck_failure_and_proven_group_recovery(ledger):
@@ -1033,7 +1041,11 @@ def test_revision_retained_stocks_are_not_reported_as_source_matches(ledger, rep
     decisions.suspension(case, day=target, codes=decisions.HALTED)
     assert reports.revise(TUESDAY, "2026-12-10", target_date=target).success
     done = ReportRead("ready", "complete", reports.generate(TUESDAY))
-    restored, = _deliver(ledger, _poll(ledger, done, partial, verify=lambda *args: args[-1]))
+    batches = _poll(ledger, done, partial, verify=lambda *args: args[-1])
+    assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
+        "recovery": [target], "alerts": ["2026-12-15"],
+    }
+    restored, = [c for c in _deliver(ledger, batches) if _title(c) == "已恢复"]
     text = " ".join(_card_text(restored, TUESDAY))
     assert "该日已核定保留 10 只" in text and "一致" not in text
 

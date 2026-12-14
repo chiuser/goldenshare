@@ -12,7 +12,11 @@ from dagster._core.storage.runs.schema import RunsTable, RunTagsTable
 from sqlalchemy.exc import SQLAlchemyError
 
 from orchestrator.defs import adj_factor_revision_tracking as tracking
-from orchestrator.defs.adj_factor_revision_planning import FIRST_PLANNED_DATE
+from orchestrator.defs.adj_factor_revision import INTERVALS
+from orchestrator.defs.adj_factor_revision_planning import (
+    FIRST_PLANNED_DATE,
+    SCHEDULE_START,
+)
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
 from orchestrator.defs.daily_data_audit.evidence import SHANGHAI, read_summary
 from orchestrator.defs.duckdb_sql import read_parquet
@@ -59,10 +63,16 @@ def _runs(instance, previous, day, observed_at):
             RunTagsTable.c.value == "1",
         ),
     ).order_by(_RUN.end_time.desc(), _RUN.id.desc()).limit(1)
-    window = _QUERY.where(
-        sa.or_(_RUN.start_time < upper, _RUN.start_time.is_(None)),
-        sa.or_(_RUN.end_time >= lower, _RUN.end_time.is_(None)),
-        sa.or_(_RUN.start_time.is_(None), _RUN.start_time <= observed_at.timestamp()),
+    # Dagster stores creation as a naive UTC datetime, start/end as epoch seconds.
+    # A run created before midnight may have left the queue by the time B is rebuilt.
+    window = _QUERY.add_columns(_RUN.create_timestamp).where(
+        _RUN.create_timestamp < datetime.fromtimestamp(upper, UTC).replace(tzinfo=None),
+        _RUN.create_timestamp <= observed_at.astimezone(UTC).replace(tzinfo=None),
+        sa.or_(
+            _RUN.create_timestamp >= datetime.fromtimestamp(lower, UTC).replace(tzinfo=None),
+            sa.and_(sa.or_(_RUN.start_time < upper, _RUN.start_time.is_(None)),
+                    sa.or_(_RUN.end_time >= lower, _RUN.end_time.is_(None))),
+        ),
     ).order_by(_RUN.end_time.asc().nulls_last(), _RUN.id)
     with instance.run_storage.connect() as connection:
         base = connection.execute(before).first()
@@ -409,12 +419,51 @@ def _confirmed(instance, run_id, attempt):
     return summary
 
 
-def _read_window(instance, root, day, previous_day, observed, section, due):
+def _regular(scope, day):
+    if tuple(scope.get("intervals", INTERVALS)) != INTERVALS:
+        raise ValueError("Unknown revision intervals")
+    return (date.fromisoformat(scope["planned_date"]) == day
+            and scope.get("target_date") is None and scope.get("manual_decision") is None)
+
+
+def _run_scope(instance, record, finished, scope):
+    """Prefer the signed attempt. Read the submitted config only before the op or without one."""
+    if finished:
+        try:
+            return scope(record.run_id), None
+        except FileNotFoundError:
+            if record.status == "SUCCESS":
+                raise
+    run = instance.get_run_by_id(record.run_id)
+    if not run or (finished and run.tags.get(tracking.STARTED) and not _inherited_only(instance, run)):
+        raise ValueError("Missing revision scope")
+    return None, run.run_config["ops"][OP]["config"]
+
+
+def _retried_plan(summary, scope):
+    # A registered plan can return an empty success. Only count registration
+    # or confirmed work bound to this plan, not an unrelated recovery.
+    plan = summary["planned_date"]
+    if scope(summary["run_id"])["registration"].get("through") == plan:
+        return True
+    for batch in [summary, *summary["recovered"]]:
+        work = scope(batch["run_id"])["work"]
+        for target, result in batch["days"].items():
+            if (work[target]["plans"].get(plan) in INTERVALS and not result["replay"]
+                    and not result["failed_step"] and result["file_status"] in ("verified", "unchanged")):
+                return True
+    return False
+
+
+def _read_window(instance, root, day, previous_day, observed, section):
     base, records = _runs(instance, previous_day, day, observed)
     attempts, unfinished, work = {}, {}, defaultdict(list)
     previous = None
     evidence = section["evidence"]
-    regular = False
+    regular_status = None
+    running = False
+    interrupted_regular = set()
+    upper = _midnight(day + timedelta(days=1))
 
     def scope(run_id):
         if run_id not in attempts:
@@ -463,33 +512,29 @@ def _read_window(instance, root, day, previous_day, observed, section, due):
     for record in relevant:
         rid = record.run_id
         terminal = record.status in _TERMINAL and record.end_time is not None and record.end_time <= observed.timestamp()
-        attempt = None
-        if terminal:
-            try:
-                attempt = scope(rid)
-            except FileNotFoundError:
-                run = instance.get_run_by_id(rid)
-                if record.status == "SUCCESS" or (run.tags.get(tracking.STARTED) and not _inherited_only(instance, run)):
-                    section["status"] = "unavailable"
-                    break
-            except READ_ERRORS:
-                section["status"] = "unavailable"
-                break
-        if attempt:
-            processed = _date_of(attempt)
-            plan = attempt["planned_date"]
-            single = attempt["target_date"]
-        else:
-            config = instance.get_run_by_id(rid).run_config.get("ops", {}).get(OP, {}).get("config", {})
-            plan = config.get("planned_date")
-            single = config.get("target_date")
-            if not record.start_time and not terminal and plan != day.isoformat():
-                continue
-            processed = _processing_day(record.start_time or record.end_time) if record.start_time or terminal else day
-        if not previous_day < processed <= day:
+        started = record.start_time
+        # Only the submission belongs to B. Do not read tomorrow's receipts or
+        # acknowledge the terminal run in B's refresh cursor.
+        later = (started is not None and (started >= upper or started > observed.timestamp())) or (
+            started is None and terminal and record.end_time >= upper
+        )
+        try:
+            attempt, config = _run_scope(instance, record, terminal and not later, scope)
+            submitted = attempt or config
+            routine = _regular(submitted, day)
+            plan = submitted["planned_date"]
+            processed = _date_of(attempt) if attempt else (
+                _processing_day(started or record.end_time) if started or terminal else day
+            )
+        except READ_ERRORS:
+            # Still fold the verified opening balance and preceding attempts.
+            section["status"] = "unavailable"
+            break
+        if later or processed > day:
+            running |= routine
             continue
-        routine = plan == day.isoformat() and not single
-        regular |= routine
+        if processed <= previous_day or (not started and not terminal and plan != day.isoformat()):
+            continue
         finished = record.end_time if terminal else None
         last = {"run_id": rid, "processing_date": processed.isoformat(), "planned_date": plan,
                 "status": "STARTED" if not terminal and record.end_time else record.status, "failed_step": None,
@@ -497,7 +542,7 @@ def _read_window(instance, root, day, previous_day, observed, section, due):
         evidence["attempts"].append(last)
         section["last_attempt"] = last
         if not terminal:
-            section["status"] = "running"
+            running |= routine
             continue
         evidence["runs"].append(rid)
         try:
@@ -510,6 +555,9 @@ def _read_window(instance, root, day, previous_day, observed, section, due):
                 section["status"] = "unavailable"
                 break
             last["failed_step"] = "interrupted"
+            if routine:
+                regular_status = "incomplete"
+                interrupted_regular.add(rid)
             if attempt:
                 unfinished[rid] = attempt, record.end_time
             else:
@@ -524,8 +572,12 @@ def _read_window(instance, root, day, previous_day, observed, section, due):
                 last["failed_step"] = details["failed_step"] or "checks"
         if attempt["calendar_error"]:
             last["failed_step"] = "calendar"
-        elif routine and record.status == "SUCCESS":
-            errors = [e for e in errors if e["planned_date"] != plan]
+        if routine:
+            if record.status != "SUCCESS" or last["failed_step"]:
+                regular_status = "incomplete"
+            elif regular_status != "incomplete" or _retried_plan(summary, scope):
+                regular_status = "complete"
+                errors = [e for e in errors if e["run_id"] not in interrupted_regular]
 
     # Attempt chronology and confirmed history differ, for example when two
     # terminal records share the same timestamp. Only the signed links order versions.
@@ -550,15 +602,13 @@ def _read_window(instance, root, day, previous_day, observed, section, due):
                 work[key].append((original, details["receipt"], _date_of(original) > previous_day, None))
         confirmed = summary
     evidence["confirmed"] = tracking._reference(confirmed) if confirmed else None
-    if section["status"] not in ("running", "unavailable"):
-        if unfinished or errors or (section["last_attempt"] or {}).get("status") in ("FAILURE", "CANCELED"):
+    if section["status"] != "unavailable":
+        if running:
+            section["status"] = "running"
+        elif any(_regular(attempt, day) for attempt, _ in unfinished.values()):
             section["status"] = "incomplete"
-        elif regular:
-            section["status"] = "complete"
-        elif due:
-            section["status"] = "not_run"
-        elif due is None:
-            section["status"] = "not_due"
+        elif regular_status:
+            section["status"] = regular_status
     for attempt, ended_at in unfinished.values():
         for key in attempt["targets"]:
             work[key].append((attempt, None, _date_of(attempt) > previous_day, ended_at))
@@ -632,30 +682,49 @@ def _cached_pending(instance, day, previous):
     return cache
 
 
-def revision_report(instance, lake, day, calendar, observed_at, *, due=False, prior=None):
-    """due=False: no scheduled obligation. None: enabled but not due. True: due."""
-    section = _empty(day, observed_at, "not_enabled")
+def _missing_plan(instance, day, observed, prior):
+    plan = day.isoformat()
+    if prior is None:
+        try:
+            prior = (read_summary(instance, day) or {}).get("adj_factor_revision")
+        except READ_ERRORS:
+            # The old report is used only to retain the original observation time.
+            prior = None
+    if prior and prior.get("status") == "not_run" and prior.get("business_date") == plan:
+        for event in prior["notifications"]:
+            if (event["scope"], event["date"], event["step"], event["state"]) == ("plan", plan, "not_run", "open"):
+                return {"planned_date": plan, "failed_step": "not_run", "at": event["last_processed_at"],
+                        "first_seen": event["first_seen"]}
+    return {"planned_date": plan, "failed_step": "not_run", "at": observed.isoformat()}
+
+
+def revision_report(instance, lake, day, calendar, observed_at, *, prior=None):
+    status = "not_enabled"
+    if day >= SCHEDULE_START.date():
+        due_at = datetime.combine(day, SCHEDULE_START.timetz())
+        status = "not_due" if observed_at < due_at else "not_run"
+    section = _empty(day, observed_at, status)
     root = lake.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name / "adj_factor" / "revision_audit"
     previous_day = max((d for d, opened in calendar.items() if opened and d < day), default=None)
     try:
         if not calendar.get(day) or not previous_day or any(
-            day - timedelta(days=i) not in calendar for i in range(1, (day - previous_day).days)
+            calendar.get(day - timedelta(days=i)) is None for i in range(1, (day - previous_day).days)
         ):
             raise CalendarGap(day.isoformat())
-        previous, confirmed, work, errors = _read_window(instance, root, day, previous_day, observed_at, section, due)
+        previous, confirmed, work, errors = _read_window(instance, root, day, previous_day, observed_at, section)
         if work or (confirmed and confirmed["pending"]) or (previous and previous["pending"]):
             cached = _cached_pending(instance, previous_day, previous)
             with history._connect(root) as db:
                 _collect_rows(section, root, db, previous, confirmed, work, cached)
         if section["status"] == "not_run":
-            errors.append({"planned_date": day.isoformat(), "failed_step": "not_run", "at": observed_at.isoformat()})
+            errors.append(_missing_plan(instance, day, observed_at, prior))
         for error in errors:
             plan = error["planned_date"] or day.isoformat()
             step = error["failed_step"]
             section["current"].append({**_scope("plan:" + plan), **_totals([]), "failed_step": step, "reason": step})
             section["notifications"].append({
                 "scope": "plan", "date": plan, "step": step, "kind": "audit_failed", "state": "open",
-                "count": None, "first_seen": error["at"], "last_processed_at": error["at"],
+                "count": None, "first_seen": error.get("first_seen", error["at"]), "last_processed_at": error["at"],
                 "next_steps": ["verify_progress"], "reasons": [step], "evidence": {"run_id": error.get("run_id")},
             })
         if section["status"] != "unavailable":

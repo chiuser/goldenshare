@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import dagster as dg
 import pytest
@@ -27,6 +27,7 @@ automatic = handoff.automatic
 FRIDAY = date.fromisoformat(handoff.FRIDAY)
 MONDAY = date.fromisoformat(handoff.FIRST)
 TUESDAY = date.fromisoformat(handoff.SECOND)
+WEDNESDAY = date(2026, 12, 16)
 
 
 def metadata(instance, run_id):
@@ -64,11 +65,13 @@ def reports(case, automatic, monkeypatch):
 
         def revise(self, day, planned=PLAN, *, hour=10, minute=0, **kwargs):
             Clock.at = datetime(day.year, day.month, day.day, hour, minute, tzinfo=SHANGHAI)
-            with freeze_time(Clock.at):
+            # SqlRunStorage.add_run stores a naive UTC creation timestamp. The
+            # SQLite fixture drops tzinfo without conversion when given local time.
+            with freeze_time(Clock.at.astimezone(UTC)):
                 return run(planned, **kwargs)
 
-        def generate(self, day, *, fail=False, tags=None, hour=0, **options):
-            Clock.at = datetime.combine(day + timedelta(days=1), datetime.min.time(), SHANGHAI) + timedelta(hours=hour)
+        def generate(self, day, *, fail=False, tags=None, hour=0, at=None, **options):
+            Clock.at = at or datetime.combine(day + timedelta(days=1), datetime.min.time(), SHANGHAI) + timedelta(hours=hour)
             config = jobs.SummaryConfig(business_date=day.isoformat(), **options)
             result = jobs.daily_data_audit_summary_job.execute_in_process(
                 instance=instance, run_config=dg.RunConfig(ops={"generate_data_audit_summary": config}),
@@ -127,13 +130,18 @@ def test_cross_day_bulk_recheck_does_not_count_previous_writes(reports, automati
     }
     assert first["pending"][0]["count"] == 5402
     carry = reports.generate(TUESDAY)["adj_factor_revision"]
-    assert carry["pending"] == first["pending"] and not carry["current"]
-    assert carry["notifications"] == first["notifications"]
+    assert carry["pending"] == first["pending"] and carry["status"] == "not_run"
+    assert [row["reason"] for row in carry["current"]] == ["not_run"]
+    assert carry["notifications"][:-1] == first["notifications"]
+    assert carry["notifications"][-1]["step"] == "not_run"
     digest = json.loads((root / failed.run_id / RECENT / "receipt.json").read_bytes())["result"]["difference_sha256"]
     fixed = reports.revise(TUESDAY, target_date=RECENT, resume_run_id=failed.run_id, difference_sha256=digest)
     assert fixed.success
     done = reports.generate(TUESDAY, revision_run_id=fixed.run_id)["adj_factor_revision"]
-    assert not done["pending"] and done["totals"] == dict.fromkeys(revision.COUNTS, 0)
+    assert not done["pending"] and done["totals"] == dict.fromkeys(revision.COUNTS)
+    checked, missed = done["current"]
+    assert checked["trade_date"] == RECENT and all(checked[k] == 0 for k in revision.COUNTS)
+    assert missed["reason"] == "not_run"
     assert done["notifications"][0]["state"] == "resolved"
     assert reports.generate(MONDAY)["adj_factor_revision"] == first
     assert ".SZ" not in json.dumps([first, done])
@@ -182,11 +190,13 @@ def test_missing_stock_manual_retention_and_replay(reports, automatic, case):
     for hour in (10, 11):
         assert reports.revise(TUESDAY, hour=hour, target_date=RECENT, manual_decision=approval).success
         held = reports.generate(TUESDAY)["adj_factor_revision"]
-        row, = held["current"]
+        row, missed = held["current"]
+        assert missed["reason"] == held["status"] == "not_run"
         assert len(row["history"]) == 1
         assert row["different"] is None and row["review"] == row["corrected"] == 0 and row["retained"] == 1
         assert not held["pending"] and "reviewer" not in json.dumps(held)
-        notice, = held["notifications"]
+        notice, open_plan = held["notifications"]
+        assert open_plan["step"] == "not_run" and open_plan["state"] == "open"
         assert notice["retained"] and notice["state"] == "resolved"
     assert calls == [RECENT]
 
@@ -222,23 +232,189 @@ def test_late_refresh_failure_retry_and_equal_time_cursor(reports, automatic):
     assert json.loads(reports.tick(TUESDAY, b.cursor).cursor)["revision_after"] == q
 
 
+def test_first_scheduled_report_detects_a_missing_plan_without_a_revision_event(reports, automatic):
+    # §30.10: first scheduled plan Dec 15. The Dec 16 midnight report is for Dec 15.
+    _, instance, _, _, calls = automatic
+    with dg.build_schedule_context(scheduled_execution_time=datetime(2026, 12, 16, tzinfo=SHANGHAI)) as context:
+        request = jobs.daily_data_audit_summary_schedule(context)
+    config = request.run_config["ops"]["generate_data_audit_summary"]["config"]
+    assert config["business_date"] == "2026-12-15"
+    result = reports.generate(date.fromisoformat(config["business_date"]), tags=request.tags,
+                              **{k: v for k, v in config.items() if k != "business_date"})
+    section = result["adj_factor_revision"]
+    assert section["status"] == "not_run"
+    row, = section["current"]
+    assert row["trade_date"] is None and row["planned_dates"] == ["2026-12-15"]
+    assert row["reason"] == row["failed_step"] == "not_run"
+    assert section["totals"] == dict.fromkeys(("different", "corrected", "review", "repair_failed", "recheck_pending"))
+    notice, = section["notifications"]
+    assert (notice["scope"], notice["date"], notice["step"], notice["state"]) == ("plan", handoff.SECOND, "not_run", "open")
+    assert notice["count"] is None and notice["evidence"] == {"run_id": None}
+    assert not calls and not section["evidence"]["runs"] and not section["pending"]
+    # Compare asset observations at the same time. A later refresh updates observed_at.
+    for later in (reports.generate(TUESDAY, changed_asset_keys=[jobs.RAW_CLASSIFICATION]),
+                  reports.generate(TUESDAY)):
+        assert later["adj_factor_revision"]["notifications"] == [notice]
+        assert later["rows"] == result["rows"] and later["summary"] == result["summary"]
+    reports.generate(TUESDAY, revision_run_id="nonexistent", fail=True)
+    assert jobs.read_summary(instance, TUESDAY) == later
+
+
+def test_first_obligation_clock_in_the_real_report(reports, automatic):
+    assert reports.generate(MONDAY)["adj_factor_revision"]["status"] == "not_enabled"
+    before = datetime(2026, 12, 15, 0, 13, 59, tzinfo=SHANGHAI)
+    early = reports.generate(TUESDAY, at=before)["adj_factor_revision"]
+    assert early["status"] == "not_due" and not early["notifications"]
+    due = reports.generate(TUESDAY, at=before + timedelta(seconds=1))["adj_factor_revision"]
+    assert due["status"] == "not_run"
+    assert due["notifications"][0]["first_seen"] == "2026-12-15T00:14:00+08:00"
+    assert reports.generate(TUESDAY)["adj_factor_revision"]["notifications"] == due["notifications"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_regular_scope_is_independent_of_old_and_single_attempts(reports, automatic, scheduled):
+    _, _, _, responses, calls = automatic
+    assert reports.revise(MONDAY, handoff.FIRST, first_planned_date=handoff.FIRST).success
+    responses[RECENT] = [RuntimeError("earlier plan")]
+    assert not reports.revise(TUESDAY, hour=1, target_date=RECENT).success
+    before = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert before["last_attempt"]["status"] == "FAILURE" and before["status"] == "not_run"
+    assert before["pending"] and before["notifications"][-1]["step"] == "not_run"
+    tags = {"dagster/schedule_name": "raw_adj_factor_revision_audit_schedule"} if scheduled else {}
+    assert reports.revise(TUESDAY, handoff.SECOND, tags=tags).success
+    # A later, failed ad hoc check must remain visible without changing the whole plan.
+    responses[handoff.NOV25] = [RuntimeError("single date")]
+    assert not reports.revise(TUESDAY, handoff.SECOND, hour=11, target_date=handoff.NOV25).success
+    section = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert section["status"] == "complete" and section["last_attempt"]["status"] == "FAILURE"
+    assert {handoff.FIRST, handoff.NOV25} <= set(calls)
+    assert all(n["step"] != "not_run" for n in section["notifications"])
+    assert any(row["trade_date"] == handoff.NOV25 and row["failed_step"] == "prepare" for row in section["current"])
+
+
+def test_individual_coverage_and_empty_registration_are_distinct(reports, automatic):
+    _, instance, _, _, calls = automatic
+    assert reports.revise(MONDAY, handoff.FIRST, first_planned_date=handoff.FIRST).success
+    calls.clear()
+    for hour, target in enumerate((handoff.FIRST, handoff.NOV25), 1):
+        assert reports.revise(TUESDAY, handoff.SECOND, hour=hour, target_date=target).success
+        single = reports.generate(TUESDAY)["adj_factor_revision"]
+        assert single["status"] == "not_run" and len(single["current"]) == hour + 1
+    # Both dates were already compared. Real plan_revision verifies the coverage,
+    # registers the regular plan and intentionally issues no more requests.
+    regular = reports.revise(TUESDAY, handoff.SECOND)
+    assert regular.success and not checks.summary(instance, regular)["days"]
+    section = reports.generate(TUESDAY, revision_run_id=regular.run_id)["adj_factor_revision"]
+    assert section["status"] == "complete" and not section["notifications"]
+    assert [r["trade_date"] for r in section["current"]] == [handoff.FIRST, handoff.NOV25]
+    assert calls == [handoff.FIRST, handoff.NOV25]
+
+
+def test_empty_success_does_not_hide_a_failed_registered_plan(reports, automatic):
+    _, instance, _, responses, calls = automatic
+    assert reports.revise(MONDAY, handoff.FIRST, first_planned_date=handoff.FIRST).success
+    responses[handoff.NOV25] = [RuntimeError("unavailable")]
+    assert not reports.revise(TUESDAY, handoff.SECOND, hour=1).success
+    assert reports.revise(TUESDAY, handoff.SECOND, hour=2, target_date=handoff.FIRST).success
+    assert reports.generate(TUESDAY)["adj_factor_revision"]["status"] == "incomplete"
+    repeat = reports.revise(TUESDAY, handoff.SECOND, hour=3)
+    assert repeat.success and not checks.summary(instance, repeat)["days"]
+    section = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert section["status"] == "incomplete" and section["last_attempt"]["status"] == "SUCCESS"
+    assert section["pending"][0]["trade_date"] == handoff.NOV25 and calls.count(handoff.NOV25) == 1
+
+
+def test_real_full_retry_after_interrupted_registration(reports, automatic, monkeypatch):
+    assert reports.revise(MONDAY, handoff.FIRST, first_planned_date=handoff.FIRST).success
+    begin = tracking.RevisionTracking.begin
+
+    def stop(self, *args):
+        begin(self, *args)
+        raise RuntimeError("interrupted before receipts")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tracking.RevisionTracking, "begin", stop)
+        assert not reports.revise(TUESDAY, handoff.SECOND, hour=1).success
+    assert reports.revise(TUESDAY, handoff.SECOND, hour=2).success
+    section = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert section["status"] == "complete" and not section["pending"]
+    assert {r["trade_date"] for r in section["current"]} == {handoff.FIRST, handoff.NOV25}
+
+
+@pytest.mark.parametrize("submitted,started", [(False, False), (True, False), (True, True)])
+def test_late_submission_and_cross_midnight_queue_are_distinct(reports, automatic, submitted, started):
+    # In SQLite use the same naive UTC representation as DG. Only the creation
+    # and run start vary. The operation and both receipts are really from Dec 16.
+    _, instance, _, _, _ = automatic
+    late = reports.revise(WEDNESDAY, handoff.SECOND, hour=1)
+    assert late.success
+    if submitted:
+        table = revision.RunsTable
+        created = datetime(2026, 12, 15, 15, 59, tzinfo=UTC)
+        times = {"create_timestamp": created.replace(tzinfo=None)}
+        if started:
+            times["start_time"] = created.timestamp() + 1
+        with instance.run_storage.connect() as db:
+            db.execute(table.update().where(table.c.run_id == late.run_id).values(**times))
+            db.commit()
+    earlier = reports.generate(TUESDAY, at=datetime(2026, 12, 15, 23, 58, tzinfo=SHANGHAI))
+    assert earlier["adj_factor_revision"]["status"] == "not_run"
+    for hour in (0, 2):
+        section = reports.generate(TUESDAY, hour=hour)["adj_factor_revision"]
+        assert section["status"] == ("running" if submitted else "not_run")
+        assert not section["evidence"]["runs"] and not section["evidence"]["receipts"]
+        assert [r["reason"] for r in section["current"]] == ([] if submitted else ["not_run"])
+    assert reports.generate(TUESDAY, revision_run_id=late.run_id, fail=True)
+    assert reports.revise(WEDNESDAY, handoff.THIRD, hour=2).success
+    next_day = reports.generate(WEDNESDAY)["adj_factor_revision"]
+    assert next_day["status"] == "complete" and late.run_id in next_day["evidence"]["runs"]
+    old = [r for r in next_day["current"] if handoff.SECOND in r["planned_dates"]]
+    assert {r["trade_date"] for r in old} == {handoff.FIRST, handoff.NOV25}
+    assert all(r["processing_dates"] == [handoff.THIRD] for r in old)
+    assert reports.generate(TUESDAY, hour=3)["adj_factor_revision"]["status"] == section["status"]
+
+
+def test_late_finish_refreshes_original_day_after_midnight(reports, automatic):
+    _, instance, _, _, _ = automatic
+    run = reports.revise(TUESDAY, handoff.SECOND, hour=23, minute=59)
+    table = revision.RunsTable
+    with instance.run_storage.connect() as db:
+        db.execute(table.update().where(table.c.run_id == run.run_id)
+                   .values(end_time=datetime(2026, 12, 16, 0, 1, tzinfo=SHANGHAI).timestamp()))
+        db.commit()
+    first = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert first["status"] == "running" and not first["current"]
+    later = reports.generate(TUESDAY, revision_run_id=run.run_id, hour=1)["adj_factor_revision"]
+    assert later["status"] == "complete" and later["evidence"]["runs"] == [run.run_id]
+    assert all(row["processing_dates"] == [handoff.SECOND] for row in later["current"])
+
+
+def test_unknown_calendar_does_not_become_a_missed_plan(reports, automatic, case):
+    _, instance, _, _, _ = automatic
+    at = datetime(2026, 12, 16, tzinfo=SHANGHAI)
+    for calendar in ({TUESDAY: True}, {FRIDAY: True, MONDAY: None, TUESDAY: True}):
+        report = revision.revision_report(instance, case["lake"], TUESDAY, calendar, at)
+        assert report["status"] == "unavailable" and not report["notifications"]
+    samples.calendar(case["lake"], date(2026, 12, 23), exclude=[TUESDAY])
+    assert reports.generate(TUESDAY, fail=True)
+    assert reports.generate(date(2026, 12, 19), fail=True)
+    assert not jobs.read_summary(instance, TUESDAY)
+
+
 def test_no_daily_obligation_until_enabled_and_no_first_report(reports, automatic, case):
     _, instance, root, _, _ = automatic
     cal = jobs.read_calendar(case["lake"], MONDAY)
     at = datetime(2026, 12, 15, 1, tzinfo=SHANGHAI)
 
-    def report(**kwargs):
-        return revision.revision_report(instance, case["lake"], MONDAY, cal, at, **kwargs)
+    def report():
+        return revision.revision_report(instance, case["lake"], MONDAY, cal, at)
 
     assert report()["status"] == "not_enabled" and not report()["notifications"]
-    assert report(due=None)["status"] == "not_due"
-    assert report(due=True)["status"] == "not_run"
     run = reports.revise(MONDAY, handoff.FIRST, target_date=handoff.FRIDAY)
     assert run.success
     assert not reports.tick(TUESDAY).run_requests
     assert reports.generate(MONDAY, revision_run_id=run.run_id, fail=True)
-    assert report(due=True)["status"] == "not_run"
-    assert report(due=True)["notifications"][0]["date"] == handoff.FIRST
+    assert report()["status"] == "not_enabled" and not report()["notifications"]
     assert revision.next_revision(instance, {}, cal, at, root.parent.parent)[0] == MONDAY
     del cal[MONDAY]
     with pytest.raises(revision.CalendarGap, match=handoff.FIRST):
@@ -256,7 +432,7 @@ def test_interrupted_after_receipt_only_confirmed_once(reports, automatic, monke
     path = root / stopped.run_id / RECENT / "receipt.json"
     data = path.read_bytes()
     partial = reports.generate(MONDAY)["adj_factor_revision"]
-    assert partial["status"] == "incomplete"
+    assert partial["status"] == "not_enabled" and partial["last_attempt"]["status"] == "FAILURE"
     assert partial["current"][0]["reason"] == "unmerged" and not partial["pending"]
     assert partial["totals"]["corrected"] is None
     assert not partial["evidence"]["confirmed"] and partial["notifications"][0]["step"] == "interrupted"
@@ -264,8 +440,9 @@ def test_interrupted_after_receipt_only_confirmed_once(reports, automatic, monke
     assert recovered.success and checks.summary(instance, recovered)["recovered"][0]["run_id"] == stopped.run_id
     report = reports.generate(TUESDAY)["adj_factor_revision"]
     assert report["pending"][0]["count"] == 1 and report["pending"][0]["trade_date"] == RECENT
-    assert [r["trade_date"] for r in report["current"]] == [samples.OLDER]
-    assert report["totals"]["corrected"] == 0
+    checked, missed = report["current"]
+    assert checked["trade_date"] == samples.OLDER and checked["corrected"] == 0
+    assert missed["reason"] == "not_run" and report["totals"]["corrected"] is None
     assert calls == [RECENT, RECENT, samples.OLDER] and path.read_bytes() == data
     assert reports.generate(MONDAY)["adj_factor_revision"] == partial
 
@@ -303,7 +480,8 @@ def test_cross_midnight_prior_failure_kept_and_no_live_receipt_read(reports, aut
     with instance.run_storage.connect() as db:
         db.execute(table.update().where(table.c.run_id == run.run_id).values(end_time=end))
         db.commit()
-    assert reports.generate(FRIDAY)["adj_factor_revision"]["status"] == "running"
+    pending = reports.generate(FRIDAY)["adj_factor_revision"]
+    assert pending["status"] == "not_enabled" and pending["last_attempt"]["status"] == "STARTED"
     friday = reports.generate(FRIDAY, hour=1)["adj_factor_revision"]
     assert friday["last_attempt"]["processing_date"] == handoff.FRIDAY
     assert friday["pending"][0]["count"] == 1
@@ -315,7 +493,8 @@ def test_cross_midnight_prior_failure_kept_and_no_live_receipt_read(reports, aut
         db.commit()
     monkeypatch.setattr(revision, "_attempt", lambda *args: pytest.fail("in progress"))
     running = reports.generate(FRIDAY)["adj_factor_revision"]
-    assert running["status"] == "running" and not running["current"] and not running["notifications"]
+    assert running["last_attempt"]["status"] == "STARTED" and running["status"] == "not_enabled"
+    assert not running["current"] and not running["notifications"]
 
 
 def test_same_day_success_then_source_failure_keeps_old_rows(reports, automatic):
@@ -324,7 +503,7 @@ def test_same_day_success_then_source_failure_keeps_old_rows(reports, automatic)
     responses[samples.OLDER] = [RuntimeError("private")]
     assert not reports.revise(MONDAY, hour=11, target_date=samples.OLDER).success
     section = reports.generate(MONDAY)["adj_factor_revision"]
-    assert section["last_attempt"]["status"] == "FAILURE" and section["status"] == "incomplete"
+    assert section["last_attempt"]["status"] == "FAILURE" and section["status"] == "not_enabled"
     ok, failed = section["current"]
     assert ok["corrected"] == 1 and failed["failed_step"] == "prepare"
     assert all(failed[k] is None for k in revision.COUNTS)
@@ -332,16 +511,61 @@ def test_same_day_success_then_source_failure_keeps_old_rows(reports, automatic)
     assert section["totals"]["different"] is None and "private" not in json.dumps(section)
 
 
+def revision_job(case):
+    return dg.Definitions(jobs=[checks.raw_adj_factor_revision_audit_job], resources={
+        "lake_root": checks.LakeRootResource(root_path=str(case["lake"])),
+        "tushare": checks.TushareResource(token="isolated"),
+    }).resolve_job_def(revision.JOB)
+
+
+def test_unknown_submitted_scope_keeps_verified_pending(reports, automatic, case):
+    _, instance, _, responses, _ = automatic
+    responses[RECENT] = [RuntimeError("failed request")]
+    first = reports.revise(MONDAY, target_date=RECENT)
+    assert not first.success
+    before = reports.generate(MONDAY)["adj_factor_revision"]
+    assert before["pending"][0]["trade_date"] == RECENT
+    # Deliberately malformed request. The approved pair is [1, 14].
+    with freeze_time(datetime(2026, 12, 15, 1, tzinfo=UTC)):
+        instance.create_run_for_job(revision_job(case), run_config={"ops": {revision.OP: {"config": {
+            "planned_date": handoff.SECOND, "intervals": [1],
+        }}}})
+    section = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert section["status"] == "unavailable"
+    assert section["pending"] == before["pending"]
+    assert section["evidence"]["confirmed"] == before["evidence"]["confirmed"]
+    assert all(n["step"] != "not_run" and n["state"] != "resolved" for n in section["notifications"])
+
+
+def test_queued_single_then_regular_cancellation_after_success(reports, automatic, case):
+    _, instance, _, _, _ = automatic
+    job = revision_job(case)
+    with freeze_time(datetime(2026, 12, 15, 1, tzinfo=UTC)):
+        single = instance.create_run_for_job(job, run_config={"ops": {revision.OP: {"config": {
+            "planned_date": handoff.SECOND, "target_date": handoff.NOV25,
+        }}}})
+        assert reports.generate(TUESDAY)["adj_factor_revision"]["status"] == "not_run"
+        instance.report_run_canceled(single)
+    assert reports.revise(TUESDAY, handoff.SECOND).success
+    assert reports.generate(TUESDAY)["adj_factor_revision"]["status"] == "complete"
+    with freeze_time(datetime(2026, 12, 15, 3, tzinfo=UTC)):
+        regular = instance.create_run_for_job(job, run_config={"ops": {revision.OP: {"config": {
+            "planned_date": handoff.SECOND,
+        }}}})
+        assert reports.generate(TUESDAY)["adj_factor_revision"]["status"] == "running"
+        instance.report_run_canceled(regular)
+    section = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert section["status"] == "incomplete" and section["last_attempt"]["status"] == "CANCELED"
+    assert {n["evidence"]["run_id"] for n in section["notifications"]} == {single.run_id, regular.run_id}
+
+
 def test_inherited_cancel_and_waiting_in_queue_never_erase_pending(reports, automatic, case):
     _, instance, _, responses, _ = automatic
     responses[RECENT] = [NEW, RuntimeError("timeout")]
     first = reports.revise(MONDAY, target_date=RECENT)
     parent = instance.get_run_by_id(first.run_id)
-    job = dg.Definitions(jobs=[checks.raw_adj_factor_revision_audit_job], resources={
-        "lake_root": checks.LakeRootResource(root_path=str(case["lake"])),
-        "tushare": checks.TushareResource(token="isolated"),
-    }).resolve_job_def(revision.JOB)
-    with freeze_time(datetime(2026, 12, 14, 16, tzinfo=SHANGHAI)):
+    job = revision_job(case)
+    with freeze_time(datetime(2026, 12, 14, 16, tzinfo=SHANGHAI).astimezone(UTC)):
         child = instance.create_run_for_job(job, run_config=parent.run_config, tags=parent.tags,
                                             parent_run_id=parent.run_id, root_run_id=parent.run_id)
         queued = instance.create_run_for_job(job, run_config={"ops": {revision.OP: {"config": {
@@ -438,7 +662,9 @@ def test_missing_receipt_does_not_publish_or_rewrite_source(reports, automatic, 
     assert reports.revise(TUESDAY, target_date=samples.OLDER).success
     assert (root / stopped.run_id / RECENT / "receipt.json").exists()
     assert reports.generate(MONDAY)["adj_factor_revision"] == partial
-    assert reports.generate(TUESDAY)["adj_factor_revision"]["totals"]["corrected"] == 0
+    later = reports.generate(TUESDAY)["adj_factor_revision"]
+    assert later["current"][0]["corrected"] == 0 and later["status"] == "not_run"
+    assert later["totals"]["corrected"] is None
 
 
 def test_board_and_incremental_refresh_include_real_revision(reports, automatic, case):

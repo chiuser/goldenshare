@@ -6,6 +6,7 @@ from pathlib import Path
 import dagster as dg
 
 from orchestrator.defs.adj_factor_revision import INTERVALS, revision_targets
+from orchestrator.defs.adj_factor_revision_planning import SCHEDULE_START
 from orchestrator.defs.bootstrap.adj_factor_history_refresh import SHANGHAI, _connect
 from orchestrator.defs.jobs.adj_factor_revision import raw_adj_factor_revision_audit_job
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
@@ -39,4 +40,6 @@ def build_revision_schedule(
     return raw_adj_factor_revision_audit_schedule
 
 
-raw_adj_factor_revision_audit_schedule = build_revision_schedule("14 0 * * *", start_date=date(2026, 12, 15))
+raw_adj_factor_revision_audit_schedule = build_revision_schedule(
+    f"{SCHEDULE_START.minute} {SCHEDULE_START.hour} * * *", start_date=SCHEDULE_START.date(),
+)
