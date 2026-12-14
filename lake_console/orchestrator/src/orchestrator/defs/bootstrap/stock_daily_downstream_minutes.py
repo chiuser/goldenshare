@@ -341,7 +341,7 @@ def bse_supplement(day, freq, pages, supplement=None):
     return codes
 
 
-# LLD 34.45. Unique 09:30 price, one-minute shares and amount, daily shares.
+# LLD 34.45 and 34.47. Unique 09:30 price, one-minute shares and amount, daily shares.
 _FLAT_OPENINGS = {
     "2015-10-12": {"300362.SZ": [32.29, 1000, 32290, 1255090]},
     "2015-08-04": {
@@ -355,6 +355,57 @@ _FLAT_OPENINGS = {
         "600766.SH": [12.82, 0, 0, 4875819],
     },
     "2015-11-20": {"300362.SZ": [44.05, 1000, 44050, 947223]},
+    "2015-06-24": {"300312.SZ": [65.78, 0, 0, 3004512]},
+    "2015-09-07": {"300372.SZ": [10.15, 0, 0, 3746498]},
+    "2015-09-16": {"300362.SZ": [26.54, 2700, 71658, 1582476]},
+    "2015-10-09": {
+        "000418.SZ": [19.15, 0, 0, 2926676],
+        "300362.SZ": [32, 0, 0, 663353],
+    },
+    "2015-11-03": {
+        "000836.SZ": [18.22, 0, 0, 5219606],
+        "300356.SZ": [33.59, 0, 0, 4279742],
+        "600385.SH": [18.17, 0, 0, 2411326],
+    },
+}
+
+# LLD 34.47. Daily reference price and 09:30 OHLC, shares, amount, daily shares.
+_DAILY_OPENINGS = {
+    "2015-06-24": {
+        "code": "300064.SZ",
+        "price": 17.42,
+        "minute": [17.5, 17.5, 17.41, 17.5, 1600, 27915, 11705075],
+    },
+    "2015-09-07": {
+        "code": "300362.SZ",
+        "price": 33.15,
+        "minute": [32.9, 33.15, 32.9, 32.9, 1200, 39580, 2675726],
+    },
+    "2015-09-16": {
+        "code": "300392.SZ",
+        "price": 63.58,
+        "minute": [63.79, 63.79, 63.58, 63.79, 400, 25453, 1748821],
+    },
+    "2015-10-09": {
+        "code": "300330.SZ",
+        "price": 14.36,
+        "minute": [14.45, 14.45, 14.36, 14.45, 9400, 135751, 5920209],
+    },
+    "2015-11-03": {
+        "code": "002504.SZ",
+        "price": 22.08,
+        "minute": [22, 22.08, 22, 22, 1100, 24224, 5320122],
+    },
+    "2015-11-11": {
+        "code": "300023.SZ",
+        "price": 32.87,
+        "minute": [33.13, 33.13, 32.5, 33.13, 3700, 121292, 2419575],
+    },
+    "2015-11-19": {
+        "code": "300356.SZ",
+        "price": 44.33,
+        "minute": [44.34, 44.34, 44.33, 44.34, 1400, 62072, 4877808],
+    },
 }
 
 
@@ -363,6 +414,11 @@ def zero_rule(day, freq):
         return {"retain_native_turnover": "002504.SZ 10:30:00"}
     if day == "2015-09-23" and freq in (5, 15, 30, 60):
         return {"opening_in_first_bar": "002504.SZ 09:30:00"}
+    if day in _DAILY_OPENINGS and freq in (5, 15, 30, 60):
+        return {
+            "daily_opening_reference": _DAILY_OPENINGS[day],
+            "flat_opening_prices": _FLAT_OPENINGS.get(day, {}),
+        }
     if day in _FLAT_OPENINGS and freq in (5, 15, 30, 60):
         return {"flat_opening_prices": _FLAT_OPENINGS[day]}
     return {}
@@ -427,8 +483,15 @@ def _verify_opening_bucket(db, freq):
     """).fetchone()[0]
 
 
-def _retain_flat_opening_turnover(db, result, expected):
-    """Only the reviewed 09:30 prices may cross frequencies."""
+def _apply_opening_prices(db, result, rule):
+    """Use the reviewed price and preserve the native coarse volume and amount."""
+    expected = {
+        code: [price] * 4 + values
+        for code, (price, *values) in rule["flat_opening_prices"].items()
+    }
+    reference = rule.get("daily_opening_reference")
+    if reference:
+        expected[reference["code"]] = reference["minute"]
     if result["corrected_zero"] != {code: ["09:30:00"] for code in expected}:
         raise ValueError("零价修正股票或时点与开盘清单不符")
     rows = db.execute(
@@ -439,7 +502,7 @@ def _retain_flat_opening_turnover(db, result, expected):
             SELECT ts_code,sum(vol) AS shares FROM target_filtered
             SEMI JOIN ds_zero USING(ts_code) GROUP BY ts_code
         )
-        SELECT z.ts_code,c.open,c.vol,c.amount,ticks.shares FROM ds_zero z
+        SELECT z.ts_code,c.open,c.high,c.low,c.close,c.vol,c.amount,ticks.shares FROM ds_zero z
         JOIN target_filtered t USING(ts_code,trade_time)
         JOIN one_minute_filtered i USING(ts_code,trade_time)
         JOIN coarse_recomputed_rows c USING(ts_code,trade_time)
@@ -448,7 +511,7 @@ def _retain_flat_opening_turnover(db, result, expected):
         WHERE z.trade_time=?::TIMESTAMP
           AND t.open=0 AND t.high=0 AND t.low=0 AND t.close=0 AND t.vol=0 AND t.amount=0
           AND i.vol=c.vol AND i.amount=c.amount
-          AND c.one_minute_row_count=1 AND c.open=c.high AND c.open=c.low AND c.open=c.close
+          AND c.one_minute_row_count=1
         """,
         [result["day"] + " 09:30:00"],
     ).fetchall()
@@ -458,7 +521,13 @@ def _retain_flat_opening_turnover(db, result, expected):
         UPDATE silver_final_rows AS s SET vol=z.vol, amount=z.amount
         FROM ds_zero z WHERE s.ts_code=z.ts_code AND s.trade_time=z.trade_time
     """)
-    result["flat_opening_prices"] = expected
+    if reference:
+        db.execute(
+            """UPDATE silver_final_rows SET open=?, high=?, low=?, close=?
+            WHERE ts_code=? AND trade_time=?::TIMESTAMP""",
+            [reference["price"]] * 4 + [reference["code"], result["day"] + " 09:30:00"],
+        )
+    result.update(rule)
 
 
 def candidate_token(
@@ -696,6 +765,17 @@ class MinuteDay:
             self.one_ready = False
             return
         if not self.zero_rows_ready:
+            if self.batch.monthly and self.day in _DAILY_OPENINGS:
+                reference = _DAILY_OPENINGS[self.day]
+                if reference["code"] not in result["corrected_zero"]:
+                    raise ValueError("零价修正股票与日线开盘清单不符")
+                daily = paths.silver_stock_daily_path(self.batch.lake, self.day)
+                opening = db.execute(
+                    f"SELECT open FROM {_read(daily)} WHERE trade_date=?::DATE AND ts_code=?",
+                    [self.day, reference["code"]],
+                ).fetchall()
+                if opening != [(reference["price"],)]:
+                    raise ValueError("零价修正日线开盘价与核准依据不符")
             self._one_minute(versions)
             db.execute(
                 f"""CREATE OR REPLACE TEMP TABLE ds_complete_ticks AS
@@ -929,7 +1009,7 @@ class MinuteDay:
                 WHERE ts_code='002504.SZ' AND trade_time=TIMESTAMP '2015-09-23 09:30'""")
             result.update(rule)
         if "flat_opening_prices" in rule:
-            _retain_flat_opening_turnover(db, result, rule["flat_opening_prices"])
+            _apply_opening_prices(db, result, rule)
         zero_totals = "s" if rule else "c"
         if correct_zero and (
             counts["missing_source_fallback_row_count"]
