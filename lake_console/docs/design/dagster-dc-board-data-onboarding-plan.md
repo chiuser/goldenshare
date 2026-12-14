@@ -1,6 +1,6 @@
 # Dagster `dc_index` / `dc_member` / `dc_daily` 数据集接入技术方案
 
-> 2026-12-14 已开发并通过隔离回放，待真实取数。东方财富板块成分历史修复仅涉及 3 个交易日的 12 个候选，见[方案第 15 节](dagster-dc-board-data-onboarding-plan.md#dc-member-history-plan)和[低层设计第 15 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-lld)。未改变现行日更、每日审计或正式文件。
+> 截至 2026-12-14，东方财富板块成分 10 月 20 日的正式文件、物化和检查均已修复并通过独立验收。11 月 13 日、26 日尚未发布。历史修复范围见[方案第 15 节](dagster-dc-board-data-onboarding-plan.md#dc-member-history-plan)和[低层设计第 15 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-lld)。日更、每日审计规则和历史报告未改动。
 
 > 2026-10-09 当前实施口径：[DC 板块暂未形成行情的处理 LLD v1](./dagster-dc-board-quote-availability-low-level-design-v1.md)。条件覆盖判定、三类源冻结/复核、Raw/Silver 核心 check metadata 与 staging 原子提升已在工作区落地，354项隔离回归通过，正式 Lake 历史存在性只读容量验证通过。23:25两日真实源双快照只读预检已通过；正式code location仍为旧代码，正式写入和上线验收未执行；下文历史集合门禁及阶段记录保留，当前代码对账以补充 LLD §8.1 为准。
 
@@ -1219,10 +1219,22 @@ M1C 的 300 秒是 2026-07-14 profiling 的历史基线，不再是当前生效�
 
 ### 15.4 开发和隔离验证结果（2026-12-14）
 
-[历史修复工具](../../orchestrator/src/orchestrator/defs/bootstrap/dc_member_history_repair.py)和[离线入口](../../orchestrator/src/orchestrator/defs/bootstrap/dc_member_history_repair_cli.py)已实现。复用公共下载、板块成分日常复查、原始层与标准层检查以及逐文件替换和登记。用两轮留存的源响应、三个交易日的实际文件样本、隔离的 DG 实例完成回放。**这是事后修订模拟。还没有重新请求源站、替换正式文件或登记事件。**
+[历史修复工具](../../orchestrator/src/orchestrator/defs/bootstrap/dc_member_history_repair.py)和[离线入口](../../orchestrator/src/orchestrator/defs/bootstrap/dc_member_history_repair_cli.py)已实现。复用公共下载、板块成分日常复查、原始层与标准层检查以及逐文件替换和登记。用两轮留存的源响应、三个交易日的实际文件样本、隔离的 DG 实例完成回放。**本次回放仅用于模拟事后修订。后续真实取数见第 15.5 节。**
 
 - 10 月 20 日毫米波概念由 6 只增至 56 只，原先漏掉的移远通信（603236.SH）为唯一封板股。11 月 13 日汽车电子由 200 只增至 332 只，封板仍为 3 只。这两日的概念、二级行业两种排名前 20 名顺序均未改变。
 - 11 月 26 日共补 325 条关系，封板股数都没有增加。央国企改革多了 81 条关系，其中 *ST岭南（002717.SZ）当日全日停牌，交易家数增加 80 家。封板仍为 23 家，按全市场封板比例推算的基准家数随之增加，超额减少。概念超额榜前三名由央国企改革、华为概念、海洋经济变为**华为概念、海洋经济、央国企改革**。概念家数榜和两份二级行业榜的前 20 名顺序不变。
 - 独立逐日核对两个分层的新增、删除和改名，合计仅新增预期的 507 条成分关系。所有未选板块均保持原记录。板块两融只核对第 15.3 节所列七个板块的成分变化，没有重新计算两融。
 
-正式操作仍按第 15.2 节分步确认。下一步在凭据使用获批后，通过公共下载组件重取首日两次源响应，验收通过再验证另外两日。11 月 26 日源站名单与跨日并集相同的原因仍未查明，正式发布前单列确认。[低层设计第 15.9 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-isolated)记录了回放边界、独立验收和开销。
+正式操作仍按第 15.2 节分步确认。11 月 26 日源站名单与跨日并集相同的原因仍未查明，正式发布前单列确认。[低层设计第 15.9 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-isolated)记录了回放边界、独立验收和开销。
+
+### 15.5 真实取数验证结果（2026-12-14）
+
+已按 10 月 20 日、11 月 13 日、11 月 26 日的顺序逐日验收。通过公共下载组件对 12 个板块各取两次，24 次真实请求全部成功，没有重试。两轮均与第 15.1 节审定的名单一致。按日生成的原始层、标准层候选各只新增 50、132、325 条关系，未删改既有记录。排名变化与第 15.4 节一致。[低层设计第 15.10 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-source)记录了验收方法和实测开销。
+
+建议先按第 15.2 节单独处理 10 月 20 日毫米波概念。正式预演需重新核对当时的文件、分区、物化及检查，重新取数生成正式候选。隔离候选不用于发布。本轮未改正式数据、事件和调度。11 月 26 日跨日并集的疑点仍保留，两次取数一致只能确认当前可重复获取。
+
+### 15.6 首日正式文件验收（2026-12-14）
+
+10 月 20 日毫米波概念（`BK1124.DC`）的正式原始层和标准层已依次替换。每层从 98,858 条增至 98,908 条。毫米波概念从 6 只增至 56 只，新增的 50 条关系均获前后开市日支持。原记录没有删除或改名，其他板块 98,852 条记录不变。重新计算后，移远通信是唯一封板股，四份榜单前 20 名顺序均未改变。
+
+[正式文件和事件预览](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-first-day-files)已核实。文件发布后单独完成了[新版物化和检查登记](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-first-day-events)。独立读回确认旧检查仍绑定原物化，新检查绑定修订后的物化，两层每日审计均判定齐备。没有重跑历史日报或触发通知。
