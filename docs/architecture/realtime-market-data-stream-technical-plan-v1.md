@@ -1,7 +1,7 @@
 # 实时行情流维护说明：公共链路与股票日线/分钟
 
 状态：代码已接入；历史上线与验收记录见 §8，不代表本次核验了生产运行状态。
-最近代码审计：2026-09-10。
+公共链路审计于 2026-09-10 完成。2026-12-14 补充 ETF 分钟调度现状与指数实时日线设计入口。
 本文件合并原实时行情与股票分钟两份 HTML；共同规则只在这里维护。
 
 ## 1. 范围与已确认边界
@@ -13,7 +13,8 @@
 - 生产状态层要求 Redis，不以进程内测试替身替代跨进程状态；stream 是短期事件，不是长期历史。
 - 业务请求不触发这三个 feed 的源请求。所谓“只读 Redis”仅指行情事实来源：配置、交易日历、ETF 资格等仍可能读 DB。
 - 股票分钟的每个频率有独立 feed、批次和健康状态；不能覆盖日线 feed，也不能把五频率混成一个快照身份。
-- WebSocket、tick/长期归档和指数盘中 feed 不属于当前闭环。ETF 日线差异见[ETF 维护说明](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md)；ETF 分钟与[单股当日分时](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-intraday-minutes-on-demand-plan-v1.md)仍未接入，不能据方案直接启用。
+- WebSocket、tick、长期归档和[单股当日分时](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-intraday-minutes-on-demand-plan-v1.md)不在本文批次链路内。ETF 日线见[ETF 维护说明](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md)。[ETF 实时分钟](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)已接入统一采集器，使用独立的分钟存储。
+- [首页十大指数实时日线方案](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md)和[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)拟在同一服务内独立调度，每个指数只保存当天最新日线。业务口径已确认，尚未接入。下文股票批次、事件流、保留数量和按批次判断延迟的规则不适用于该设计。
 
 ## 2. 当前实现入口
 
@@ -23,7 +24,7 @@
 | --- | --- |
 | 调度 | `src/foundation/realtime/collector_service.py`：RealtimeCollectorService |
 | 股票采集 | `src/foundation/realtime/stock_rt_daily.py`、`stock_rt_min.py` |
-| ETF 采集 | `src/foundation/realtime/etf_rt_daily.py` |
+| ETF 采集 | `src/foundation/realtime/etf_rt_daily.py`、`etf_rt_min_collector.py` |
 | 配置事实与校验 | `src/foundation/realtime/config_catalog.py`、`runtime_config.py` |
 | 批次发布/读取 | `src/foundation/realtime/state_store.py`、`snapshot_reader.py` |
 | 采集时钟 | `src/foundation/realtime/market_clock.py` |
@@ -69,9 +70,9 @@
 
 ### 4.1 调度事实
 
-RealtimeCollectorService 使用一个同步循环：先股票日线，再启用的股票分钟频率，最后启用的 ETF 日线。各 feed 有独立 due time，不会因日线 6 秒周期而每 6 秒请求分钟。
+RealtimeCollectorService 使用一个同步循环，先处理股票日线，再依次处理启用的股票分钟频率、ETF 日线和 ETF 分钟。各 feed 有独立 due time，不会因日线 6 秒周期而每 6 秒请求分钟。
 
-各调用有异常捕获，但没有并发调度或总墙钟隔离。慢请求、HTTP 自动重试和等待限速都会延后后续工作。due 以本轮开始时刻计算；超时后下轮可能已到期。不能写“单频超时不影响其他 feed 耗时”。外层返回 failed 结果也不意味着所有意外异常都已持久化成健康记录。
+各调用有异常捕获，但共享串行执行时间。慢请求、普通 HTTP 调用的自动重试和等待限速都会延后后续工作。股票和 ETF 日线按本轮开始时刻计算下次到期时间。ETF 分钟使用有界调用，按分钟窗口返回下一次检查时刻。外层返回 failed 结果也不意味着所有意外异常都已持久化成健康记录。
 
 Tushare 客户端还存在按 api_name 共享的进程内限速器和 transport retry；配置 source_timeout 不是包含重试/排队的端到端 deadline。分钟对象的 max_calls_per_minute 不能理解为每个频率各享该额度，也不是跨进程全局预算。实际 HTTP 次数可能大于 collector 逻辑请求计数。
 
@@ -79,7 +80,7 @@ Tushare 客户端还存在按 api_name 共享的进程内限速器和 transport 
 
 可编辑运行配置来自 `foundation.realtime_runtime_config`；catalog 锁定源 API、feed 身份、通配符和市场时段。旧 Settings/env 不再承载 feed 启停与轮询配置。连接地址、认证等基础环境配置不是被一并删除的对象。
 
-配置中心是唯一配置维护说明，默认值、字段权限、发布/version 和受控重启流程直接引用，不另复制一套表。三组 seed 默认 enabled=false，不代表今天的 DB 值；旧文档中“生产已启用”均为带日期历史。
+配置发布和受控重启见配置中心说明。股票日线、股票分钟、ETF 日线和 ETF 分钟的[初始化模板](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)均默认关闭。已发布值和采集器实际采用的版本须分别核对。
 
 当前配置校验包括正整数、stale_after_seconds >= poll_interval_seconds、请求预算足以覆盖频率/分段数；没有“lease >= 3 倍 poll”或“stale >= 2 倍 poll”的通用校验。lease/source timeout 的运行安全仍需按实际耗时评估，不能把草案倍数冒充现行门禁。
 
