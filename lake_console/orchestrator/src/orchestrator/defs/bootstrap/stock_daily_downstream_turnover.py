@@ -240,8 +240,9 @@ def _calculate(db, root, projection, day, candidate, counts, cancel, previous=No
     return rows, asdict(stats)
 
 
-def build(db, batch, day, source, before, cancel):
-    directory = batch.directory / day / ASSET
+def build(db, batch, day, source, before, cancel, *, directory=None):
+    if directory is None:
+        directory = batch.directory / day / ASSET
     target = paths.gold_wealth_market_turnover_path(batch.lake, day)
     versions = source["versions"]
     work.unchanged({**versions, str(target): before})

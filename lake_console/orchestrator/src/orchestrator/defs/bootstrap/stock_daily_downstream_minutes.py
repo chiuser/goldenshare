@@ -375,7 +375,10 @@ def candidate_token(
 
 
 class MinuteDay:
-    def __init__(self, db, batch, day, entry, *, pilot=None, cache=None):
+    def __init__(
+        self, db, batch, day, entry, *, pilot=None, cache=None, correction_code=None
+    ):
+        self.correction_code = correction_code
         self.cache = cache
         self.db, self.batch, self.day, self.entry = db, batch, day, entry
         self.pilot = pilot
@@ -423,7 +426,12 @@ class MinuteDay:
                  AND nullif(trim(s.suspend_timing),'') IS NULL)""",
             [day, day],
         )
-        codes = set(self.entry["impact"]["codes"]).union(supplement) - work.FROZEN
+        selected = (
+            [self.correction_code]
+            if self.correction_code
+            else self.entry["impact"]["codes"]
+        )
+        codes = set(selected).union(supplement) - work.FROZEN
         db.execute(
             "CREATE OR REPLACE TEMP TABLE ds_codes AS SELECT unnest(?::VARCHAR[]) ts_code",
             [sorted(codes)],
@@ -676,7 +684,10 @@ class MinuteDay:
             work.checkpoint(state, result)
             return result
 
-        if not set(self.entry["impact"]["codes"]) - work.FROZEN:
+        if (
+            not self.correction_code
+            and not set(self.entry["impact"]["codes"]) - work.FROZEN
+        ):
             return finish("frozen_only")
         self._references(bse_supplement(day, freq, pages, supplement))
         versions.update(self.sources)

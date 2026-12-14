@@ -477,6 +477,9 @@
     </ol>
     <p>本次修复的完整验收标准、分阶段执行顺序及停点见<a href="dagster-stock-daily-migration-low-level-design.html#correct-25">第 34.29 至 34.32 节</a>。批准范围为按方案开发、隔离测试、首日验收及按日推进。本步已获批准，限补齐 36 项原生检查的交易日分区声明并做隔离验收。验收后停在重载 DG 前，暂不取源、不执行试点。</p>
     <p>2026-12-14 隔离验收通过。股票分钟行情 Raw 15 项、Silver 20 项和市场成交额 Gold 1 项检查均已按指定交易日关联当天新物化，历史检查保留。详见<a href="dagster-stock-daily-migration-low-level-design.html#correct-25-checks-result">第 34.33 节隔离验收记录</a>。正式工作区尚未重载，未启动首日修复。</p>
+    <p>2026-12-14 管理员已重载并批准继续。正式工作区 11 个目标资产的 36 项检查与资产分区相同，相关三个日更传感器运行中，股票分钟复权传感器停用，未见待执行回补或在途作业。执行顺序和恢复规则见<a href="dagster-stock-daily-migration-low-level-design.html#correct-25-run">第 34.34 节</a>。先验收 2025-12-29，再按实际来源继续。</p>
+    <p>管理员追加批准两个上市首日各一次单股单频取源。先复用 300029.SZ 缓存完成试点，其他日期仅按第 34.34 节的三笔请求取源，保留原失败记录，不自动重试。两个上市首日不处理市场成交额。</p>
+    <p>已正式验收 24 日，股票分钟行情 Raw 和 Silver 各增加 5,548 条，市场成交额 22 日生产读回 110 行一致。2023-03-14 的 832802.BJ 一分钟追加请求被自动审批拦在发送前，该日仍未交付。详见<a href="dagster-stock-daily-migration-low-level-design.html#correct-25-result">第 34.35 节逐批验收记录</a>。</p>
     <h4 id="month-run-time">按实际起点核对新增运行（2026-12-13 已批准）</h4>
     <p>月批结束后要能查到从本阶段开始新增的相关运行。首月终验发现，离线程序把北京时间直接用来查询按 UTC 存储的创建时间，漏掉了已知任务。仅在查询时将起点换算为 UTC，回执仍显示北京时间。保留原日期、任务、资产及本次提交识别规则。按<a href="dagster-stock-daily-migration-low-level-design.html#month-run-time-filter">第 31.1 节</a>用隔离实例验收，复用首月已更正的核对结果。无需重载 DG，不重跑修复或改写历史。</p>
     <h4 id="monthly-pages">跨批次复用股票分钟线来源（2026-12-13 已批准）</h4>
