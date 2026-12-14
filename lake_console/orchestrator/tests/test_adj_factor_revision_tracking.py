@@ -529,7 +529,8 @@ def older_run(case, day=OLDER):
                           run=SimpleNamespace(tags={"dagster/schedule_name": "raw_adj_factor_revision_audit_schedule"}))
     state = tracking.RevisionTracking(ctx, case["lake"], case["staging"], ctx.run_id, "2027-01-04")
     state.check_cancel = lambda: None
-    state.attempt = {"targets": {"2026-12-14": 14}, "sha256": "a" * 64,
+    state.attempt = {"run_id": state.run_id, "planned_date": "2027-01-04",
+                     "targets": {"2026-12-14": 14}, "sha256": "a" * 64,
                      "older_review": {"selected": [day], "excluded": []}}
     state.older_review = {"dates": [day], "days": {}}
     state.days = {"2026-12-14": {"file_status": "unchanged", "failed_step": None}}

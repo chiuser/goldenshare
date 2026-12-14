@@ -1,5 +1,6 @@
 """LLD §30.9–11. Isolated DG, synthetic files and clock, with a replacement Tushare client."""
 
+import hashlib
 import json
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -9,10 +10,13 @@ import dagster as dg
 import pytest
 
 from orchestrator.defs import adj_factor_revision as revision
+from orchestrator.defs import adj_factor_revision_older as older
 from orchestrator.defs import adj_factor_revision_planning as planning
 from orchestrator.defs import adj_factor_revision_tracking as tracking
+from orchestrator.defs.resources import TushareResource
 from orchestrator.defs.schedules import adj_factor_revision as schedules
 from tests import test_adj_factor_revision as samples
+from tests import test_adj_factor_revision_decisions as decisions
 from tests import test_adj_factor_revision_handoff as handoff
 from tests.test_adj_factor_revision_handoff import (
     FIRST,
@@ -487,3 +491,179 @@ def test_older_uses_remaining_pages_only(older_state, monkeypatch, used, full, e
     assert len(calls) == min(6, used + 2) and state.requests_remaining == 6 - len(calls)
     if full:
         assert calls[used:] == [(NOVEMBER[0], 0), (NOVEMBER[0], 2)][:6 - used]
+
+
+@pytest.fixture
+def older_recovery(january, case, monkeypatch):
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    for day in (JAN4, SECOND, *NOVEMBER[:4]):
+        values = samples.OLD if day == NOVEMBER[0] else samples.NEW
+        samples.files(case["lake"], day, values, values)
+    january[1].add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, [JAN4, *NOVEMBER[:4]])
+    return january
+
+
+def stop_before_output(*args, **kwargs):
+    raise RuntimeError("test interruption before DG output")
+
+
+@pytest.mark.parametrize("point,done", [
+    ("before_source", 0), ("page", 0), ("details", 0), ("receipt", 1), ("output", 2),
+])
+def test_older_restart_uses_only_durable_receipts(older_recovery, monkeypatch, point, done):
+    run, instance, root, responses, calls = older_recovery
+    offsets = []
+    call = TushareResource.call
+
+    def request(self, api_name, params, fields):
+        if params["trade_date"] == "20261102":
+            offsets.append(params["offset"])
+            if point == "page" and params["offset"] == 2:
+                raise dg.DagsterExecutionInterruptedError()
+        return call(self, api_name, params, fields)
+
+    monkeypatch.setattr(TushareResource, "call", request)
+    checkpoint = older._checkpoint
+
+    def interrupt(path, data):
+        if point == "receipt":
+            checkpoint(path, data)
+        raise dg.DagsterExecutionInterruptedError()
+
+    with monkeypatch.context() as patch:
+        if point == "before_source":
+            patch.setattr(older, "compare_older_day", stop_before_output)
+        elif point == "page":
+            patch.setattr(samples.history, "PAGE_SIZE", 2)
+            patch.setattr(revision, "PAGE_SIZE", 2)
+            for day in (DEC31, FIRST):
+                responses[day] = [samples.NEW, {}]
+        elif point == "output":
+            patch.setattr(tracking.RevisionTracking, "finish", stop_before_output)
+        else:
+            patch.setattr(older, "_checkpoint", interrupt)
+        first = run(JAN4, tags=SCHEDULED)
+        assert not first.success
+    directory = root / first.run_id / "older_review" / NOVEMBER[0]
+    assert (directory / "receipt.json").exists() == bool(done)
+    assert (directory / "differences.parquet").exists() == (point in ("details", "receipt", "output"))
+    assert offsets == ([] if point == "before_source" else [0, 2] if point == "page" else [0])
+    # An additional crash while merging must not duplicate the first run's progress.
+    calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(tracking.RevisionTracking, "finish", stop_before_output)
+        assert not run(JAN4, tags=SCHEDULED).success
+    resumed = summary(instance, run(JAN4, tags=SCHEDULED))
+    assert not calls
+    assert [set(row["days"]) for row in resumed["recovered"]] == [{DEC31, FIRST}, set()]
+    progress = resumed["older_review"]
+    assert progress["scope"]["run_id"] == first.run_id
+    assert progress["remaining"] == NOVEMBER[done:]
+    assert set(progress["days"]) == set(NOVEMBER[:done])
+    assert all(ref["run_id"] == first.run_id for ref in progress["days"].values())
+    assert resumed["registered_through"] == JAN4
+    assert set(resumed["retained"]) == {"2026-11-19", "2026-11-20"}
+    assert set(resumed["pending"]).isdisjoint(NOVEMBER[:4])
+    again = summary(instance, run("2027-01-05", tags=SCHEDULED))
+    expected = NOVEMBER[done:3] if done else NOVEMBER[:2]
+    assert calls == [JAN4, SECOND, *expected]
+    assert again["older_review"]["remaining"] == NOVEMBER[3 if done else 2:]
+    if point == "page":
+        assert offsets == [0, 2, 0]
+
+
+@pytest.mark.parametrize("damage", [
+    "signature", "binding", "attempt", "details", "confirmed_missing", "confirmed_changed", "confirmed_details",
+])
+def test_older_evidence_damage_pauses_one_date_only(older_recovery, monkeypatch, damage):
+    run, instance, root, _, calls = older_recovery
+    with monkeypatch.context() as patch:
+        if not damage.startswith("confirmed"):
+            patch.setattr(tracking.RevisionTracking, "finish", stop_before_output)
+        first = run(JAN4, tags=SCHEDULED)
+    assert first.success == damage.startswith("confirmed")
+    directory = root / first.run_id / "older_review" / NOVEMBER[0]
+    receipt = directory / "receipt.json"
+    if damage == "confirmed_missing":
+        receipt.unlink()
+    elif damage in ("details", "confirmed_details"):
+        (directory / "differences.parquet").write_bytes(b"corrupted")
+    elif damage == "binding":
+        # A valid signature cannot make a receipt from another date fit this scope.
+        receipt.write_bytes((directory.parent / NOVEMBER[1] / "receipt.json").read_bytes())
+    else:
+        data = json.loads(receipt.read_bytes())
+        if damage == "attempt":
+            # Re-sign independently so that only the link to attempt.json is wrong.
+            del data["sha256"]
+            data["attempt_sha256"] = "a" * 64
+            data["sha256"] = hashlib.sha256(json.dumps(
+                data, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode()).hexdigest()
+        else:
+            data["requests"] = 77
+        receipt.write_text(json.dumps(data))
+    calls.clear()
+    again = summary(instance, run("2027-01-05", tags=SCHEDULED))
+    assert calls == [JAN4, SECOND, NOVEMBER[2], NOVEMBER[3]]
+    assert set(again["days"]) == {JAN4, SECOND} and again["registered_through"] == "2027-01-05"
+    history = again["older_review"]
+    assert set(history["days"]) == set(NOVEMBER[1:4])
+    assert history["remaining"] == [NOVEMBER[0], *NOVEMBER[4:]]
+    assert history["unverified"][NOVEMBER[0]]["run_id"] == first.run_id
+    assert history["unverified"][NOVEMBER[0]]["reason"]
+    assert history["last_run"]["deferred"][NOVEMBER[0]] == "unverified_evidence"
+    assert NOVEMBER[0] not in again["pending"]
+
+
+def test_older_confirmed_receipt_same_bytes_still_prove_the_day(older_recovery):
+    run, instance, root, _, calls = older_recovery
+    first = run(JAN4, tags=SCHEDULED)
+    before = summary(instance, first)["older_review"]
+    receipt = root / first.run_id / "older_review" / NOVEMBER[0] / "receipt.json"
+    receipt.touch()
+    calls.clear()
+    after = summary(instance, run("2027-01-05", tags=SCHEDULED))["older_review"]
+    assert calls == [JAN4, SECOND, NOVEMBER[2]]
+    assert after["remaining"] == NOVEMBER[3:]
+    assert after["days"][NOVEMBER[0]]["sha256"] == before["days"][NOVEMBER[0]]["sha256"]
+
+
+def test_older_failed_receipt_survives_interruption_and_disable(older_recovery, monkeypatch):
+    run, instance, _, responses, calls = older_recovery
+    responses[NOVEMBER[0]] = [RuntimeError("private")]
+    with monkeypatch.context() as patch:
+        patch.setattr(tracking.RevisionTracking, "finish", stop_before_output)
+        failed = run(JAN4, tags=SCHEDULED)
+        assert not failed.success
+    calls.clear()
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", None)
+    data = summary(instance, run("2027-01-05", tags=SCHEDULED))
+    assert calls == [JAN4, SECOND]
+    progress = data["older_review"]
+    assert progress["incomplete"][NOVEMBER[0]]["reason"] == "RuntimeError"
+    assert progress["incomplete"][NOVEMBER[0]]["requests"] == 1
+    assert progress["days"][NOVEMBER[1]]["run_id"] == failed.run_id
+    assert progress["remaining"] == [NOVEMBER[0], *NOVEMBER[2:]]
+    assert summary(instance, run("2027-01-05", tags=SCHEDULED))["older_review"] == progress
+
+
+def test_older_manual_decision_and_regular_failure_keep_progress(older_recovery, case):
+    run, instance, _, responses, calls = older_recovery
+    decisions.suspension(case, day=DEC31)
+    responses[DEC31] = [decisions.MISSING]
+    first = run(JAN4, tags=SCHEDULED)
+    initial = summary(instance, first)
+    assert first.success and set(initial["older_review"]["days"]) == set(NOVEMBER[:2])
+    approval = decisions.decision(older_recovery, first, day=DEC31)
+    calls.clear()
+    manual = summary(instance, run(JAN4, target_date=DEC31, manual_decision=approval))
+    assert not calls and manual["older_review"] == initial["older_review"]
+    assert manual["retained"][DEC31]["count"] == 1 and DEC31 not in manual["pending"]
+    responses[JAN4] = [RuntimeError("offline")]
+    failed = run("2027-01-05", tags=SCHEDULED)
+    assert not failed.success and calls == [JAN4, SECOND]
+    final = summary(instance, failed)
+    assert final["older_review"]["days"] == initial["older_review"]["days"]
+    assert final["older_review"]["remaining"] == NOVEMBER[2:]
+    assert final["retained"] == manual["retained"] and JAN4 in final["pending"]

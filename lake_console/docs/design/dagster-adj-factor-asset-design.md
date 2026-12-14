@@ -1,6 +1,6 @@
 # Dagster Adj Factor 资产设计
 
-> 2026-12-14 [T+14 之后的历史复查 §19.8](#adj-revision-older-plan)三项设计已确认。首批只读核对 2026 年 11 月，正式启用另行确认。当前运行仍按 §19.7 执行。
+> 2026-12-14 [T+14 之后的历史复查 §19.8](#adj-revision-older-plan)步骤 1 至 3 已通过隔离验收。首批范围仅限 2026 年 11 月，步骤 4 验收和正式启用尚未执行。当前运行仍按 §19.7 执行。
 
 > 2026-12-14 [首次正式交接 §19.7](#adj-revision-live-20261214)已完成，未结 0 项。定时复查已开启，首次自动触发预计为北京时间 12 月 15 日 00:14，届时按实际回执验收。
 
@@ -876,4 +876,4 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 
 **与现有审计的关系。** 月度排期只决定哪天再向源端核对，进度和结果保留在复查作业内。首批只读观察不改变原日报、待办、人工保留决定或飞书状态。今后即使批准自动修正，历史复查也不能被当成常规复查已执行或已恢复的证明。实际需要处理的异常沿用原交易日归属。暂未排到的日期不报「应查未运行」。
 
-**当前状态。** [步骤 1 日期和上限](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step1)已实现。用正式日历回放 2027 年 1 月，在每天按计划完成的假设下，20 个开市日分配完 11 月的 21 个交易日，没有漏选或重复。[步骤 2 只读比较](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step2)已接入，隔离作业验证了常规日期照常修正和复验、历史日期只留核对结果。首次取数失败的历史日仍待查，已完整比较的日期不重复取数。历史复查仍关闭，未取正式源数据。§19.7 继续生效。若首批核实后不继续，保留结果，原有日更、常规复查和续办照常执行。
+**当前状态。** [步骤 1 日期和上限](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step1)已实现。用正式日历回放 2027 年 1 月，在每天按计划完成的假设下，20 个开市日分配完 11 月的 21 个交易日，没有漏选或重复。[步骤 2 只读比较](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step2)已接入，隔离作业验证了常规日期照常修正和复验、历史日期只留核对结果。首次取数失败的历史日仍待查，已完整比较的日期不重复取数。[步骤 3 中断恢复](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step3)已通过隔离验收。中断后保留完整回执，未写完的日期从第一页重查，证据损坏时只暂停相关日期。连续四个业务日的隔离回放确认，历史结果不抵漏跑，原计划的两日都补齐后才生成恢复卡。历史复查仍关闭，未取正式源数据。§19.7 继续生效。若首批核实后不继续，保留结果，原有日更、常规复查和续办照常执行。

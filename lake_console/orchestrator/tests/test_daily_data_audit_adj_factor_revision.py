@@ -8,6 +8,7 @@ import dagster as dg
 import pytest
 from dagster._core.test_utils import freeze_time
 
+from orchestrator.defs import adj_factor_revision_planning as planning
 from orchestrator.defs import adj_factor_revision_tracking as tracking
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
 from orchestrator.defs.daily_data_audit import adj_factor_revision as revision
@@ -17,6 +18,7 @@ from orchestrator.defs.duckdb_connection import DEFAULT_DUCKDB_CONNECTION_SETTIN
 from tests import test_adj_factor_revision as samples
 from tests import test_adj_factor_revision_decisions as decisions
 from tests import test_adj_factor_revision_handoff as handoff
+from tests import test_adj_factor_revision_schedule as scheduled
 from tests import test_adj_factor_revision_tracking as checks
 from tests import test_daily_data_audit_evidence as evidence
 from tests.test_adj_factor_revision import NEW, OLD, PLAN, RECENT, files, identities
@@ -796,3 +798,65 @@ def test_queued_refresh_is_not_resubmitted_and_cannot_acknowledge_a_revision(rep
     canceled = reports.tick(TUESDAY, waiting.cursor)
     assert not canceled.run_requests and run.run_id in canceled.skip_message and queued.run_id in canceled.skip_message
     assert "revision_after" not in json.loads(canceled.cursor)
+
+
+@pytest.fixture
+def january_reports(reports, automatic, case, monkeypatch):
+    # Same 21-day pilot and real scheduler selection as the isolated job tests.
+    _, instance, _, _, calls = automatic
+    scheduled.older_calendar(case["lake"])
+    monkeypatch.setattr(handoff.ops, "datetime", tracking.datetime)
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    days = ["2026-12-31", "2027-01-04", "2026-11-02", "2026-11-03"]
+    for day in days:
+        values = OLD if day == "2026-11-02" else NEW
+        files(case["lake"], day, values, values)
+    instance.add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, days)
+    assert reports.revise(MONDAY, handoff.FIRST, first_planned_date=handoff.FIRST).success
+    calls.clear()
+    return reports
+
+
+@pytest.mark.parametrize("mode", ["disabled", "enabled", "recovered"])
+def test_older_report_preserves_only_regular_proofs(january_reports, automatic, monkeypatch, mode):
+    reports = january_reports
+    _, instance, root, responses, calls = automatic
+    planned = date(2027, 1, 4)
+    if mode == "disabled":
+        monkeypatch.setattr(planning, "OLDER_REVIEW_START", None)
+    responses["2026-11-03"] = [RuntimeError("historical source unavailable")]
+    with monkeypatch.context() as patch:
+        if mode == "recovered":
+            patch.setattr(tracking.RevisionTracking, "finish", scheduled.stop_before_output)
+        original = reports.revise(planned, "2027-01-04", tags=scheduled.SCHEDULED)
+    assert original.success == (mode != "recovered")
+    final = (reports.revise(planned, "2027-01-04", hour=11, tags=scheduled.SCHEDULED)
+             if mode == "recovered" else original)
+    data = checks.summary(instance, final)
+    assert final.success and data["registered_through"] == "2027-01-04" and not data["coverage"]
+    assert set(data["retained"]) == {"2026-11-19", "2026-11-20"}
+    # All weekday registrations from Dec 15 through 31 were deliberately missed.
+    # T+1 maps to Dec 14–30, T+14 to Nov 25–Dec 11. Dec 14 was just compared.
+    pending = {f"2026-12-{n:02}" for n in (1, 2, 3, 4, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30)}
+    pending.update({"2026-11-25", "2026-11-26", "2026-11-27", "2026-11-30"})
+    assert set(data["pending"]) == pending
+    extra = [] if mode == "disabled" else ["2026-11-02", "2026-11-03"]
+    assert calls == ["2026-12-31", "2026-12-14", *extra]
+    if extra:
+        assert data["older_review"]["days"][extra[0]]["counts"] == {"value": 1}
+        assert data["older_review"]["incomplete"][extra[1]]["failed_step"] == "source"
+        # No consumer may need historical detail files to release regular proofs.
+        (root / original.run_id / "older_review" / extra[0] / "differences.parquet").unlink()
+    section = reports.generate(planned)["adj_factor_revision"]
+    assert section["status"] == "complete"
+    assert {row["trade_date"] for row in section["pending"]} == pending
+    assert {row["trade_date"] for row in section["current"]} == {"2026-12-31", "2026-12-14"}
+    assert not section["notifications"] and not section["totals"]["different"]
+    evidence = section["evidence"]
+    assert set(evidence["receipts"]) == {"2026-12-31", "2026-12-14"}
+    assert {(c["planned_date"], c["trade_date"], c["interval"]) for c in evidence["plan_checks"]} == {
+        ("2027-01-04", "2026-12-31", 1), ("2027-01-04", "2026-12-14", 14),
+        ("2026-12-15", "2026-12-14", 1),
+    }
+    assert all(c["receipt"]["run_id"] == original.run_id for c in evidence["plan_checks"])
+    assert "older_review" not in json.dumps(section)

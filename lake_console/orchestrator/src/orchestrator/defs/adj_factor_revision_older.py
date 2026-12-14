@@ -11,16 +11,14 @@ from orchestrator.defs.adj_factor_revision_decisions import (
     historical_items,
 )
 from orchestrator.defs.adj_factor_revision_tracking import (
-    _read_json,
     _rows,
     _signed,
-    _verify,
+    merge_older_receipt,
 )
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
 from orchestrator.defs.io.adj_factor_silver_publication import (
     _check_path,
     _checkpoint,
-    _sha256,
     file_identity,
 )
 from orchestrator.defs.paths import (
@@ -139,21 +137,7 @@ def _record(tracking, directory, day, result):
     path = directory / "receipt.json"
     tracking.check_cancel()
     _checkpoint(path, receipt)
-    saved = _verify(_read_json(path), tracking.run_id)
-    if saved != receipt:
-        raise ValueError("Historical comparison receipt changed")
-    if "differences" in saved:
-        history._assert_artifact(directory / "differences.parquet", saved["differences"])
-    ref = {"run_id": tracking.run_id, "sha256": _sha256(path), "requests": saved["requests"],
-           "elapsed_seconds": saved["elapsed_seconds"]}
-    older = tracking.older_review
-    if saved["status"] == "compared":
-        ref["counts"] = saved["counts"]
-        ref["presence"] = {key: len(values) for key, values in saved["presence"].items()}
-        older["days"][day] = ref
-        older["incomplete"].pop(day, None)
-    else:
-        older["incomplete"][day] = {**ref, "failed_step": saved["failed_step"], "reason": saved["reason"]}
+    merge_older_receipt(tracking.older_review, tracking.attempt, directory, day, expected=receipt)
 
 
 def review_older_dates(tracking, pages, is_registered, log):
@@ -168,7 +152,8 @@ def review_older_dates(tracking, pages, is_registered, log):
     older.setdefault("incomplete", {})
     start = perf_counter()
     initial = tracking.requests_remaining
-    deferred = dict.fromkeys(plan["excluded"], "regular_pending")
+    deferred = {day: "unverified_evidence" if day in older.get("unverified", {}) else "regular_pending"
+                for day in plan["excluded"]}
     selected = list(plan["selected"])
     for day in tracking.older_review_dates():
         tracking.check_cancel()

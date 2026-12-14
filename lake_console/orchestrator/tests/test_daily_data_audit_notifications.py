@@ -1130,3 +1130,57 @@ def test_revision_cross_day_pending_card_only_carries_layers_for_the_same_receip
     assert resumed[0]["id"] == pending[0]["id"]
     card, = _deliver(ledger, [resumed])
     assert ("Raw 已修正，Silver 未改动" in " ".join(_card_text(card, MONDAY))) is same_receipt
+
+
+january_reports = producer.january_reports
+
+
+def test_older_dates_cannot_replace_either_missing_plan_check(ledger, january_reports, automatic, case, monkeypatch):
+    reports = january_reports
+    monday, tuesday = date(2027, 1, 4), date(2027, 1, 5)
+    wednesday, thursday = date(2027, 1, 6), date(2027, 1, 7)
+    extra = ["2027-01-05", "2027-01-06", "2026-12-16", "2026-12-17", "2026-11-04", "2026-11-05", "2026-11-06"]
+    for trade_day in extra:
+        producer.files(case["lake"], trade_day, producer.NEW, producer.NEW)
+    automatic[1].add_dynamic_partitions(producer.handoff.ADJ_FACTOR_PARTITION_SET, extra)
+    day = date(2026, 12, 11)
+    while day <= thursday:
+        monkeypatch.setitem(SSE, day, day.weekday() < 5 and day != date(2027, 1, 1))
+        day += timedelta(days=1)
+    key = "2027-01-04", "adj_factor_revision/plan/not_run"
+    missed = ReportRead("ready", "missed", reports.generate(monday))
+    alarm, = _poll(ledger, missed, verify=_all_published)
+    card, = _deliver(ledger, [alarm])
+    assert "应查未运行" in _card_text(card, monday)
+    issue = ledger.current_issue(*key)["id"]
+
+    def checked():
+        return {r["trade_date"] for r in ledger.plan_progress(issue) if r["receipt"]}
+
+    # Tuesday's regular pair and both historical dates are real receipts, none due Monday.
+    assert reports.revise(tuesday, "2027-01-05", tags=producer.scheduled.SCHEDULED).success
+    assert automatic[4] == ["2027-01-04", "2026-12-15", "2026-11-02", "2026-11-03"]
+    fresh = ReportRead("ready", "tuesday", reports.generate(tuesday))
+    assert not _poll(ledger, fresh, missed, verify=_all_published)
+    assert not checked() and ledger.current_issue(*key)["id"] == issue
+
+    assert reports.revise(wednesday, "2027-01-06", tags=producer.scheduled.SCHEDULED).success
+    assert reports.revise(wednesday, "2027-01-04", hour=11, target_date="2026-12-31").success
+    assert automatic[4][4:] == ["2027-01-05", "2026-12-16", "2026-11-04", "2026-11-05", "2026-12-31"]
+    partial = ReportRead("ready", "partial", reports.generate(wednesday))
+    assert not _poll(ledger, partial, fresh, missed, verify=_all_published)
+    assert checked() == {"2026-12-31"} and ledger.current_issue(*key)["id"] == issue
+
+    assert reports.revise(thursday, "2027-01-07", tags=producer.scheduled.SCHEDULED).success
+    assert reports.revise(thursday, "2027-01-04", hour=12, target_date="2026-12-14").success
+    assert automatic[4][9:] == ["2027-01-06", "2026-12-17", "2026-11-06", "2026-12-14"]
+    full = ReportRead("ready", "both", reports.generate(thursday))
+    recovery, = _poll(ledger, full, partial, fresh, missed, verify=_all_published)
+    assert checked() == {"2026-12-31", "2026-12-14"}
+    assert recovery[0]["category"] == "recovery" and recovery[1][0]["issue_id"] == issue
+    card, = _deliver(ledger, [recovery])
+    text = " ".join(_card_text(card, thursday))
+    assert "计划复查日 2027-01-04 · 原计划应查范围已补齐" in text
+    assert "2026-12-31" in text and "2026-12-14" in text
+    assert "2026-11-02" not in text and "2026-11-03" not in text
+    assert not _poll(ledger, full, partial, fresh, missed, verify=_all_published)

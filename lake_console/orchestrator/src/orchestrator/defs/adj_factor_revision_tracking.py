@@ -23,6 +23,7 @@ from orchestrator.defs.adj_factor_revision_decisions import (
 )
 from orchestrator.defs.adj_factor_revision_planning import (
     ACCEPTED_RETENTIONS,
+    OLDER_REVIEW_MONTH,
     accepted_history,
     plan_older_review,
     plan_revision,
@@ -348,6 +349,55 @@ def _reference(data):
     return {"run_id": data["run_id"], "sha256": data["sha256"]}
 
 
+def merge_older_receipt(older, attempt, directory, day, *, expected=None):
+    """Use the same checks for the original read-back and interrupted DG runs."""
+    path = directory / "receipt.json"
+    identity = history._identity(path)
+    saved = _verify(_read_json(path), attempt["run_id"])
+    if expected is not None and saved != expected:
+        raise ValueError("Historical comparison receipt changed")
+    if (saved["day"], saved["planned_date"], saved["attempt_sha256"]) != (
+        day, attempt["planned_date"], attempt["sha256"],
+    ):
+        raise ValueError("Historical comparison belongs to a different revision scope")
+    ref = {"run_id": attempt["run_id"], "sha256": _sha256(path), "identity": identity,
+           "requests": saved["requests"], "elapsed_seconds": saved["elapsed_seconds"]}
+    if "differences" in saved:
+        history._assert_artifact(directory / "differences.parquet", saved["differences"])
+        ref["detail_identity"] = saved["differences"]["identity"]
+    history._assert_identity(path, identity)
+    if saved["status"] == "compared":
+        ref["counts"] = saved["counts"]
+        ref["presence"] = {key: len(values) for key, values in saved["presence"].items()}
+        older["days"][day] = ref
+        older["incomplete"].pop(day, None)
+    elif saved["status"] == "incomplete":
+        older["incomplete"][day] = {**ref, "failed_step": saved["failed_step"], "reason": saved["reason"]}
+    else:
+        raise ValueError("Unknown historical comparison result")
+
+
+def _check_older_references(root, older):
+    # A timestamp change alone does not invalidate the signed receipt digest.
+    for section in ("days", "incomplete"):
+        results = older.get(section, {})
+        for day, ref in list(results.items()):
+            try:
+                history._parse_day(day)
+                directory = root / str(UUID(ref["run_id"])) / "older_review" / day
+                receipt = directory / "receipt.json"
+                if history._identity(receipt) != ref["identity"]:
+                    current = history._fingerprint(receipt)
+                    if current["sha256"] != ref["sha256"]:
+                        raise ValueError("Confirmed historical receipt changed")
+                    ref["identity"] = current["identity"]
+                if "detail_identity" in ref:
+                    history._assert_identity(directory / "differences.parquet", ref["detail_identity"])
+            except (ValueError, FileNotFoundError, KeyError):
+                older.setdefault("unverified", {})[day] = {**ref, "reason": "confirmed_evidence_changed"}
+                del results[day]
+
+
 class RevisionRequestLimit(RuntimeError):
     """LLD §30.10 limits a scheduled run to six Tushare requests, including rechecks."""
 
@@ -533,6 +583,8 @@ class RevisionTracking:
         if summary:
             self.previous = _reference(summary)
             self.older_review = summary.get("older_review")
+            if self.older_review:
+                _check_older_references(self.root, self.older_review)
             self.pending = dict(summary["pending"])
             self.coverage = dict(summary["coverage"])
             self.handoff = summary["handoff"]
@@ -542,6 +594,8 @@ class RevisionTracking:
             self.last_days = summary["days"]
         for prior in reversed(incomplete):
             self._recover(prior)
+        if older := self.older_review:
+            older["remaining"] = [day for day in older["dates"] if day not in older["days"]]
 
     def begin(self, targets, config, original, calendar_error=None):
         work, registration = {}, {}
@@ -569,10 +623,7 @@ class RevisionTracking:
             self.attempt["older_review"] = older
         _checkpoint(path, _signed(self.attempt))
         self.attempt["sha256"] = _sha256(path)
-        if older and "dates" in older and self.older_review is None:
-            # Freeze the scope, never count a reservation as a verified comparison.
-            self.older_review = {"scope": _reference(self.attempt), "month": older["month"],
-                                 "dates": older["dates"], "days": {}}
+        self._older_scope(self.attempt)
         self.instance.add_run_tags(self.run_id, {STARTED: "1"})
         self._calendar(self.attempt)
         return work
@@ -744,6 +795,43 @@ class RevisionTracking:
             recovered[day] = self._apply(receipt, _sha256(path))
             self.last_days[day] = recovered[day]
         self.recovered.append({"run_id": run_id, "days": recovered})
+        self._recover_older(attempt)
+
+    def _older_scope(self, attempt):
+        plan = attempt.get("older_review")
+        if not plan or "dates" not in plan:
+            return None
+        if self.older_review is None:
+            self.older_review = {"scope": _reference(attempt), "month": plan["month"],
+                                 "dates": plan["dates"], "days": {}, "incomplete": {},
+                                 "remaining": plan["dates"]}
+        return plan
+
+    def _recover_older(self, attempt):
+        plan = self._older_scope(attempt)
+        if not plan:
+            return
+        older = self.older_review
+        valid_scope = (plan["month"] == older["month"] == OLDER_REVIEW_MONTH.strftime("%Y-%m")
+                       and plan["dates"] == older["dates"] and plan["previous"] == attempt["previous"]
+                       and plan["planned_date"] == attempt["planned_date"])
+        for day in plan["selected"]:
+            self.check_cancel()
+            try:
+                history._parse_day(day)
+                if not valid_scope or day not in older["dates"] or day in attempt["work"]:
+                    raise ValueError("Invalid historical revision scope")
+                directory = self.root / attempt["run_id"] / "older_review" / day
+                path = directory / "receipt.json"
+                _check_path(path)
+                if not path.exists() or day in older["days"] or day in older.get("unverified", {}):
+                    # A reservation or a difference file alone proves no comparison.
+                    continue
+                merge_older_receipt(older, attempt, directory, day)
+            except (ValueError, KeyError, TypeError, FileNotFoundError):
+                older.setdefault("unverified", {})[day] = {
+                    "run_id": attempt["run_id"], "reason": "invalid_historical_evidence",
+                }
 
     def _items_path(self, day, ref):
         path = self.root / str(UUID(ref["run_id"])) / day / "items.parquet"

@@ -126,6 +126,8 @@ def plan_older_review(state, work, registration):
         return {**plan, "reason": "no_open_days"}
     remaining = [day for day in dates if not prior or day not in prior["days"]]
     busy = work.keys() | state.pending.keys() | registration["missed"].keys()
+    if prior:
+        busy.update(prior.get("unverified", {}))
     plan["excluded"] = sorted(busy.intersection(remaining))
     count = min(ceil(len(remaining) / available), 2, 4 - len(work))
     plan["selected"] = [day for day in remaining if day not in busy][:count]

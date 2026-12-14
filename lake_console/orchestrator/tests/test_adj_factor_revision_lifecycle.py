@@ -7,8 +7,8 @@ import duckdb
 import pytest
 
 from orchestrator.defs.assets.adj_factor import write_silver_adj_factor_partition
-from orchestrator.defs.assets.stock_lifecycle import _replace_parquet_from_query
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
+from orchestrator.defs.duckdb_sql import copy_query_to_parquet
 from orchestrator.defs.resources import DuckDBResource
 from tests import test_adj_factor_revision as samples
 from tests import test_adj_factor_revision_handoff as handoff
@@ -23,14 +23,16 @@ summary = checks.summary
 
 
 def replace_lifecycle(case, *, conflict=False):
-    # The stock lifecycle asset publishes a complete file using this exact producer.
+    # Simulate the complete-file replacement from stock_basic_snapshot.publish_projection.
     path = samples.silver_stock_lifecycle_path(case["lake"])
+    candidate = path.with_suffix(".candidate.parquet")
     before = history._identity(path)
     with duckdb.connect() as db:
         db.execute("CREATE TABLE stocks AS SELECT * FROM read_parquet(?)", [str(path)])
         if conflict:
             db.execute("UPDATE stocks SET list_date = DATE '2026-12-15' WHERE ts_code='300750.SZ'")
-        _replace_parquet_from_query(db, "SELECT * FROM stocks", path)
+        db.execute(copy_query_to_parquet("SELECT * FROM stocks", candidate))
+    candidate.replace(path)
     assert history._identity(path) != before
 
 
