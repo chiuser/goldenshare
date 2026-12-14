@@ -248,6 +248,8 @@ Redis 监控状态最多保留七个自然日。每个交易日收盘后，将�
 
 2026-12-12，阶段一、二开发审计通过。7 个 DG 回放日的提醒由 138 条增至 180 条，滚动半小时峰值由 8 条增至 9 条。现有阈值继续作为扩容版本的参数。实际提醒密度及生产启用时间待管理员确认。[逐日回放及启用前审计](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-audit)
 
+**2026-12-14 生产名单配置修复。** 保留当天已经生效的 16 只 ETF 名单和原提交。只在本机合并，推送 GitHub 后核对 Gitee 镜像，确保生产版本可以快进到修复版本。禁止从 Prod 直接修改、提交或推送配置。本次不切换生产代码、不重启服务。详见[修复与验收](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-watchlist-git-recovery)。
+
 <a id="retire-legacy-etf-alerting"></a>
 
 ## 附录：旧实时异动判断与通知退出方案及 LLD（历史记录）

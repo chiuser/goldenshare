@@ -505,6 +505,18 @@
 2. **在一个新交易日整套生效。** 选定应开市日期，确认上个交易日监控服务已结束，留存其归档和回执。`goldenshare-web` 和 `goldenshare-realtime-collector` 同步发布并按现有流程重启。`goldenshare-etf-minute-monitor.timer`、`goldenshare-etf-minute-monitor-archive.timer` 启动的两个命令用同一部署目录中的版本和配置。09:25 监控启动前核对发布版本、配置中心的实际名单及定时状态。09:30 起照常采集，09:31 起照常判断，15:05 照常归档。核对分钟总量与缺口用正式运行记录，飞书只按自然触发正常投递。
 3. **失败时按当天已写入的名单续跑。** 发现配置或历史基准问题时，若生效日还未写入 16 只的基准和任何窗口状态，可继续 14 只并推迟切换。新日已有 16 只冻结基准、窗口或判断后，按原 16 只状态恢复并保留回执。必要时用现有方式暂停受影响的实时监控和发送，保留 Redis 与 HDD 已写证据。如果需恢复 14 只，从后续交易日追加生效记录，已按 16 只运行的日期仍用 16 只读回或补归档。禁止重写当日名单或清理 Redis 来强行切换。归档失败用同日入口重跑，保留已提交的历史归档和事件证据。
 
+<a id="etf-watchlist-git-recovery"></a>
+
+#### 2026-12-14 名单配置的版本修复
+
+§10.7 的生产提交 `f13b60593` 由 Prod 直接推到了 Gitee，未进入 GitHub。北京时间 00:17:58，[镜像任务](https://github.com/chiuser/goldenshare/actions/runs/49132135003/job/151137458904)用 GitHub 的 `33cc75c5e` 覆盖了该分支。Prod 仍保留生效记录。按 [名单读取代码](/Users/congming/github/goldenshare/src/foundation/config/major_etf_watchlist.py)，直接换成缺少生效记录的版本会把 12 月 14 日的名单恢复为 14 只。
+
+1. 只读取回相对共同祖先 `f373e3d57` 的一个提交，核对只改动 `config/wealth/major-etf-realtime-monitor.json`。在本机 `dev-interface` 合并，保留双方原提交。检查合并结果的配置与 Prod 逐字节相同，其他业务文件不变，12 月 11 日取 14 只，12 月 14 日起取 16 只。
+2. 仅推送已核对的版本到 GitHub，沿用[镜像任务](/Users/congming/github/goldenshare/.github/workflows/sync-to-gitee.yml)。按同一个分支读回两端提交，验证生产提交是新版本祖先。Prod 只核对远程跟踪分支和工作目录，禁止切换版本、写业务数据或重启。部署另按[发布流程](/Users/congming/github/goldenshare/docs/release/release-process-v1.md)执行，需先处理[指数配置依赖](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。
+3. 正常修复只需推送一次。中断后先重新比对两端分支和本机提交，已合并或已推送的步骤不重复，镜像未完成先查对应任务。出现意外差异停止，不强推。验收和重查只读 Git 记录与名单，不请求行情、不重放监控或归档。
+
+本机合并提交 `6951d37e5` 的两个父提交为 `79649f424` 和 `f13b60593`。与第一个父提交相比只改变上述配置，文件内容与第二个父提交相同。名单和时段定向测试 12 项、ETF 分钟源测试 13 项通过。另用合并后的真实配置和模拟网络传输核对 `rt_etf_min` 的 `1MIN` 请求，12 月 11 日为原 14 只，12 月 14 日和 15 日均为 16 只，新增 `510180.SH`、`588080.SH`。该检查没有访问行情源。
+
 <a id="etf-realtime-watchlist-expansion-audit"></a>
 
 ### 10.6 开发独立审计和生产前置检查
