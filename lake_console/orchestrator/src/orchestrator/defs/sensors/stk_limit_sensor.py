@@ -4,18 +4,33 @@ from datetime import datetime, time, timedelta
 from time import monotonic
 
 import dagster as dg
-from dagster._core.storage.tags import PARTITION_NAME_TAG
 from dagster._grpc.utils import default_sensor_grpc_timeout
 
 from orchestrator.defs.asset_guards.bounded_continuity import (
     load_expected_trade_date_window,
 )
+from orchestrator.defs.asset_guards.stk_limit_recovery import (
+    price_attempt,
+    ready_for_price,
+)
 from orchestrator.defs.io.stk_limit import BEIJING, StkLimitStore
 from orchestrator.defs.jobs.stk_limit import raw_stk_limit_update_job
 from orchestrator.defs.partitions import cn_a_stock_current_trade_days
 from orchestrator.defs.paths import silver_trade_calendar_path
+from orchestrator.defs.run_contracts.cursor_payloads import (
+    build_cursor_details,
+    cursor_runtime_state,
+)
+from orchestrator.defs.run_contracts.cursors import (
+    SensorCursorDecision,
+    build_sensor_cursor,
+    load_sensor_cursor,
+)
 from orchestrator.defs.run_contracts.requests import build_run_request
-from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.run_contracts.run_keys import (
+    build_asset_update_run_key,
+    build_repair_attempt_run_key,
+)
 from orchestrator.defs.run_contracts.sensor_tags import (
     SensorDomain,
     SensorRole,
@@ -29,6 +44,7 @@ from orchestrator.defs.run_contracts.stk_limit import (
     SILVER_ASSET,
     SILVER_CHECK,
     UPDATE_INTERVAL,
+    build_stk_limit_run_config,
 )
 from orchestrator.defs.sensors.cn_a_trade_day_sensor import is_sse_open_day
 from orchestrator.defs.source_readiness.stk_limit import probe_stk_limit
@@ -131,19 +147,17 @@ def evaluate_stk_limit(context, now, *, probe=probe_stk_limit):
     else:
         return dg.SkipReason("当前窗口的每日涨跌停价格已经交付。")
 
-    existing = instance.get_runs(
-        filters=dg.RunsFilter(
-            job_name=raw_stk_limit_update_job.name,
-            tags={PARTITION_NAME_TAG: day},
-        ),
-        limit=1,
-    )
-    if existing:
-        return dg.SkipReason(f"{day} 已有作业记录，状态 {existing[0].status.value}。")
+    attempt = price_attempt(instance, day, now)
+    if isinstance(attempt, dg.SkipReason):
+        return attempt
+    retry, recheck = attempt
+    if day == now.date().isoformat() and not ready_for_price(
+        instance, day, now, recheck
+    ):
+        reason = "缺项复查" if recheck else "股票基础信息和股票生命周期"
+        return dg.SkipReason(f"{day} 等待{reason}完成并通过检查。")
 
-    import json
-
-    cursor = json.loads(context.cursor) if context.cursor else {}
+    cursor = cursor_runtime_state(load_sensor_cursor(context.cursor).get("details", {}))
     retry_after = cursor.get("retry_after")
     if (
         cursor.get("day") == day
@@ -155,28 +169,52 @@ def evaluate_stk_limit(context, now, *, probe=probe_stk_limit):
         status = probe(day, deadline=started + default_sensor_grpc_timeout())
     except DownloadError as error:
         return dg.SkipReason(f"{day} 源端探测失败：{error.code.name.lower()}。")
-    details = {
-        "day": day,
-        "checked_at": now.isoformat(),
-        "reason": status.reason,
-        "rows": status.rows,
-    }
+    state = {"day": day, "attempt": retry}
     if status.retry_after_seconds:
-        details["retry_after"] = (
+        state["retry_after"] = (
             now + timedelta(seconds=status.retry_after_seconds)
         ).isoformat()
-    if not status.ready:
-        if now.time() >= time(10):
-            details["missed_morning_target"] = True
-        return dg.SensorResult(
-            skip_reason=f"{day} 涨跌停价格探测：{status.reason}。",
-            cursor=json.dumps(details),
-        )
-    run_key = build_asset_update_run_key(subject="raw_stk_limit", unit_id=day)
-    return dg.SensorResult(
-        run_requests=[build_run_request(run_key=run_key, partition_key=day)],
-        cursor=json.dumps({**details, "run_key": run_key}),
+    summary = f"{day} 涨跌停价格探测：{status.reason}。"
+    payload = build_sensor_cursor(
+        evaluated_at=now,
+        decision=SensorCursorDecision.REQUEST_RUNS
+        if status.ready
+        else SensorCursorDecision.SKIP,
+        target_date=day,
+        selected_count=int(status.ready),
+        blocked_count=int(not status.ready),
+        details=build_cursor_details(
+            sensor_name="raw_stk_limit_update_job_sensor",
+            job_name=raw_stk_limit_update_job.name,
+            asset_family="stk_limit",
+            partition_set=cn_a_stock_current_trade_days.name,
+            reason_code=status.reason,
+            blocked_component="none" if status.ready else "source",
+            summary=summary,
+            next_action="核对价格交付。" if status.ready else "等待下一轮探测。",
+            evidence={
+                "rows": status.rows,
+                "missed_morning_target": now.time() >= time(10),
+            },
+            runtime_state=state,
+        ),
     )
+    if not status.ready:
+        return dg.SensorResult(skip_reason=summary, cursor=payload)
+    if retry:
+        request = build_run_request(
+            run_key=build_repair_attempt_run_key(
+                subject="raw_stk_limit", repair_scope_id=day, attempt=retry
+            ),
+            partition_key=day,
+            run_config=build_stk_limit_run_config(retry=True, recheck=recheck),
+        )
+    else:
+        request = build_run_request(
+            run_key=build_asset_update_run_key(subject="raw_stk_limit", unit_id=day),
+            partition_key=day,
+        )
+    return dg.SensorResult(run_requests=[request], cursor=payload)
 
 
 @dg.sensor(

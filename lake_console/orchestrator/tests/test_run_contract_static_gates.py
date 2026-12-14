@@ -2309,16 +2309,17 @@ class RunContractStaticGateTests(unittest.TestCase):
         sensor_source = sensor_path.read_text()
         issues = []
 
-        for fragment in (
-            "silver_stock_lifecycle",
-            "silver_stock_lifecycle_ready_for_trade_date",
+        # The two stages now use one batched read for the two Silver assets.
+        batch = _function_source(
+            SENSORS_DIR / "readiness.py", "stock_snapshot_statuses"
+        )
+        if (
+            "stock_snapshot_statuses(" not in sensor_source
+            or "SILVER_STOCK_LIFECYCLE_READINESS_SPEC" not in batch
         ):
-            if fragment not in sensor_source and fragment.endswith(
-                "_ready_for_trade_date"
-            ):
-                issues.append(f"{sensor_path} does not read lifecycle readiness")
-            if fragment == "silver_stock_lifecycle" and fragment not in job_source:
-                issues.append(f"{job_path} does not select silver_stock_lifecycle")
+            issues.append(f"{sensor_path} does not read lifecycle readiness")
+        if "silver_stock_lifecycle" not in job_source:
+            issues.append(f"{job_path} does not select silver_stock_lifecycle")
 
         if "silver_stock_basic_path" in asset_source:
             issues.append("stock_lifecycle asset must not depend on silver_stock_basic")

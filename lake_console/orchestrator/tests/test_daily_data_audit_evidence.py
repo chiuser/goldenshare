@@ -2156,3 +2156,45 @@ def test_moneyflow_conversion_claim_requires_the_same_raw_version(tmp_path):
             assert silver["completeness"]["status"] == "pending"
             assert silver["completeness"]["reason"]["code"] == reason
             assert bool(silver["version"]["inputs"]) == (raw_version == DIGEST)
+
+
+def test_stock_basic_audit_selects_only_close_even_after_manual_publish(tmp_path):
+    # New producer metadata. An identical row count cannot identify the closing run.
+    key = "raw_tushare_stock_basic"
+    target = _targets()[key]
+    with (
+        dg.DagsterInstance.local_temp(
+            str(tmp_path), overrides={"telemetry": {"enabled": False}}
+        ) as instance,
+        freeze_time(
+            datetime.combine(DAY, datetime.min.time(), SHANGHAI) + timedelta(hours=18)
+        ),
+    ):
+        for stage in ("morning", "morning_recheck", "afternoon", "manual"):
+            delivery = _materialize(
+                instance,
+                key=key,
+                partition=None,
+                checks=[(name, True) for name in target.check_names],
+                published={
+                    "goldenshare/stock_basic_stage": stage,
+                    "goldenshare/stock_basic_date": DAY.isoformat(),
+                    "dagster/row_count": 5929,
+                },
+            )
+            bundle = load_evidence(
+                instance,
+                (target,),
+                DAY,
+                datetime.combine(DAY, datetime.min.time(), SHANGHAI)
+                + timedelta(hours=19),
+            )[key]
+            if stage.startswith("morning"):
+                assert bundle.materialization is None
+            else:
+                if stage == "afternoon":
+                    closing_run = delivery.run_id
+                assert bundle.materialization.run_id == closing_run
+                assert {check.run_id for check in bundle.checks.values()} == {
+                    closing_run
+                }

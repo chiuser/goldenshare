@@ -1,4 +1,4 @@
-"""Publish the stock daily partition or identity map snapshot from validated staging."""
+"""Publish stock files from validated staging."""
 
 import fcntl
 import hashlib
@@ -15,8 +15,11 @@ from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
+    raw_stock_basic_path,
+    silver_stock_basic_path,
     silver_stock_daily_path,
     silver_stock_identity_map_path,
+    silver_stock_lifecycle_path,
 )
 
 
@@ -90,6 +93,12 @@ def publish_stock_silver_file(
         target = silver_stock_daily_path(root, partition)
     elif asset == "silver_stock_identity_map" and partition is None:
         target = silver_stock_identity_map_path(root)
+    elif asset == "raw_tushare_stock_basic" and partition is None:
+        target = raw_stock_basic_path(root)
+    elif asset == "silver_stock_basic" and partition is None:
+        target = silver_stock_basic_path(root)
+    elif asset == "silver_stock_lifecycle" and partition is None:
+        target = silver_stock_lifecycle_path(root)
     else:
         raise ValueError("Invalid stock Silver asset or partition")
     if root == Path(DEFAULT_LAKE_ROOT):
@@ -114,7 +123,12 @@ def publish_stock_silver_file(
     if history is not None and asset != "silver_stock_daily":
         raise ValueError("Historical repairs only support stock daily files")
     directory = stock_silver_directory(staging, asset, target, operation_id)
-    return _publish(target, directory.parent, directory, tuple(source_paths), build, validate, history)
+    source_paths = tuple(source_paths)
+    if not source_paths and asset != "raw_tushare_stock_basic":
+        raise FileNotFoundError("Stock Silver publication source missing")
+    return _publish(
+        target, directory.parent, directory, source_paths, build, validate, history
+    )
 
 
 def stock_silver_directory(staging, asset, target, operation_id):
@@ -147,7 +161,7 @@ def _publish(target, namespace, directory, source_paths, build, validate, histor
                     raise ValueError("Stock Silver publication target changed")
                 source_paths = history.resume_paths(source_paths, receipt)
         sources = {str(path): _identity(path) for path in source_paths}
-        if not sources or any(value is None for value in sources.values()):
+        if any(value is None for value in sources.values()):
             raise FileNotFoundError("Stock Silver publication source missing")
         if history is not None and history.preview_versions:
             actual = {str(target): before, **sources}

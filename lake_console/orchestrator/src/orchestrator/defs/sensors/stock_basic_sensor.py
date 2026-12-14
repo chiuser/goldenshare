@@ -1,390 +1,204 @@
-from __future__ import annotations
+"""Refresh current stock facts by date and stage, independently of the price job."""
 
 from datetime import datetime
 
 import dagster as dg
 
-from orchestrator.defs.partitions import cn_a_stock_trade_days
+from orchestrator.defs.asset_guards.stk_limit_recovery import (
+    MISSING_CODES,
+    latest_price_run,
+    pending_reason,
+    source_failure,
+    stock_snapshot_runs,
+)
+from orchestrator.defs.partitions import (
+    cn_a_stock_current_trade_days,
+    cn_a_stock_trade_days,
+)
+from orchestrator.defs.run_contracts.cursor_payloads import build_cursor_details
 from orchestrator.defs.run_contracts.cursors import (
     SensorCursorDecision,
     build_sensor_cursor,
 )
-from orchestrator.defs.run_contracts.cursor_payloads import (
-    build_cursor_details,
-    compact_gate_statuses,
-)
 from orchestrator.defs.run_contracts.requests import build_run_request
-from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.run_contracts.run_keys import build_repair_attempt_run_key
 from orchestrator.defs.run_contracts.sensor_tags import (
     SensorDomain,
     SensorRole,
     SensorTargetLayer,
     build_sensor_tags,
 )
+from orchestrator.defs.run_contracts.stock_basic import (
+    AFTERNOON,
+    CLOSE_REFRESH,
+    MORNING,
+    RAW,
+    RECHECK,
+    RECHECK_END,
+    RECHECK_START,
+    START,
+    build_stock_basic_run_config,
+)
 from orchestrator.defs.sensors.readiness import (
     CN_A_SENSOR_TIMEZONE,
-    AssetReadinessStatus,
-    raw_tushare_stock_basic_ready_for_trade_date,
-    silver_stock_basic_ready_for_trade_date,
-    silver_stock_lifecycle_ready_for_trade_date,
+    stock_snapshot_complete,
+    stock_snapshot_statuses,
 )
 
-
-def _latest_registered_trade_date(
-    registered_trade_days: tuple[str, ...],
-    evaluated_at: datetime,
-) -> str | None:
-    today = evaluated_at.date().isoformat()
-    eligible_trade_days = tuple(
-        trade_date for trade_date in registered_trade_days if trade_date <= today
+_JOBS = ("raw_stock_basic_update_job", "silver_stock_basic_update_job")
+_ACTIVE = [
+    dg.DagsterRunStatus[name]
+    for name in (
+        "NOT_STARTED",
+        "QUEUED",
+        "STARTING",
+        "STARTED",
+        "CANCELING",
     )
-    return eligible_trade_days[-1] if eligible_trade_days else None
+]
 
 
-def _cursor_payload(
-    *,
-    evaluated_at: datetime,
-    decision: SensorCursorDecision,
-    target_trade_date: str | None,
-    selected_trade_date: str | None,
-    reason: str,
-    job_name: str,
-    registered_trade_day_count: int,
-    raw_status: AssetReadinessStatus | None = None,
-    silver_status: AssetReadinessStatus | None = None,
-    lifecycle_status: AssetReadinessStatus | None = None,
-) -> str:
-    reason_code = "all_ready"
-    blocked_component = "none"
-    if selected_trade_date:
-        reason_code = "request_run"
-    elif target_trade_date is None:
-        reason_code = "no_registered_trade_day"
-        blocked_component = cn_a_stock_trade_days.name
-    elif raw_status is not None and not raw_status.ready:
-        reason_code = raw_status.reason
-        blocked_component = "raw_tushare_stock_basic"
-    elif silver_status is not None and not silver_status.ready:
-        reason_code = silver_status.reason
-        blocked_component = "silver_stock_basic"
-    elif lifecycle_status is not None and not lifecycle_status.ready:
-        reason_code = lifecycle_status.reason
-        blocked_component = "silver_stock_lifecycle"
+def _evaluate(context, *, silver):
+    now = datetime.now(CN_A_SENSOR_TIMEZONE)
+    day = now.date().isoformat()
+    instance = context.instance
+    job = _JOBS[1 if silver else 0]
+    stage = AFTERNOON if now.time() >= CLOSE_REFRESH else MORNING
+    partitions = (
+        cn_a_stock_trade_days if stage == AFTERNOON else cn_a_stock_current_trade_days
+    )
+    evidence = {"target_trade_date": day}
 
-    if selected_trade_date:
-        next_action = "等待本次 stock_basic 更新 run 完成，然后看 blocking checks。"
-    elif blocked_component == cn_a_stock_trade_days.name:
-        next_action = "先注册股票交易日分区，再等待下一次 sensor tick。"
-    elif blocked_component == "raw_tushare_stock_basic":
-        next_action = "先修复 raw_tushare_stock_basic 的 materialization 或 blocking checks。"
-    elif blocked_component in {"silver_stock_basic", "silver_stock_lifecycle"}:
-        next_action = f"先修复 {blocked_component} 的 materialization 或 blocking checks。"
-    else:
-        next_action = "无需处理，当前基础股票事实已满足最新交易日口径。"
-
-    return build_sensor_cursor(
-        evaluated_at=evaluated_at,
-        decision=decision,
-        target_date=target_trade_date,
-        selected_count=1 if selected_trade_date else 0,
-        blocked_count=0 if selected_trade_date else 1,
-        sample_keys=(selected_trade_date or target_trade_date,)
-        if selected_trade_date or target_trade_date
-        else (),
-        details=build_cursor_details(
-            sensor_name="stock_basic_sensor",
-            job_name=job_name,
-            asset_family="stock_basic",
-            partition_set=cn_a_stock_trade_days.name,
-            reason_code=reason_code,
-            blocked_component=blocked_component,
-            summary=reason,
-            next_action=next_action,
-            gate_statuses=compact_gate_statuses(
-                {
-                    "raw_tushare_stock_basic": raw_status,
-                    "silver_stock_basic": silver_status,
-                    "silver_stock_lifecycle": lifecycle_status,
-                }
+    def result(code, reason, request=None):
+        cursor = build_sensor_cursor(
+            evaluated_at=now,
+            decision=SensorCursorDecision.REQUEST_RUNS
+            if request
+            else SensorCursorDecision.SKIP,
+            target_date=day,
+            selected_count=int(request is not None),
+            blocked_count=int(code not in ("request_run", "all_ready")),
+            sample_keys=(day,),
+            details=build_cursor_details(
+                sensor_name=job + "_sensor",
+                job_name=job,
+                asset_family="stock_basic",
+                partition_set=partitions.name,
+                reason_code=code,
+                blocked_component="none"
+                if code in ("request_run", "all_ready")
+                else code,
+                summary=reason,
+                next_action="核对本次运行和绑定检查。" if request else reason,
+                evidence={**evidence, "stage": stage},
             ),
-            evidence={
-                "registered_trade_day_count": registered_trade_day_count,
-                "target_trade_date": target_trade_date,
-                "selected_trade_date": selected_trade_date,
-            },
+        )
+        if request:
+            return dg.SensorResult(run_requests=[request], cursor=cursor)
+        return dg.SensorResult(skip_reason=reason, cursor=cursor)
+
+    if now.time() < START:
+        return result("before_window", "等待开市日 08:30。")
+    if day not in instance.get_dynamic_partitions(partitions.name):
+        return result("no_registered_trade_day", "当天未登记对应时段的股票交易日分区。")
+
+    stages = (AFTERNOON,) if stage == AFTERNOON else (MORNING, RECHECK)
+    statuses = stock_snapshot_statuses(instance, day, stages, raw_only=not silver)
+    raw = statuses[0]
+    if raw.freshness_passed:
+        stage = raw.snapshot_stage
+        evidence["raw_sha256"] = raw.snapshot_source
+        if not raw.ready:
+            return result("raw_checks", "原始股票基础信息检查未通过或尚未完成。")
+        if stage == MORNING and RECHECK_START <= now.time() < RECHECK_END:
+            previous = latest_price_run(instance, day)
+            if pending_reason(instance, previous, day) == MISSING_CODES:
+                stage = RECHECK
+                evidence["price_run"] = previous.dagster_run.run_id
+        if raw.snapshot_stage == stage and stock_snapshot_complete(statuses):
+            return result("all_ready", "本时段股票快照已更新并通过检查。")
+    if silver:
+        if not raw.ready or raw.snapshot_stage != stage:
+            return result("raw_pending", "等待本时段原始股票基础信息及检查。")
+        if any(
+            s.snapshot_stage == stage and s.freshness_passed and not s.checks_passed
+            for s in statuses[1:]
+        ):
+            return result("silver_checks", "股票基础信息或股票生命周期检查尚未通过。")
+
+    for writer in _JOBS:
+        if instance.get_runs(
+            filters=dg.RunsFilter(job_name=writer, statuses=_ACTIVE), limit=1
+        ):
+            return result("active_run", "已有股票快照作业尚未结束。")
+
+    attempts = 1 if stage == RECHECK else 3
+    keys = [
+        build_repair_attempt_run_key(
+            subject=job.removesuffix("_job"),
+            repair_scope_id=f"{day}:{stage}",
+            attempt=n,
+        )
+        for n in range(1, attempts + 1)
+    ]
+    runs = stock_snapshot_runs(instance, job, keys)
+    if runs:
+        evidence["previous_run"] = runs[0].run_id
+        if len(runs) == attempts:
+            return result("attempts_exhausted", "本时段提交次数已用完，请核对运行。")
+        if (
+            silver
+            or source_failure(instance, runs[0], RAW).get("reason_code")
+            != "stock_basic_source_pending"
+        ):
+            return result(
+                "review_required", "已有作业，未确认是发布前可重试的源端故障，请核对。"
+            )
+    evidence["attempt"] = len(runs) + 1
+    request = build_run_request(
+        run_key=build_repair_attempt_run_key(
+            subject=job.removesuffix("_job"),
+            repair_scope_id=f"{day}:{stage}",
+            attempt=len(runs) + 1,
+        ),
+        run_config=build_stock_basic_run_config(
+            day,
+            stage,
+            raw_sha256=raw.snapshot_source if silver else None,
         ),
     )
-
-
-def _submit_when_missing_or_stale(status: AssetReadinessStatus) -> bool:
-    if not status.materialized:
-        return True
-    if not status.checks_passed:
-        return False
-    return not status.freshness_passed
-
-
-def _raw_run_request_for_trade_date(trade_date: str) -> dg.RunRequest:
-    return build_run_request(
-        run_key=build_asset_update_run_key(
-            subject="raw_stock_basic_update",
-            unit_id=trade_date,
-        )
-    )
-
-
-def _silver_run_request_for_trade_date(trade_date: str) -> dg.RunRequest:
-    return build_run_request(
-        run_key=build_asset_update_run_key(
-            subject="silver_stock_basic_update",
-            unit_id=trade_date,
-        )
-    )
+    return result("request_run", "提交本时段股票快照更新。", request)
 
 
 @dg.sensor(
     job_name="raw_stock_basic_update_job",
     default_status=dg.DefaultSensorStatus.STOPPED,
-    minimum_interval_seconds=600,
+    minimum_interval_seconds=300,
     tags=build_sensor_tags(
         sensor_domain=SensorDomain.BASIC_DATA,
         target_layer=SensorTargetLayer.RAW,
         role=SensorRole.ASSET_UPDATE,
     ),
-    description="股票基础信息 raw full snapshot 缺失或过期时，触发 raw 更新任务。",
+    description="开市日早盘和盘后更新原始股票基础信息，价格缺项时复查一次。",
 )
 def raw_stock_basic_update_job_sensor(
     context: dg.SensorEvaluationContext,
 ) -> dg.SensorResult:
-    evaluated_at = datetime.now(CN_A_SENSOR_TIMEZONE)
-    registered_trade_days = tuple(
-        sorted(context.instance.get_dynamic_partitions(cn_a_stock_trade_days.name))
-    )
-    target_trade_date = _latest_registered_trade_date(
-        registered_trade_days,
-        evaluated_at,
-    )
-
-    if target_trade_date is None:
-        reason = "当前还没有已注册交易日分区，暂不触发股票基础信息 raw 日更快照。"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=None,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="raw_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    raw_status = raw_tushare_stock_basic_ready_for_trade_date(
-        context.instance,
-        target_trade_date,
-    )
-    if raw_status.ready:
-        reason = "股票基础信息 raw 已满足最新已注册交易日 freshness 与 checks。"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="raw_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            raw_status=raw_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    if raw_status.materialized and not raw_status.checks_passed:
-        reason = (
-            "股票基础信息 raw 已生成过，但 blocking checks 未全绿，"
-            "暂不自动重跑，请人工检查后修复。"
-        )
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="raw_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            raw_status=raw_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    if not _submit_when_missing_or_stale(raw_status):
-        reason = f"股票基础信息 raw 暂不自动触发：{raw_status.reason}"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="raw_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            raw_status=raw_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    reason = "股票基础信息 raw 缺失或 freshness 不满足，提交 raw full snapshot 更新。"
-    cursor = _cursor_payload(
-        evaluated_at=evaluated_at,
-        decision=SensorCursorDecision.REQUEST_RUNS,
-        target_trade_date=target_trade_date,
-        selected_trade_date=target_trade_date,
-        reason=reason,
-        job_name="raw_stock_basic_update_job",
-        registered_trade_day_count=len(registered_trade_days),
-        raw_status=raw_status,
-    )
-    return dg.SensorResult(
-        run_requests=[_raw_run_request_for_trade_date(target_trade_date)],
-        cursor=cursor,
-    )
+    return _evaluate(context, silver=False)
 
 
 @dg.sensor(
     job_name="silver_stock_basic_update_job",
     default_status=dg.DefaultSensorStatus.STOPPED,
-    minimum_interval_seconds=600,
+    minimum_interval_seconds=300,
     tags=build_sensor_tags(
         sensor_domain=SensorDomain.BASIC_DATA,
         target_layer=SensorTargetLayer.SILVER,
         role=SensorRole.ASSET_UPDATE,
     ),
-    description="股票基础信息 raw ready 后，触发 silver full snapshot 更新任务。",
+    description="按已通过检查的当次原始文件更新股票基础信息和股票生命周期。",
 )
 def silver_stock_basic_update_job_sensor(
     context: dg.SensorEvaluationContext,
 ) -> dg.SensorResult:
-    evaluated_at = datetime.now(CN_A_SENSOR_TIMEZONE)
-    registered_trade_days = tuple(
-        sorted(context.instance.get_dynamic_partitions(cn_a_stock_trade_days.name))
-    )
-    target_trade_date = _latest_registered_trade_date(
-        registered_trade_days,
-        evaluated_at,
-    )
-
-    if target_trade_date is None:
-        reason = "当前还没有已注册交易日分区，暂不触发股票基础信息 silver 日更快照。"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=None,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="silver_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    silver_status = silver_stock_basic_ready_for_trade_date(
-        context.instance,
-        target_trade_date,
-    )
-    lifecycle_status = silver_stock_lifecycle_ready_for_trade_date(
-        context.instance,
-        target_trade_date,
-    )
-    silver_targets = (silver_status, lifecycle_status)
-    if all(status.ready for status in silver_targets):
-        reason = "股票基础信息 silver 与生命周期已满足最新已注册交易日 freshness 与 checks。"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="silver_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            silver_status=silver_status,
-            lifecycle_status=lifecycle_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    failed_check_statuses = tuple(
-        status
-        for status in silver_targets
-        if status.materialized and not status.checks_passed
-    )
-    if failed_check_statuses:
-        reason = (
-            "股票基础信息 silver 或生命周期已生成过，但 blocking checks 未全绿，"
-            "暂不自动重跑，请人工检查后修复。"
-        )
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="silver_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            silver_status=silver_status,
-            lifecycle_status=lifecycle_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    should_submit_silver_job = any(
-        _submit_when_missing_or_stale(status) for status in silver_targets
-    )
-    if not should_submit_silver_job:
-        reason = (
-            "股票基础信息 silver 或生命周期暂不自动触发："
-            + "; ".join(status.reason for status in silver_targets if not status.ready)
-        )
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="silver_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            silver_status=silver_status,
-            lifecycle_status=lifecycle_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    raw_status = raw_tushare_stock_basic_ready_for_trade_date(
-        context.instance,
-        target_trade_date,
-    )
-    if not raw_status.ready:
-        reason = "股票基础信息 silver 等待 raw readiness 门禁满足。"
-        cursor = _cursor_payload(
-            evaluated_at=evaluated_at,
-            decision=SensorCursorDecision.SKIP,
-            target_trade_date=target_trade_date,
-            selected_trade_date=None,
-            reason=reason,
-            job_name="silver_stock_basic_update_job",
-            registered_trade_day_count=len(registered_trade_days),
-            raw_status=raw_status,
-            silver_status=silver_status,
-            lifecycle_status=lifecycle_status,
-        )
-        return dg.SensorResult(skip_reason=reason, cursor=cursor)
-
-    reason = (
-        "股票基础信息 raw ready 且 silver 或生命周期缺失/过期，"
-        "提交 silver full snapshot 更新。"
-    )
-    cursor = _cursor_payload(
-        evaluated_at=evaluated_at,
-        decision=SensorCursorDecision.REQUEST_RUNS,
-        target_trade_date=target_trade_date,
-        selected_trade_date=target_trade_date,
-        reason=reason,
-        job_name="silver_stock_basic_update_job",
-        registered_trade_day_count=len(registered_trade_days),
-        raw_status=raw_status,
-        silver_status=silver_status,
-        lifecycle_status=lifecycle_status,
-    )
-    return dg.SensorResult(
-        run_requests=[_silver_run_request_for_trade_date(target_trade_date)],
-        cursor=cursor,
-    )
+    return _evaluate(context, silver=True)

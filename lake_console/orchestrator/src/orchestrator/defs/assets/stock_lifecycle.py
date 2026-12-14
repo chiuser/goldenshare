@@ -1,21 +1,19 @@
-import os
 from pathlib import Path
 from typing import Any
 
 import dagster as dg
 
 from orchestrator.defs.checks.daily_audit_coverage import (
-    snapshot_comparison,
     stat_version,
     version_string,
 )
 from orchestrator.defs.duckdb_sql import (
-    copy_query_to_parquet,
     count_parquet_query,
     describe_parquet_query,
     read_parquet,
     silver_stock_lifecycle_select,
 )
+from orchestrator.defs.io.stock_basic_snapshot import publish_projection
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
     lake_path_template,
@@ -36,6 +34,7 @@ from orchestrator.defs.run_contracts.metadata import (
     build_asset_definition_metadata,
     build_materialization_metadata,
 )
+from orchestrator.defs.run_contracts.stock_basic import SNAPSHOT_CONFIG
 from orchestrator.utils.dg_log_helper import DgStdoutLogger
 
 LOGGER = DgStdoutLogger("basic_facts.stock_lifecycle")
@@ -84,17 +83,8 @@ def _list_status_distribution(
     ]
 
 
-def _replace_parquet_from_query(connection, select_sql: str, target_path: Path) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = target_path.with_name(f"{target_path.name}.tmp")
-    if temporary_path.exists():
-        temporary_path.unlink()
-
-    connection.execute(copy_query_to_parquet(select_sql, temporary_path))
-    os.replace(temporary_path, target_path)
-
-
 @dg.asset(
+    config_schema=SNAPSHOT_CONFIG,
     name="silver_stock_lifecycle",
     deps=["raw_tushare_stock_basic"],
     group_name="basic",
@@ -120,6 +110,7 @@ def _replace_parquet_from_query(connection, select_sql: str, target_path: Path) 
     ),
 )
 def silver_stock_lifecycle(
+    context: dg.AssetExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.MaterializeResult:
@@ -142,9 +133,8 @@ def silver_stock_lifecycle(
         connection.execute(
             "CREATE TEMP TABLE expected_snapshot AS " + silver_stock_lifecycle_select(raw_path)
         )
-        _replace_parquet_from_query(connection, "SELECT * FROM expected_snapshot", target_path)
-        comparison = snapshot_comparison(
-            connection, "SELECT * FROM expected_snapshot", target_path, ('ts_code', 'list_date', 'delist_date', 'list_status')
+        comparison, snapshot = publish_projection(
+            context, lake_root.root(), "silver_stock_lifecycle", connection, raw_path
         )
         columns = _column_names(connection, target_path, hive_partitioning=False)
         row_count = _row_count(connection, target_path, hive_partitioning=False)
@@ -185,6 +175,7 @@ def silver_stock_lifecycle(
             row_count=row_count,
             observed_columns=columns,
             extra_metadata={
+                **snapshot,
                 "audit_file_version": target_version,
                 "audit_comparison": comparison,
                 "summary": "已生成历史 CNY 股票生命周期事实，包含当前和已退市股票。",

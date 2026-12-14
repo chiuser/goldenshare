@@ -1,8 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime
 import unittest
+from dataclasses import replace
+from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import dagster as dg
 
 from orchestrator.defs.checks import namechange_checks
 from orchestrator.defs.jobs import namechange_update as namechange_jobs
@@ -14,7 +18,9 @@ from orchestrator.defs.run_contracts.sensor_tags import (
     SENSOR_TARGET_LAYER_TAG,
 )
 from orchestrator.defs.sensors import stock_basic_sensor as stock_basic_sensor_module
-from orchestrator.defs.sensors import stock_namechange_sensor as namechange_sensor_module
+from orchestrator.defs.sensors import (
+    stock_namechange_sensor as namechange_sensor_module,
+)
 from orchestrator.defs.sensors.readiness import (
     RAW_NAMECHANGE_CHECKS,
     RAW_NAMECHANGE_READINESS_SPEC,
@@ -25,6 +31,7 @@ from orchestrator.defs.sensors.readiness import (
     STOCK_BASIC_READINESS_SPECS,
     AssetReadinessStatus,
     DatasetReadinessStatus,
+    stock_snapshot_complete,
 )
 from orchestrator.defs.sensors.stock_basic_sensor import (
     raw_stock_basic_update_job_sensor,
@@ -57,6 +64,9 @@ class _EveningDateTime(datetime):
 class _FakeInstance:
     def __init__(self, partitions: tuple[str, ...]):
         self._partitions = partitions
+
+    def get_runs(self, *, filters, limit):
+        return []
 
     def get_dynamic_partitions(self, _name: str) -> list[str]:
         return list(self._partitions)
@@ -269,29 +279,55 @@ class StockBasicNamechangeSplitContractTests(unittest.TestCase):
             RAW_NAMECHANGE_CHECKS,
         )
 
-    def test_raw_stock_basic_sensor_submits_when_missing(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="raw_tushare_stock_basic",
-                ready=False,
-                materialized=False,
-                checks_passed=False,
-                freshness_passed=False,
-                missing_check_names=("raw_stock_basic_file_exists",),
-                reason="raw_tushare_stock_basic has no materialization",
+    # Batch status fixtures model the latest materializations and bound checks,
+    # not three independent date-only readiness calls.
+    def _snapshot(self, name="raw_tushare_stock_basic", stage="morning", **kw):
+        return replace(
+            _asset_status(asset_key=name, **kw),
+            snapshot_stage=stage,
+            snapshot_source="a" * 64,
+        )
+
+    def _missing(self, name):
+        return _asset_status(
+            asset_key=name,
+            ready=False,
+            materialized=False,
+            freshness_passed=False,
+            checks_passed=False,
+        )
+
+    def _evaluate(self, *statuses, silver=False, at=_FixedDateTime, ctx=None):
+        with (
+            patch.object(stock_basic_sensor_module, "datetime", at),
+            patch.object(
+                stock_basic_sensor_module,
+                "stock_snapshot_statuses",
+                return_value=statuses,
             ),
         ):
-            result = _raw_stock_basic_result(context)
+            return (_silver_stock_basic_result if silver else _raw_stock_basic_result)(
+                ctx or _FakeContext()
+            )
 
-        self.assertEqual(len(result.run_requests), 1)
-        request = result.run_requests[0]
-        self.assertEqual(request.run_key, "raw_stock_basic_update:2026-06-05")
+    def test_checked_snapshots_must_share_stage_and_raw_source(self):
+        raw = self._snapshot()
+        silver = self._snapshot("silver_stock_basic")
+        lifecycle = self._snapshot("silver_stock_lifecycle")
+        self.assertTrue(stock_snapshot_complete((raw, silver, lifecycle)))
+        for changed in (
+            replace(silver, snapshot_stage="morning_recheck"),
+            replace(silver, snapshot_source="b" * 64),
+        ):
+            self.assertFalse(stock_snapshot_complete((raw, changed, lifecycle)))
+
+    def test_raw_stock_basic_sensor_submits_when_missing(self):
+        result = self._evaluate(self._missing("raw_tushare_stock_basic"))
+        (request,) = result.run_requests
+        self.assertEqual(request.run_key, "raw_stock_basic_update:2026-06-05:morning:1")
         self.assertIsNone(request.partition_key)
+        self.assertEqual(request.run_config["ops"]["raw_tushare_stock_basic"]["config"],
+                         {"trade_date":"2026-06-05","stage":"morning"})
         cursor = load_sensor_cursor(result.cursor)
         self.assertLess(len(result.cursor or ""), 2000)
         self.assertEqual(cursor["details"]["reason_code"], "request_run")
@@ -299,159 +335,89 @@ class StockBasicNamechangeSplitContractTests(unittest.TestCase):
         self.assertIn("summary", cursor["details"])
         self.assertIn("next_action", cursor["details"])
         self.assertEqual(
-            cursor["details"]["evidence"]["target_trade_date"],
-            "2026-06-05",
+            cursor["details"]["evidence"]["target_trade_date"], "2026-06-05"
         )
 
-    def test_raw_stock_basic_sensor_skips_failed_checks(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="raw_tushare_stock_basic",
-                ready=False,
-                checks_passed=False,
-                failed_check_names=("raw_stock_basic_ts_code_present",),
-                reason="raw_tushare_stock_basic failed blocking checks",
-            ),
-        ):
-            result = _raw_stock_basic_result(context)
+    def test_raw_stock_basic_sensor_skips_failed_checks(self):
+        result = self._evaluate(self._snapshot(ready=False, checks_passed=False))
+        self.assertIn("检查", _skip_message(result))
 
-        self.assertEqual(result.run_requests, [])
-        self.assertIn("blocking checks 未全绿", _skip_message(result))
+    def test_silver_stock_basic_sensor_waits_for_raw_ready(self):
+        result = self._evaluate(self._missing("raw_tushare_stock_basic"), silver=True)
+        self.assertIn("等待", _skip_message(result))
 
-    def test_silver_stock_basic_sensor_waits_for_raw_ready(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="silver_stock_basic",
-                ready=False,
-                materialized=False,
-                checks_passed=False,
-                freshness_passed=False,
-                reason="silver_stock_basic has no materialization",
-            ),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_lifecycle_ready_for_trade_date",
-            return_value=_asset_status(asset_key="silver_stock_lifecycle"),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="raw_tushare_stock_basic",
-                ready=False,
-                materialized=False,
-                checks_passed=False,
-                freshness_passed=False,
-                reason="raw_tushare_stock_basic has no materialization",
-            ),
-        ):
-            result = _silver_stock_basic_result(context)
+    def test_silver_stock_basic_sensor_submits_when_either_output_missing(self):
+        for name in ("silver_stock_basic", "silver_stock_lifecycle"):
+            statuses = [
+                self._missing(key) if key == name else self._snapshot(key)
+                for key in ("silver_stock_basic", "silver_stock_lifecycle")
+            ]
+            result = self._evaluate(self._snapshot(), *statuses, silver=True)
+            (request,) = result.run_requests
+            self.assertEqual(
+                request.run_key, "silver_stock_basic_update:2026-06-05:morning:1"
+            )
+            self.assertIsNone(request.partition_key)
+            for asset in ("silver_stock_basic", "silver_stock_lifecycle"):
+                self.assertEqual(
+                    request.run_config["ops"][asset]["config"],
+                    {
+                        "stage": "morning",
+                        "trade_date": "2026-06-05",
+                        "raw_sha256": "a" * 64,
+                    },
+                )
 
-        self.assertEqual(result.run_requests, [])
-        self.assertIn("等待 raw readiness", _skip_message(result))
-        cursor = load_sensor_cursor(result.cursor)
-        self.assertEqual(
-            cursor["details"]["blocked_component"],
-            "raw_tushare_stock_basic",
+    def test_silver_stock_basic_sensor_skips_failed_lifecycle_checks(self):
+        result = self._evaluate(
+            self._snapshot(),
+            self._snapshot("silver_stock_basic"),
+            self._snapshot("silver_stock_lifecycle", ready=False, checks_passed=False),
+            silver=True,
         )
-        self.assertIn("先修复 raw_tushare_stock_basic", cursor["details"]["next_action"])
+        self.assertIn("检查", _skip_message(result))
 
-    def test_silver_stock_basic_sensor_submits_when_raw_ready_and_silver_missing(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="silver_stock_basic",
-                ready=False,
-                materialized=False,
-                checks_passed=False,
-                freshness_passed=False,
-                reason="silver_stock_basic has no materialization",
-            ),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_lifecycle_ready_for_trade_date",
-            return_value=_asset_status(asset_key="silver_stock_lifecycle"),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(asset_key="raw_tushare_stock_basic"),
-        ):
-            result = _silver_stock_basic_result(context)
-
-        self.assertEqual(len(result.run_requests), 1)
-        request = result.run_requests[0]
-        self.assertEqual(request.run_key, "silver_stock_basic_update:2026-06-05")
-        self.assertIsNone(request.partition_key)
-
-    def test_silver_stock_basic_sensor_submits_when_lifecycle_missing(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(asset_key="silver_stock_basic"),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_lifecycle_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="silver_stock_lifecycle",
-                ready=False,
-                materialized=False,
-                checks_passed=False,
-                freshness_passed=False,
-                reason="silver_stock_lifecycle has no materialization",
-            ),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(asset_key="raw_tushare_stock_basic"),
-        ):
-            result = _silver_stock_basic_result(context)
-
-        self.assertEqual(len(result.run_requests), 1)
+    def test_no_historical_catchup_and_independent_close(self):
+        self.assertFalse(
+            self._evaluate(ctx=_FakeContext(partitions=("2026-06-04",))).run_requests
+        )
+        self.assertFalse(self._evaluate(self._snapshot()).run_requests)
+        result = self._evaluate(
+            self._snapshot(ready=False, freshness_passed=False), at=_EveningDateTime
+        )
         self.assertEqual(
             result.run_requests[0].run_key,
-            "silver_stock_basic_update:2026-06-05",
-        )
-        cursor = load_sensor_cursor(result.cursor)
-        self.assertIn(
-            "silver_stock_lifecycle",
-            cursor["details"]["gate_statuses"],
+            "raw_stock_basic_update:2026-06-05:afternoon:1",
         )
 
-    def test_silver_stock_basic_sensor_skips_failed_lifecycle_checks(self) -> None:
-        context = _FakeContext()
-        with patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.datetime",
-            _FixedDateTime,
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_basic_ready_for_trade_date",
-            return_value=_asset_status(asset_key="silver_stock_basic"),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.silver_stock_lifecycle_ready_for_trade_date",
-            return_value=_asset_status(
-                asset_key="silver_stock_lifecycle",
-                ready=False,
-                checks_passed=False,
-                failed_check_names=("silver_stock_lifecycle_dates_valid_check",),
-                reason="silver_stock_lifecycle failed blocking checks",
-            ),
-        ), patch(
-            "orchestrator.defs.sensors.stock_basic_sensor.raw_tushare_stock_basic_ready_for_trade_date"
-        ) as raw_readiness:
-            result = _silver_stock_basic_result(context)
-
-        self.assertEqual(result.run_requests, [])
-        self.assertIn("blocking checks 未全绿", _skip_message(result))
-        raw_readiness.assert_not_called()
+    def test_busy_job_and_finite_retries(self):
+        ctx = _FakeContext()
+        missing = self._missing("raw_tushare_stock_basic")
+        with patch.object(ctx.instance, "get_runs", return_value=[object()]):
+            self.assertIn("尚未结束", _skip_message(self._evaluate(missing, ctx=ctx)))
+        failed = SimpleNamespace(run_id="prev", status=dg.DagsterRunStatus.FAILURE)
+        for attempts, reason, expected in (
+            (1, "", False),
+            (1, "stock_basic_source_pending", True),
+            (3, "stock_basic_source_pending", False),
+        ):
+            with (
+                patch.object(
+                    ctx.instance, "get_runs", side_effect=[[], [], [failed] * attempts]
+                ),
+                patch.object(
+                    stock_basic_sensor_module,
+                    "source_failure",
+                    return_value={"reason_code": reason},
+                ),
+            ):
+                result = self._evaluate(missing, ctx=ctx)
+                self.assertEqual(bool(result.run_requests), expected)
+                if expected:
+                    self.assertEqual(
+                        result.run_requests[0].run_key,
+                        "raw_stock_basic_update:2026-06-05:morning:2",
+                    )
 
     def test_raw_namechange_sensor_respects_window_and_once_per_day(self) -> None:
         with patch(

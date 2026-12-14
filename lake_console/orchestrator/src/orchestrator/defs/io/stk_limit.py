@@ -5,12 +5,11 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date
 from decimal import Decimal
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from time import sleep
 from zoneinfo import ZoneInfo
 
 from orchestrator.defs.duckdb_connection import (
@@ -28,7 +27,6 @@ from orchestrator.defs.run_contracts.stk_limit import (
     FIELDS,
     RAW_TYPES,
     SILVER_TYPES,
-    UPDATE_INTERVAL,
 )
 from orchestrator.tushare_download.download_api import TushareDownloader
 from orchestrator.tushare_download.download_models import (
@@ -46,6 +44,11 @@ class StkLimitInvalid(ValueError):
 
 class StkLimitPending(StkLimitInvalid):
     """Structurally valid data that does not yet cover the expected stocks."""
+
+    def __init__(self, message, *, missing_count=0, samples=()):
+        super().__init__(message)
+        self.missing_count = missing_count
+        self.samples = list(samples)
 
 
 def verify_not_cancelled(cancelled):
@@ -113,23 +116,6 @@ def download_day(
         result = next(iter(stream))
         rows, excluded = validated_rows(day, result)
         return rows, excluded, result.statistics
-
-
-def wait_until_complete(
-    action, *, day, cancelled, now=lambda: datetime.now(BEIJING), wait=sleep
-):
-    retry_end = datetime.combine(date.fromisoformat(day), time(10), tzinfo=BEIJING)
-    while True:
-        verify_not_cancelled(cancelled)
-        try:
-            return action()
-        except StkLimitPending:
-            if (retry_end - now()).total_seconds() <= UPDATE_INTERVAL:
-                raise
-            verify_not_cancelled(cancelled)
-            wait(UPDATE_INTERVAL)
-            if now() >= retry_end:
-                raise
 
 
 def file_hash(path):
@@ -275,12 +261,13 @@ class StkLimitStore:
             ).fetchone()
             if not expected:
                 raise StkLimitInvalid("当日股票生命周期覆盖基线为空")
-            if missing:
-                raise StkLimitPending(
-                    f"{day} 缺 {missing} 个预期人民币股票证券键，样本 {samples}"
-                )
             if file_hash(lifecycle) != stock_version:
                 raise StkLimitInvalid("股票生命周期在覆盖核对期间发生变化")
+            if missing:
+                raise StkLimitPending(
+                    f"{day} 缺 {missing} 个预期人民币股票证券键，样本 {samples}",
+                    missing_count=missing, samples=samples,
+                )
             extra = {
                 "lifecycle_sha256": stock_version,
                 "expected_codes": expected,

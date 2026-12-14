@@ -1,6 +1,6 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
-> 2026-12-14 设计已确认，待开发。切换日起，股票基础信息和股票生命周期的每日审计要求盘后那一轮完成。只完成早盘或缺项复查时，仍要报告盘后缺失。每日涨跌停价格按实际交付和检查判断。切换前的历史结果保持不变。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
+> 2026-12-14 已完成开发和隔离验证，待正式切换。切换日起，股票基础信息和股票生命周期的每日审计要求盘后那一轮完成。只完成早盘或缺项复查时，仍要报告盘后缺失。每日涨跌停价格按实际交付和检查判断。切换前的历史结果保持不变。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
 
 2026-12-14 [股票复权因子常规复查漏跑判断](#adj-revision-missed-plan)已完成开发和隔离验收。正式 DG 已重载，复查调度和日报调度均正常运行。首个适用日的正式结果待验。
 

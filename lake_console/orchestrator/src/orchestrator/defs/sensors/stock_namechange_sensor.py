@@ -5,16 +5,16 @@ from datetime import datetime, time
 import dagster as dg
 
 from orchestrator.defs.partitions import cn_a_stock_current_trade_days
+from orchestrator.defs.run_contracts.cursor_payloads import (
+    build_cursor_details,
+    compact_gate_statuses,
+    cursor_runtime_state,
+)
 from orchestrator.defs.run_contracts.cursors import (
     SensorCursorDecision,
     build_sensor_cursor,
     load_sensor_cursor,
     sensor_cursor_details,
-)
-from orchestrator.defs.run_contracts.cursor_payloads import (
-    build_cursor_details,
-    compact_gate_statuses,
-    cursor_runtime_state,
 )
 from orchestrator.defs.run_contracts.requests import build_run_request
 from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
@@ -32,7 +32,6 @@ from orchestrator.defs.sensors.readiness import (
     silver_namechange_ready_for_trade_date,
     stock_basic_ready_for_trade_date,
 )
-
 
 STOCK_NAMECHANGE_RUN_START = time(9, 30)
 STOCK_NAMECHANGE_EVENING_RUN_START = time(17, 0)
@@ -619,6 +618,7 @@ def silver_namechange_update_job_sensor(
     stock_basic_status = stock_basic_ready_for_trade_date(
         context.instance,
         target_trade_date,
+        morning=namechange_run_stage == STOCK_NAMECHANGE_MORNING_STAGE,
     )
     if not stock_basic_status.ready:
         reason = "股票曾用名 silver 等待 stock_basic raw+silver final ready。"

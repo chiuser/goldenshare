@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+import dagster as dg
 import duckdb
 import pytest
 
@@ -88,7 +89,7 @@ def store(tmp_path):
     with duckdb.connect(":memory:") as db:
         db.execute("""CREATE TABLE expected AS SELECT * FROM (VALUES
             ('688845.SH', TRUE, DATE '2026-12-02', NULL::DATE),
-            ('920092.BJ', TRUE, DATE '2026-01-01', NULL::DATE),
+            ('920092.BJ', TRUE, DATE '2026-01-01', DATE '2027-01-01'),
             ('other.SH', TRUE, DATE '2020-01-01', DATE '2026-12-02')
         ) AS t(ts_code,is_cny_stock,list_date,delist_date)""")
         db.table("expected").write_parquet(str(path))
@@ -146,6 +147,7 @@ def test_sensor_only_submits_matching_day_after_probe(
     expect_run,
 ):
     monkeypatch.setattr(stk_limit_sensor, "is_sse_open_day", lambda *_: True)
+    monkeypatch.setattr(stk_limit_sensor, "ready_for_price", lambda *_: True)
     monkeypatch.setattr(
         stk_limit_sensor,
         "load_expected_trade_date_window",
@@ -158,8 +160,8 @@ def test_sensor_only_submits_matching_day_after_probe(
         cursor=None,
         instance=SimpleNamespace(
             get_dynamic_partitions=lambda _: [DAY] if registered else [],
-            get_runs=lambda **_: (
-                [SimpleNamespace(status=SimpleNamespace(value="STARTED"))]
+            get_run_records=lambda **_: (
+                [SimpleNamespace(dagster_run=SimpleNamespace(status=dg.DagsterRunStatus.STARTED, tags={}))]
                 if has_run
                 else []
             ),
@@ -188,54 +190,58 @@ def test_sensor_only_submits_matching_day_after_probe(
         assert runs[0].run_key == "raw_stk_limit:2026-12-02"
 
 
-def test_incomplete_run_stops_retrying_at_morning_cutoff():
-    from datetime import timedelta
+@pytest.mark.parametrize(
+    ("hour", "minute", "attempts", "expected"),
+    [
+        (9, 9, 0, None),
+        (9, 10, 0, 1),
+        (9, 50, 4, 5),
+        (9, 59, 5, None),
+        (10, 0, 0, None),
+    ],
+)
+def test_retry_interval_and_cutoff(monkeypatch, hour, minute, attempts, expected):
+    from orchestrator.defs.asset_guards import stk_limit_recovery as recovery
 
-    from orchestrator.defs.io.stk_limit import wait_until_complete
-
-    clock = datetime(2026, 12, 2, 9, 40, tzinfo=BEIJING)
-    calls = []
-
-    def attempt():
-        calls.append(clock)
-        raise StkLimitPending("partial")
-
-    def wait(seconds):
-        nonlocal clock
-        clock += timedelta(seconds=seconds)
-
-    with pytest.raises(StkLimitPending):
-        wait_until_complete(
-            attempt, day=DAY, cancelled=lambda: False, now=lambda: clock, wait=wait
-        )
-    assert [stamp.minute for stamp in calls] == [40, 50]
-
-
-def test_incomplete_run_reuses_same_execution_when_source_finishes():
-    from datetime import timedelta
-
-    from orchestrator.defs.io.stk_limit import wait_until_complete
-
-    clock = datetime(2026, 12, 2, 9, 0, tzinfo=BEIJING)
-    attempts = iter((StkLimitPending("missing stock"), "complete"))
-
-    def action():
-        result = next(attempts)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    def wait(seconds):
-        nonlocal clock
-        clock += timedelta(seconds=seconds)
-
-    assert (
-        wait_until_complete(
-            action, day=DAY, cancelled=lambda: False, now=lambda: clock, wait=wait
-        )
-        == "complete"
+    # Timing and budget are based on finished runs. No cursor is needed after restart.
+    ended = datetime(2026, 12, 2, 9, 0, tzinfo=BEIJING).timestamp()
+    record = SimpleNamespace(end_time=ended)
+    monkeypatch.setattr(recovery, "latest_price_run", lambda *_: record)
+    monkeypatch.setattr(recovery, "pending_reason", lambda *_: recovery.MISSING_CODES)
+    runs = [
+        SimpleNamespace(tags={"dagster/run_key": f"raw_stk_limit:2026-12-02:{n}"})
+        for n in range(1, attempts + 1)
+    ]
+    instance = SimpleNamespace(get_runs=lambda **kwargs: runs)
+    result = recovery.price_attempt(
+        instance, DAY, datetime(2026, 12, 2, hour, minute, tzinfo=BEIJING)
     )
-    assert clock.minute == 10
+    if expected:
+        assert result == (expected, True)
+    else:
+        assert isinstance(result, dg.SkipReason)
+
+
+def test_incomplete_prices_never_remove_required_stocks(store):
+    # A new listing and a stock with a future delisting date are both required.
+    # The third is delisted on DAY, and is not required even if absent.
+    for i in range(2):
+        with (
+            store.connect("incomplete", DAY, "raw") as db,
+            pytest.raises(StkLimitPending) as pending,
+        ):
+            store.build(db, "incomplete", DAY, "raw", rows=[STOCKS[i]])
+        assert pending.value.missing_count == 1
+        assert pending.value.samples == [STOCKS[1 - i]["ts_code"]]
+        assert not store.target(DAY, "raw").exists()
+        assert not (store.work("incomplete", DAY, "raw") / "checkpoint.json").exists()
+
+
+def test_valid_empty_and_real_missing_are_different():
+    with pytest.raises(StkLimitPending) as error:
+        validated_rows(DAY, source([]))
+    assert error.value.missing_count == 0
+    assert not error.value.samples
 
 
 def test_event_replay_binds_checks_once(store, monkeypatch):
@@ -317,3 +323,92 @@ def test_history_binds_frozen_trading_dates_and_compares_prod(store):
         ) AS t(trade_date, ts_code, pre_close, up_limit, down_limit)""")
         db.table("prod_input").write_parquet(str(prod))
         assert compare_prod(db, prod, DAY) == (1, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        dg.DagsterRunStatus.CANCELED,
+        dg.DagsterRunStatus.STARTED,
+        dg.DagsterRunStatus.QUEUED,
+        dg.DagsterRunStatus.FAILURE,
+    ],
+)
+def test_unclassified_and_active_runs_do_not_retry(status):
+    from orchestrator.defs.asset_guards import stk_limit_recovery as recovery
+
+    run = SimpleNamespace(
+        status=status,
+        run_id="prior",
+        tags={"dagster/sensor_name": "raw_stk_limit_update_job_sensor"},
+    )
+    record = SimpleNamespace(dagster_run=run, end_time=0)
+    # A legacy failure with just log text cannot authorize automatic recovery.
+    instance = SimpleNamespace(
+        get_run_records=lambda **kw: [record],
+        get_records_for_run=lambda *a, **kw: SimpleNamespace(
+            records=[], has_more=False
+        ),
+    )
+    assert isinstance(
+        recovery.price_attempt(
+            instance, DAY, datetime(2026, 12, 2, 9, 20, tzinfo=BEIJING)
+        ),
+        dg.SkipReason,
+    )
+
+
+def test_probe_waits_for_snapshot_and_honors_backoff(monkeypatch):
+    from datetime import timedelta
+
+    monkeypatch.setattr(stk_limit_sensor, "is_sse_open_day", lambda *_: True)
+    monkeypatch.setattr(
+        stk_limit_sensor,
+        "load_expected_trade_date_window",
+        lambda *a, **kw: SimpleNamespace(expected_trade_dates=(DAY,)),
+    )
+    monkeypatch.setattr(
+        stk_limit_sensor, "delivery_states", lambda *_: {DAY: ["missing", "missing"]}
+    )
+    ctx = SimpleNamespace(
+        cursor=None,
+        instance=SimpleNamespace(
+            get_dynamic_partitions=lambda _: [DAY], get_run_records=lambda **kw: []
+        ),
+        resources=SimpleNamespace(
+            duckdb=SimpleNamespace(connect=lambda: nullcontext(None)),
+            lake_root=SimpleNamespace(
+                root=lambda: Path("/private/tmp"), ensure_available_for_run=lambda: None
+            ),
+        ),
+    )
+    now = datetime(2026, 12, 2, 9, 0, tzinfo=BEIJING)
+
+    def no_request(*args, **kwargs):
+        pytest.fail("should not request source")
+
+    monkeypatch.setattr(stk_limit_sensor, "ready_for_price", lambda *_: False)
+    assert isinstance(
+        stk_limit_sensor.evaluate_stk_limit(ctx, now, probe=no_request), dg.SkipReason
+    )
+    monkeypatch.setattr(stk_limit_sensor, "ready_for_price", lambda *_: True)
+    limited = stk_limit_sensor.evaluate_stk_limit(
+        ctx, now, probe=lambda *a, **kw: StkLimitProbe("rate_limited", 0, 1200)
+    )
+    ctx.cursor = limited.cursor
+    assert isinstance(
+        stk_limit_sensor.evaluate_stk_limit(
+            ctx, now + timedelta(minutes=10), probe=no_request
+        ),
+        dg.SkipReason,
+    )
+    late = stk_limit_sensor.evaluate_stk_limit(
+        ctx, now + timedelta(hours=1), probe=lambda *a, **kw: StkLimitProbe("ready", 1)
+    )
+    assert late.run_requests[0].run_key == "raw_stk_limit:2026-12-02"
+    monkeypatch.setattr(
+        stk_limit_sensor, "delivery_states", lambda *_: {DAY: ["ready", "missing"]}
+    )
+    assert isinstance(
+        stk_limit_sensor.evaluate_stk_limit(ctx, now, probe=no_request), dg.SkipReason
+    )

@@ -1,6 +1,6 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
-> 2026-12-14 设计已确认，待开发。拟在快照取证和汇总时按交易日选择盘后股票基础信息及同来源的股票生命周期，检查必须绑定对应物化。原始股票基础信息的全状态行数仍按上一开市日比较，绝对变化不超过 20 条的现行标准不变。未切换日期沿用原规则。覆盖切换首日、只有早盘成功、同日多轮同内容、错绑检查、跨日取证及价格先失败后交付。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
+> 2026-12-14 已完成开发和隔离验证，待正式切换。在快照取证和汇总时按交易日选择盘后股票基础信息及同来源的股票生命周期，检查必须绑定对应物化。原始股票基础信息的全状态行数仍按上一开市日比较，绝对变化不超过 20 条的现行标准不变。未切换日期沿用原规则。覆盖切换首日、只有早盘成功、同日多轮同内容、错绑检查、跨日取证及价格先失败后交付。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
 
 2026-12-14 新增[§23.9 常规复查漏跑判断](#adj-revision-missed-lld)，已实现，[隔离结果见 §23.10](#adj-revision-missed-acceptance)。[正式 DG 重载核对见 §23.11](#adj-revision-missed-reload)，正式运行待验。§23.7、§23.8 保留当时的隔离验收记录。
 

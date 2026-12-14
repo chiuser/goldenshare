@@ -34,6 +34,12 @@ from orchestrator.defs.daily_data_audit.registry import (
     AuditTarget,
 )
 from orchestrator.defs.paths import silver_stock_daily_path
+from orchestrator.defs.run_contracts.stock_basic import (
+    AFTERNOON,
+    DAY_KEY,
+    SNAPSHOTS,
+    STAGE_KEY,
+)
 
 STOCK_DAILY = "silver_stock_daily"
 SUMMARY_JOB = "daily_data_audit_summary_job"
@@ -60,7 +66,7 @@ def metadata(record) -> dict:
     }
 
 
-def _delivery_date_matches(connection, target):
+def _event_metadata_fields(connection):
     path = (
         "dagster_event",
         "event_specific_data",
@@ -78,6 +84,11 @@ def _delivery_date_matches(connection, target):
         )
         label = sa.func.json_extract(fields.c.value, "$.label")
         value = sa.func.json_extract(fields.c.value, "$.entry_data.text")
+    return label, value
+
+
+def _delivery_date_matches(connection, target):
+    label, value = _event_metadata_fields(connection)
     names = (
         *DELIVERY_DATE_FIELDS,
         *(f"goldenshare/{key}" for key in DELIVERY_DATE_FIELDS),
@@ -97,7 +108,27 @@ def _delivery_date_matches(connection, target):
 
 
 def _publication_at_date(connection, scoped, midnight, snapshot_cutoff):
+    # Older snapshots have neither field. A morning/manual event must not hide
+    # a valid afternoon publication or stand in for a missing one.
+    label, value = _event_metadata_fields(connection)
+    other_stage = sa.exists(
+        sa.select(1)
+        .where(
+            sa.or_(
+                sa.and_(label == STAGE_KEY, value != AFTERNOON),
+                sa.and_(label == DAY_KEY, value != scoped.c.as_of),
+            )
+        )
+        .correlate(Events, scoped)
+    )
     return sa.and_(
+        sa.or_(
+            scoped.c.asset_key.not_in(
+                tuple(dg.AssetKey(k).to_string() for k in SNAPSHOTS)
+            ),
+            scoped.c.as_of.is_(None),
+            ~other_stage,
+        ),
         Events.c.asset_key == scoped.c.asset_key,
         Events.c.partition.is_not_distinct_from(scoped.c.partition),
         Events.c.dagster_event_type == "ASSET_MATERIALIZATION",

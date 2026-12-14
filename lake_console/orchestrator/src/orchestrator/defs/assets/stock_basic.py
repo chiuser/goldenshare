@@ -1,23 +1,26 @@
-import os
 from pathlib import Path
 from typing import Any
 
 import dagster as dg
+from requests.exceptions import Timeout
 
 from orchestrator.defs.checks.daily_audit_coverage import (
-    snapshot_comparison,
     stat_version,
     version_string,
 )
 from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.duckdb_sql import (
     STOCK_BASIC_RAW_COLUMNS,
-    copy_query_to_parquet,
     count_parquet_query,
     describe_parquet_query,
     read_parquet,
     silver_stock_basic_select,
 )
+from orchestrator.defs.io.stock_basic_snapshot import (
+    publish_projection,
+    publish_snapshot,
+)
+from orchestrator.defs.io.stock_period_raw import file_digest
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
     lake_path_template,
@@ -43,6 +46,7 @@ from orchestrator.defs.run_contracts.metadata import (
     build_asset_definition_metadata,
     build_materialization_metadata,
 )
+from orchestrator.defs.run_contracts.stock_basic import SNAPSHOT_CONFIG
 from orchestrator.defs.tushare_api_io import fetch_tushare_full_file_to_raw
 from orchestrator.utils.dg_log_helper import DgStdoutLogger
 
@@ -93,17 +97,8 @@ def _list_status_distribution(
     ]
 
 
-def _replace_parquet_from_query(connection, select_sql: str, target_path: Path) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = target_path.with_name(f"{target_path.name}.tmp")
-    if temporary_path.exists():
-        temporary_path.unlink()
-
-    connection.execute(copy_query_to_parquet(select_sql, temporary_path))
-    os.replace(temporary_path, target_path)
-
-
 @dg.asset(
+    config_schema=SNAPSHOT_CONFIG,
     name="raw_tushare_stock_basic",
     group_name="basic",
     tags=build_asset_tags(layer=AssetLayer.RAW, data_domain=DataDomain.BASIC_DATA),
@@ -131,6 +126,7 @@ def _replace_parquet_from_query(connection, select_sql: str, target_path: Path) 
     ),
 )
 def raw_tushare_stock_basic(
+    context: dg.AssetExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
     tushare: TushareResource,
@@ -138,16 +134,47 @@ def raw_tushare_stock_basic(
     lake_root.ensure_available_for_run()
     path = raw_stock_basic_path(lake_root.root())
     LOGGER.stdout("stock_basic_raw_started", list_status=STOCK_BASIC_API_PARAMS["list_status"])
-    metadata = fetch_tushare_full_file_to_raw(
-        tushare=tushare,
-        duckdb=duckdb,
-        api_name="stock_basic",
-        api_params=STOCK_BASIC_API_PARAMS,
-        fields=STOCK_BASIC_RAW_COLUMNS,
-        column_types=STOCK_BASIC_RAW_COLUMN_TYPES,
-        target_path=path,
-        allow_empty=False,
+
+    def build(candidate):
+        try:
+            metadata = fetch_tushare_full_file_to_raw(
+                tushare=tushare,
+                duckdb=duckdb,
+                api_name="stock_basic",
+                api_params=STOCK_BASIC_API_PARAMS,
+                fields=STOCK_BASIC_RAW_COLUMNS,
+                column_types=STOCK_BASIC_RAW_COLUMN_TYPES,
+                target_path=candidate,
+                allow_empty=False,
+            )
+        except Timeout as exc:
+            raise dg.Failure(
+                "股票基础信息请求超时，尚未发布",
+                metadata={"reason_code": "stock_basic_source_pending"},
+            ) from exc
+        return {**metadata, "dagster/uri": str(path), "sha256": file_digest(candidate)}
+
+    def validate(candidate):
+        with duckdb.connect() as db:
+            source = read_parquet(candidate, hive_partitioning=False)
+            rows, missing = db.execute(
+                f"SELECT count(*), countif(ts_code IS NULL OR trim(ts_code)='') FROM {source}"
+            ).fetchone()
+            if (
+                not rows
+                or missing
+                or _column_names(db, candidate) != list(STOCK_BASIC_RAW_COLUMNS)
+            ):
+                raise ValueError("股票基础信息原始候选文件为空、缺证券代码或字段不完整")
+
+    metadata, snapshot = publish_snapshot(
+        context,
+        lake_root.root(),
+        "raw_tushare_stock_basic",
+        build=build,
+        validate=validate,
     )
+    metadata.pop("sha256")
 
     with connect_configured_duckdb() as connection:
         list_status_distribution = _list_status_distribution(
@@ -165,6 +192,7 @@ def raw_tushare_stock_basic(
             **metadata,
             **build_materialization_metadata(
                 extra_metadata={
+                    **snapshot,
                     "summary": "已写入 Tushare 股票基础信息 raw 全状态快照。",
                     "next_action": "等待 raw blocking checks 通过后生成当前股票池和历史生命周期事实。",
                     "result_status": "written",
@@ -180,6 +208,7 @@ def raw_tushare_stock_basic(
 
 
 @dg.asset(
+    config_schema=SNAPSHOT_CONFIG,
     name="silver_stock_basic",
     deps=["raw_tushare_stock_basic"],
     group_name="basic",
@@ -205,6 +234,7 @@ def raw_tushare_stock_basic(
     ),
 )
 def silver_stock_basic(
+    context: dg.AssetExecutionContext,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.MaterializeResult:
@@ -226,9 +256,8 @@ def silver_stock_basic(
         connection.execute(
             "CREATE TEMP TABLE expected_snapshot AS " + silver_stock_basic_select(raw_path)
         )
-        _replace_parquet_from_query(connection, "SELECT * FROM expected_snapshot", target_path)
-        comparison = snapshot_comparison(
-            connection, "SELECT * FROM expected_snapshot", target_path, ('ts_code',)
+        comparison, snapshot = publish_projection(
+            context, lake_root.root(), "silver_stock_basic", connection, raw_path
         )
         columns = _column_names(connection, target_path, hive_partitioning=False)
         row_count = _row_count(connection, target_path, hive_partitioning=False)
@@ -259,6 +288,7 @@ def silver_stock_basic(
             row_count=row_count,
             observed_columns=columns,
             extra_metadata={
+                **snapshot,
                 "audit_file_version": target_version,
                 "audit_comparison": comparison,
                 "summary": "已生成当前上市 CNY 股票基础信息 silver 快照。",

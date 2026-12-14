@@ -4,13 +4,13 @@ from datetime import datetime, time
 import dagster as dg
 
 from orchestrator.defs.partitions import cn_a_stock_trade_days
-from orchestrator.defs.run_contracts.cursors import (
-    SensorCursorDecision,
-    build_sensor_cursor,
-)
 from orchestrator.defs.run_contracts.cursor_payloads import (
     build_cursor_details,
     compact_gate_statuses,
+)
+from orchestrator.defs.run_contracts.cursors import (
+    SensorCursorDecision,
+    build_sensor_cursor,
 )
 from orchestrator.defs.run_contracts.requests import build_run_request
 from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
@@ -20,14 +20,15 @@ from orchestrator.defs.run_contracts.sensor_tags import (
     SensorTargetLayer,
     build_sensor_tags,
 )
+from orchestrator.defs.run_contracts.stock_basic import AFTERNOON
 from orchestrator.defs.sensors.readiness import (
     CN_A_SENSOR_TIMEZONE,
     AssetReadinessStatus,
     silver_namechange_ready_for_trade_date,
+    silver_stock_basic_ready_for_trade_date,
     silver_stock_identity_map_ready_for_trade_date,
     silver_stock_lifecycle_ready_without_freshness,
 )
-
 
 STOCK_IDENTITY_MAP_RUN_START = time(17, 30)
 
@@ -37,6 +38,7 @@ class StockIdentityMapSensorDecision:
     request_run: bool
     reason: str
     identity_map_current: bool
+    pending_snapshot: str | None = None
 
 
 def _latest_registered_trade_date(
@@ -60,6 +62,7 @@ def _identity_map_decision(
     stock_lifecycle_status: AssetReadinessStatus,
     namechange_status: AssetReadinessStatus,
     identity_map_status: AssetReadinessStatus,
+    basic_status: AssetReadinessStatus | None = None,
 ) -> StockIdentityMapSensorDecision:
     if not stock_lifecycle_status.ready:
         return StockIdentityMapSensorDecision(
@@ -73,6 +76,29 @@ def _identity_map_decision(
             reason=f"股票曾用名未 ready：{namechange_status.reason}",
             identity_map_current=False,
         )
+
+    if (
+        stock_lifecycle_status.snapshot_stage
+        and stock_lifecycle_status.materialization_date == target_trade_date
+    ):
+        if stock_lifecycle_status.snapshot_stage != AFTERNOON:
+            return StockIdentityMapSensorDecision(
+                False, "等待盘后股票生命周期更新。", False, "silver_stock_lifecycle"
+            )
+        if (
+            not basic_status
+            or not basic_status.ready
+            or basic_status.snapshot_source != stock_lifecycle_status.snapshot_source
+            or not basic_status.snapshot_version
+            or namechange_status.stock_basic_input_version
+            != basic_status.snapshot_version
+        ):
+            return StockIdentityMapSensorDecision(
+                False,
+                "等待股票曾用名使用盘后同版股票基础信息。",
+                False,
+                "silver_namechange",
+            )
 
     upstream_storage_ids = [
         storage_id
@@ -136,11 +162,15 @@ def _cursor_payload(
     namechange_status: AssetReadinessStatus | None = None,
     identity_map_status: AssetReadinessStatus | None = None,
     identity_map_current: bool | None = None,
+    pending_snapshot: str | None = None,
 ) -> str:
     reason_code = None
     blocked_component = "none"
     if decision == SensorCursorDecision.REQUEST_RUNS:
         reason_code = "request_run"
+    elif pending_snapshot:
+        reason_code = "awaiting_close_snapshot"
+        blocked_component = pending_snapshot
     else:
         for component, status in (
             ("silver_stock_lifecycle", stock_lifecycle_status),
@@ -164,6 +194,8 @@ def _cursor_payload(
             reason_code = "skip"
     if decision == SensorCursorDecision.REQUEST_RUNS:
         next_action = "等待本次 stock_identity_map 更新 run 完成，然后看 blocking checks。"
+    elif pending_snapshot:
+        next_action = reason
     elif blocked_component == cn_a_stock_trade_days.name:
         next_action = "先注册股票交易日分区，再等待下一次 sensor tick。"
     elif blocked_component == "stock_identity_map_update_window":
@@ -195,11 +227,7 @@ def _cursor_payload(
             reason_code=reason_code,
             blocked_component=blocked_component,
             summary=reason,
-            next_action=(
-                "等待本次 run 完成。"
-                if decision == SensorCursorDecision.REQUEST_RUNS
-                else "按阻断组件修复或等待下一次 sensor tick。"
-            ),
+            next_action=next_action,
             gate_statuses=compact_gate_statuses(
                 {
                     "silver_stock_lifecycle": stock_lifecycle_status,
@@ -278,7 +306,16 @@ def stock_identity_map_sensor(context: dg.SensorEvaluationContext) -> dg.SensorR
         context.instance,
         target_trade_date,
     )
+    basic_status = None
+    if (
+        stock_lifecycle_status.snapshot_stage == AFTERNOON
+        and stock_lifecycle_status.materialization_date == target_trade_date
+    ):
+        basic_status = silver_stock_basic_ready_for_trade_date(
+            context.instance, target_trade_date
+        )
     identity_decision = _identity_map_decision(
+        basic_status=basic_status,
         target_trade_date=target_trade_date,
         stock_lifecycle_status=stock_lifecycle_status,
         namechange_status=namechange_status,
@@ -300,6 +337,7 @@ def stock_identity_map_sensor(context: dg.SensorEvaluationContext) -> dg.SensorR
         namechange_status=namechange_status,
         identity_map_status=identity_map_status,
         identity_map_current=identity_decision.identity_map_current,
+        pending_snapshot=identity_decision.pending_snapshot,
     )
 
     if not identity_decision.request_run:

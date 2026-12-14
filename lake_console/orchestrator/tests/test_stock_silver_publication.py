@@ -14,6 +14,7 @@ from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet, read_parquet
 from orchestrator.defs.io import stock_silver_publication as publication
 from orchestrator.defs.paths import (
+    raw_stock_basic_path,
     raw_stock_daily_path,
     silver_namechange_path,
     silver_stock_daily_path,
@@ -233,3 +234,49 @@ def test_identity_asset_validates_candidate_before_replacing(
                 f"SELECT source_ts_code,latest_ts_code FROM {read_parquet(target)} ORDER BY 1"
             ).fetchall() == [("830001.BJ", "920001.BJ"), ("920001.BJ", "920001.BJ")]
     assert not list(lake.rglob("*.tmp"))
+
+
+def test_only_stock_basic_raw_can_publish_without_local_input_and_resume(
+    roots, monkeypatch
+):
+    lake, staging = roots
+    target = raw_stock_basic_path(lake)
+    arguments = {
+        "lake_root": lake,
+        "partition": None,
+        "source_paths": (),
+        "operation_id": "r",
+        "build": _build,
+        "validate": _validate,
+    }
+    for asset in (
+        "silver_stock_identity_map",
+        "silver_stock_basic",
+        "silver_stock_lifecycle",
+    ):
+        with pytest.raises(FileNotFoundError, match="source missing"):
+            publication.publish_stock_silver_file(asset=asset, **arguments)
+    replace = publication.os.replace
+
+    def stop_after_replace(source, destination):
+        replace(source, destination)
+        if destination == target:
+            raise InterruptedError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(publication.os, "replace", stop_after_replace)
+        with pytest.raises(InterruptedError):
+            publication.publish_stock_silver_file(
+                asset="raw_tushare_stock_basic", **arguments
+            )
+    assert target.read_bytes() == b"validated file"
+    arguments["build"] = lambda _: pytest.fail("already promoted, cannot fetch again")
+    assert publication.publish_stock_silver_file(
+        asset="raw_tushare_stock_basic", **arguments
+    ) == {"row_count": 1}
+    assert len(list(staging.rglob("receipt.json"))) == 1
+    target.write_bytes(b"new release")
+    with pytest.raises(ValueError, match="target changed"):
+        publication.publish_stock_silver_file(
+            asset="raw_tushare_stock_basic", **arguments
+        )

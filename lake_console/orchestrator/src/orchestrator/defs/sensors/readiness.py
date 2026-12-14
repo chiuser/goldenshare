@@ -11,6 +11,7 @@ from dagster._core.storage.asset_check_execution_record import (
 )
 
 from orchestrator.defs import stock_suspend_confirmed_contract as confirmed_contract
+from orchestrator.defs.checks.daily_audit_coverage import version_string
 from orchestrator.defs.paths import silver_stock_suspend_confirmed_path
 from orchestrator.defs.run_contracts.dc_daily_technical import (
     DC_DAILY_TECHNICAL_CHECKS,
@@ -23,6 +24,15 @@ from orchestrator.defs.run_contracts.metadata import (
     CONFIRMED_FACT_LOGICAL_SHA256_METADATA_KEY,
     CONFIRMED_FACT_VERSION_METADATA_KEY,
     DAGSTER_URI_METADATA_KEY,
+)
+from orchestrator.defs.run_contracts.stock_basic import (
+    AFTERNOON,
+    DAY_KEY,
+    MORNING,
+    RECHECK,
+    SNAPSHOTS,
+    SOURCE_KEY,
+    STAGE_KEY,
 )
 
 CN_A_SENSOR_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -217,6 +227,10 @@ class AssetReadinessStatus:
     missing_check_names: tuple[str, ...]
     failed_check_names: tuple[str, ...]
     reason: str
+    snapshot_stage: str | None = None
+    snapshot_source: str | None = None
+    snapshot_version: str | None = None
+    stock_basic_input_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -426,6 +440,7 @@ def _asset_readiness_status_from_check_results(
     check_results: dict[str, bool | None],
     min_materialization_date: str | None,
     missing_check_reason: str | None = None,
+    snapshot_stages: tuple[str, ...] | None = None,
 ) -> AssetReadinessStatus:
     asset_label = _asset_key_label(spec.asset_key)
     if materialization is None:
@@ -458,9 +473,39 @@ def _asset_readiness_status_from_check_results(
     freshness_passed = (
         min_materialization_date is None or materialization_date >= min_materialization_date
     )
+    stage = source = file_version = basic_input = None
+    wrong_stage = False
+    if asset_label in SNAPSHOTS or asset_label == "silver_namechange":
+        publication = getattr(materialization, "asset_materialization", None)
+        values = publication.metadata if publication else {}
+        stage = values[STAGE_KEY].value if STAGE_KEY in values else None
+        source = values[SOURCE_KEY].value if SOURCE_KEY in values else None
+        if asset_label in SNAPSHOTS and "goldenshare/audit_file_version" in values:
+            file_version = version_string(
+                values["goldenshare/audit_file_version"].value
+            )
+        if (
+            asset_label == "silver_namechange"
+            and "goldenshare/audit_comparison" in values
+        ):
+            comparison = values["goldenshare/audit_comparison"].value
+            if comparison:
+                basic_input = comparison["inputs"]["silver_stock_basic"]
+        if snapshot_stages is not None or (
+            stage and materialization_date == min_materialization_date
+        ):
+            wrong_stage = (
+                stage not in (snapshot_stages or (AFTERNOON,))
+                or DAY_KEY not in values
+                or values[DAY_KEY].value != min_materialization_date
+                or not source
+            )
+            freshness_passed = freshness_passed and not wrong_stage
     ready = checks_passed and freshness_passed
     if ready:
         reason = "ready"
+    elif wrong_stage:
+        reason = f"{asset_label} 尚无 {min_materialization_date} 对应时段的股票快照"
     elif not freshness_passed:
         reason = (
             f"{asset_label} materialized at {materialization_date}, "
@@ -485,6 +530,10 @@ def _asset_readiness_status_from_check_results(
         freshness_passed=freshness_passed,
         materialization_storage_id=materialization_storage_id,
         materialization_date=materialization_date,
+        snapshot_stage=stage,
+        snapshot_source=source,
+        snapshot_version=file_version,
+        stock_basic_input_version=basic_input,
         missing_check_names=tuple(missing_check_names),
         failed_check_names=tuple(failed_check_names),
         reason=reason,
@@ -874,10 +923,68 @@ def partition_dataset_readiness_status_from_latest_checks(
     )
 
 
+def stock_snapshot_statuses(instance, day, stages, *, raw_only=False):
+    """Latest publications and the checks targeted at each one, without history scans."""
+    specs = (
+        (RAW_STOCK_BASIC_READINESS_SPEC,)
+        if raw_only
+        else (
+            RAW_STOCK_BASIC_READINESS_SPEC,
+            SILVER_STOCK_BASIC_READINESS_SPEC,
+            SILVER_STOCK_LIFECYCLE_READINESS_SPEC,
+        )
+    )
+    records = {
+        item.asset_entry.asset_key: item.asset_entry.last_materialization_record
+        for item in instance.get_asset_records([spec.asset_key for spec in specs])
+    }
+    keys = [
+        dg.AssetCheckKey(spec.asset_key, name)
+        for spec in specs
+        if records.get(spec.asset_key)
+        for name in spec.blocking_check_names
+    ]
+    checks = {}
+    if keys:
+        for info in instance.event_log_storage.get_asset_check_partition_info(keys):
+            key = info.check_key
+            if (
+                info.latest_execution_status is not None
+                and info.latest_target_materialization_storage_id
+                == records[key.asset_key].storage_id
+            ):
+                checks.setdefault(key.asset_key, {})[key.name] = (
+                    info.latest_execution_status.value == "SUCCEEDED"
+                )
+    return tuple(
+        _asset_readiness_status_from_check_results(
+            spec=spec,
+            partition_key=None,
+            materialization=records.get(spec.asset_key),
+            check_results=checks.get(spec.asset_key, {}),
+            min_materialization_date=day,
+            snapshot_stages=stages,
+        )
+        for spec in specs
+    )
+
+
+def stock_snapshot_complete(statuses):
+    return (
+        all(s.ready for s in statuses)
+        and len({(s.snapshot_stage, s.snapshot_source) for s in statuses}) == 1
+    )
+
+
 def stock_basic_ready_for_trade_date(
     instance: dg.DagsterInstance,
     trade_date: str,
+    *,
+    morning: bool = False,
 ) -> DatasetReadinessStatus:
+    if morning:
+        statuses = stock_snapshot_statuses(instance, trade_date, (MORNING, RECHECK))
+        return DatasetReadinessStatus(ready=stock_snapshot_complete(statuses), statuses=statuses)
     return dataset_readiness_status(
         instance,
         STOCK_BASIC_READINESS_SPECS,

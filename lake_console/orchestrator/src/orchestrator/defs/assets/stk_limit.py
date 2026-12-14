@@ -1,14 +1,22 @@
 """Publish the native and standardized files for the same stock limit date."""
 
+from datetime import datetime
+
 import dagster as dg
 
+from orchestrator.defs.asset_guards.stk_limit_recovery import (
+    MISSING_CODES,
+    NO_STOCKS,
+    ready_for_price,
+)
 from orchestrator.defs.io.stk_limit import (
+    BEIJING,
     FIELDS,
     StkLimitInvalid,
+    StkLimitPending,
     StkLimitStore,
     download_day,
     file_hash,
-    wait_until_complete,
 )
 from orchestrator.defs.partitions import cn_a_stock_current_trade_days
 from orchestrator.defs.paths import (
@@ -17,6 +25,7 @@ from orchestrator.defs.paths import (
     lake_path_template,
     raw_stk_limit_path,
     silver_stk_limit_path,
+    silver_stock_lifecycle_path,
 )
 from orchestrator.defs.resources import LakeRootResource
 from orchestrator.defs.run_contracts.asset_column_schemas import (
@@ -40,6 +49,7 @@ from orchestrator.defs.run_contracts.stk_limit import (
     SILVER_ASSET,
     SILVER_CONTRACT,
 )
+from orchestrator.defs.run_contracts.stock_basic import RECHECK_END
 from orchestrator.defs.sensors.readiness import (
     silver_stock_lifecycle_ready_without_freshness,
 )
@@ -132,15 +142,46 @@ def _produce(context, lake_root, layer):
             ):
                 raise StkLimitInvalid(f"{day} 已有正式文件与物化记录不一致")
             if layer == "raw":
-                readiness = silver_stock_lifecycle_ready_without_freshness(
-                    context.instance
+                now = datetime.now(BEIJING)
+                today = day == now.date().isoformat()
+                if context.op_config["morning_retry"] and (
+                    not today or now.time() >= RECHECK_END
+                ):
+                    raise StkLimitInvalid("早盘价格重试已过 10:00，未重新取数")
+                ready = (
+                    ready_for_price(
+                        context.instance,
+                        day,
+                        now,
+                        context.op_config["require_recheck"],
+                        lifecycle_path=silver_stock_lifecycle_path(lake_root.root()),
+                    )
+                    if today
+                    else silver_stock_lifecycle_ready_without_freshness(
+                        context.instance
+                    ).ready
                 )
-                if not readiness.ready:
+                if not ready:
                     raise StkLimitInvalid("未取得通过检查的股票生命周期")
-                rows, excluded, statistics = download_day(
-                    day, cancelled=cancelled, progress=progress
-                )
-                _, extra = store.build(db, run_id, day, layer, rows=rows)
+                try:
+                    rows, excluded, statistics = download_day(
+                        day, cancelled=cancelled, progress=progress
+                    )
+                    _, extra = store.build(db, run_id, day, layer, rows=rows)
+                except StkLimitPending as error:
+                    if base is not None:
+                        raise
+                    raise dg.Failure(
+                        str(error),
+                        metadata={
+                            "trade_date": day,
+                            "reason_code": MISSING_CODES
+                            if error.missing_count
+                            else NO_STOCKS,
+                            "missing_count": error.missing_count,
+                            "missing_samples": dg.MetadataValue.json(error.samples),
+                        },
+                    ) from error
                 extra.update(
                     source="tushare",
                     excluded_rows=excluded,
@@ -160,15 +201,15 @@ def _produce(context, lake_root, layer):
                 db, run_id, day, layer, base=base, metadata=extra, cancelled=cancelled
             )
 
-    evidence = (
-        wait_until_complete(deliver, day=day, cancelled=cancelled)
-        if layer == "raw"
-        else deliver()
-    )
+    evidence = deliver()
     return dg.MaterializeResult(metadata=limit_metadata(target, evidence))
 
 
 @dg.asset(
+    config_schema={
+        "morning_retry": dg.Field(bool, default_value=False),
+        "require_recheck": dg.Field(bool, default_value=False),
+    },
     partitions_def=cn_a_stock_current_trade_days,
     group_name="quote",
     deps=[dg.AssetKey("silver_stock_lifecycle")],

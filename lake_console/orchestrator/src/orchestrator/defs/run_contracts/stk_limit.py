@@ -14,3 +14,11 @@ RAW_CHECK = "raw_tushare_stk_limit_partition_contract_check"
 SILVER_CHECK = "silver_stk_limit_partition_contract_check"
 RAW_CONTRACT = "tushare_stk_limit_raw_by_trade_date"
 SILVER_CONTRACT = "standardized_stk_limit_by_trade_date"
+
+
+def build_stk_limit_run_config(*, retry: bool, recheck: bool) -> dict:
+    return {
+        "ops": {
+            RAW_ASSET: {"config": {"morning_retry": retry, "require_recheck": recheck}}
+        }
+    }

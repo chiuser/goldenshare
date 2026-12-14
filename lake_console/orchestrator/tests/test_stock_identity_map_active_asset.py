@@ -269,6 +269,34 @@ class StockIdentityMapSensorDecisionTests(unittest.TestCase):
         self.assertFalse(decision.request_run)
         self.assertIn("股票生命周期事实未 ready", decision.reason)
 
+    def test_identity_waits_for_matching_afternoon_source(self):
+        from dataclasses import replace
+
+        for stage, basic, used, expected in (
+            ("morning", "early", "early", False),
+            ("morning_recheck", "late", "late", False),
+            ("afternoon", "late", "early", False),
+            ("afternoon", "late", "late", True),
+        ):
+            decision = _identity_map_decision(
+                target_trade_date="2026-05-29",
+                stock_lifecycle_status=replace(
+                    _status(ready=True, storage_id=12),
+                    snapshot_stage=stage,
+                    snapshot_source="src",
+                ),
+                basic_status=replace(
+                    _status(ready=True, storage_id=10),
+                    snapshot_source="src",
+                    snapshot_version=basic,
+                ),
+                namechange_status=replace(
+                    _status(ready=True, storage_id=11), stock_basic_input_version=used
+                ),
+                identity_map_status=_status(ready=True, storage_id=9),
+            )
+            self.assertEqual(decision.request_run, expected)
+
     def test_decision_requests_when_identity_map_is_stale(self) -> None:
         decision = _identity_map_decision(
             target_trade_date="2026-05-29",
