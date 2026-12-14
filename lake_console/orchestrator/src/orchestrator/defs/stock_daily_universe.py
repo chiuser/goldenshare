@@ -1,4 +1,4 @@
-"""Ordinary stock quotes only. Resolve trading status independently of quote presence."""
+"""Resolve stock trading status independently of daily or minute quote presence."""
 
 from datetime import date
 
@@ -55,13 +55,44 @@ def stock_daily_universe(
                 CASE WHEN ts_code='839680.BJ' THEN '920680.BJ' ELSE ts_code END AS ts_code
                 ) FROM {source})"""
 
-    for fact in TRADING_EXCEPTIONS:
-        if not fact.start <= target < fact.until:
-            continue
-        stops = f"ts_code='{fact.code}' AND suspend_type='S'"
+    source = apply_trading_exceptions(
+        connection, source, (day,), diagnostics=diagnostics
+    )
+    return trading_universe_from_relation(
+        trade_date=day,
+        lifecycle_sql=lifecycle_sql,
+        suspensions=source,
+        listing_pauses=pauses,
+        listed_filter=f"DATE '{day}' >= DATE '{STOCK_DAILY_MIN_TRADE_DATE}' "
+        f"AND (NOT ends_with(ts_code,'.BJ') OR DATE '{day}' >= DATE '{BJ_MARKET_OPEN_DATE}')",
+    )
+
+
+def apply_trading_exceptions(
+    connection, source, days, *, diagnostics=None, from_files=False
+):
+    """Resolve only the approved code/day pairs, including in multi-day batches."""
+    matches = [
+        (day, fact)
+        for day in sorted(set(days))
+        for fact in TRADING_EXCEPTIONS
+        if fact.start.isoformat() <= day < fact.until.isoformat()
+    ]
+    if not matches:
+        return source
+    if from_files:
+        # Share one file read between fact validation and the minute queries.
+        connection.execute(f"""
+            CREATE OR REPLACE TEMP TABLE minute_suspensions AS
+            SELECT ts_code, trade_date, suspend_type, suspend_timing FROM {source}
+        """)
+        source = "minute_suspensions"
+    for day, fact in matches:
+        target = f"trade_date=DATE '{day}' AND ts_code='{fact.code}'"
+        stops = f"{target} AND suspend_type='S'"
         original = connection.execute(f"""
             SELECT ts_code,suspend_type,suspend_timing FROM {source}
-            WHERE ts_code='{fact.code}' ORDER BY suspend_type,suspend_timing
+            WHERE {target} ORDER BY suspend_type,suspend_timing
         """).fetchall()
         if diagnostics is not None:
             diagnostics["original_suspensions"].extend([list(row) for row in original])
@@ -86,11 +117,4 @@ def stock_daily_universe(
             if full_stop:
                 source = f"(SELECT * FROM {source} WHERE NOT ({stops} AND suspend_timing IS NULL))"
 
-    return trading_universe_from_relation(
-        trade_date=day,
-        lifecycle_sql=lifecycle_sql,
-        suspensions=source,
-        listing_pauses=pauses,
-        listed_filter=f"DATE '{day}' >= DATE '{STOCK_DAILY_MIN_TRADE_DATE}' "
-        f"AND (NOT ends_with(ts_code,'.BJ') OR DATE '{day}' >= DATE '{BJ_MARKET_OPEN_DATE}')",
-    )
+    return source

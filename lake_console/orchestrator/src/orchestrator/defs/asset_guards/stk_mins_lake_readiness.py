@@ -63,6 +63,7 @@ from orchestrator.defs.stk_mins_qfq import (
     build_gold_stk_mins_qfq_derived_source_invalid_predicate_sql,
     gold_stk_mins_qfq_source_freq,
 )
+from orchestrator.defs.stock_daily_universe import apply_trading_exceptions
 from orchestrator.defs.stock_factor_price_checks import (
     minute_qfq_counts_sql,
     minute_qfq_identity_coverage_counts_sql,
@@ -715,8 +716,11 @@ def _silver_full_day_suspend_counts(
         return {}
 
     silver_path_sql = _path_list_sql(tuple(path_plan.path for path_plan in query_plans))
-    suspend_path_sql = _path_list_sql(
-        tuple(sorted({path_plan.suspend_path for path_plan in query_plans}))
+    suspend_relation = apply_trading_exceptions(
+        connection,
+        _read_parquet_paths(tuple(sorted({p.suspend_path for p in query_plans}))),
+        {p.trade_date for p in query_plans},
+        from_files=True,
     )
     rows = connection.execute(
         f"""
@@ -735,17 +739,11 @@ def _silver_full_day_suspend_counts(
         ),
         suspend_rows AS (
           SELECT
-            filename AS suspend_path,
             CAST(ts_code AS VARCHAR) AS ts_code,
             CAST(trade_date AS DATE) AS trade_date,
             CAST(suspend_type AS VARCHAR) AS suspend_type,
             CAST(suspend_timing AS VARCHAR) AS suspend_timing
-          FROM read_parquet(
-            {suspend_path_sql},
-            hive_partitioning=false,
-            filename=true,
-            union_by_name=true
-          )
+          FROM {suspend_relation}
         )
         SELECT silver_rows.file_path, count(*) AS failed_count
         FROM silver_rows

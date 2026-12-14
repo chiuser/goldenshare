@@ -1,0 +1,276 @@
+"""Isolated stock-minute paths using the two approved trading facts (LLD 34.38)."""
+
+from functools import partial
+from types import SimpleNamespace
+
+import pytest
+
+from orchestrator.defs import paths
+from orchestrator.defs.asset_guards import stk_mins_lake_readiness as readiness
+from orchestrator.defs.assets import stk_mins as producer
+from orchestrator.defs.bootstrap import stock_daily_downstream_minutes as minutes
+from orchestrator.defs.checks import stk_mins_checks as checks
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
+from orchestrator.defs.stock_daily_universe import apply_trading_exceptions
+
+from . import test_stock_daily_history as fixtures
+
+db, lab, write = fixtures.db, fixtures.lab, fixtures.write
+HALT = ("2018-08-28", "000979.SZ")
+RESUME = ("2025-06-10", "603003.SH")
+PEER = "000001.SZ"
+
+
+@pytest.fixture
+def isolated(lab, tmp_path, monkeypatch):
+    connect = partial(
+        connect_configured_duckdb,
+        DuckDBConnectionSettings(temp_directory=tmp_path),
+        temp_policy="existing_no_spill",
+    )
+    for module in (producer, checks):
+        monkeypatch.setattr(module, "connect_configured_duckdb", connect)
+    # Only the upstream daily receipt is simulated. MinuteDay reads real temp files.
+    monkeypatch.setattr(
+        minutes.gold, "pair", lambda *a, **kw: {minutes.gold.BREADTH: {"sources": {}}}
+    )
+    return lab
+
+
+def _stops(lab, day, code, *, timing="NULL", resume=False):
+    # silver_stock_suspend_daily. Peer S+R must not qualify another stock.
+    path = paths.silver_stock_suspend_daily_path(lab.root, day)
+    rows = f"('{code}','S',{timing}),('{PEER}','S',NULL),('{PEER}','R',NULL)"
+    if resume:
+        rows += f",('{code}','R',NULL)"
+    write(
+        lab.db,
+        path,
+        f"""SELECT ts_code, DATE '{day}' trade_date, suspend_type,
+            timing::VARCHAR suspend_timing
+            FROM (VALUES {rows}) r(ts_code,suspend_type,timing)""",
+    )
+    return path
+
+
+def _references(lab, day, code):
+    stocks = f"(VALUES ('{code}'),('{PEER}'),('000002.SZ')) s(ts_code)"
+    write(
+        lab.db,
+        paths.silver_stock_lifecycle_path(lab.root),
+        f"""SELECT ts_code, DATE '2010-01-01' list_date, NULL::DATE delist_date,
+            true is_cny_stock FROM {stocks}""",
+    )
+    write(
+        lab.db,
+        paths.silver_stock_identity_map_path(lab.root),
+        f"""SELECT ts_code source_ts_code, ts_code latest_ts_code,
+            DATE '2010-01-01' valid_from, NULL::DATE valid_to FROM {stocks}""",
+    )
+    for path in (
+        paths.silver_stock_daily_path(lab.root, day),
+        lab.directory / day / "projection.parquet",
+    ):
+        write(
+            lab.db,
+            path,
+            f"SELECT ts_code, DATE '{day}' trade_date FROM {stocks} WHERE ts_code<>'{PEER}'",
+        )
+    batch = SimpleNamespace(lake=lab.root, directory=lab.directory, monthly=True)
+    entry = {
+        "impact": {"codes": [code]},
+        "frozen": [],
+        "version": minutes.work.files.required_version(
+            paths.silver_stock_daily_path(lab.root, day)
+        ),
+    }
+    return minutes.MinuteDay(lab.db, batch, day, entry)
+
+
+@pytest.mark.parametrize("day,code", [HALT, RESUME])
+def test_offline_reuses_resolved_stops(isolated, day, code):
+    stop = _stops(isolated, day, code, resume=(day, code) == RESUME)
+    before = stop.read_bytes()
+    unit = _references(isolated, day, code)
+    unit._references()
+    assert unit.conflicts == []
+    assert unit.aliases == {code: [code]}
+    rows = isolated.db.execute(
+        "SELECT suspend_type,suspend_timing FROM ds_stops WHERE ts_code=?", [code]
+    ).fetchall()
+    assert rows == ([("S", "10:37-")] if (day, code) == HALT else [("R", None)])
+    # A second frequency must reuse the same references without re-reading the file.
+    stop.rename(stop.with_suffix(".held"))
+    unit._references()
+    assert stop.with_suffix(".held").read_bytes() == before
+
+
+@pytest.mark.parametrize("day,code", [HALT, RESUME])
+def test_raw_coverage_and_silver_production(isolated, day, code):
+    root = isolated.root
+    stop = _stops(isolated, day, code, resume=(day, code) == RESUME)
+    before = stop.read_bytes()
+    _references(isolated, day, code)
+    # Synthetic single open, PROD_STK_MINS_SOURCE_COLUMNS. The raw file retains
+    # the suspended peer. The single active bar cannot mean a complete day.
+    for freq in (1, 5):
+        result = producer._build_raw_stk_mins_rows_from_prod_db_source(
+            duckdb=None,
+            source_sql=f"""SELECT ts_code,{freq} freq,TIMESTAMP '{day} 09:30' trade_time,
+                10 AS open,10 AS close,10 high,10 low,100 vol,1000 amount
+                FROM (VALUES ('{code}'),('{PEER}')) t(ts_code)""",
+            target_path=paths.raw_stk_mins_path(root, freq, day),
+            stock_codes=(code, PEER),
+            freq=freq,
+            partition_key=day,
+            load_postgres_extension=False,
+            suspend_path=stop,
+        )
+        assert result["returned_stock_code_count"] == 2
+        coverage = result["audit_comparison"]
+        assert coverage["expected_code_count"] == coverage["actual_code_count"] == 1
+        assert coverage["status"] == "gap" and coverage["actual_count"] == 1
+        out = producer._build_silver_stk_mins_partition(
+            lake_root=root, duckdb=None, freq=freq, partition_key=day
+        )
+        assert out.full_day_suspend_deleted_row_count == out.row_count == 1
+        assert isolated.db.execute(
+            "SELECT ts_code FROM read_parquet(?)", [str(out.silver_file_path)]
+        ).fetchall() == [(code,)]
+    assert stop.read_bytes() == before
+
+    status = readiness.batch_silver_stk_mins_lake_readiness(
+        connection=isolated.db,
+        lake_root=root,
+        expected_trade_dates=[day],
+        registered_trade_days=[day],
+        freqs=(1, 5),
+    )
+    assert status.status_for_trade_date(day).ready
+
+
+@pytest.mark.parametrize("day,code", [HALT, RESUME])
+def test_monthly_candidate_from_cached_pages_and_restart(isolated, day, code):
+    _stops(isolated, day, code, resume=(day, code) == RESUME)
+    unit = _references(isolated, day, code)
+    # RAW_STK_MINS_SCHEMA. One opening lot per stock and zero-volume bars
+    # thereafter, including the halted period. 000002.SZ is already present.
+    for freq, count in ((1, 241), (5, 49), (15, 17), (30, 9), (60, 5)):
+        bars = f"""WITH ticks AS (
+            SELECT 0 m UNION ALL SELECT i FROM range({freq},121,{freq}) r(i)
+            UNION ALL SELECT i FROM range({210 + freq},331,{freq}) r(i))
+            SELECT ts_code,{freq} freq,TIMESTAMP '{day} 09:30' + m*INTERVAL '1 minute' trade_time,
+            10::DOUBLE AS open,10::DOUBLE AS close,10::DOUBLE high,10::DOUBLE low,
+            IF(m=0,100,0)::BIGINT vol,IF(m=0,1000,0)::DOUBLE amount,
+            IF(ends_with(ts_code,'.SH'),'SSE','SZSE') exchange,IF(m=0,10,0)::DOUBLE vwap
+            FROM ticks CROSS JOIN (VALUES ('000002.SZ'),('{code}')) s(ts_code)"""
+        old = bars + " WHERE ts_code='000002.SZ'"
+        write(isolated.db, paths.raw_stk_mins_path(isolated.root, freq, day), old)
+        write(
+            isolated.db,
+            paths.silver_stk_mins_path(isolated.root, freq, day),
+            f"""SELECT ts_code,freq,DATE '{day}' trade_date,trade_time,open,high,low,
+                close,vol::DOUBLE vol,amount,exchange FROM ({old})""",
+        )
+        page = isolated.staging / f"{freq}.parquet"
+        write(isolated.db, page, bars + f" WHERE ts_code='{code}'")
+        pages = [
+            {
+                "source": code,
+                "freq": freq,
+                "path": str(page),
+                "sha256": minutes.work.io._digest(page),
+            }
+        ]
+        result = unit.build(freq, lambda: None, pages=pages)
+        assert result["status"] == "candidate" and result["pending"] == 0
+        assert result["raw_added"] == result["added"]
+        assert list(result["added"]) == [code] and len(result["added"][code]) == count
+        assert result["raw_comparison"]["coverage"]["status"] == "complete"
+        assert result["coverage"]["status"] == "complete"
+        restarted = minutes.MinuteDay(None, unit.batch, day, unit.entry)
+        assert restarted.build(freq, lambda: None, pages=pages)["skipped"]
+
+
+def _plan(lab, day, code, stop, freq=1):
+    silver = paths.silver_stk_mins_path(lab.root, freq, day)
+    write(
+        lab.db,
+        silver,
+        f"""SELECT '{code}' ts_code,DATE '{day}' trade_date,
+            TIMESTAMP '{day} 09:30' trade_time""",
+    )
+    return readiness._SilverPathPlan(
+        day, freq, silver, paths.silver_stock_daily_path(lab.root, day), stop
+    )
+
+
+def _check(lab, plan):
+    return checks._silver_no_full_day_suspend_structural_rows(
+        context=SimpleNamespace(partition_key=plan.trade_date),
+        lake_root=SimpleNamespace(root=lambda: lab.root),
+        duckdb=None,
+        freq=plan.freq,
+    )
+
+
+def test_checks_and_readiness_isolate_codes_and_days(isolated):
+    plans, failed = [], {}
+    for day, code in (HALT, RESUME, ("2018-08-29", HALT[1]), ("2025-06-11", RESUME[1])):
+        stop = _stops(isolated, day, code, resume=code == RESUME[1])
+        target = _plan(isolated, day, code, stop)
+        peer = _plan(isolated, day, PEER, stop, 5)
+        plans.extend((target, peer))
+        failed[peer.path] = 1
+        allowed = (day, code) in (HALT, RESUME)
+        if not allowed:
+            failed[target.path] = 1
+        assert _check(isolated, target).passed == allowed
+        assert not _check(isolated, peer).passed
+    assert readiness._silver_full_day_suspend_counts(isolated.db, plans) == failed
+
+
+def test_ordinary_days_do_not_query_or_rewrite_the_input():
+    days = ("2018-08-27", "2018-08-29", "2025-06-09", "2025-06-11")
+    assert apply_trading_exceptions(None, "stops", days, from_files=True) == "stops"
+
+
+def test_existing_timing_and_resumed_only_do_not_change(db):
+    # The final suspension Silver may already have been updated upstream.
+    db.execute("""CREATE TEMP TABLE stops AS SELECT * FROM (VALUES
+        ('000979.SZ', DATE '2018-08-28', 'S', '10:37-'),
+        ('603003.SH', DATE '2025-06-10', 'R', NULL)
+    ) t(ts_code, trade_date, suspend_type, suspend_timing)""")
+    diagnostics = {"original_suspensions": []}
+    source = apply_trading_exceptions(
+        db, "stops", [RESUME[0], HALT[0], HALT[0]], diagnostics=diagnostics
+    )
+    assert diagnostics["original_suspensions"] == [
+        ["000979.SZ", "S", "10:37-"],
+        ["603003.SH", "R", None],
+    ]
+    assert db.execute(
+        f"SELECT ts_code,suspend_type,suspend_timing FROM {source} ORDER BY ts_code"
+    ).fetchall() == [("000979.SZ", "S", "10:37-"), ("603003.SH", "R", None)]
+
+
+@pytest.mark.parametrize(
+    "day,code,timing,error",
+    [(*HALT, "'10:38-'", "停牌时段"), (*RESUME, "NULL", "复牌依据")],
+)
+def test_disputed_inputs_block_even_with_other_resumptions(
+    isolated, day, code, timing, error
+):
+    stop = _stops(isolated, day, code, timing=timing)
+    target = _plan(isolated, day, code, stop)
+    other = "2025-06-11"
+    adjacent = _plan(isolated, other, code, _stops(isolated, other, code, resume=True))
+    with pytest.raises(ValueError, match=error):
+        _references(isolated, day, code)._references()
+    with pytest.raises(ValueError, match=error):
+        _check(isolated, target)
+    with pytest.raises(ValueError, match=error):
+        readiness._silver_full_day_suspend_counts(isolated.db, [adjacent, target])

@@ -1,4 +1,4 @@
-"""仅用于股票日线。公告区间按生效日开始，恢复交易或终止上市当日排除。"""
+"""股票日线的暂停上市区间，以及日线和分钟行情共用的单日停复牌事实。"""
 
 from datetime import date
 from typing import NamedTuple

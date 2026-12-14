@@ -22,6 +22,7 @@ from orchestrator.defs.run_contracts.asset_column_schemas import SILVER_STK_MINS
 from orchestrator.defs.run_contracts.stk_mins_silver_policy import (
     SILVER_STK_MINS_FREEZE_POLICY_VERSION,
 )
+from orchestrator.defs.stock_daily_universe import apply_trading_exceptions
 
 
 def _read(path):
@@ -414,6 +415,9 @@ class MinuteDay:
             f"CREATE OR REPLACE TEMP TABLE ds_stops AS SELECT * FROM {_read(stops)} WHERE trade_date=?::DATE",
             [day],
         )
+        resolved = apply_trading_exceptions(db, "ds_stops", (day,))
+        if resolved != "ds_stops":
+            db.execute(f"CREATE OR REPLACE TEMP TABLE ds_stops AS SELECT * FROM {resolved}")
         db.execute(
             f"CREATE OR REPLACE TEMP TABLE ds_daily_codes AS SELECT ts_code FROM {_read(projection)}"
         )

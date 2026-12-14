@@ -116,6 +116,7 @@ from orchestrator.defs.stk_mins_qfq import (
     gold_stk_mins_qfq_source_freq,
     write_prepared_gold_stk_mins_qfq_rows_to_year_files,
 )
+from orchestrator.defs.stock_daily_universe import apply_trading_exceptions
 from orchestrator.seeds.quote.stk_mins_price_corrections import (
     STK_MINS_PRICE_CORRECTIONS_SEED_PATH,
     STK_MINS_PRICE_CORRECTIONS_SEED_VERSION,
@@ -1057,15 +1058,17 @@ def _build_raw_stk_mins_rows_from_prod_db_source(
             )
 
         suspend_version = stat_version(suspend_path) if suspend_path else None
-        suspended = (
-            select_codes(
-                connection,
-                "SELECT DISTINCT ts_code FROM read_parquet(?, hive_partitioning=false) "
-                "WHERE trade_date = ?::DATE AND suspend_type = 'S' AND suspend_timing IS NULL",
-                [str(suspend_path), partition_key],
+        suspended = None
+        if suspend_version:
+            suspend_relation = apply_trading_exceptions(
+                connection, read_parquet(suspend_path), (partition_key,), from_files=True
             )
-            if suspend_version else None
-        )
+            suspended = select_codes(
+                connection,
+                f"SELECT DISTINCT ts_code FROM {suspend_relation} "
+                "WHERE trade_date = ?::DATE AND suspend_type = 'S' AND suspend_timing IS NULL",
+                [partition_key],
+            )
         audit_comparison = None
         if suspended is not None and stat_version(suspend_path) == suspend_version:
             counts = connection.execute(
@@ -1517,7 +1520,7 @@ def _create_silver_stk_mins_base_tables(
     connection,
     raw_path: Path,
     identity_map_path: Path,
-    suspend_path: Path,
+    suspend_relation: str,
     partition_key: str,
     source_prefix: str,
     apply_price_corrections: bool,
@@ -1526,7 +1529,7 @@ def _create_silver_stk_mins_base_tables(
         connection=connection,
         relation=read_parquet(raw_path, hive_partitioning=False),
         identity_relation=read_parquet(identity_map_path, hive_partitioning=False),
-        suspend_relation=read_parquet(suspend_path, hive_partitioning=False),
+        suspend_relation=suspend_relation,
         partition_key=partition_key,
         source_prefix=source_prefix,
         apply_price_corrections=apply_price_corrections,
@@ -2265,11 +2268,14 @@ def _build_silver_stk_mins_partition(
             {_price_corrections_values_sql(partition_key)}
             """
         )
+        suspend_relation = apply_trading_exceptions(
+            connection, read_parquet(suspend_path), (partition_key,), from_files=True
+        )
         target_counts = _create_silver_stk_mins_base_tables(
             connection=connection,
             raw_path=raw_path,
             identity_map_path=identity_map_path,
-            suspend_path=suspend_path,
+            suspend_relation=suspend_relation,
             partition_key=partition_key,
             source_prefix="target",
             apply_price_corrections=normalized_freq == 1,
@@ -2286,7 +2292,7 @@ def _build_silver_stk_mins_partition(
                 connection=connection,
                 raw_path=one_minute_raw_path,
                 identity_map_path=identity_map_path,
-                suspend_path=suspend_path,
+                suspend_relation=suspend_relation,
                 partition_key=partition_key,
                 source_prefix="one_minute",
                 apply_price_corrections=True,

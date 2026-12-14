@@ -70,6 +70,7 @@ from orchestrator.defs.stk_mins_qfq import (
     build_daily_qfq_coverage_sql_from_relations,
     gold_stk_mins_qfq_source_freq,
 )
+from orchestrator.defs.stock_daily_universe import apply_trading_exceptions
 from orchestrator.defs.stock_factor_price_checks import (
     minute_qfq_counts_sql,
     minute_qfq_identity_coverage_counts_sql,
@@ -2547,7 +2548,9 @@ def _silver_no_full_day_suspend_structural_rows(
 
     with connect_configured_duckdb() as connection:
         relation = read_parquet(path, hive_partitioning=False)
-        suspend_relation = read_parquet(suspend_path, hive_partitioning=False)
+        suspend_relation = apply_trading_exceptions(
+            connection, read_parquet(suspend_path), (partition_key,), from_files=True
+        )
         row = connection.execute(
             f"""
             SELECT
