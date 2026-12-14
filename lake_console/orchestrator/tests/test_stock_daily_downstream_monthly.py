@@ -824,6 +824,33 @@ def test_turnover_selection(month):
     assert turnover_lab.pilot.month_impact(batch, DAY, bse)[0] == "rebuild"
 
 
+def test_july_turnover_requires_five_verified_silver_releases(month):
+    batch, _, entry = month
+    day = "2023-07-11"
+    entry = dict(entry, impact={"codes": ["920680.BJ"]})
+    receipts = {}
+    impact = turnover_lab.pilot.month_impact
+    for freq in (1, 5, 15, 30, 60):
+        assert impact(batch, day, entry, receipts)[0] == "minutes_pending"
+        row = {
+            "day": day,
+            "freq": freq,
+            "status": "candidate",
+            "pending": 0,
+            "candidates": {"silver": "candidate.parquet"},
+            "rows": 1,
+        }
+        receipts[freq] = (row, {"silver": "verified"})
+    assert impact(batch, day, entry, receipts)[0] == "rebuild"
+    assert impact(batch, "2024-11-28", entry, receipts)[0] == "historical_exception"
+    assert impact(batch, "2015-07-08", entry, receipts)[0] == "historical_exception"
+    receipts[1][1]["silver"] = "pending"
+    assert impact(batch, day, entry, receipts)[0] == "minutes_pending"
+    receipts[1][1]["silver"] = "verified"
+    receipts[1][0].update(status="covered", candidates={})
+    assert impact(batch, day, entry, receipts)[0] == "minutes_pending"
+
+
 def test_moneyflow_classification(month, lab, instance, monkeypatch):
     from orchestrator.defs.run_contracts.moneyflow_daily import daily_schema
 

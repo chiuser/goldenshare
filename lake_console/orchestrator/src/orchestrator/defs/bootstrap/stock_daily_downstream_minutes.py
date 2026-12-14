@@ -309,6 +309,10 @@ def _pilot_tail_clocks(freq):
 
 # LLD 34.16: exact additional daily codes outside the stock-daily repair list.
 _BSE_MISSING = {
+    "2023-07-11": (
+        (1,),
+        "6d8c536a8fdcc149e53b795069e8232a58e8981677dab70736264f5c6aa68436",
+    ),
     "2022-08-03": (
         (1,),
         "cb0bde0b789ecf40a6c899c9bdf7fcdb2a183c16cd51b38b55f52ff0e73c29e0",
@@ -409,7 +413,30 @@ _DAILY_OPENINGS = {
 }
 
 
+def _july_tail(freq):
+    # LLD 34.51. These six rejected source records have never been in formal Raw.
+    rows = [("839680.BJ", "920680.BJ", -10313, -133021.95)]
+    if freq == 1:
+        rows.append(("831167.BJ", "920267.BJ", -25302, -244309.80))
+    return sorted(rows)
+
+
+def _isolate_july_tail(db, result):
+    rows = db.execute("""SELECT ts_code,latest_ts_code,vol,amount,to_json(p)
+        FROM ds_from_page p WHERE trade_time=TIMESTAMP '2023-07-11 15:30'
+        AND ts_code IN ('831167.BJ','839680.BJ') AND (vol<0 OR amount<0)
+        ORDER BY ts_code""").fetchall()
+    if [r[:4] for r in rows] != _july_tail(result["freq"]):
+        raise ValueError("北交所盘后负量额与核准记录不符")
+    result["rejected_tail"] = [json.loads(r[-1]) for r in rows]
+    # Only the in-memory selection is changed. Original pages and old Raw stay intact.
+    db.execute("""DELETE FROM ds_from_page WHERE trade_time=TIMESTAMP '2023-07-11 15:30'
+        AND ts_code IN ('831167.BJ','839680.BJ') AND (vol<0 OR amount<0)""")
+
+
 def zero_rule(day, freq):
+    if day == "2015-07-08" and freq in (5, 15, 30, 60):
+        return {"halted_zero": "600837.SH", "halted_rebuild": "300216.SZ"}
     if (day, freq) == ("2015-07-24", 60):
         return {"retain_native_turnover": "002504.SZ 10:30:00"}
     if day == "2015-09-23" and freq in (5, 15, 30, 60):
@@ -556,6 +583,11 @@ def candidate_token(
             **({"correct_open": True} if correct_open else {}),
             **({"correct_zero": True} if correct_zero else {}),
             **(zero_rule(day, freq) if correct_zero and monthly else {}),
+            **(
+                {"july_tail": _july_tail(freq)}
+                if monthly and day == "2023-07-11"
+                else {}
+            ),
             "pages": pages,
             **({"supplement": supplement} if supplement else {}),
             **({"pilot": "bse-session-20261212"} if pilot else {}),
@@ -750,6 +782,77 @@ class MinuteDay:
         if _count(db, "one_minute_filtered") != len(result["corrected_open"]):
             raise ValueError("开盘修正缺完整一分钟来源或量额不符")
 
+    def _halted_july_inputs(self, versions, result):
+        """LLD 34.51. Only replace newly added Silver bars, retaining both Raw series."""
+        db, freq = self.db, result["freq"]
+        if not self.zero_rows_ready:
+            self._one_minute(versions)
+            if not self.one_candidate:
+                raise ValueError("停牌修正缺少一分钟父候选")
+            stops = db.execute("""SELECT ts_code,suspend_timing FROM ds_stops
+                WHERE suspend_type='S' AND ts_code IN ('600837.SH','300216.SZ')
+                ORDER BY ts_code""").fetchall()
+            if stops != [("300216.SZ", "13:00-15:00"), ("600837.SH", "09:30-13:00")]:
+                raise ValueError("两股分时停牌记录变化")
+            db.execute(f"""CREATE OR REPLACE TEMP TABLE ds_halt_ticks AS
+                SELECT * FROM one_minute_filtered a
+                WHERE ts_code IN ('600837.SH','300216.SZ') AND NOT {core_bad("a")}
+                AND low>0 AND amount>=0 AND isfinite(amount)""")
+            facts = db.execute("""SELECT count(*),arg_min(open,trade_time),max(high),min(low),
+                arg_max(close,trade_time),sum(vol),round(sum(amount),2),
+                countif(trade_time::TIME>TIME '13:00' AND (vol<>0 OR amount<>0)),
+                countif(vol>0 AND vol<100)
+                FROM ds_halt_ticks WHERE ts_code='300216.SZ'""").fetchone()
+            morning = db.execute("""SELECT count(*),countif(trade_time::TIME<=TIME '11:30'
+                AND open=20.89 AND high=20.89 AND low=20.89 AND close=20.89
+                AND vol=0 AND amount=0),sum(vol)
+                FROM ds_halt_ticks WHERE ts_code='600837.SH'""").fetchone()
+            if facts != (
+                241,
+                31.25,
+                33.99,
+                31.25,
+                32.94,
+                50129606,
+                1575561937.90,
+                0,
+                0,
+            ) or (morning != (241, 121, 166705500)):
+                raise ValueError("停牌修正一分钟时点、价格或量额不符")
+            self.zero_rows_ready = True
+            self.one_ready = False
+        versions[str(paths.raw_stk_mins_path(self.batch.lake, 1, self.day))] = self.one
+        result["minute_parent"] = self.one_candidate[1]
+        clocks = sorted(source.expected_clocks(freq))
+        zero = [t for t in clocks if t <= "11:30:00"] if freq != 15 else []
+        if result["corrected_zero"] != ({"600837.SH": zero} if zero else {}) or _count(
+            db,
+            """ds_zero z JOIN target_filtered t USING(ts_code,trade_time)
+            WHERE greatest(t.open,t.high,t.low,t.close)<>0 OR z.vol<>0 OR z.amount<>0""",
+        ):
+            raise ValueError("停牌零价范围或量额不符")
+        # Native price normalization consumes only this stock's morning windows.
+        db.execute("""CREATE OR REPLACE TEMP TABLE one_minute_filtered AS
+            SELECT * FROM ds_halt_ticks WHERE ts_code='600837.SH'""")
+        db.execute(f"""CREATE OR REPLACE TEMP TABLE ds_halt_windows AS
+            SELECT t.ts_code,t.trade_time,arg_min(m.open,m.trade_time) AS open,
+                max(m.high) high,min(m.low) low,arg_max(m.close,m.trade_time) AS close,
+                sum(m.vol) vol,sum(m.amount) amount,count(*) n,
+                any_value(t.vol) old_vol,any_value(t.amount) old_amount
+            FROM target_filtered t SEMI JOIN ds_gaps USING(ts_code,trade_time)
+            JOIN ds_halt_ticks m ON t.ts_code=m.ts_code
+                AND m.trade_time>t.trade_time-INTERVAL '{freq} minutes' AND m.trade_time<=t.trade_time
+            WHERE t.ts_code='300216.SZ' GROUP BY t.ts_code,t.trade_time""")
+        if _group(db, "ds_halt_windows") != {"300216.SZ": clocks} or _count(
+            db, f"ds_halt_windows WHERE n<>IF(trade_time::TIME=TIME '09:30',1,{freq})"
+        ):
+            raise ValueError("停牌重算需要完整的原生粗频与一分钟窗口")
+        result["halted_windows"] = db.execute("""SELECT strftime(trade_time,'%H:%M:%S'),
+            old_vol,old_amount,vol,amount FROM ds_halt_windows ORDER BY trade_time""").fetchall()
+        db.execute("""UPDATE target_filtered t SET open=w.open,high=w.high,low=w.low,
+            close=w.close,vol=w.vol,amount=w.amount FROM ds_halt_windows w
+            WHERE t.ts_code=w.ts_code AND t.trade_time=w.trade_time""")
+
     def _zero_inputs(self, versions, result):
         db = self.db
         db.execute("""CREATE OR REPLACE TEMP TABLE ds_zero AS
@@ -758,6 +861,9 @@ class MinuteDay:
             WHERE least(open,high,low,close)=0
             AND open IS NOT NULL AND high IS NOT NULL AND low IS NOT NULL AND close IS NOT NULL""")
         result["corrected_zero"] = _group(db, "ds_zero")
+        if self.batch.monthly and self.day == "2015-07-08":
+            self._halted_july_inputs(versions, result)
+            return
         if not result["corrected_zero"]:
             db.execute(
                 "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
@@ -1199,6 +1305,8 @@ class MinuteDay:
             HAVING count(DISTINCT(open,high,low,close,vol,amount,vwap,exchange))>1)""",
         ):
             raise ValueError("有效来源别名冲突")
+        if self.batch.monthly and self.day == "2023-07-11":
+            _isolate_july_tail(db, result)
         db.execute("""CREATE OR REPLACE TEMP TABLE ds_raw_add AS SELECT * EXCLUDE(latest_ts_code)
             FROM ds_from_page QUALIFY row_number() OVER(PARTITION BY latest_ts_code,trade_time ORDER BY ts_code)=1""")
 

@@ -199,6 +199,175 @@ def test_monthly_candidate_from_cached_pages_and_restart(isolated, day, code):
         assert restarted.build(freq, lambda: None, pages=pages)["skipped"]
 
 
+# LLD 34.51, RAW_STK_MINS_SCHEMA. Session clocks are specified independently of
+# expected_clocks. The existing peer is deliberately outside both correction lists.
+def _july_page(lab, day, freq, rows, codes):
+    tick = f"""WITH ticks AS (
+        SELECT 0 m UNION ALL SELECT i FROM range({freq},121,{freq}) r(i)
+        UNION ALL SELECT i FROM range({210 + freq},331,{freq}) r(i))"""
+    peer = (
+        tick
+        + f""" SELECT '000002.SZ' ts_code,{freq} freq,
+        TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+        10::DOUBLE AS open,10::DOUBLE AS close,10::DOUBLE high,10::DOUBLE low,
+        100::BIGINT vol,1000::DOUBLE amount,'SZSE' exchange,10::DOUBLE vwap FROM ticks"""
+    )
+    write(lab.db, paths.raw_stk_mins_path(lab.root, freq, day), peer)
+    write(
+        lab.db,
+        paths.silver_stk_mins_path(lab.root, freq, day),
+        f"""SELECT ts_code,freq,DATE '{day}' trade_date,trade_time,open,high,low,
+            close,vol::DOUBLE vol,amount,exchange FROM ({peer})""",
+    )
+    path = lab.staging / f"july-{freq}.parquet"
+    write(lab.db, path, tick + rows)
+    return {
+        "path": str(path),
+        "sources": codes,
+        "freq": freq,
+        "sha256": minutes.work.io._digest(path),
+    }
+
+
+@pytest.mark.parametrize("fault", ["", "amount", "time", "other"])
+def test_july_bse_tail_and_first_supplement(isolated, fault):
+    lab, day = isolated, "2023-07-11"
+    _stops(lab, day, "000003.SZ")
+    unit = _references(lab, day, "920680.BJ", "920267.BJ")
+    unit.entry["impact"]["codes"] = ["920680.BJ"]
+    write(
+        lab.db,
+        paths.silver_stock_identity_map_path(lab.root),
+        """SELECT * FROM (VALUES ('839680.BJ','920680.BJ',DATE '2021-11-15',NULL::DATE),
+          ('831167.BJ','920267.BJ',DATE '2022-05-27',NULL::DATE))
+          v(source_ts_code,latest_ts_code,valid_from,valid_to)""",
+    )
+    for f, expected in ((1, 482), (5, 49), (15, 17), (30, 9), (60, 5)):
+        codes = ["839680.BJ"] + (["831167.BJ"] if f == 1 else [])
+        extra = " UNION ALL SELECT '831167.BJ'" if f == 1 else ""
+        rows = f""", clocks AS (SELECT m FROM ticks UNION ALL SELECT i
+            FROM range({330 + min(f, 30)},361,{min(f, 30)}) r(i)),
+            bars AS (SELECT ts_code,m,CASE
+                WHEN m={359 if fault == "time" else 360} AND ts_code='839680.BJ' THEN -10313
+                WHEN m=360 AND ts_code='831167.BJ' THEN -25302
+                WHEN m=331 AND ts_code='831167.BJ' THEN 3855
+                WHEN m=1 THEN {-5 if fault == "other" else 0}
+                ELSE 0 END v FROM clocks CROSS JOIN (SELECT '839680.BJ' ts_code{extra}))
+            SELECT ts_code,{f} freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+            9.68::DOUBLE AS open,9.68::DOUBLE AS close,9.68::DOUBLE high,9.68::DOUBLE low,
+            v::BIGINT vol,CASE v WHEN -10313 THEN {-1 if fault == "amount" else -133021.95}
+            WHEN -25302 THEN -244309.80 WHEN 3855 THEN 37316.40 ELSE 0 END::DOUBLE amount,
+            'BSE' exchange,9.68::DOUBLE vwap FROM bars"""
+        page = _july_page(lab, day, f, rows, codes)
+        if f == 1:
+            page["bse_missing"] = ["920267.BJ"]
+            with pytest.raises(ValueError, match="补充名单"):
+                minutes.bse_supplement(day, 5, [page])
+            with pytest.raises(ValueError, match="补充名单"):
+                minutes.bse_supplement(day, 1, [{"bse_missing": ["920680.BJ"]}])
+        if fault:
+            with pytest.raises(ValueError, match="盘后负量额|Raw candidate contract"):
+                unit.build(f, lambda: None, pages=[page])
+            return
+        z = unit.build(f, lambda: None, pages=[page])
+        assert z["status"] == "candidate" and z["rows"] == expected
+        assert len(z["rejected_tail"]) == len(codes)
+        assert (
+            minutes.work.io._digest(lab.staging / f"july-{f}.parquet") == page["sha256"]
+        )
+        assert lab.db.execute(
+            """SELECT count(*) FROM read_parquet(?)
+            WHERE trade_time::TIME=TIME '15:30' OR vol<0""",
+            [z["candidates"]["raw"]],
+        ).fetchone() == (0,)
+        if f == 1:
+            assert lab.db.execute(
+                """SELECT vol,amount FROM read_parquet(?)
+                WHERE ts_code='831167.BJ' AND trade_time::TIME=TIME '15:01'""",
+                [z["candidates"]["raw"]],
+            ).fetchall() == [(3855, 37316.40)]
+            assert lab.db.execute(
+                """SELECT count(*) FROM read_parquet(?)
+                WHERE trade_time::TIME>TIME '15:00'""",
+                [z["candidates"]["silver"]],
+            ).fetchone() == (0,)
+        assert minutes.MinuteDay(None, unit.batch, day, unit.entry).build(
+            f, lambda: None, pages=[page]
+        )["skipped"]
+
+
+@pytest.mark.parametrize("fault", ["", "halt", "ticks", "coarse", "zero", "parent"])
+def test_july_halted_stocks(isolated, fault):
+    # Real totals, time ranges and 13:15 dispute, synthetic intraday allocation.
+    lab, day = isolated, "2015-07-08"
+    codes = ["600837.SH", "300216.SZ"]
+    unit = _references(lab, day, *codes)
+    write(
+        lab.db,
+        paths.silver_stock_suspend_daily_path(lab.root, day),
+        f"""SELECT ts_code,DATE '{day}' trade_date,'S' suspend_type,timing suspend_timing
+          FROM (VALUES ('600837.SH','09:30-13:00'),('300216.SZ','{"14:00" if fault == "halt" else "13:00"}-15:00')) s(ts_code,timing)""",
+    )
+    for f, count, zero in [
+        (1, 241, 0),
+        (5, 49, 25),
+        (15, 17, 0),
+        (30, 9, 5),
+        (60, 5, 3),
+    ]:
+        rows = f""", bars AS (SELECT m,sh,CASE WHEN sh THEN
+            IF(m<=120 AND {f} IN (5,30,60),0.0,20.89)
+            WHEN m=0 THEN 31.25 WHEN {f}=15 AND m=225 THEN 32.99 ELSE 32.94 END p
+            FROM ticks CROSS JOIN (VALUES (true),(false)) s(sh))
+            SELECT IF(sh,'600837.SH','300216.SZ') ts_code,{f} freq,
+            TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+            p::DOUBLE AS open,p::DOUBLE AS close,
+            IF(m=1 AND NOT sh,33.99,p)::DOUBLE high,
+            IF(m=1 AND NOT sh,31.25,p)::DOUBLE low,
+            CASE WHEN sh THEN IF(m={210 + f},166705500,0)
+                WHEN m=1 THEN {50129605 if fault == "ticks" else 50129606}
+                WHEN {f}=15 AND m=225 THEN 200 ELSE 0 END::BIGINT vol,
+            CASE WHEN sh THEN IF(m={210 + f},3482477895,{1 if fault == "zero" and f != 1 else 0})
+                WHEN m=1 THEN 1575561937.90 WHEN {f}=15 AND m=225 THEN 6598 ELSE 0 END::DOUBLE amount,
+            IF(sh,'SSE','SZSE') exchange,p::DOUBLE vwap FROM bars
+            {"WHERE sh OR m<>10" if fault == "coarse" and f == 5 else ""}"""
+        page = _july_page(lab, day, f, rows, codes)
+        if f == 1:
+            if fault != "parent":
+                first = unit.build(f, lambda: None, pages=[page])
+                assert first["status"] == "candidate"
+            continue
+        if fault:
+            with pytest.raises(ValueError, match="停牌|父候选"):
+                unit.build(f, lambda: None, pages=[page], correct_zero=True)
+            return
+        z = unit.build(f, lambda: None, pages=[page], correct_zero=True)
+        assert z["status"] == "candidate" and z["minute_parent"] == first["raw_sha256"]
+        assert z["normalization"]["recomputed_row_count"] == zero
+        assert len(z["halted_windows"]) == count
+        assert lab.db.execute(
+            """SELECT count(*),sum(vol),round(sum(amount),2),
+            sum(vol) FILTER(trade_time::TIME>TIME '13:00'),arg_max(close,trade_time)
+            FROM read_parquet(?) WHERE ts_code='300216.SZ'""",
+            [z["candidates"]["silver"]],
+        ).fetchone() == (count, 50129606, 1575561937.90, 0, 32.94)
+        assert lab.db.execute(
+            """SELECT count(*) FROM read_parquet(?)
+            WHERE ts_code='600837.SH' AND trade_time::TIME<=TIME '11:30' AND
+            (open<>20.89 OR high<>20.89 OR low<>20.89 OR close<>20.89 OR vol<>0 OR amount<>0)""",
+            [z["candidates"]["silver"]],
+        ).fetchone() == (0,)
+        if f == 15:
+            assert lab.db.execute(
+                """SELECT close,vol,amount FROM read_parquet(?)
+                WHERE ts_code='300216.SZ' AND trade_time::TIME=TIME '13:15'""",
+                [z["candidates"]["raw"]],
+            ).fetchone() == (32.99, 200, 6598)
+        assert minutes.MinuteDay(None, unit.batch, day, unit.entry).build(
+            f, lambda: None, pages=[page], correct_zero=True
+        )["skipped"]
+
+
 def test_june_low_corrections_keep_raw_and_turnover(isolated):
     # RAW_STK_MINS_SCHEMA, LLD 34.49. Two actual 09:32 bars, synthetic
     # surrounding quotes and an unrelated stock already in both layers.

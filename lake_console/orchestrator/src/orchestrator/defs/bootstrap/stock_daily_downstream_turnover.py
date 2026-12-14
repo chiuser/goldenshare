@@ -29,7 +29,7 @@ FREQS = tuple(wmt.STK_MINS_FREQS)
 
 def month_impact(batch, day, entry, receipts=None):
     """Read only minute receipts. A changed file outside the session has no turnover impact."""
-    if day < "2021-11-15" or day in {"2023-07-11", "2024-11-28"}:
+    if day < "2021-11-15" or day == "2024-11-28":
         return "historical_exception", {}
     bse = any(c.endswith(".BJ") for c in entry["impact"]["codes"])
     if not set(entry["impact"]["codes"]) - work.FROZEN and not bse:
@@ -53,6 +53,7 @@ def month_impact(batch, day, entry, receipts=None):
             r["day"] != day
             or r["freq"] != f
             or r["pending"]
+            or (day == "2023-07-11" and "silver" not in r["candidates"])
             or r["status"] not in ("covered", "candidate")
         ):
             return "minutes_pending", {}
