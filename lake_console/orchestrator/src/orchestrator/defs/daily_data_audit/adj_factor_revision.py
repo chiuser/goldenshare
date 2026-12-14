@@ -299,9 +299,24 @@ def _pending_evidence(root, db, key, entry, items):
     return row, notices
 
 
+def _plan_checks(attempt, key, receipt, actual):
+    """One confirmed comparison may also cover an earlier missed plan."""
+    if receipt["manual"] or not receipt["observed_at"]:
+        return []
+    plans = receipt["plans"]
+    if plans != attempt["work"][key]["plans"]:
+        raise ValueError("Revision comparison plans disagree")
+    observed = max(receipt["observed_at"], key=datetime.fromisoformat)
+    return [
+        {"planned_date": plan, "trade_date": key, "interval": interval,
+         "observed_at": observed, "receipt": actual}
+        for plan, interval in plans.items()
+    ]
+
+
 def _target(root, db, key, work, pending, alerts, items):
     """Fold one stock date, preserving the order of confirmation and recurrence."""
-    events, refs, closed = [], [], []
+    events, refs, closed, checks = [], [], [], []
     plans, sources, published = set(), {}, set()
     last_counts = {}
     compared = False
@@ -335,6 +350,7 @@ def _target(root, db, key, work, pending, alerts, items):
         if not confirmed:
             incomplete = True
             continue
+        checks.extend(_plan_checks(attempt, key, receipt, actual))
         last_counts = _item_counts(db, root, key, receipt["items"], items)
         if not receipt["items"] and receipt["retained"]:
             last_counts["retained"] = receipt["retained"]["count"]
@@ -387,7 +403,7 @@ def _target(root, db, key, work, pending, alerts, items):
             }
         for notice in alerts.values():
             notice.update(file_status=row["file_status"], latest_status=row["latest_status"])
-    return row, pending, [*closed, *alerts.values()], refs
+    return row, pending, [*closed, *alerts.values()], refs, checks
 
 
 def _totals(current):
@@ -399,7 +415,8 @@ def _empty(day, observed, status):
     return {
         "version": 1, "business_date": day.isoformat(), "observed_at": observed.isoformat(),
         "status": status, "last_attempt": None, "current": [], "pending": [], "notifications": [],
-        "totals": _totals([]), "evidence": {"runs": [], "attempts": [], "receipts": {}, "confirmed": None},
+        "totals": _totals([]),
+        "evidence": {"runs": [], "attempts": [], "receipts": {}, "confirmed": None, "plan_checks": []},
     }
 
 
@@ -623,6 +640,7 @@ def _collect_rows(section, root, db, previous, confirmed, work, cached):
         entry = end.get(key)
         old = start.get(key)
         pending, alerts, items = None, {}, {}
+        checks = []
         try:
             if old:
                 if key in cached:
@@ -630,7 +648,7 @@ def _collect_rows(section, root, db, previous, confirmed, work, cached):
                 else:
                     pending, alerts = _pending_evidence(root, db, key, old, items)
             if key in work:
-                row, pending, notices, receipts = _target(root, db, key, work[key], pending, alerts, items)
+                row, pending, notices, receipts, checks = _target(root, db, key, work[key], pending, alerts, items)
                 refs[key] = receipts
                 if row:
                     section["current"].append(row)
@@ -653,6 +671,7 @@ def _collect_rows(section, root, db, previous, confirmed, work, cached):
                 pending = None
             if entry and (not pending or pending["count"] != entry["count"]):
                 pending, _ = _pending_evidence(root, db, key, entry, items)
+            section["evidence"]["plan_checks"].extend(checks)
         except READ_ERRORS:
             _unavailable(section, key)
             section["notifications"].extend(

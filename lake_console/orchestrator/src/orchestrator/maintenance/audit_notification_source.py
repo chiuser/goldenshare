@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import HTTPException
@@ -15,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from orchestrator.defs.adj_factor_revision import INTERVALS
 from orchestrator.defs.daily_data_audit.evidence import (
     BUSINESS_DATE_TAG,
     SUMMARY_JOB,
@@ -257,6 +259,33 @@ def _validate_groups(section, attempts, pending):
                 raise ValueError("Missing plan confirmation")
         else:
             raise ValueError("Unknown revision scope")
+
+
+def read_plan_checks(section):
+    """A damaged optional list cannot clear a plan or hide unrelated alerts."""
+    evidence = section["evidence"]
+    checks = evidence.get("plan_checks")
+    if not checks or not evidence["confirmed"]:
+        return {}
+    by_plan = defaultdict(list)
+    refs = {
+        (target, ref["run_id"], ref["sha256"])
+        for target, receipts in evidence["receipts"].items() for ref in receipts
+    }
+    try:
+        for check in checks:
+            plan, day, interval = check["planned_date"], check["trade_date"], check["interval"]
+            date.fromisoformat(plan)
+            date.fromisoformat(day)
+            _timestamp(check["observed_at"])
+            ref = check["receipt"]
+            if (type(interval) is not int or interval not in INTERVALS
+                    or (day, ref["run_id"], ref["sha256"]) not in refs):
+                return {}
+            by_plan[plan].append(check)
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return by_plan
 
 
 def read_revision(report):

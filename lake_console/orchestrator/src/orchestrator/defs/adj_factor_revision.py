@@ -40,17 +40,27 @@ def revision_targets(connection, root: Path, planned: date) -> dict[str, int]:
         WHERE trade_date = ? OR trade_date >= (SELECT min(trade_date) FROM prior)
         ORDER BY trade_date DESC
     """, [planned, planned, max(INTERVALS), planned]).fetchall()
+    return revision_targets_from_days(planned, rows)
+
+
+def revision_targets_from_days(planned: date, rows: list[tuple[date, bool]]) -> dict[str, int]:
+    """Use descending SSE calendar days beginning at the plan date."""
     if not rows or rows[0][0] != planned or rows[0][1] is None:
         raise RevisionCalendarError(f"Unknown SSE calendar date: {planned}")
     if not rows[0][1]:
         return {}
-    if any(d != planned - timedelta(days=i) or opened is None
-           for i, (d, opened) in enumerate(rows)):
-        raise RevisionCalendarError(f"Incomplete SSE calendar through {planned}")
-    opened = [d for d, is_open in rows[1:] if is_open]
-    if len(opened) < max(INTERVALS):
-        raise RevisionCalendarError(f"Insufficient SSE trading days before {planned}")
-    return {opened[interval - 1].isoformat(): interval for interval in INTERVALS}
+    targets = {}
+    count = 0
+    for i, (day, is_open) in enumerate(rows[1:], 1):
+        if day != planned - timedelta(days=i) or is_open is None:
+            raise RevisionCalendarError(f"Incomplete SSE calendar through {planned}")
+        if is_open:
+            count += 1
+            if count in INTERVALS:
+                targets[day.isoformat()] = count
+            if count == max(INTERVALS):
+                return targets
+    raise RevisionCalendarError(f"Insufficient SSE trading days before {planned}")
 
 
 def observation(source: dict) -> dict:

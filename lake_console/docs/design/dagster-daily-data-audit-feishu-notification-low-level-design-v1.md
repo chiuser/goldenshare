@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒 LLD v1
 
-状态（2026-12-14）｜[六项业务决定](dagster-daily-data-audit-feishu-notification-plan-v1.md#audit-feishu-activation-plan)已确认。[第 15 节](#audit-feishu-activation-lld)为已确认的启用前实施设计。本次仅推进步骤 1，未试发新卡或启用定时发送。第 1 至 14 节保留原实现及分阶段验收记录。涉及跨日解除、同批待核、指定处理日期和正式启用的差异以第 15 节为拟实施口径。
+状态（2026-12-14）｜[六项业务决定](dagster-daily-data-audit-feishu-notification-plan-v1.md#audit-feishu-activation-plan)已确认。[第 15 节](#audit-feishu-activation-lld)为已确认的启用前实施设计。[步骤 1 已通过隔离验收](#audit-feishu-plan-recovery-result)。步骤 2 至 4 未执行，未试发新卡或启用定时发送。第 1 至 14 节保留原实现及分阶段验收记录，后续调整见第 15 节。
 
 既有版本（2026-12-12）｜[阶段 1 已提交](#audit-feishu-phase-one-result)。[阶段 2 已完成隔离实现及复核](#audit-feishu-phase-two-result)。现行飞书提醒采用[无链接卡片](#audit-feishu-local-only)。 [专项方案](dagster-daily-data-audit-feishu-notification-plan-v1.md) · [每日审计 LLD](dagster-daily-data-audit-low-level-design-v1.md) · [Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80)
 
@@ -374,18 +374,18 @@
 
 **判断对象。** B 是所读日报的业务日，D 是原计划复查日，T 是原应查的股票交易日。沿用[日报 LLD §23.9](dagster-daily-data-audit-low-level-design-v1.md#adj-revision-missed-lld)区分整日任务和单日核对。15 日没有整日任务，15 日日报的 `not_run` 事实保留。飞书只回答原计划尚欠的比较是否已做完，不能把两次单查改写为一次整日执行。
 
-**当前缺口。** [日报生产](../../orchestrator/src/orchestrator/defs/daily_data_audit/adj_factor_revision.py)的 `revision_report` 为漏跑产生按 D 识别的开放事件，后续日期不自动生成这个 D 的解除事件。[通知判断](../../orchestrator/src/orchestrator/maintenance/audit_notification_revision.py)的 `_plans` 在没有解除事件时要求 D 等于 B、整日完成、成功尝试和非空目标。`_plan_targets` 又按运行的主计划日配对，不能证明一次比较实际覆盖的全部计划。只删除日期条件会把一个目标当成全部目标。现有 `history` 和 `evidence.receipts` 也不能按位置配对，重放的引用可能存在但没有对应的新比较记录。
+**修改前的缺口。** [日报生产](../../orchestrator/src/orchestrator/defs/daily_data_audit/adj_factor_revision.py)的 `revision_report` 为漏跑产生按 D 识别的开放事件，后续日期不自动生成这个 D 的解除事件。[通知判断](../../orchestrator/src/orchestrator/maintenance/audit_notification_revision.py)的 `_plans` 在没有解除事件时要求 D 等于 B、整日完成、成功尝试和非空目标。`_plan_targets` 又按运行的主计划日配对，不能证明一次比较实际覆盖的全部计划。只删除日期条件会把一个目标当成全部目标。现有 `history` 和 `evidence.receipts` 也不能按位置配对，重放的引用可能存在但没有对应的新比较记录。
 
-**拟使用的依据与影响面**
+**核实依据与影响面**
 
 1. [复查范围](../../orchestrator/src/orchestrator/defs/adj_factor_revision.py)的 `revision_targets` 使用上交所日历和 `INTERVALS=(1,14)`。首次在 D 日报识别漏跑时，复用通知器本轮已读的[交易日历](../../orchestrator/src/orchestrator/defs/daily_data_audit/registry.py)，将现有按连续日期校验并选出前第 1、14 个开市日的计算提取为共用纯函数。原作业仍用原 SQL，通知器不另查行情或重跑计划。按 D 保存预期的间隔和 T，不能从实际返回几个目标倒推应查几个。缺日历时仍可通知已确认的漏跑，范围标为待核，不能擅自缩小。重读 D 的可用日历后再补齐范围，已保存的范围发生冲突时保留待核。
 2. [复查计划](../../orchestrator/src/orchestrator/defs/adj_factor_revision_planning.py)的 `task.plans` 可能同时含当日及早期漏查的 D。[逐日回执](../../orchestrator/src/orchestrator/defs/adj_factor_revision_tracking.py)已有 `plans`、`observed_at`、`manual`、`replay` 和 `unverified_evidence`。在日报 `_target` 已读取并核对原工作范围、运行号、摘要和逐日回执后，按回执实际覆盖的每个 D 记录一次有效比较。须有确认汇总、对应 T 的回执引用、与任务一致的计划及间隔、本次有效取源时间。人工登记、旧结果重放、尚未确认、无实际取源和证据损坏均不计。迟到确认沿原回执归属，不能把确认时间当作再次取源。
-3. 拟在同一日报 `adj_factor_revision.evidence` 内增加可选列表 `plan_checks`。每项保存 `planned_date`、`trade_date`、`interval`、`observed_at`（该回执有效取源时间中的最后一次，带时区）及 `receipt`（原运行号和摘要）。只列本次汇总核实的有效比较，包含同计划前置单查和已确认的接续，不复制全部历史。先完成本目标的证据核验再交付，目标不可核实时不得留下半条有效结果。[日报入口](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py)的各条 `emit` 路径共用，沿用原输出和版本。通知器不再请求复查作业、源接口、逐股记录或暂存文件。
-4. [通知读取](../../orchestrator/src/orchestrator/maintenance/audit_notification_source.py)按当前 B 的已确认版本校验日期、间隔、取源时间和同一 T 的回执引用。旧版缺此列表不提供新证明，继续处理已有普通事项和原复查通知。新增列表有错不据此解除，不让局部错误变成整份日报未生成。[Wealth 字段筛选](../../../src/biz/schemas/wealth/data_center/adj_factor_revision.py)继续排除内部证据，页面、接口及卡片均不展示运行号、摘要或逐股明细。实施前同步核对日报 LLD §23 的内部字段与全部读取方，评审通过后再改合同。
+3. 在同一日报 `adj_factor_revision.evidence` 内增加可选列表 `plan_checks`。每项保存 `planned_date`、`trade_date`、`interval`、`observed_at`（该回执有效取源时间中的最后一次，带时区）及 `receipt`（原运行号和摘要）。只列本次汇总核实的有效比较，包含同计划前置单查和已确认的接续，不复制全部历史。先完成本目标的证据核验再交付，目标不可核实时不得留下半条有效结果。[日报入口](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py)的各条 `emit` 路径共用，沿用原输出和版本。通知器不再请求复查作业、源接口、逐股记录或暂存文件。
+4. [通知读取](../../orchestrator/src/orchestrator/maintenance/audit_notification_source.py)按当前 B 的已确认版本校验日期、间隔、取源时间和同一 T 的回执引用。旧版缺此列表不提供新证明，继续处理已有普通事项和原复查通知。新增列表有错不据此解除，不让局部错误变成整份日报未生成。[Wealth 字段筛选](../../../src/biz/schemas/wealth/data_center/adj_factor_revision.py)继续排除内部证据，页面、接口及卡片均不展示运行号、摘要或逐股明细。[日报 LLD §23.3](dagster-daily-data-audit-low-level-design-v1.md#233-日报字段和计算)同步记录内部字段。
 
 **记录与解除**
 
-- 在[本机账本](../../orchestrator/src/orchestrator/maintenance/audit_notification_ledger.py)为 `adj_factor_revision/plan/not_run` 的每次问题记录预期范围和完成依据。拟用 `plan_progress(issue_id, interval, trade_date, report_day, summary_run_id, receipt, observed_at)`，主键为问题编号和间隔。每个已知范围按两个间隔各一行，未完成时依据为空。原问题仍用 D 和失败步骤去重，不改变普通资产、日历故障、执行中断和按 T 追踪的分组。范围未知时先保留原问题，不凭空创建 T。
+- 在[本机账本](../../orchestrator/src/orchestrator/maintenance/audit_notification_ledger.py)为 `adj_factor_revision/plan/not_run` 的每次问题记录预期范围和完成依据。使用 `plan_progress(issue_id, interval, trade_date, report_day, summary_run_id, receipt, observed_at)`，主键为问题编号和间隔。每个已知范围按两个间隔各一行，未完成时依据为空。原问题仍用 D 和失败步骤去重，不改变普通资产、日历故障、执行中断和按 T 追踪的分组。范围未知时先保留原问题，不凭空创建 T。
 - `RevisionRound.reconcile` 按 D、间隔、T 精确对应，同一次取源确实覆盖多个 D 时逐一关联。收到同一依据不累加。允许分日报、分运行、先后顺序不同，同一 T 的重复比较不能抵另一个 T。合法跳过只认已核实的原比较依据，登记进度、空跑成功、待办消失、次日常规成功、同日其他运行成功均不够。错过处理日可按 §15.3 补证。若连该日最新成功版也缺少逐笔依据，继续待核，不能据此自动重算日报。
 - 在原计划事务中合并本轮证据，再决定是否新建待发、撤回或关闭。已核实两个目标才完成。原提醒已接收则在本轮已核实的最近日报下预留一次恢复，写清 D、两个 T 和「原计划应查范围已补齐」。从未送达则取消未发提醒，回执不明或明确拒绝保留原记录，均不发恢复。首次读到的结果已全部补齐时不补发过时告警，保留已核实记录防止重算重开。重放旧 D 的漏跑事实不重开。原问题只有部分完成时保留进度与原编号。
 - 有实际比较后另有股票需要人工核实、文件发布失败或最新源值复验失败，按 T 及类别分别跟踪。漏跑解除文案只陈述应查范围，不能写全部股票均已修好。同一原计划只有一个目标已查时，不把整个漏跑项改挂到该 T。原日历错误的定位和结案仍按 §14.2。
@@ -470,3 +470,32 @@
 | 步骤 4 试发及验收 | 真实模拟试发为异常、恢复各 1 次，最多 2 次请求，配置等待合计 2 × 5 秒。试发不查正式日报。正式首轮和后续轮各按常规预算，首次复查实际结果另按对应业务日核实，重合时复用同一版。 | 试发按两个批次逐一读回。正式每个验收日额外核实同一版报告最多 2 次 GraphQL，已有同版证据时复用。按指定业务日、问题或批次只读查账，不再运行一次发送，也不扫描全部历史日报。 |
 
 **通过标准。** 每一步对照同一输入记录修改前后的运行耗时、重启续办耗时、最后读回耗时、查询次数及分区数、请求字节数、内存峰值、账本增量与初始化开销。验证旧账本原记录可读，查询仅随本轮日报、开放问题、有关批次及成员增长。正常轮、证据缺失、明确限流、发送中断、指定日重放和最终只读核对分别留结果。若需增加日期、请求、逐股读取、扫描历史或无法在已确认的 10 分钟节奏内完成，先定位并复核方案。按步骤将实际结果补回本节，未验证的正式行为保持待验。
+
+<a id="audit-feishu-plan-recovery-result"></a>
+
+### 15.6 步骤 1 隔离验收（2026-12-14）
+
+**结果。** 按 §15.1 实施。旧代码用隔离 DG 日报重现了次日整日补齐后原漏跑仍未关闭。修改后，12 月 15 日应查的 12 月 14 日、11 月 25 日可一次或分次补齐。只完成一个时不恢复。两个目标均有完成依据且原告警已确认接收时，只发一次模拟恢复。15 日历史日报仍是「应查未运行」。补查后复验失败或 17 日另有漏跑时，原提醒可以恢复，其他事项继续跟踪。
+
+| 约束 | 实现与验证 |
+|---|---|
+| 两个应查日期独立确定 | [交易日计算](../../orchestrator/src/orchestrator/defs/adj_factor_revision.py)保留原 SQL，通知端复用同一计算和已读日历。漏跑已送达但日历不足时保留待核，再次取得完整日历后可重读同版补全范围。日历变动与已存范围相冲突会暂停解除及待发恢复。 |
+| 仅计实际核实的比较 | [日报](../../orchestrator/src/orchestrator/defs/daily_data_audit/adj_factor_revision.py)和[日报生产测试](../../orchestrator/tests/test_daily_data_audit_adj_factor_revision.py)验证跨日迟到确认、一次取源覆盖多计划、合法提前覆盖、未合并回执、无取源、人工登记及重放。[读取端](../../orchestrator/src/orchestrator/maintenance/audit_notification_source.py)核对每份依据及对应交易日。旧版缺字段或新字段损坏无法解除，不影响 ETF 日线缺口提醒。 |
+| 逐计划保存与恢复 | [通知判断](../../orchestrator/src/orchestrator/maintenance/audit_notification_revision.py)、[账本](../../orchestrator/src/orchestrator/maintenance/audit_notification_ledger.py)和[补查测试](../../orchestrator/tests/test_daily_data_audit_plan_recovery.py)验证重复一日、错计划或间隔、取源时间无时区、回执不符、先核较早交易日、同一事务回滚、重启、重读、从未入队和回执不明。原卡未接收不发恢复。初次回归发现合并卡先列漏跑导致日期顺序变化，已恢复按日期和类别排序，原断言通过。 |
+| 公开字段和运行边界 | CodeGraph `explore` 后逐项核对复查调度、计划、作业、日报生成与刷新、提醒、Wealth 读取和测试。用三版隔离日报分别经 `public_revision` 投影，与仅移除新增列表后的输出逐字段相同。内部列表分别含 0、3、4 项，页面结果不含回执、运行号或摘要。没有更改 Wealth、调度、复查执行或修正逻辑。 |
+
+**同输入对照。** 修改前为 `7f300e15c` 的相关代码。使用临时 DG 实例、合成交易日历和股票文件，复查与汇总在进程内执行。替代 Tushare 返回、DG HTTP 传输、普通超期交付复核和飞书接收。14 日交接，15 日缺席，16 日先补一个目标并正常执行 16 日计划，再补另一目标。每轮重开同一临时账本。下表是各一次测量，时间单位为毫秒。日报含生成与读回，通知处理计 `prepare_round`，不含打开账本和发送。SQL 条数为本轮 SQLite 跟踪记录，含普通资产、事务语句和模拟发送状态。
+
+| 场景 | 日报耗时，前 → 后 | 日报 JSON 字节，前 → 后 | 通知处理，前 → 后 | SQLite 语句，前 → 后 |
+|---|---:|---:|---:|---:|
+| 首次读到漏跑 | 131.34 → 47.96 | 157500 → 157517 | 27.35 → 28.52 | 958 → 961 |
+| 同版重读 | — | — | 0.34 → 0.21 | 8 → 9 |
+| 部分补齐 | 56.83 → 83.70 | 160179 → 160937 | 27.77 → 26.33 | 950 → 956 |
+| 全部补齐，预留后退出 | 54.33 → 55.53 | 160931 → 161937 | 24.56 → 63.39 | 950 → 967 |
+| 重开续办 | — | — | 0.19 → 21.93 | 11 → 962 |
+| 送达后再读 | — | — | 0.16 → 0.28 | 11 → 12 |
+
+- 两组累计替代源调用均为 6 次，三份日报的逐日回执读取均分别为 0、3、4 次。未增加回执文件读取。旧版没有恢复可续办，新版重开时按原规则重读整份同版日报、复核普通资产并发送已预留的恢复，故该轮工作量不同。新版六轮分别提交 3、1、1、1、3、1 次。首次异常和恢复的模拟签名请求分别为 1839、1602 字节。正式 HTTP、发布分区查询及飞书网络耗时不在本次测量范围内。
+- 新建账本耗时 3.95 → 2.80 毫秒。最终账本 233472 → 286720 字节，含普通资产及新增恢复的记录。进程累计峰值常驻内存 313688064 → 322076672 字节，包含测试实例和数据构造。最终按原问题编号只读核实耗时 0.18 → 0.22 毫秒。旧版仍开放，只有一次模拟告警接收。新版两个间隔都有记录，已关闭且告警、恢复各接收一次。以上数据不作为正式环境上限。
+- 另以 `37f058418` 的原 SQLite 建表定义和一条模拟 11 日读取记录验证首次升级。打开耗时 1.44 毫秒，49152 → 65536 字节，保留原记录并成功重开。问题、未确定范围和逐目标查询分别使用 `revision_group`、`open_issue` 和 `plan_progress` 主键索引。未打开正式账本。
+- 最终 DG 隔离回归 181 项通过，覆盖补查、日报复查、数据审计提醒、股票复权因子复查与交接、普通候选和通用飞书传感器。Wealth 数据审计接口的股票复权因子专项 2 项通过。保留既有依赖警告。项目致命错误检查与本次 Python 文件 Ruff 检查通过。未部署、未运行正式作业、未发送飞书消息。步骤 2 至 4 和正式读回尚待执行。

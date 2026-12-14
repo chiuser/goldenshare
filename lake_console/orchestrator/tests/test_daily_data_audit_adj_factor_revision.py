@@ -190,6 +190,7 @@ def test_missing_stock_manual_retention_and_replay(reports, automatic, case):
     for hour in (10, 11):
         assert reports.revise(TUESDAY, hour=hour, target_date=RECENT, manual_decision=approval).success
         held = reports.generate(TUESDAY)["adj_factor_revision"]
+        assert not held["evidence"]["plan_checks"]  # A retention decision or its replay is not a comparison.
         row, missed = held["current"]
         assert missed["reason"] == held["status"] == "not_run"
         assert len(row["history"]) == 1
@@ -307,6 +308,10 @@ def test_individual_coverage_and_empty_registration_are_distinct(reports, automa
     section = reports.generate(TUESDAY, revision_run_id=regular.run_id)["adj_factor_revision"]
     assert section["status"] == "complete" and not section["notifications"]
     assert [r["trade_date"] for r in section["current"]] == [handoff.FIRST, handoff.NOV25]
+    assert [(c["trade_date"], c["interval"]) for c in section["evidence"]["plan_checks"]] == [
+        ("2026-12-14", 1), ("2026-11-25", 14),
+    ]
+    assert all(c["receipt"]["run_id"] != regular.run_id for c in section["evidence"]["plan_checks"])
     assert calls == [handoff.FIRST, handoff.NOV25]
 
 
@@ -436,10 +441,14 @@ def test_interrupted_after_receipt_only_confirmed_once(reports, automatic, monke
     assert partial["current"][0]["reason"] == "unmerged" and not partial["pending"]
     assert partial["totals"]["corrected"] is None
     assert not partial["evidence"]["confirmed"] and partial["notifications"][0]["step"] == "interrupted"
+    assert not partial["evidence"]["plan_checks"]
     recovered = reports.revise(TUESDAY, target_date=samples.OLDER)
     assert recovered.success and checks.summary(instance, recovered)["recovered"][0]["run_id"] == stopped.run_id
     report = reports.generate(TUESDAY)["adj_factor_revision"]
     assert report["pending"][0]["count"] == 1 and report["pending"][0]["trade_date"] == RECENT
+    late, = [c for c in report["evidence"]["plan_checks"] if c["trade_date"] == RECENT]
+    assert late["receipt"]["run_id"] == stopped.run_id
+    assert late["observed_at"] == json.loads(data)["observed_at"][-1]
     checked, missed = report["current"]
     assert checked["trade_date"] == samples.OLDER and checked["corrected"] == 0
     assert missed["reason"] == "not_run" and report["totals"]["corrected"] is None
@@ -593,6 +602,9 @@ def test_two_planned_dates_same_stock_and_recheck_changes_again(reports, automat
     report = reports.generate(later)["adj_factor_revision"]
     row, = [r for r in report["current"] if r["trade_date"] == handoff.FRIDAY]
     assert row["planned_dates"] == [handoff.FIRST, later.isoformat()]
+    proof = [c for c in report["evidence"]["plan_checks"] if c["trade_date"] == handoff.FRIDAY]
+    assert {(c["planned_date"], c["interval"]) for c in proof} == {("2026-12-14", 1), ("2026-12-31", 14)}
+    assert proof[0]["receipt"] == proof[1]["receipt"]
     assert row["different"] == 1 and row["corrected"] == row["recheck_pending"] == 0
     assert row["latest_status"] == "different"
     assert all(n["state"] == "resolved" for n in report["notifications"])
@@ -657,6 +669,7 @@ def test_missing_receipt_does_not_publish_or_rewrite_source(reports, automatic, 
     published = identities(case)
     partial = reports.generate(MONDAY)["adj_factor_revision"]
     assert partial["status"] == "unavailable" and partial["totals"]["corrected"] is None
+    assert not partial["evidence"]["plan_checks"]
     assert not (root / stopped.run_id / RECENT / "receipt.json").exists()
     assert calls == [RECENT, RECENT] and identities(case) == published
     assert reports.revise(TUESDAY, target_date=samples.OLDER).success

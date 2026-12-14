@@ -49,6 +49,7 @@ from orchestrator.maintenance.audit_notification_ledger import (
     open_ledger,
 )
 from orchestrator.maintenance.audit_notification_revision import (
+    MISSED,
     PREFIX,
     RevisionRound,
     preview_revisions,
@@ -253,7 +254,9 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                 continue
             review = ledger.review(label)
             directed = day == revision_day and selected is not None
-            needs_revision = directed or (selected is None and (revision_day or ledger.pending_revisions()))
+            needs_revision = directed or (selected is None and (
+                revision_day or ledger.pending_revisions() or ledger.needs_plan_scope(label, MISSED)
+            ))
             known = None if needs_revision or ledger.batches(label) else review["run_id"]
             snapshot = fetch_report(day, known)
             if snapshot.state == "unchanged":
@@ -272,7 +275,7 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                     continue
                 findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
                 if selected is None or directed:
-                    revision_members = revisions.reconcile(snapshot.report, snapshot.run_id, directed=directed)
+                    revision_members = revisions.reconcile(snapshot.report, snapshot.run_id, day_calendar, directed=directed)
                 ledger.save_report(label, snapshot.run_id, generated)
                 if day == audit_refresh_dates(now.date(), day_calendar)[2]:
                     for row in snapshot.report["rows"]:
@@ -342,7 +345,7 @@ def _preview(path: Path, load_calendar) -> list[dict]:
         ) if kind in _PRIORITY
     ]
     if calendar.get(day):
-        members.extend(preview_revisions(report))
+        members.extend(preview_revisions(report, calendar))
     return [build_card(day.isoformat(), "alerts", "preview", members)] if members else []
 
 

@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认，当前仅推进步骤 1，尚未完成本轮改动、试发股票复权因子卡片或启用定时发送。
+状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认。[步骤 1 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery-result)。步骤 2 至 4 未执行，未向真实群试发股票复权因子卡片，定时发送未启用。
 
 此前已确认无链接卡片可用，完成超期复核隔离回放和 12 月 11 日单日试运行。[Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [试发记录](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck) · [单日验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
 
@@ -104,4 +104,4 @@
 3. [指定处理日核实](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-directed-review)与前两步一起做隔离验收，确认旧日报不能覆盖新结论。完成只读状态检查和停机续办演练。
 4. [试发与正式启用](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-launch)分开执行。按获准范围先验两张模拟卡，再配置本机定时发送，读回首轮、后续重复轮及首个适用的股票复权因子复查结果。没有真实异常时以安静且有运行记录为合格，不能据此宣称真实异常已送达。
 
-本次授权先实施步骤 1。代码实施、真实试发、写正式账本和加载启动项按各自授权执行。启用后如需暂停，只停通知启动项，保留账本和日报作业。
+步骤 1 的隔离实测中，补查一个交易日后保留待办，两个交易日均核实后只恢复一次。原日报仍显示漏跑，后续新异常继续单独跟踪。代码实施、真实试发、写正式账本和加载启动项按各自授权执行。启用后如需暂停，只停通知启动项，保留账本和日报作业。

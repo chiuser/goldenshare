@@ -996,6 +996,7 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 | `pending[]` | 以最后可信索引按 T 分组，保留 `trade_date`、`planned_dates`、`first_seen`、`last_processed_at`、`count`、`reasons`、`next_steps`。区分逐股待办、整日问题、未核准补查和 `plan:<D>`。已核定保留单列，待复核的保留决定仍是待办。 |
 | `totals` | 本次按类对不同的 (T, 股票代码) 计数。未结清单另算，不能把两栏相加。任一目标日相应范围未知时该项总数为空，已知日期的数量仍可看。 |
 | `evidence`、`notifications` | DG 内部保留已确认运行及摘要引用、实际尝试、回执引用和按组的异常及明确解除依据，供定向刷新与[提醒](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-details)核对。不给页面返回。没有逐股数组、原始响应、人工审批原文、文件路径或异常堆栈。 |
+| `evidence.plan_checks[]`（内部可选，2026-12-14） | 按[飞书提醒 LLD §15.1](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery)从本次已核实的逐日回执提取 `planned_date`、`trade_date`、`interval`、带时区的最后有效取源时间 `observed_at` 和 `receipt`（运行号及摘要）。一次取源实际覆盖几个计划就按绑定逐项列出。未确认、人工登记、重放、未实际取源、工作范围或回执不符不计。旧版缺此列表不能据此解除漏跑。所有汇总路径复用已读证据，不新增查询或文件读取，不调整常规状态、原交易日待办及公开字段。 |
 
 **计数的独立依据。** 以 T 为单位处理完后释放逐股集合。以原作业核验过的相对路径和摘要读取初次差异、独立复验差异及 `items.parquet`。所有引用绑定运行、目标日和摘要，不用今天的行情推断历史。详见[差异分类](../../orchestrator/src/orchestrator/defs/adj_factor_revision.py)和[逐日发布](../../orchestrator/src/orchestrator/defs/ops/adj_factor_revision.py)。
 

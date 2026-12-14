@@ -129,6 +129,13 @@ def revision_notice(event, row=None):
     count = event["count"]
     fields = {"最近处理": card_time(event["last_processed_at"]),
               "涉及股票": "未知" if count is None else f"{count:,} 只"}
+    if step == "not_run":
+        if event["state"] == "resolved":
+            dates = "、".join(event["targets"])
+            return CardNotice(f"{title} · 原计划应查范围已补齐（{dates}）",
+                              "仅确认这次计划的复查范围，其他异常单独跟踪。", {"最近处理": fields["最近处理"]})
+        remaining = event.get("remaining")
+        fields["待复查交易日"] = "、".join(remaining) if remaining else "范围待核实"
     if event["state"] == "resolved":
         fields["仍待处理"] = fields.pop("涉及股票")
         outcome = {

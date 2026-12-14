@@ -1,5 +1,6 @@
 """Local delivery state. Callers hold the poll lock for the lifetime of a write session."""
 
+import json
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -17,6 +18,11 @@ CREATE TABLE IF NOT EXISTS issue (
 CREATE UNIQUE INDEX IF NOT EXISTS open_issue ON issue(day, asset) WHERE status='open';
 CREATE INDEX IF NOT EXISTS open_issue_day ON issue(day) WHERE status='open';
 CREATE INDEX IF NOT EXISTS revision_group ON issue(day, asset, id) WHERE asset GLOB 'adj_factor_revision/*';
+CREATE TABLE IF NOT EXISTS plan_progress (
+    issue_id INTEGER NOT NULL REFERENCES issue(id), interval INTEGER NOT NULL, trade_date TEXT NOT NULL,
+    report_day TEXT, summary_run_id TEXT, receipt TEXT, observed_at TEXT,
+    PRIMARY KEY(issue_id, interval)
+);
 CREATE TABLE IF NOT EXISTS delivery (
     id TEXT PRIMARY KEY, day TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -125,6 +131,38 @@ class DeliveryLedger:
         return self.conn.execute(
             "SELECT * FROM issue WHERE status='open' AND asset GLOB 'adj_factor_revision/*'"
         ).fetchall()
+
+    def last_plan(self, day, asset):
+        # A plan already covered on first read has no delivery member.
+        return self.conn.execute(
+            """SELECT id, status FROM issue WHERE day=? AND asset=? AND asset GLOB 'adj_factor_revision/*'
+               ORDER BY id DESC LIMIT 1""", (day, asset)
+        ).fetchone()
+
+    def needs_plan_scope(self, day, asset):
+        return self.conn.execute(
+            """SELECT 1 FROM issue WHERE day=? AND asset=? AND status='open'
+               AND NOT EXISTS (SELECT 1 FROM plan_progress WHERE issue_id=issue.id)""", (day, asset)
+        ).fetchone() is not None
+
+    def plan_progress(self, issue_id):
+        return self.conn.execute(
+            "SELECT * FROM plan_progress WHERE issue_id=? ORDER BY interval", (issue_id,)
+        ).fetchall()
+
+    def start_plan(self, issue_id, targets):
+        self.conn.executemany(
+            "INSERT INTO plan_progress(issue_id,interval,trade_date) VALUES (?,?,?)",
+            ((issue_id, interval, day) for day, interval in targets.items()),
+        )
+
+    def record_checks(self, issue_id, report_day, run_id, checks):
+        self.conn.executemany(
+            """UPDATE plan_progress SET report_day=?, summary_run_id=?, receipt=?, observed_at=?
+               WHERE issue_id=? AND interval=? AND trade_date=? AND receipt IS NULL""",
+            ((report_day, run_id, json.dumps(check["receipt"]), check["observed_at"],
+              issue_id, check["interval"], check["trade_date"]) for check in checks),
+        )
 
     def revision_issue(self, day, asset):
         # Include withdrawn alerts. A stale report must not reopen a closed occurrence.
