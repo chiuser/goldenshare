@@ -833,7 +833,16 @@ def test_turnover_selection(month):
 
 
 @pytest.mark.parametrize(
-    "day", ["2023-04-12", "2023-07-11", "2024-11-28", "2025-12-11"]
+    "day",
+    [
+        "2021-11-15",
+        "2021-11-16",
+        "2023-04-12",
+        "2023-05-11",
+        "2023-07-11",
+        "2024-11-28",
+        "2025-12-11",
+    ],
 )
 def test_turnover_requires_five_verified_silver_releases(month, day):
     batch, _, entry = month

@@ -792,10 +792,57 @@ def _daily_opening(lab, *, daily=17.42, low=17.41):
     return unit
 
 
+@pytest.mark.parametrize("fault", ["", "minute", "coarse", "both", "opening"])
+def test_july_opening_retains_separate_share_totals(isolated, fault):
+    # LLD 34.59. Actual opening and totals, synthetic distribution after 09:30.
+    day, code = "2015-07-01", "002770.SZ"
+    _stops(isolated, day, "000003.SZ")
+    unit = _references(isolated, day, code)
+    for freq in (1, 5, 15, 30, 60):
+        one = freq == 1
+        total = 11519 if one else 12019
+        total += int(fault in ("both", "minute" if one else "coarse"))
+        opening = 500 + int(fault == "opening") if one else 0
+        write(
+            isolated.db,
+            paths.raw_stk_mins_path(isolated.root, freq, day),
+            f"""
+            WITH ticks AS (SELECT i m FROM range(0,121,{freq}) r(i)
+                UNION ALL SELECT i FROM range({210 + freq},331,{freq}) r(i)),
+            bars AS (SELECT m,IF(m=0 AND {not one},0,10.85)::DOUBLE p,
+                CASE m WHEN 0 THEN {opening} WHEN 330 THEN {total - opening} ELSE 0 END v FROM ticks)
+            SELECT '{code}' ts_code,{freq} freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+            p AS open,p AS close,p high,p low,v::BIGINT vol,(v*10.85)::DOUBLE amount,
+            'SZSE' exchange,p vwap FROM bars""",
+        )
+        if not one:
+            write(
+                isolated.db,
+                paths.silver_stk_mins_path(isolated.root, freq, day),
+                f"""SELECT '000002.SZ' ts_code,{freq} freq,DATE '{day}' trade_date,
+                TIMESTAMP '{day} 09:30' trade_time,10::DOUBLE AS open,10::DOUBLE high,
+                10::DOUBLE low,10::DOUBLE AS close,100::DOUBLE vol,1000::DOUBLE amount,'SZSE' exchange""",
+            )
+    if fault:
+        with pytest.raises(ValueError, match="零价修正"):
+            unit.build(5, lambda: None, correct_zero=True)
+        return
+    for freq in (5, 15, 30, 60):
+        r = unit.build(freq, lambda: None, correct_zero=True)
+        assert r["corrected_zero"] == {code: ["09:30:00"]}
+        assert isolated.db.execute(
+            """SELECT open,high,low,close,vol,amount,sum(vol) over() FROM read_parquet(?)
+               WHERE ts_code='002770.SZ' ORDER BY trade_time LIMIT 1""",
+            [r["candidates"]["silver"]],
+        ).fetchone() == (10.85, 10.85, 10.85, 10.85, 0, 0, 12019)
+        assert unit.build(freq, lambda: None, correct_zero=True)["skipped"]
+
+
 def test_daily_opening_only_for_reviewed_stock(isolated):
     unit = _daily_opening(isolated)
     assert not minutes.zero_rule("2015-06-24", 1)
-    assert not minutes.zero_rule("2015-07-01", 5)
+    assert not minutes.zero_rule("2015-07-01", 1)
+    assert not minutes.zero_rule("2015-07-02", 5)
     for freq in (5, 15, 30, 60):
         result = unit.build(freq, lambda: None, correct_zero=True)
         assert result["status"] == "candidate"

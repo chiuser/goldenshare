@@ -55,7 +55,16 @@ def month_impact(batch, day, entry, receipts=None):
             or r["freq"] != f
             or r["pending"]
             or (
-                day in ("2023-04-12", "2023-07-11", FIRST_INSERT_DAY, "2025-12-11")
+                day
+                in (
+                    "2021-11-15",
+                    "2021-11-16",
+                    "2023-04-12",
+                    "2023-05-11",
+                    "2023-07-11",
+                    FIRST_INSERT_DAY,
+                    "2025-12-11",
+                )
                 and "silver" not in r["candidates"]
             )
             or r["status"] not in ("covered", "candidate")

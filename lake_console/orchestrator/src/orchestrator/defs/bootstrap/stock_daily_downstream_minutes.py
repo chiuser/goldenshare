@@ -445,6 +445,12 @@ def zero_rule(day, freq):
         return {"retain_native_turnover": "002504.SZ 10:30:00"}
     if day == "2015-09-23" and freq in (5, 15, 30, 60):
         return {"opening_in_first_bar": "002504.SZ 09:30:00"}
+    if day == "2015-07-01" and freq in (5, 15, 30, 60):
+        # LLD 34.59. The 500-share difference is in the afternoon, not at open.
+        return {
+            "flat_opening_prices": {"002770.SZ": [10.85, 500, 5425, 11519]},
+            "coarse_shares": 12019,
+        }
     if day in _DAILY_OPENINGS and freq in (5, 15, 30, 60):
         return {
             "daily_opening_reference": _DAILY_OPENINGS[day],
@@ -538,13 +544,14 @@ def _apply_opening_prices(db, result, rule):
         JOIN one_minute_filtered i USING(ts_code,trade_time)
         JOIN coarse_recomputed_rows c USING(ts_code,trade_time)
         JOIN ticks USING(ts_code)
-        JOIN native USING(ts_code,shares)
+        JOIN native USING(ts_code)
         WHERE z.trade_time=?::TIMESTAMP
+          AND native.shares=coalesce(?::BIGINT,ticks.shares)
           AND t.open=0 AND t.high=0 AND t.low=0 AND t.close=0 AND t.vol=0 AND t.amount=0
           AND i.vol=c.vol AND i.amount=c.amount
           AND c.one_minute_row_count=1
         """,
-        [result["day"] + " 09:30:00"],
+        [result["day"] + " 09:30:00", rule.get("coarse_shares")],
     ).fetchall()
     if {code: values for code, *values in rows} != expected:
         raise ValueError("零价修正开盘价格、量额或全天股数与核准依据不符")
