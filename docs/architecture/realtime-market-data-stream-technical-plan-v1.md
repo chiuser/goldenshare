@@ -14,7 +14,7 @@
 - 业务请求不触发这三个 feed 的源请求。所谓“只读 Redis”仅指行情事实来源：配置、交易日历、ETF 资格等仍可能读 DB。
 - 股票分钟的每个频率有独立 feed、批次和健康状态；不能覆盖日线 feed，也不能把五频率混成一个快照身份。
 - WebSocket、tick、长期归档和[单股当日分时](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-intraday-minutes-on-demand-plan-v1.md)不在本文批次链路内。ETF 日线见[ETF 维护说明](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md)。[ETF 实时分钟](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)已接入统一采集器，使用独立的分钟存储。
-- [首页十大指数实时日线方案](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md)和[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)已在本地实现同一服务内的独立线程，每个指数只保存当天最新日线。默认关闭，尚未部署或启用。下文股票批次、事件流、保留数量和按批次判断延迟的规则不适用于该设计。
+- [首页十大指数实时日线方案](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md)和[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)采用同一服务内的独立线程，每个指数只保存当天最新日线。2026-12-14 已部署，指数采集保持关闭。下文股票批次、事件流、保留数量和按批次判断延迟的规则不适用于该设计。
 
 ## 2. 当前实现入口
 

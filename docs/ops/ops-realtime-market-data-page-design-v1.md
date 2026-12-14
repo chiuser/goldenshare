@@ -4,7 +4,7 @@
 
 ## 1. 页面职责
 
-`/ops/v21/realtime` 展示股票实时日线、股票实时分钟和 ETF 实时日线三组批次健康。2026-12-14 本地增加独立的指数实时日线区块，尚未部署。它不是离线数据集 freshness、入库完整性或 TaskRun 页面，不提供手动同步、停止任务或直接触发采集。
+`/ops/v21/realtime` 展示股票实时日线、股票实时分钟和 ETF 实时日线三组批次健康。2026-12-14 已部署独立的指数实时日线区块，指数采集保持关闭。它不是离线数据集 freshness、入库完整性或 TaskRun 页面，不提供手动同步、停止任务或直接触发采集。
 
 改配置与受控重启使用独立的[实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)。页面不直接调用 Tushare，不连接 Redis，不调用 Biz 行情快照 API，不自行推导交易时段、stale、feed key 或分钟频率清单。
 

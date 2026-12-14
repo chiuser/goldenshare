@@ -4,7 +4,7 @@
 
 ## 1. 范围与事实来源
 
-2026-12-14 核对本地实现。配置页 `/ops/v21/realtime/config` 管理股票实时日线、股票实时分钟、ETF 实时日线、ETF 实时分钟和指数实时日线五个对象。[实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)单独展示运行健康。指数实时日线尚未部署。新版 Web 和采集器要求五行齐备，切换前按[指数实时日线低层设计 §8](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)单独核对并补齐关闭行。
+2026-12-14 核对生产配置。配置页 `/ops/v21/realtime/config` 管理股票实时日线、股票实时分钟、ETF 实时日线、ETF 实时分钟和指数实时日线五个对象。[实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)单独展示运行健康。指数实时日线已部署，配置版本 1 已应用，采集关闭。新版 Web 和采集器要求五行齐备，切换前按[指数实时日线低层设计 §8](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)单独核对并补齐关闭行。
 
 | 信息 | 唯一来源与用途 |
 | --- | --- |

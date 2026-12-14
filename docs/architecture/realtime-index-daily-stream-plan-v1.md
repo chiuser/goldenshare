@@ -1,6 +1,6 @@
 # 财势乾坤首页十大指数实时日线接入方案 v1
 
-2026-12-14 · Prod · **M1–M4 已完成本地开发与分阶段审计。真实交易窗口和生产环境尚未验收，未部署、未启用。**
+2026-12-14 · Prod · **M1–M4 已完成本地开发与分阶段审计。M5 已部署，统一采集器恢复运行。指数采集保持关闭，盘中实测和正式启用待执行。**
 
 [低层设计与验收用例](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md) · [实时行情公共链路](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md) · [实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)
 
@@ -23,11 +23,11 @@
 
 ## 2. 判断依据
 
-### 2.1 线上如何取数
+### 2.1 部署前的线上取数方式
 
 2026-12-14 盘中只读核对。首页[主要指数请求](/Users/congming/github/goldenshare/wealth/src/features/major-indices/api/marketMajorIndicesApi.ts)访问 `/api/v1/wealth/market/major-indices`。[服务端](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/major_indices/major_indices_query_service.py)从策略配置取得顺序，[查询](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/major_indices/major_indices_query.py)按目标交易日读取 `core_serving.index_daily_serving` 的收盘点位、涨跌额、涨跌幅和成交额。该表来自[普通指数日线行情](/Users/congming/github/goldenshare/src/foundation/datasets/definitions/index_series.py)的 `index_daily`。新实时接口不能写回该表，也不套用盘后页面的默认交易日切换规则。
 
-Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只读核对 `foundation.realtime_runtime_config`，四个对象中仅 ETF 实时分钟启用。当前[统一采集器](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py)依次处理股票实时日线、股票实时分钟、ETF 实时日线和 ETF 实时分钟，没有指数实时日线。13:38 这一笔 ETF 分钟请求从 13:38:06.008398 到 13:38:08.904009，差 2.895611 秒。它说明串行执行可能推迟下一个指数请求，不能用它估算指数接口本身的耗时。
+Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只读核对 `foundation.realtime_runtime_config`，四个对象中仅 ETF 实时分钟启用。当时的[统一采集器](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py)依次处理股票实时日线、股票实时分钟、ETF 实时日线和 ETF 实时分钟，没有指数实时日线。13:38 这一笔 ETF 分钟请求从 13:38:06.008398 到 13:38:08.904009，差 2.895611 秒。它说明串行执行可能推迟下一个指数请求，不能用它估算指数接口本身的耗时。
 
 ### 2.2 这 10 个指数是否都有行情
 
