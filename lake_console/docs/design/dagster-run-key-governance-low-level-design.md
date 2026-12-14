@@ -996,3 +996,7 @@ subject 固定为 `raw_tushare_dc_index_update`、`raw_tushare_dc_member_update`
 切换保持原Sensor名、job、代码位置及仓库身份。Dagster的fetch_existing_runs按原run_key、Sensor名及仓库识别记录，_get_or_create_sensor_run对已启动或终止的记录跳过，对NOT_STARTED复用同一任务；不因普通Sensor改成功事件Sensor而隔离旧记录。不迁移、重写或全量核对历史运行，不保留额外兼容分支。手动Silver运行继续按原入口，不要求填run_key。
 
 核验采用本任务临时SQLite及原框架方法，覆盖6种状态和2条命名空间反例，具体结果、成本与替身边界见[资金流LLD第82.16节](dagster-moneyflow-tushare-low-level-design-v1.md)。主链实现仍须保留同内容失败不重投、不同内容首次提交、历史日期不受10日/22点限制等既有验收；本节不授权正式切换或写入。
+
+## 东方财富板块成分日更复查（2026-12-14，设计已确认）
+
+按[板块 LLD 第 16.3 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-daily-review-lld)由 `daily_data_audit_summary_refresh_sensor` 使用 `build_asset_update_run_key`。`silver_dc_member_review_job` 的执行单位为业务日和输入版本，显式配置业务日、前一开市日及复查版本。单独合并时用原 `daily_data_audit_summary_job` 的 `_request`，按刷新原因、日期、目标结果或等待原因及所刷新报告的生成时间判重。检查重新评价、任务运行号和事件编号不参与取数判重。验证同版成功、在途、失败均不多投，前一日文件换版产生新版本，单独合并或人工恢复不改变原任务的去重规则。不增加专用运行键函数，不改变公共构造函数。

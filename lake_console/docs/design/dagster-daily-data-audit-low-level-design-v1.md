@@ -1,5 +1,7 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
+> 2026-12-14 [东方财富板块成分日更复查的日报字段及验收见第 24 节](#dc-member-review-audit-lld)，设计已确认。先开发本地筛选和独立复查作业，日报接入及启用另行推进。
+
 > 2026-12-14 已完成开发和隔离验证，待正式切换。在快照取证和汇总时按交易日选择盘后股票基础信息及同来源的股票生命周期，检查必须绑定对应物化。原始股票基础信息的全状态行数仍按上一开市日比较，绝对变化不超过 20 条的现行标准不变。未切换日期沿用原规则。覆盖切换首日、只有早盘成功、同日多轮同内容、错绑检查、跨日取证及价格先失败后交付。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
 
 2026-12-14 新增[§23.9 常规复查漏跑判断](#adj-revision-missed-lld)，已实现，[隔离结果见 §23.10](#adj-revision-missed-acceptance)。[正式 DG 重载核对见 §23.11](#adj-revision-missed-reload)，正式运行待验。§23.7、§23.8 保留当时的隔离验收记录。
@@ -1257,3 +1259,39 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 - 用 Chrome 的已有登录会话打开 [5174 本机 Wealth 数据审计](http://127.0.0.1:5174/wealth/data-center/data-audit?date=2026-12-11)。该入口按 [Vite 配置](../../../wealth/vite.config.ts)请求同一 8000 后端。页面显示[11 日正式日报](http://127.0.0.1:3000/runs/39a426c6-49dc-4d62-b56b-b656d319fd14)生成时间 12 月 14 日 17:08:48，共 179 个数据集。第二页两行均为「已更新」「已确认齐备」，历史复查均为「常规复查未启用」「暂无待办」。这符合 11 日早于复查启用日的事实。
 - 在同一列表依次打开 Raw、Silver。两个详情请求均返回 HTTP 200，`summary_run_id` 均为上面同一运行号。复查字段逐项一致，版本 1、业务日 12 月 11 日、观察时间 12 月 14 日 17:08:47、状态 `not_enabled`，本次记录和待办均为空。界面分别显示层级、暂无本次核对记录和暂无待办。两个对话框的内容宽度和可视宽度均为 738 像素。浏览器控制台未见错误或警告。网络观察覆盖两个详情，列表按界面核实，未实测后端 DG 查询次数。
 - 本次只读核实历史样本。没有提前触发正式复查、补跑日报或改动通知。§23.11 的交接与首次常规复查仍需在 15、16 日日报生成后分别核对。
+
+<a id="dc-member-review-audit-lld"></a>
+
+## 24. 东方财富板块成分日更复查（2026-12-14，设计已确认）
+
+执行、日期、输入版本、预算和恢复以[板块低层设计第 16 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-daily-review-lld)为准。以下只定义日报的保存、使用和验收，不改变更新与齐备判定。
+
+### 24.1 保存和合并
+
+在 [jobs.py](../../orchestrator/src/orchestrator/defs/daily_data_audit/jobs.py) 的统一输出处给现有 `schema_version=1` 报告增加可选顶层 `dc_member_review`。沿用日报的业务日和运行输出，不增加单独报表或数据库。切换前报告没有这一栏，不能补成“已核实”。首版只汇总已有事实，后续按 D、P、版本与复查运行核实结果。复查单独刷新时，要求有前版日报，不能与其他指定刷新参数混用。只读前版并更新这一栏与生成时间，不改原行观察时间、板块标准或股票复权因子复查结论。原来的各条汇总路径均能带入最新已核实的同版结果。
+
+| 内部字段 | 内容和约束 |
+|---|---|
+| `business_date, previous_trade_date, review_version, review_run_id, observed_at, checked_at` | 对应业务日、前一交易日、输入与规则版本、实际运行、观察与完成时间。没有事实时缺省或空，不能用页面打开时间冒充 |
+| `status, reason` | 优先级见下表。原因指明缺哪份输入、哪个板块或哪种失败，不回传下载原文 |
+| `counts` | `suspected, planned, compared, failed, unstarted, changed, unresolved, excess, requests, retries` 依次表示疑似缺项、计划、完成比对、失败、未开始、有差异、同名单仍冲突、本地涨跌家数过多、实际请求和其中重试。前八项单位为板块，最后两项单位为请求。无法核实时用空值，不用零代替 |
+| `control, boards, samples` | 昨日涨停对照可用性及双向差异、已尝试板块摘要、有限样例。计数允许交叉的原因不求和，截断时展示实际总量。最多 112 个已尝试板块摘要，样例沿用板块 LLD §16.5 的上限 |
+
+| 状态 | 进入条件及运营文案 |
+|---|---|
+| `waiting` | 相关输入、版本或运行结果尚未齐备。显示“等待复查”和具体原因。旧版本结果不得充当本版 |
+| `incomplete` | 本轮失败、取消、缺少可验结果、部分失败或有未开始板块。显示“复查未完成”，同时保留本轮可核实差异。运行已经终止不能永远显示等待 |
+| `review` | 已完成计划，出现名单差异、仍有矛盾、本地过多提示、对照异常或无法对照。显示“待核实”，区分未请求源站和实际回源。对照异常不推断整日错误 |
+| `checked` | 已完成且没有上述待核实项。零回源显示“本地未发现疑点，未回源”，有回源显示“已核对所列板块”，合法同空单列。不得显示“全市场成分无误” |
+
+复查结果不写入原行 `update`、`completeness` 或 `board_review`。保持 [alert_candidates.py](../../orchestrator/src/orchestrator/defs/daily_data_audit/alert_candidates.py) 与 [audit_notification_source.py](../../orchestrator/src/orchestrator/maintenance/audit_notification_source.py) 的状态集合和通知筛选。复查结果本身不新增告警，不掩盖生产失败。只有报告缺少本栏的历史日期才沿用无此栏展示。读取失败沿用报告不可用语义，不能解释为核查通过。
+
+### 24.2 数据中心
+
+- [DataAuditReader.read](../../../src/biz/services/wealth/data_center/data_audit.py) 目前按白名单构建日报。拟新增本栏的公开字段投影，复用当前一次日报读取。只公开日期、状态及原因、统计、对照和有限板块差异。内部文件版本、原始事件、路径、下载响应和凭据不返回。
+- [每日审计路由](../../../src/biz/api/wealth/data_center/data_audit.py) 的 `read_day` 现用 `**result`。明确取出本栏，仅保留状态、原因、日期时间和计数作为顶层摘要，避免把全部板块明细带入列表。`read_asset` 只为 `silver_dc_member` 返回同名可选详情，沿用 `summary_run_id` 指定的那份报告。原始层、其他资产、概念分类确认和手动复查入口不变。不新增查询接口或按钮。
+- [前端类型](../../../wealth/src/features/data-center/api/dataAuditApi.ts) 与 [每日审计页面](../../../wealth/src/pages/data-center/DataAuditPage.tsx) 同步可选字段。列表仅在标准层东方财富板块成分行显示摘要。详情沿用所选日报版本，展示上述范围和差异，名称变化单列。无栏时保持原布局。打开列表及详情不增加 DG 或 Tushare 请求。
+
+### 24.3 验收
+
+在现有日报、板块分类、分钟行情、股票复权因子及数据中心测试中加入新旧报告各一份。逐项验证首版等待、结果迟到、同日其他栏目先后刷新、P 单独换版、已结束但失败、部分核实、合法空名单、本地提示但零请求、旧版详情锁定。断言公开字段与实际运行匹配，普通列表不含板块明细，生产状态及通知候选与只去掉本栏的同一报告一致。同一次运行的结果被另一汇总覆盖时，下轮可重新合并，下载次数不变。上线前另验真实 DG 输出至数据中心详情及本机页面。这里尚未修改报告、接口、页面或通知代码。
