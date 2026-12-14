@@ -16,6 +16,7 @@ from orchestrator.maintenance.audit_notification_cards import (
     revision_notice,
 )
 from orchestrator.maintenance.audit_notification_source import (
+    outdated_report,
     read_plan_checks,
     read_revision,
 )
@@ -145,7 +146,7 @@ class RevisionRound:
         else:
             self.ledger.move_revision(issue["id"], *target)
 
-    def _missed_plan(self, plan, opening, checks):
+    def _missed_plan(self, plan, opening, sources, *, directed=False):
         """Keep the original obligation separate from issues found during a comparison."""
         key = plan, MISSED
         prior = self.ledger.last_plan(*key)
@@ -160,13 +161,28 @@ class RevisionRound:
         if targets and expected is not None and expected != targets:
             self.uncertain.add(key)
             return
+        primary, checks = sources[0]
+        section = primary.report["adj_factor_revision"]
+        if directed and not opening and not _matching(checks, targets or expected or {}):
+            return
         if not targets and expected:
             self.ledger.start_plan(issue_id, expected)
             targets = expected
 
-        matched = _matching(checks, targets)
+        for snapshot, _ in sources:
+            for row in progress:
+                if row["report_day"] == snapshot.report["business_date"] and outdated_report(
+                    snapshot, json.loads(row["receipt"]).get("report_generated_at"), row["summary_run_id"],
+                ):
+                    self.uncertain.add(key)
+                    return
+
+        matched = False
+        for snapshot, checks in sources:
+            if valid := _matching(checks, targets):
+                self.ledger.record_checks(issue_id, snapshot, valid, directed=directed)
+                matched = True
         if matched:
-            self.ledger.record_checks(issue_id, self.latest["business_date"], self.latest_run, matched)
             progress = self.ledger.plan_progress(issue_id)
         elif not opening:
             return
@@ -179,15 +195,17 @@ class RevisionRound:
         event = {
             "scope": "plan", "date": plan, "kind": "audit_failed", "step": "not_run",
             "first_seen": basis["first_seen"], "last_processed_at": at,
-            "evidence": self.latest["evidence"]["confirmed"] or basis["evidence"],
+            "evidence": section["evidence"]["confirmed"] or basis["evidence"],
         }
         if targets and not remaining:
             if not issue:
                 self.ledger.end_issue(issue_id, "recovered", self.latest_run)
                 return
             event.update(state="resolved", count=0, targets=list(targets))
-            return self._close(issue, event, _basis(event, self.latest, self.latest_run), False)
+            return self._close(issue, event, _basis(event, section, primary.run_id), False)
 
+        if directed:
+            return
         event.update(state="open", count=None, remaining=remaining, reasons=["not_run"])
         self.current.add(key)
         message = revision_notice(event).encode(revision=_basis(event, self.latest, self.latest_run))
@@ -195,17 +213,18 @@ class RevisionRound:
         if not issue:
             return issue_id, "revision_audit_failed", message
 
-    def _plans(self, section, groups):
+    def _plans(self, section, groups, *, directed_issues=None):
         targets = _plan_targets(section)
         runs = set(section["evidence"]["runs"])
         attempts = {a["planned_date"]: a for a in section["evidence"]["attempts"] if a["run_id"] in runs}
         confirmed = section["evidence"]["confirmed"]
-        for issue in self.ledger.open_revisions():
+        issues = self.ledger.open_revisions() if directed_issues is None else directed_issues
+        for issue in issues:
             key = issue["day"], issue["asset"]
             if issue["asset"] == MISSED:
                 continue
             if not issue["asset"].startswith(PREFIX + "plan/"):
-                if key not in groups:
+                if directed_issues is None and key not in groups:
                     _LOG.info("股票复权因子 %s %s 待核实，上次日报 %s", *key, issue["summary_run_id"])
                 continue
             plan = issue["day"]
@@ -233,7 +252,8 @@ class RevisionRound:
             if len(targets[plan]) == 1:
                 target = next(iter(targets[plan])), PREFIX + "audit_failed"
                 if target in groups and groups[target][-1]["state"] == "open":
-                    self._move_plan(issue, target)
+                    if directed_issues is None:
+                        self._move_plan(issue, target)
                     del groups[key]
 
     def _close(self, issue, event, basis, recurring, row=None):
@@ -246,12 +266,9 @@ class RevisionRound:
             message = replace(notice, fields={**notice.fields, "原提醒": TITLES[original][0]})
             return issue["id"], "recovered", message.encode(revision=basis)
 
-    def _group(self, key, events, section, run_id, row, directed):
+    def _group(self, key, events, section, run_id, row):
         issue = self.ledger.revision_issue(*key)
         event = events[-1]
-        if directed and (key in self.current or key in self.uncertain or event["state"] != "resolved"
-                         or not issue or issue["status"] != "open"):
-            return None
         if event["state"] == "unverified":
             self.uncertain.add(key)
             return None
@@ -295,32 +312,91 @@ class RevisionRound:
         if not self.ledger.has_notice(issue_id, kind):
             return issue_id, kind, message
 
-    def reconcile(self, report, run_id, calendar, *, directed=False):
-        section = read_revision(report)
-        if not section or (directed and not self.latest):
+    def reconcile(self, snapshot, calendar):
+        section = read_revision(snapshot.report)
+        if not section:
             return []
         groups = _groups(section)
         members = {}
         missed = {day: events[-1] for (day, asset), events in groups.items() if asset == MISSED}
         for day in missed:
             del groups[day, MISSED]
-        if not directed:
-            self.latest = section
-            self.latest_run = run_id
-            self.calendar = calendar
-            checks = read_plan_checks(section)
-            for day in missed.keys() | checks.keys():
-                event = missed.get(day)
-                if event and event["state"] != "open":
-                    self.uncertain.add((day, MISSED))
-                    continue
-                member = self._missed_plan(day, event, checks.get(day, []))
-                if member:
-                    members[day, MISSED] = member
-            self._plans(section, groups)
+        self.latest = section
+        self.latest_run = snapshot.run_id
+        self.calendar = calendar
+        checks = read_plan_checks(section)
+        for day in missed.keys() | checks.keys():
+            event = missed.get(day)
+            if event and event["state"] != "open":
+                self.uncertain.add((day, MISSED))
+                continue
+            member = self._missed_plan(day, event, [(snapshot, checks.get(day, []))])
+            if member:
+                members[day, MISSED] = member
+        self._plans(section, groups)
         rows = {row["trade_date"]: row for row in section["current"]}
         for key, events in groups.items():
-            member = self._group(key, events, section, run_id, rows.get(key[0]), directed)
+            member = self._group(key, events, section, snapshot.run_id, rows.get(key[0]))
             if member:
                 members[key] = member
         return [members[key] for key in sorted(members)]
+
+    def reconcile_known(self, issues, latest, specified, calendar):
+        """Only close existing occurrences. Never consume either report as a normal poll."""
+        self.calendar = calendar
+        recent = latest.report["adj_factor_revision"]
+        section = specified.report["adj_factor_revision"]
+        current, groups = _groups(recent), _groups(section)
+        self._plans(section, groups, directed_issues=issues)
+        checks, recent_checks = read_plan_checks(section), read_plan_checks(recent)
+        rows = {row["trade_date"]: row for row in section["current"]}
+        results, recoveries = [], []
+        for issue in sorted(issues, key=lambda i: (i["day"], i["asset"])):
+            day, asset = key = issue["day"], issue["asset"]
+            result = {"issue_id": issue["id"], "date": day, "asset": asset, "status": "pending"}
+            results.append(result)
+            member = None
+            if key in current and current[key][-1]["state"] != "resolved":
+                result["reason"] = "最近日报仍有同组异常或无法核实"
+                continue
+            event = groups[key][-1] if key in groups else None
+            if asset == MISSED:
+                if event and event["state"] != "open":
+                    result["reason"] = "指定日报无法核实原漏跑计划"
+                    continue
+                sources = [(specified, checks.get(day, [])), (latest, recent_checks.get(day, []))]
+                member = self._missed_plan(day, event, sources, directed=True)
+                progress = self.ledger.plan_progress(issue["id"])
+                result["completed"] = [r["trade_date"] for r in progress if r["receipt"]]
+                result["remaining"] = [r["trade_date"] for r in progress if not r["receipt"]]
+                if key in self.uncertain:
+                    result["reason"] = "已核范围或日报版本冲突"
+                    continue
+                if not progress or result["remaining"]:
+                    result["reason"] = "缺少原计划的有效复查记录" if progress else "原计划应查日期无法核实"
+                    continue
+            else:
+                if not event or event["state"] != "resolved":
+                    result["reason"] = "指定日报没有对应的明确解除记录"
+                    continue
+                original = self.ledger.revision_issue(*key)
+                prior_time = _time(_prior(original))
+                if key in current and _time(current[key][-1]) < prior_time:
+                    result["reason"] = "最近日报的处理记录早于已知异常"
+                    continue
+                if _time(event) < prior_time:
+                    result["reason"] = "解除记录早于已知异常"
+                    continue
+                member = self._close(original, event, _basis(event, section, specified.run_id), False, rows.get(day))
+            result["status"] = "recovered"
+            if member:
+                recoveries.append(member)
+        if recoveries:
+            batch = self.ledger.queue(
+                recent["business_date"], recoveries, "recovery", self.timestamp, specified.run_id,
+            )
+            queued = {m[0] for m in recoveries}
+            for result in results:
+                if result["issue_id"] in queued:
+                    result["recovery_batch_id"] = batch
+        return results

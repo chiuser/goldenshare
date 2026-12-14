@@ -160,11 +160,14 @@ class DeliveryLedger:
             ((issue_id, interval, day) for day, interval in targets.items()),
         )
 
-    def record_checks(self, issue_id, report_day, run_id, checks):
+    def record_checks(self, issue_id, snapshot, checks, *, directed):
+        # Directed reconciliation never advances the regular review row.
+        version = {"report_generated_at": snapshot.report["generated_at"]} if directed else {}
         self.conn.executemany(
             """UPDATE plan_progress SET report_day=?, summary_run_id=?, receipt=?, observed_at=?
                WHERE issue_id=? AND interval=? AND trade_date=? AND receipt IS NULL""",
-            ((report_day, run_id, json.dumps(check["receipt"]), check["observed_at"],
+            ((snapshot.report["business_date"], snapshot.run_id, json.dumps({**check["receipt"], **version}),
+              check["observed_at"],
               issue_id, check["interval"], check["trade_date"]) for check in checks),
         )
 
@@ -226,7 +229,7 @@ class DeliveryLedger:
 
     def queue(
         self, day: str, members: list[tuple[int, str, str]], category: str, now: str, run_id: str | None,
-    ) -> None:
+    ) -> str | None:
         if not members:
             return
         batch_id = self._new_delivery(day, category, now, "pending")
@@ -234,6 +237,7 @@ class DeliveryLedger:
             "INSERT INTO member(delivery_id,issue_id,kind,text,summary_run_id) VALUES (?,?,?,?,?)",
             ((batch_id, issue, kind, message, run_id) for issue, kind, message in members),
         )
+        return batch_id
 
     def split_pending(self, parent, held: list[dict], now: str) -> None:
         # Snapshot attempts before the parent sends. Later requests exclude these members.

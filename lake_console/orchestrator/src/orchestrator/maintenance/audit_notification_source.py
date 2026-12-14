@@ -60,6 +60,15 @@ class ReportRead:
     diagnosis: str = ""
 
 
+def outdated_report(snapshot: ReportRead, generated_at: str | None, run_id: str | None) -> bool:
+    """Compare two versions of the same business date, never different processing days."""
+    if not generated_at:
+        return False
+    previous = datetime.fromisoformat(generated_at)
+    current = datetime.fromisoformat(snapshot.report["generated_at"])
+    return current < previous or (current == previous and snapshot.run_id != run_id)
+
+
 def read_overdue_publications(
     day: date, calendar: dict[date, bool], now: datetime, asset_keys: set[str],
 ) -> dict[str, Literal["published", "unpublished", "unverified"]]:

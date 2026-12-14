@@ -595,7 +595,7 @@ def ledger(tmp_path):
         yield DeliveryLedger(db)
 
 
-def _poll(ledger, latest, *older, directed=None, queried=None, verify=_no_publications):
+def _poll(ledger, latest, *older, queried=None, verify=_no_publications):
     day = date.fromisoformat(latest.report["business_date"])
     by_date = {date.fromisoformat(s.report["business_date"]): s for s in (latest, *older)}
     calendar = {**SSE, TUESDAY: True, WEDNESDAY: True}
@@ -610,7 +610,7 @@ def _poll(ledger, latest, *older, directed=None, queried=None, verify=_no_public
 
     return notifications.prepare_round(
         ledger, datetime.combine(day + timedelta(days=1), NOW.time(), registry.SHANGHAI),
-        MONDAY, lambda _: calendar, fetch, verify_overdue=verify, revision_day=directed,
+        MONDAY, lambda _: calendar, fetch, verify_overdue=verify,
     )
 
 
@@ -801,6 +801,18 @@ def test_revision_indeterminate_after_exit_cannot_send_or_recover(ledger):
     assert not ledger.open_revisions()
 
 
+def _reconcile(ledger, latest, skipped, queried=None):
+    def fetch(day, known):
+        if queried is not None:
+            queried.append((day, known))
+        return {WEDNESDAY: latest, TUESDAY: skipped}[day]
+
+    return notifications.reconcile_revision(
+        ledger, datetime(2026, 12, 17, 0, 10, tzinfo=registry.SHANGHAI), MONDAY, TUESDAY,
+        lambda _: {**SSE, TUESDAY: True, WEDNESDAY: True}, fetch,
+    )
+
+
 def test_revision_directed_old_day_only_resolves_with_latest_report(ledger):
     initial = _snapshot(MONDAY, 1, _event(MONDAY))
     _deliver(ledger, _poll(ledger, initial))
@@ -810,17 +822,19 @@ def test_revision_directed_old_day_only_resolves_with_latest_report(ledger):
     assert ledger.current_issue(TARGET, AUDIT)
     broken = _snapshot(WEDNESDAY, 4)
     del broken.report[REVISION]
-    assert not _poll(ledger, broken, skipped, directed=TUESDAY)
+    assert _reconcile(ledger, broken, skipped)["status"] == "skipped"
     assert ledger.current_issue(TARGET, AUDIT)
     seen = []
-    found, = _poll(ledger, _snapshot(WEDNESDAY, 5), skipped, directed=TUESDAY, queried=seen)
+    result = _reconcile(ledger, _snapshot(WEDNESDAY, 5), skipped, queried=seen)
     assert seen == [(WEDNESDAY, None), (TUESDAY, None)]
-    assert found[0]["category"] == "recovery" and found[0]["day"] == TUESDAY.isoformat()
-    assert not ledger.open_revisions() and found[1][0]["summary_run_id"] == skipped.run_id
+    assert result["status"] == "reconciled"
+    found, = ledger.batches(WEDNESDAY.isoformat())
+    assert found["category"] == "recovery" and found["id"] == result["issues"][0]["recovery_batch_id"]
+    assert not ledger.open_revisions() and ledger.members(found["id"])[0]["summary_run_id"] == skipped.run_id
     retried, = _poll(ledger, _snapshot(WEDNESDAY, 5), skipped)
-    assert retried[0]["id"] == found[0]["id"]
+    assert retried[0]["id"] == found["id"]
     _deliver(ledger, [retried])
-    assert not _poll(ledger, _snapshot(WEDNESDAY, 5), skipped, directed=TUESDAY)
+    assert _reconcile(ledger, _snapshot(WEDNESDAY, 5), skipped)["status"] == "skipped"
 
 
 def test_revision_prior_close_cannot_override_a_current_failure(ledger):
@@ -829,7 +843,7 @@ def test_revision_prior_close_cannot_override_a_current_failure(ledger):
     _deliver(ledger, [alarm])
     old = _snapshot(TUESDAY, 2, _event(TUESDAY, closed=True))
     active = _snapshot(WEDNESDAY, 3, _event(WEDNESDAY))
-    assert not _poll(ledger, active, old, directed=TUESDAY)
+    assert _reconcile(ledger, active, old)["status"] == "pending"
     assert ledger.current_issue(TARGET, AUDIT)["id"] == alarm[1][0]["issue_id"]
 
 
@@ -927,6 +941,11 @@ def test_revision_plan_moves_only_when_a_single_target_is_bound(ledger, existing
         **section["totals"], "trade_date": TARGET, "planned_dates": ["2026-12-14"],
         "history": [{"confirmed": True, "manual": False, "planned_dates": ["2026-12-14"]}],
     }]
+    # A specified historical report cannot reassign the plan or touch the target's issue.
+    directed = _reconcile(ledger, _snapshot(WEDNESDAY, 4), mapped)
+    assert directed["status"] == "pending"
+    assert ledger.current_issue(MONDAY.isoformat(), REVISION + "/plan/calendar")["id"] == issue["id"]
+    assert bool(ledger.current_issue(TARGET, AUDIT)) == existing
     assert not _poll(ledger, mapped, initial)
     assert not ledger.current_issue(MONDAY.isoformat(), REVISION + "/plan/calendar")
     assert ledger.current_issue(TARGET, AUDIT)["id"] == active["id"]
@@ -1035,7 +1054,7 @@ def test_revision_queued_recovery_survives_ledger_reopen(tmp_path):
         assert ledger.status(saved[0]["id"])["attempts"] == 1
 
 def test_revision_four_day_query_and_transaction_budget(ledger, monkeypatch):
-    # Latest, ETF, month end and a designated older report. Only the latest opens alerts.
+    # Latest, ETF, month end and one tracked ordinary date. Only the latest opens revision alerts.
     month = date(2026, 11, 30)
     cal = {**SSE, TUESDAY: True, WEDNESDAY: True, month: True}
     snaps = {day: _snapshot(day, 1, _event(day, target=day.isoformat())) for day in (MONDAY, TUESDAY, WEDNESDAY)}
@@ -1057,10 +1076,12 @@ def test_revision_four_day_query_and_transaction_budget(ledger, monkeypatch):
         }]}}
 
     monkeypatch.setattr(source, "_query", query)
+    with ledger.conn:
+        ledger.open_issue(MONDAY.isoformat(), ETF, "gap", "tracked")
     ledger.conn.set_trace_callback(sql.append)
     now = datetime(2026, 12, 17, 0, 10, tzinfo=registry.SHANGHAI)
     selections = notifications.prepare_round(
-        ledger, now, month, lambda _: cal, revision_day=MONDAY,
+        ledger, now, month, lambda _: cal,
         verify_overdue=lambda *_: pytest.fail("No publication lookup for stock revisions"),
     )
     assert [day for day, _ in runs] == [WEDNESDAY, TUESDAY, month, MONDAY]

@@ -55,8 +55,10 @@ from orchestrator.maintenance.audit_notification_revision import (
     preview_revisions,
 )
 from orchestrator.maintenance.audit_notification_source import (
+    outdated_report,
     read_overdue_publications,
     read_report,
+    read_revision,
     validate_report,
 )
 
@@ -66,7 +68,7 @@ _PRIORITY = {"overdue": 0, "gap": 1, "manual_review": 2}
 _LOG = logging.getLogger(__name__)
 
 
-def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict, revision_day=None) -> dict:
+def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict) -> dict:
     if today - timedelta(days=1) not in calendar:
         _LOG.warning("交易日历缺少 %s，无法确定本轮业务日期", today - timedelta(days=1))
         return {}
@@ -80,10 +82,7 @@ def _scopes(ledger: DeliveryLedger, today: date, start: date, calendar: dict, re
         review = ledger.review(month_end.isoformat())
         if month_end != previous and (review is None or not review["month_complete"]):
             scopes.setdefault(month_end, set()).add(INDEX_WEIGHT_ASSET)
-    if revision_day and previous and start <= revision_day < previous and revision_day not in scopes:
-        old = revision_day
-    else:
-        old = ledger.next_old_day(start, today, set(scopes))
+    old = ledger.next_old_day(start, today, set(scopes))
     if old is not None:
         scopes[old] = set()
     return scopes
@@ -228,7 +227,53 @@ def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, v
         yield batch, ready
 
 
-def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue, revision_day=None):
+def reconcile_revision(ledger, now, start, day, load_calendar, fetch_report=read_report):
+    """Read just two full reports while holding the same poll lock as --once."""
+    today = now.astimezone(SHANGHAI).date()
+    result = {"requested_day": day.isoformat(), "status": "skipped", "issues": []}
+    if day < start:
+        return {**result, "reason": "指定日期早于提醒起始日"}
+    issues = ledger.open_revisions()
+    if not issues:
+        return {**result, "reason": "没有已跟踪且仍未解决的股票复权因子事项"}
+    result["issues"] = [{"issue_id": i["id"], "date": i["day"], "asset": i["asset"]} for i in issues]
+    try:
+        calendar = load_calendar(today)
+        latest = audit_refresh_dates(today, calendar)[0]
+        if not latest or calendar.get(today - timedelta(days=1)) is None:
+            return {**result, "reason": "无法确定最近已结束开市日"}
+        result["latest_day"] = latest.isoformat()
+        if day >= latest:
+            return {**result, "reason": "指定日期须早于最近日报日，最近日报由常规核查处理"}
+        if day not in calendar or ledger.needs_plan_scope(day.isoformat(), MISSED):
+            calendar = {**calendar, **load_calendar(day)}
+    except (OSError, duckdb.Error):
+        return {**result, "reason": "交易日历暂无法读取"}
+    if calendar.get(day) is not True:
+        return {**result, "reason": "指定日期休市" if calendar.get(day) is False else "指定日期缺少交易日历"}
+
+    snapshots = []
+    for requested in (latest, day):
+        snapshot = fetch_report(requested, None)
+        if snapshot.state != "ready" or not read_revision(snapshot.report):
+            return {**result, "reason": f"{requested} 日报或股票复权因子复查依据不可用"}
+        prior = ledger.review(requested.isoformat())
+        if prior and outdated_report(snapshot, prior["generated_at"], prior["run_id"]):
+            return {**result, "reason": f"{requested} 日报版本落后或与已读版本冲突"}
+        snapshots.append(snapshot)
+    with ledger.conn:
+        revisions = RevisionRound(ledger, now.isoformat())
+        results = revisions.reconcile_known(issues, *snapshots, calendar)
+    if all(item["status"] == "recovered" for item in results):
+        status = "reconciled"
+    elif any(item["status"] == "recovered" or item.get("completed") for item in results):
+        status = "partial"
+    else:
+        status = "pending"
+    return {**result, "status": status, "issues": results}
+
+
+def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue):
     """Commit the plan before releasing any batch to the network."""
     now = now.astimezone(SHANGHAI)
     timestamp = now.isoformat()
@@ -243,7 +288,7 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
         if calendar is None:
             return selections
         revisions = RevisionRound(ledger, timestamp)
-        for day, selected in _scopes(ledger, now.date(), start, calendar, revision_day).items():
+        for day, selected in _scopes(ledger, now.date(), start, calendar).items():
             label = day.isoformat()
             ledger.checked(label, timestamp)
             try:
@@ -254,10 +299,7 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             if day_calendar.get(day) is not True:
                 continue
             review = ledger.review(label)
-            directed = day == revision_day and selected is not None
-            needs_revision = directed or (selected is None and (
-                revision_day or ledger.pending_revisions() or ledger.needs_plan_scope(label, MISSED)
-            ))
+            needs_revision = selected is None and (ledger.pending_revisions() or ledger.needs_plan_scope(label, MISSED))
             known = None if needs_revision or ledger.batches(label) else review["run_id"]
             snapshot = fetch_report(day, known)
             if snapshot.state == "unchanged":
@@ -268,15 +310,11 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             revision_members = []
             if snapshot.state == "ready":
                 generated = snapshot.report["generated_at"]
-                if review["generated_at"] and (
-                    datetime.fromisoformat(generated) < datetime.fromisoformat(review["generated_at"])
-                    or datetime.fromisoformat(generated) == datetime.fromisoformat(review["generated_at"])
-                    and snapshot.run_id != review["run_id"]
-                ):
+                if outdated_report(snapshot, review["generated_at"], review["run_id"]):
                     continue
                 findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
-                if selected is None or directed:
-                    revision_members = revisions.reconcile(snapshot.report, snapshot.run_id, day_calendar, directed=directed)
+                if selected is None:
+                    revision_members = revisions.reconcile(snapshot, day_calendar)
                 ledger.save_report(label, snapshot.run_id, generated)
                 if day == audit_refresh_dates(now.date(), day_calendar)[2]:
                     for row in snapshot.report["rows"]:
@@ -351,12 +389,21 @@ def _preview(path: Path, load_calendar) -> list[dict]:
     return [build_card(day.isoformat(), "alerts", "preview", members)] if members else []
 
 
+def _report_day(value: str) -> date:
+    day = date.fromisoformat(value)
+    if value != day.isoformat():
+        raise argparse.ArgumentTypeError("请按 YYYY-MM-DD 指定日报业务日")
+    return day
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--once", action="store_true")
     modes.add_argument("--preview", type=Path, metavar="REPORT_JSON")
     modes.add_argument("--status", metavar="BATCH_ID")
+    modes.add_argument("--reconcile-revision", type=_report_day, metavar="YYYY-MM-DD",
+                       help="按已知处理日核实已跟踪的股票复权因子事项，本次不发送飞书")
     args = parser.parse_args()
     try:
         if args.status:
@@ -372,19 +419,42 @@ def main() -> int:
         if args.preview:
             print(json.dumps(_preview(args.preview, load_calendar), ensure_ascii=False))
             return 0
-        webhook = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL"]
-        secret = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET"]
-        start = date.fromisoformat(os.environ["GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE"])
-        validate_card_webhook(webhook)
-        if not secret.strip():
-            raise ValueError("Missing Feishu audit signing secret")
+        path = STATE_DIR / "delivery.sqlite3"
+        directed = args.reconcile_revision
+        try:
+            start = date.fromisoformat(os.environ["GOLDENSHARE_DATA_AUDIT_NOTIFY_START_DATE"])
+        except (KeyError, ValueError):
+            if not directed:
+                raise
+            print(json.dumps({"status": "skipped", "requested_day": directed.isoformat(),
+                              "reason": "提醒起始日缺失或格式错误"}, ensure_ascii=False))
+            return 1
+        if directed:
+            if not path.is_file():
+                print(json.dumps({"status": "skipped", "requested_day": directed.isoformat(),
+                                  "reason": "通知账本不存在"}, ensure_ascii=False))
+                return 1
+        else:
+            webhook = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_URL"]
+            secret = os.environ["GOLDENSHARE_DATA_AUDIT_FEISHU_WEBHOOK_SECRET"]
+            validate_card_webhook(webhook)
+            if not secret.strip():
+                raise ValueError("Missing Feishu audit signing secret")
         with (STATE_DIR / "poll.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                if directed:
+                    print(json.dumps({"status": "skipped", "requested_day": directed.isoformat(),
+                                      "reason": "通知账本正在使用"}, ensure_ascii=False))
+                    return 1
                 return 0
-            with closing(open_ledger(STATE_DIR / "delivery.sqlite3")) as conn:
+            with closing(open_ledger(path)) as conn:
                 ledger = DeliveryLedger(conn)
+                if directed:
+                    result = reconcile_revision(ledger, datetime.now(SHANGHAI), start, directed, load_calendar)
+                    print(json.dumps(result, ensure_ascii=False))
+                    return 0 if result["status"] == "reconciled" else 1
                 selected = prepare_round(
                     ledger, datetime.now(SHANGHAI), start, load_calendar, verify_overdue=read_overdue_publications,
                 )

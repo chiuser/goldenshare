@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认。[步骤 1 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery-result)。[步骤 2 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-partial-delivery-result)。步骤 3、4 未执行，未向真实群试发股票复权因子卡片，定时发送未启用。
+状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认。[步骤 1 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery-result)。[步骤 2 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-partial-delivery-result)。[步骤 3 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-directed-result)。步骤 4 未执行，未向真实群试发股票复权因子卡片，定时发送未启用。
 
 此前已确认无链接卡片可用，完成超期复核隔离回放和 12 月 11 日单日试运行。[Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [试发记录](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck) · [单日验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
 
@@ -108,4 +108,6 @@
 
 步骤 2 的隔离实测中，股票复权因子复查暂时无法核实时，同卡的 ETF 日线行情 Silver（`silver_etf_daily`）缺口先发。复查证据补齐后，仍异常才单独发，已经解除就静默撤销。限流后连续拆分两次，每项仍只有一次重试机会。
 
-后续代码实施、真实试发、写正式账本和加载启动项按各自授权执行。启用后如需暂停，只停通知启动项，保留账本和日报作业。
+步骤 3 的隔离实测中，通知器错过 12 月 16 日的处理记录后，运营指定 16 日，只核对 17 日和 16 日的日报。确认 15 日原计划的两个交易日均已查后，先登记恢复。下一轮常规检查发送这条恢复和 17 日的新异常。再次指定 16 日不会重复登记。命令 `--reconcile-revision YYYY-MM-DD` 的日期取有处理记录的日报业务日。命令会更新通知账本，本次不发消息。
+
+步骤 4 的真实试发、写正式账本和加载启动项按各自授权执行。启用后如需暂停，只停通知启动项，保留账本和日报作业。
