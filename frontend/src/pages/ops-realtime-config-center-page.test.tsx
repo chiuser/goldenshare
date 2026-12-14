@@ -315,6 +315,36 @@ describe("实时流配置中心页面", () => {
     });
   });
 
+  it("指数初始草稿保留空的整数参数且不提交锁定字段", async () => {
+    const user = userEvent.setup();
+    const index = { ...objectsResponse.items[2], object_key: "index_rt_daily", display_name: "指数实时日线" };
+    const path = "/api/v1/ops/realtime/config/objects/index_rt_daily";
+    const draft = { enabled: false, source_timeout_seconds: null, max_response_bytes: null,
+      lease_ttl_seconds: null, stale_after_seconds: null };
+    apiRequest.mockImplementation(async (url: string) => {
+      if (url.endsWith("/objects")) return { items: [index] };
+      if (url.endsWith("/revisions")) return { total: 0, items: [] };
+      if (url.endsWith("/validate")) return { ...validValidationResponse, diff: [],
+        impact: { requires_collector_restart: true, affected_feeds: ["tushare_rt_idx_k"] } };
+      if (url === path) return {
+        ...index, mode: "published", effective_config: draft, locked_config: { universe_source: "财势乾坤首页主要指数" },
+        fields: [
+          ...Object.keys(draft).map((key) => ({ key, label: key === "enabled" ? "是否启用" : key,
+            control: key === "enabled" ? "switch" : "number_input", editable: true, options: [] })),
+          { key: "universe_source", label: "指数名单来源", editable: false, control: "locked_text", options: [] },
+        ],
+      };
+      throw new Error(url);
+    });
+    renderPage();
+    expect((await screen.findAllByText("财势乾坤首页主要指数")).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "进入编辑模式" }));
+    await user.click(screen.getByRole("button", { name: "校验草稿" }));
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith(path + "/validate", {
+      method: "POST", body: { runtime_config: draft },
+    }));
+  });
+
   it("点击对象后右侧切换到对应配置详情", async () => {
     const user = userEvent.setup();
     renderPage();

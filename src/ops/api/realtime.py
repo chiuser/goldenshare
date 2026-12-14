@@ -7,13 +7,13 @@ from src.app.auth.dependencies import require_admin
 from src.app.auth.domain import AuthenticatedUser
 from src.app.dependencies import get_db_session, get_realtime_state_store
 from src.app.exceptions import WebAppError
-from src.foundation.realtime import RealtimeStateStore
+from src.foundation.realtime import RealtimeStateStore, RealtimeStateStoreUnavailable
 from src.ops.queries.realtime_feed_health_query_service import (
     RealtimeFeedHealthQueryService,
     RealtimeFeedHealthValidationError,
 )
 from src.ops.schemas.realtime import (
-    OpsRealtimeEtfRtDailyHealthResponse,
+    OpsRealtimeEtfRtDailyHealthResponse, OpsRealtimeIndexHealthResponse,
     OpsRealtimeStockRtDailyHealthResponse,
     OpsRealtimeStockRtMinHealthResponse,
 )
@@ -129,3 +129,15 @@ def get_etf_rt_daily_health(
     store: RealtimeStateStore = Depends(get_realtime_state_store),
 ) -> OpsRealtimeEtfRtDailyHealthResponse:
     return RealtimeFeedHealthQueryService(store=store).build_etf_rt_daily_health(session)
+
+
+@router.get("/index-rt-daily/health", response_model=OpsRealtimeIndexHealthResponse)
+def get_index_rt_daily_health(
+    _user: AuthenticatedUser = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+    store: RealtimeStateStore = Depends(get_realtime_state_store),
+) -> OpsRealtimeIndexHealthResponse:
+    try:
+        return RealtimeFeedHealthQueryService(store=store).build_index_rt_daily_health(session)
+    except RealtimeStateStoreUnavailable as exc:
+        raise WebAppError(status_code=503, code="REALTIME_STATE_UNAVAILABLE", message="无法读取指数采集状态") from exc

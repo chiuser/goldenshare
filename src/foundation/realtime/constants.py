@@ -1,3 +1,9 @@
+INDEX_RT_DAILY_COUNT = 10
+INDEX_RT_DAILY_FEED_KEY = "tushare_rt_idx_k"
+INDEX_RT_DAILY_SOURCE_API_NAME = "rt_idx_k"
+INDEX_RT_DAILY_RESPONSE_CONTRACT = "rt_idx_k/v1"
+INDEX_RT_DAILY_FIELDS = ("ts_code", "name", "trade_time", "close", "pre_close", "high", "open", "low", "vol", "amount")
+
 STOCK_RT_DAILY_FEED_KEY = "tushare_stock_rt_k"
 STOCK_RT_DAILY_DISPLAY_NAME = "股票实时日线"
 STOCK_RT_DAILY_SOURCE = "tushare"

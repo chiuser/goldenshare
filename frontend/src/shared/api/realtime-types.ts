@@ -128,3 +128,41 @@ export interface OpsRealtimeEtfRtDailyHealthResponse {
   page_polling_enabled: boolean;
   recommended_poll_interval_seconds: number;
 }
+
+
+export interface OpsRealtimeIndexHealthResponse {
+  enabled: boolean | null;
+  collection_status: string;
+  collector_id: string | null;
+  thread_running: boolean | null;
+  activity_at: string | null;
+  universe_version: string | null;
+  applied_version: number | null;
+  scheduled_at: string | null;
+  claimed: boolean | null;
+  attempt: string | null;
+  request_at: string | null;
+  response_at: string | null;
+  request_ms: number | null;
+  last_write_at: string | null;
+  last_error: string | null;
+  last_failure: string | null;
+  last_failure_at: string | null;
+  skipped_slots: number | null;
+  unknown_attempts: number | null;
+  calls_last_minute: number | null;
+  max_calls_per_minute: number;
+  target_count: number;
+  fetched_rows: number | null;
+  valid_count: number | null;
+  updated_count: number | null;
+  invalid_rows: number | null;
+  unexpected_rows: number | null;
+  readable_count: number;
+  missing_codes: string[];
+  abnormal_codes: string[];
+  unknown_codes: string[];
+  items: { ts_code: string; trade_time: string | null; stale: boolean | null }[];
+  page_polling_enabled: boolean;
+  recommended_poll_interval_seconds: number;
+}

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from src.foundation.config.settings import Settings, get_settings
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
 from src.foundation.realtime.config_catalog import (
+    INDEX_RT_DAILY_MAX_CALLS, INDEX_RT_DAILY_OBJECT_KEY, INDEX_RT_DAILY_CATALOG,
     ETF_RT_DAILY_CATALOG,
     ETF_RT_DAILY_OBJECT_KEY,
     ETF_RT_MIN_CATALOG,
@@ -22,6 +23,7 @@ from src.foundation.realtime.config_catalog import (
     STOCK_RT_MIN_OBJECT_KEY,
 )
 from src.foundation.realtime.constants import (
+    INDEX_RT_DAILY_SOURCE_API_NAME,
     ETF_RT_DAILY_SOURCE_API_NAME,
     STOCK_RT_DAILY_SOURCE_API_NAME,
     STOCK_RT_MIN_SOURCE_API_NAME,
@@ -137,12 +139,44 @@ class RealtimeEtfRtMinConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RealtimeIndexRtDailyConfig:
+    version: int
+    enabled: bool
+    source_timeout_seconds: int | None = None
+    max_response_bytes: int | None = None
+    lease_ttl_seconds: int | None = None
+    stale_after_seconds: int | None = None
+
+    def editable_config(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, **{key: getattr(self, key) for key in INDEX_RT_DAILY_NUMERIC_FIELDS}}
+
+
+INDEX_RT_DAILY_NUMERIC_FIELDS = (
+    "source_timeout_seconds", "max_response_bytes", "lease_ttl_seconds", "stale_after_seconds",
+)
+
+
+def _build_index_rt_daily_config(raw: Mapping[str, Any], *, version: int) -> RealtimeIndexRtDailyConfig:
+    enabled = _required_value(raw, "enabled", object_key=INDEX_RT_DAILY_OBJECT_KEY)
+    if type(enabled) is not bool:
+        raise RealtimeRuntimeConfigError("index_rt_daily.enabled 必须是布尔值")
+    values = {}
+    for key in INDEX_RT_DAILY_NUMERIC_FIELDS:
+        value = _required_value(raw, key, object_key=INDEX_RT_DAILY_OBJECT_KEY)
+        if (enabled or value is not None) and (type(value) is not int or value <= 0):
+            raise RealtimeRuntimeConfigError(f"index_rt_daily.{key} 必须是正整数")
+        values[key] = value
+    return RealtimeIndexRtDailyConfig(version=version, enabled=enabled, **values)
+
+
+@dataclass(frozen=True, slots=True)
 class RealtimeRuntimeConfig:
     redis_url: str
     stock_rt_daily: RealtimeStockRtDailyConfig
     stock_rt_min: RealtimeStockRtMinConfig
     etf_rt_daily: RealtimeEtfRtDailyConfig
     etf_rt_min: RealtimeEtfRtMinConfig
+    index_rt_daily: RealtimeIndexRtDailyConfig
 
 
 def get_realtime_runtime_config(
@@ -165,7 +199,10 @@ def load_realtime_runtime_config(
     minute_record = _get_required_record(session, STOCK_RT_MIN_OBJECT_KEY, expected_kind=STOCK_RT_MIN_CATALOG.object_kind)
     etf_record = _get_required_record(session, ETF_RT_DAILY_OBJECT_KEY, expected_kind=ETF_RT_DAILY_CATALOG.object_kind)
     etf_min_record = _get_required_record(session, ETF_RT_MIN_OBJECT_KEY, expected_kind=ETF_RT_MIN_CATALOG.object_kind)
+    index_record = _get_required_record(session, INDEX_RT_DAILY_OBJECT_KEY, expected_kind=INDEX_RT_DAILY_CATALOG.object_kind)
     return build_realtime_runtime_config_from_json(
+        index_config=index_record.runtime_config_json,
+        index_version=index_record.version,
         daily_config=daily_record.runtime_config_json,
         minute_config=minute_record.runtime_config_json,
         etf_config=etf_record.runtime_config_json,
@@ -200,6 +237,8 @@ def get_realtime_etf_rt_daily_config(session: Session | None = None) -> Realtime
 
 
 def get_realtime_tushare_max_calls_per_minute(api_name: str, session: Session | None = None) -> int | None:
+    if api_name == INDEX_RT_DAILY_SOURCE_API_NAME:
+        return INDEX_RT_DAILY_MAX_CALLS
     if api_name == STOCK_RT_DAILY_SOURCE_API_NAME:
         return get_realtime_stock_rt_daily_config(session).max_calls_per_minute
     if api_name == STOCK_RT_MIN_SOURCE_API_NAME:
@@ -215,6 +254,8 @@ def build_realtime_runtime_config_from_json(
     minute_config: Mapping[str, Any],
     etf_config: Mapping[str, Any],
     etf_min_config: Mapping[str, Any],
+    index_config: Mapping[str, Any],
+    index_version: int = 0,
     daily_version: int = 0,
     minute_version: int = 0,
     etf_version: int = 0,
@@ -230,6 +271,7 @@ def build_realtime_runtime_config_from_json(
         stock_rt_daily=stock_rt_daily,
         stock_rt_min=stock_rt_min,
         etf_rt_daily=etf_rt_daily,
+        index_rt_daily=_build_index_rt_daily_config(index_config, version=index_version),
         etf_rt_min=_build_etf_rt_min_config(etf_min_config, version=etf_min_version),
     )
 

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appTheme } from "../app/theme";
 import type {
   OpsRealtimeEtfRtDailyHealthResponse,
+  OpsRealtimeIndexHealthResponse,
   OpsRealtimeStockRtDailyHealthResponse,
   OpsRealtimeStockRtMinHealthItem,
   OpsRealtimeStockRtMinHealthResponse,
@@ -19,6 +20,24 @@ const { apiRequest } = vi.hoisted(() => ({
 vi.mock("../shared/api/client", () => ({
   apiRequest,
 }));
+
+const indexHealth: OpsRealtimeIndexHealthResponse = {
+  enabled: true, collection_status: "open", collector_id: "collector-a", thread_running: true,
+  activity_at: "2026-12-14T14:04:40+08:00", universe_version: "1.0.0", applied_version: 2,
+  scheduled_at: "2026-12-14T14:04:39+08:00", claimed: true, attempt: "sent",
+  request_at: "2026-12-14T14:04:39+08:00", response_at: "2026-12-14T14:04:40+08:00",
+  request_ms: 1000, last_write_at: "2026-12-14T14:04:40+08:00", last_error: null,
+  last_failure: "rate_limited", last_failure_at: "2026-12-14T14:03:40+08:00",
+  skipped_slots: 0, unknown_attempts: 0, calls_last_minute: 20, max_calls_per_minute: 50,
+  target_count: 10, fetched_rows: 9, valid_count: 9, updated_count: 7, invalid_rows: 0, unexpected_rows: 0,
+  readable_count: 10, missing_codes: ["899050.BJ"], abnormal_codes: [], unknown_codes: [],
+  items: ["000001.SH", "399001.SZ", "399006.SZ", "000688.SH", "000300.SH", "000905.SH",
+          "000852.SH", "899050.BJ", "000510.SH", "000016.SH"].map((ts_code) => ({
+    ts_code, trade_time: ts_code === "899050.BJ" ? "2026-12-14 14:04:12" : "2026-12-14 14:04:38",
+    stale: ts_code === "899050.BJ",
+  })),
+  page_polling_enabled: true, recommended_poll_interval_seconds: 60,
+};
 
 const dailyHealth: OpsRealtimeStockRtDailyHealthResponse = {
   feed_key: "tushare_stock_rt_k",
@@ -191,8 +210,32 @@ describe("实时流监控页", () => {
       if (path === "/api/v1/ops/realtime/stock-rt-daily/health") return dailyHealth;
       if (path === "/api/v1/ops/realtime/stock-rt-min/health") return minuteHealth;
       if (path === "/api/v1/ops/realtime/etf-rt-daily/health") return etfHealth;
+      if (path === "/api/v1/ops/realtime/index-rt-daily/health") return indexHealth;
       throw new Error(`unexpected api path: ${path}`);
     });
+  });
+
+  it("按指数区分今日可读数、当次漏回与延迟", async () => {
+    renderPage();
+    expect(await screen.findByText("指数实时日线")).toBeInTheDocument();
+    expect(screen.getByText("10 / 10")).toBeInTheDocument();
+    expect(screen.getByText("9 / 9 / 7")).toBeInTheDocument();
+    expect(screen.getByText(/本轮未取得有效行情.*899050.BJ/)).toBeInTheDocument();
+    expect(screen.getByText("已延迟")).toBeInTheDocument();
+    expect(screen.getByText(/最近失败.*请求被限速/)).toBeInTheDocument();
+    expect(screen.queryByText("指数采集异常")).not.toBeInTheDocument();
+    expect(screen.getByText("2026-12-14 14:04:12")).toBeInTheDocument();
+  });
+
+  it("指数监控异常不影响原有区块", async () => {
+    apiRequest.mockImplementation(async (path: string) => {
+      if (path.includes("/index-rt-daily/")) throw new Error("offline");
+      if (path.includes("/stock-rt-min/")) return minuteHealth;
+      return path.includes("/etf-rt-daily/") ? etfHealth : dailyHealth;
+    });
+    renderPage();
+    expect(await screen.findByText("读取指数实时日线监控失败")).toBeInTheDocument();
+    expect(screen.getByText("ETF 实时日线")).toBeInTheDocument();
   });
 
   it("展示股票实时日线、股票实时分钟和 ETF 实时日线", async () => {
@@ -257,6 +300,8 @@ describe("实时流监控页", () => {
       expect(paths).toContain("/api/v1/ops/realtime/stock-rt-daily/health");
       expect(paths).toContain("/api/v1/ops/realtime/stock-rt-min/health");
       expect(paths).toContain("/api/v1/ops/realtime/etf-rt-daily/health");
+      expect(paths).toContain("/api/v1/ops/realtime/index-rt-daily/health");
+      expect(paths.some((path) => path.startsWith("/api/v1/realtime/"))).toBe(false);
       expect(paths.some((path) => path.startsWith("/api/v1/realtime/stock-rt-min"))).toBe(false);
       expect(paths.some((path) => path.includes("/stock-rt-min/health?freq="))).toBe(false);
     });

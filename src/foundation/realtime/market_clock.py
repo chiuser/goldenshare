@@ -22,6 +22,15 @@ class CollectionWindowContext:
 
 
 class RealtimeMarketClock:
+    @staticmethod
+    def trading_day(session: Session, *, exchange: str, now: datetime) -> bool | None:
+        return session.scalar(
+            select(TradeCalendar.is_open).where(
+                TradeCalendar.exchange == exchange,
+                TradeCalendar.trade_date == now.astimezone(CN_TIMEZONE).date(),
+            )
+        )
+
     def resolve(
         self,
         session: Session,
@@ -32,14 +41,7 @@ class RealtimeMarketClock:
     ) -> CollectionWindowContext:
         local_now = (now or datetime.now(CN_TIMEZONE)).astimezone(CN_TIMEZONE)
         sessions = _parse_collection_sessions(collection_sessions)
-        is_trading_day = bool(
-            session.scalar(
-                select(TradeCalendar.is_open).where(
-                    TradeCalendar.exchange == exchange,
-                    TradeCalendar.trade_date == local_now.date(),
-                )
-            )
-        )
+        is_trading_day = bool(self.trading_day(session, exchange=exchange, now=local_now))
         if not is_trading_day:
             status = "market_closed"
         elif _is_inside_any_session(local_now.timetz().replace(tzinfo=None), sessions):

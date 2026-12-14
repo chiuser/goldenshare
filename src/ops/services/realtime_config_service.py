@@ -25,6 +25,8 @@ from src.foundation.realtime.config_apply_state import REALTIME_CONFIG_APPLY_STA
 from src.foundation.realtime.config_catalog import (
     ETF_RT_DAILY_CATALOG,
     ETF_RT_DAILY_OBJECT_KEY,
+    INDEX_RT_DAILY_CATALOG, INDEX_RT_DAILY_OBJECT_KEY, INDEX_RT_DAILY_MAX_CALLS,
+    INDEX_RT_DAILY_POLL_SECONDS, INDEX_RT_DAILY_TTL_SECONDS,
     ETF_RT_MIN_CATALOG,
     ETF_RT_MIN_OBJECT_KEY,
     STOCK_RT_DAILY_CATALOG,
@@ -160,6 +162,18 @@ _OBJECT_SPECS: dict[str, _RealtimeConfigObjectSpec] = {
         catalog=ETF_RT_MIN_CATALOG,
         editable_fields=_ETF_MIN_EDITABLE_FIELDS,
         locked_fields=("source_api_name", "exchange", "collection_sessions", "ts_codes", "periods", "retention_days", "feed_key_pattern"),
+    ),
+    INDEX_RT_DAILY_OBJECT_KEY: _RealtimeConfigObjectSpec(
+        catalog=INDEX_RT_DAILY_CATALOG,
+        editable_fields=(
+            _EditableFieldSpec("enabled", "是否启用", "switch", _BOOLEAN_FIELD),
+            _EditableFieldSpec("source_timeout_seconds", "源请求超时秒数", "number_input", _INTEGER_FIELD),
+            _EditableFieldSpec("max_response_bytes", "响应大小上限（字节）", "number_input", _INTEGER_FIELD),
+            _EditableFieldSpec("lease_ttl_seconds", "领取有效秒数", "number_input", _INTEGER_FIELD),
+            _EditableFieldSpec("stale_after_seconds", "行情延迟阈值秒数", "number_input", _INTEGER_FIELD),
+        ),
+        locked_fields=("source_api_name", "exchange", "collection_sessions", "universe_source", "feed_key",
+                       "poll_interval_seconds", "snapshot_ttl_seconds", "max_calls_per_minute"),
     ),
 }
 
@@ -376,6 +390,8 @@ def _build_valid_runtime_config(records: dict[str, RealtimeRuntimeConfigRecord])
             daily_config=records[STOCK_RT_DAILY_OBJECT_KEY].runtime_config_json,
             minute_config=records[STOCK_RT_MIN_OBJECT_KEY].runtime_config_json,
             etf_config=records[ETF_RT_DAILY_OBJECT_KEY].runtime_config_json,
+            index_config=records[INDEX_RT_DAILY_OBJECT_KEY].runtime_config_json,
+            index_version=records[INDEX_RT_DAILY_OBJECT_KEY].version,
             etf_min_config=records[ETF_RT_MIN_OBJECT_KEY].runtime_config_json,
             daily_version=records[STOCK_RT_DAILY_OBJECT_KEY].version,
             minute_version=records[STOCK_RT_MIN_OBJECT_KEY].version,
@@ -412,6 +428,7 @@ def _validate_candidate(
             daily_config=configs[STOCK_RT_DAILY_OBJECT_KEY],
             minute_config=configs[STOCK_RT_MIN_OBJECT_KEY],
             etf_config=configs[ETF_RT_DAILY_OBJECT_KEY],
+            index_config=configs[INDEX_RT_DAILY_OBJECT_KEY],
             etf_min_config=configs[ETF_RT_MIN_OBJECT_KEY],
         )
     except RealtimeRuntimeConfigError as exc:
@@ -598,6 +615,8 @@ def _effective_config_for_object(
     spec: _RealtimeConfigObjectSpec,
     runtime: Any,
 ) -> dict[str, Any]:
+    if spec.catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
+        return runtime.index_rt_daily.editable_config()
     if spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
         return runtime.etf_rt_min.editable_config()
 
@@ -654,6 +673,14 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
         "collection_sessions": catalog.collection_sessions,
         "ts_code_pattern": catalog.ts_code_pattern,
     }
+    if catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
+        payload.pop("ts_code_pattern")
+        payload.update(
+            universe_source="财势乾坤首页主要指数（majorIndices / CN_A）",
+            poll_interval_seconds=INDEX_RT_DAILY_POLL_SECONDS,
+            snapshot_ttl_seconds=INDEX_RT_DAILY_TTL_SECONDS,
+            max_calls_per_minute=INDEX_RT_DAILY_MAX_CALLS,
+        )
     if catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
         payload.pop("ts_code_pattern")
         payload.update(
@@ -682,6 +709,10 @@ def _locked_field_label(key: str) -> str:
         "feed_key": "Redis Feed Key",
         "feed_key_pattern": "Redis Feed Key 规则",
         "request_segments": "源站请求段",
+        "universe_source": "指数名单来源",
+        "poll_interval_seconds": "采集间隔秒数",
+        "snapshot_ttl_seconds": "行情有效秒数",
+        "max_calls_per_minute": "每分钟最大请求数",
         "ts_codes": "ETF 名单",
         "periods": "分钟周期",
         "retention_days": "行情保留自然日",
@@ -693,6 +724,8 @@ def _impact_for_spec(spec: _RealtimeConfigObjectSpec) -> RealtimeConfigImpact:
         affected_feeds = [STOCK_RT_DAILY_CATALOG.feed_key or ""]
     elif spec.catalog.object_key == STOCK_RT_MIN_OBJECT_KEY:
         affected_feeds = [f"{STOCK_RT_MIN_FEED_KEY_PREFIX}_{freq.lower()}" for freq in STOCK_RT_MIN_ALLOWED_FREQS]
+    elif spec.catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
+        affected_feeds = [INDEX_RT_DAILY_CATALOG.feed_key]
     elif spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
         affected_feeds = [f"{ETF_RT_MIN_CATALOG.feed_key_prefix}_{freq}" for freq in ETF_RT_MIN_COLLECTION_PERIODS]
     else:

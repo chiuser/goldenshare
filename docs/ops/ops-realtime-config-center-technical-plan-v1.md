@@ -4,7 +4,7 @@
 
 ## 1. 范围与事实来源
 
-配置页 `/ops/v21/realtime/config` 管理股票实时日线、股票实时分钟、ETF 实时日线三个对象；[实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)单独展示运行健康。单股当日分时序列、ETF 实时分钟及 WebSocket 不因本次文档合并成为已接入能力。
+2026-12-14 核对本地实现。配置页 `/ops/v21/realtime/config` 管理股票实时日线、股票实时分钟、ETF 实时日线、ETF 实时分钟和指数实时日线五个对象。[实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)单独展示运行健康。指数实时日线尚未部署。新版 Web 和采集器要求五行齐备，切换前按[指数实时日线低层设计 §8](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)单独核对并补齐关闭行。
 
 | 信息 | 唯一来源与用途 |
 | --- | --- |
@@ -19,13 +19,17 @@
 
 ## 2. 对象与完整编辑字段
 
-以下默认值来自代码 seed，不代表当前生产值；查看实际值须读取配置 API/数据库。三对象的 seed 均默认停用。
+以下默认值来自代码 seed，不代表当前生产值；查看实际值须读取配置 API/数据库。五个对象均默认停用。
 
 | 对象 | object_key | object_kind | feed |
 | --- | --- | --- | --- |
 | 股票实时日线 | `stock_rt_daily` | `collector_feed` | `tushare_stock_rt_k` |
 | 股票实时分钟 | `stock_rt_min` | `feed_group` | `tushare_stock_rt_min_{freq}`，后缀为小写频率 |
 | ETF 实时日线 | `etf_rt_daily` | `collector_feed` | `tushare_etf_rt_k` |
+| ETF 实时分钟 | `etf_rt_min` | `collector_feed` | `tushare_etf_rt_min_1min` |
+| 指数实时日线 | `index_rt_daily` | `collector_feed` | `tushare_rt_idx_k` |
+
+[ETF 实时分钟](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)另有等待、补取、截止时间、超时、领取时限和响应大小参数。指数实时日线可编辑 `enabled`、`source_timeout_seconds`、`max_response_bytes`、`lease_ttl_seconds` 和 `stale_after_seconds`。后四项初始为 null，启用时必须为正整数。每 3 秒一批、每分钟上限 50 次、有效期 86,400 秒及首页名单来源均锁定。监控页显示采集器实际加载的代码和名单版本。下表及其校验规则仅适用于原三项批次配置。
 
 编辑白名单由 [RealtimeConfigCommandService](/Users/congming/github/goldenshare/src/ops/services/realtime_config_service.py)提供，页面按 API 的 `fields` 渲染。数字字段使用 `number_input`，启停使用 `switch`，频率使用 `checkbox_group`。
 
@@ -120,7 +124,7 @@
 | [模型](/Users/congming/github/goldenshare/src/foundation/models/meta/realtime_runtime_config.py)、[App 注册](/Users/congming/github/goldenshare/src/app/model_registry.py) | 配置表 ORM 与应用注册 |
 | [runtime config](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config.py)、[包出口](/Users/congming/github/goldenshare/src/foundation/realtime/__init__.py) | DB 加载、校验、构建、缓存与统一读取；显式 session 读取和无 session 缓存读取须区分 |
 | [seed](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py) | `goldenshare ops-seed-realtime-runtime-config` 默认 dry-run，`--apply` 才创建缺行；已有行跳过，不改已有版本、不写发布 revision |
-| [CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py)、[collector](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py) | 启动加载、三类 feed 调度与版本上报。ETF 日线继续发布批次，旧批次后的异动判断与 ETF 通知已退出。 |
+| [CLI](/Users/congming/github/goldenshare/src/cli_parts/realtime_handlers.py)、[collector](/Users/congming/github/goldenshare/src/foundation/realtime/collector_service.py) | 启动加载和五项版本上报。指数单独调度，股票和 ETF 保留原循环。ETF 日线继续发布批次，旧批次后的异动判断与 ETF 通知已退出。 |
 | [股票日线](/Users/congming/github/goldenshare/src/foundation/realtime/stock_rt_daily.py)、[股票分钟](/Users/congming/github/goldenshare/src/foundation/realtime/stock_rt_min.py)、[ETF 日线](/Users/congming/github/goldenshare/src/foundation/realtime/etf_rt_daily.py) | provider/collector 使用统一配置及 catalog 锁定事实 |
 | [Tushare client](/Users/congming/github/goldenshare/src/foundation/clients/tushare_client.py)、[Redis 依赖](/Users/congming/github/goldenshare/src/app/dependencies/realtime.py) | 实时接口限速通过 resolver 获取；store 连接来自部署配置 |
 | [SnapshotReader](/Users/congming/github/goldenshare/src/foundation/realtime/snapshot_reader.py) | 封装快照读取；Biz 股票日线/分钟查询只做输入及响应映射，不自行拼 feed key 或计算 stale |

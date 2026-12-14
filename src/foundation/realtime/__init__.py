@@ -10,6 +10,7 @@ from src.foundation.realtime.collector_service import RealtimeCollectorCycleResu
 from src.foundation.realtime.config_apply_state import REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, build_realtime_config_apply_state
 from src.foundation.realtime.runtime_config import (
     STOCK_RT_MIN_ALLOWED_FREQS,
+    RealtimeIndexRtDailyConfig,
     RealtimeRuntimeConfigError,
     RealtimeFeedStorageConfig,
     RealtimeRuntimeConfig,
@@ -85,6 +86,7 @@ __all__ = [
     "RealtimeMarketClock",
     "RealtimeRedisKeys",
     "RealtimeRuntimeConfig",
+    "RealtimeIndexRtDailyConfig",
     "RealtimeRuntimeConfigError",
     "RealtimeEtfRtDailyConfig",
     "RealtimeEtfRtDailyRequestSegment",

@@ -132,3 +132,46 @@ class OpsRealtimeEtfRtDailyHealthResponse(BaseModel):
     segment_counts: dict[str, int]
     page_polling_enabled: bool
     recommended_poll_interval_seconds: int
+
+
+class OpsRealtimeIndexItem(BaseModel):
+    ts_code: str
+    trade_time: str | None
+    stale: bool | None
+
+
+class OpsRealtimeIndexHealthResponse(BaseModel):
+    enabled: bool | None
+    collection_status: str
+    collector_id: str | None = None
+    thread_running: bool | None = None
+    activity_at: str | None = None
+    universe_version: str | None = None
+    applied_version: int | None = None
+    scheduled_at: str | None = None
+    claimed: bool | None = None
+    attempt: str | None = None
+    request_at: str | None = None
+    response_at: str | None = None
+    request_ms: float | None = None
+    last_write_at: str | None = None
+    last_error: str | None = None
+    last_failure: str | None = None
+    last_failure_at: str | None = None
+    skipped_slots: int | None = None
+    unknown_attempts: int | None = None
+    calls_last_minute: int | None = None
+    max_calls_per_minute: int
+    target_count: int
+    fetched_rows: int | None = None
+    valid_count: int | None = None
+    updated_count: int | None = None
+    invalid_rows: int | None = None
+    unexpected_rows: int | None = None
+    readable_count: int
+    missing_codes: list[str]
+    abnormal_codes: list[str]
+    unknown_codes: list[str]
+    items: list[OpsRealtimeIndexItem]
+    page_polling_enabled: bool
+    recommended_poll_interval_seconds: int

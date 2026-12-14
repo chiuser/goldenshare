@@ -8,13 +8,14 @@ from sqlalchemy.orm import Session
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
 from src.foundation.realtime.config_catalog import (
     ETF_RT_DAILY_OBJECT_KEY,
+    INDEX_RT_DAILY_CATALOG, INDEX_RT_DAILY_OBJECT_KEY,
     ETF_RT_MIN_CATALOG,
     ETF_RT_MIN_OBJECT_KEY,
     STOCK_RT_DAILY_OBJECT_KEY,
     STOCK_RT_MIN_OBJECT_KEY,
 )
 from src.foundation.realtime.runtime_config import (
-    RealtimeEtfRtMinConfig,
+    RealtimeEtfRtMinConfig, RealtimeIndexRtDailyConfig,
     RealtimeRuntimeConfig,
     build_realtime_runtime_config_from_json,
 )
@@ -57,6 +58,7 @@ DEFAULT_ETF_RT_DAILY_RUNTIME_CONFIG: dict = {
     "delta_stream_maxlen": 200000,
     "source_timeout_seconds": 20,
 }
+DEFAULT_INDEX_RT_DAILY_RUNTIME_CONFIG = RealtimeIndexRtDailyConfig(version=0, enabled=False).editable_config()
 DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG = RealtimeEtfRtMinConfig(version=0, enabled=False).editable_config()
 
 
@@ -136,6 +138,7 @@ def build_default_realtime_runtime_config() -> RealtimeRuntimeConfig:
         daily_config=deepcopy(DEFAULT_STOCK_RT_DAILY_RUNTIME_CONFIG),
         minute_config=deepcopy(DEFAULT_STOCK_RT_MIN_RUNTIME_CONFIG),
         etf_config=deepcopy(DEFAULT_ETF_RT_DAILY_RUNTIME_CONFIG),
+        index_config=deepcopy(DEFAULT_INDEX_RT_DAILY_RUNTIME_CONFIG),
         etf_min_config=deepcopy(DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG),
     )
 
@@ -203,6 +206,12 @@ def _build_seed_items(config: RealtimeRuntimeConfig) -> tuple[RealtimeRuntimeCon
             status="create",
             runtime_config_json=config.etf_rt_min.editable_config(),
         ),
+        RealtimeRuntimeConfigSeedItem(
+            object_key=INDEX_RT_DAILY_OBJECT_KEY,
+            object_kind=INDEX_RT_DAILY_CATALOG.object_kind,
+            status="create",
+            runtime_config_json=config.index_rt_daily.editable_config(),
+        ),
     )
 
 
@@ -244,5 +253,6 @@ def _validate_seed_runtime_config(config: RealtimeRuntimeConfig) -> None:
             "delta_stream_maxlen": config.etf_rt_daily.storage.delta_stream_maxlen,
             "source_timeout_seconds": config.etf_rt_daily.source_timeout_seconds,
         },
+        index_config=config.index_rt_daily.editable_config(),
         etf_min_config=config.etf_rt_min.editable_config(),
     )

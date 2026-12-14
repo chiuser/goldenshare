@@ -64,3 +64,17 @@ class StockRtMinSnapshotResponse(BaseModel):
     collection_status: str
     items: list[StockRtMinSnapshotItem]
     missing_ts_codes: list[str]
+
+
+class IndexRtDailyItem(BaseModel):
+    ts_code: str
+    name: str | None
+    trade_time: str
+    point: str
+    change_pct: str | None
+    stale: bool | None
+
+
+class IndexRtDailyResponse(BaseModel):
+    items: list[IndexRtDailyItem]
+    missing_ts_codes: list[str]

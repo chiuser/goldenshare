@@ -11,6 +11,12 @@ class RealtimeRedisKeys:
     def prefix(self) -> str:
         return f"rt:feed:{self.feed_key}"
 
+    def index_snapshot(self, ts_code: str) -> str:
+        return f"{self.prefix}:snapshot:{ts_code}"
+
+    def last_slot(self) -> str:
+        return f"{self.prefix}:last_slot"
+
     def current_batch(self) -> str:
         return f"{self.prefix}:current_batch"
 

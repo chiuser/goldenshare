@@ -119,7 +119,8 @@ class TushareHttpClient:
         return session
 
     def call_bounded(self, *, api_name, params, fields, maximum, timeout, check, tick, before_request,
-                     response_contract=None, child_pid_changed=None, etf_trade_date=None):
+                     response_contract=None, child_pid_changed=None, etf_trade_date=None,
+                     index_codes=None, timing=None, send_before=None):
         from src.foundation.clients.bounded_tushare_call import (
             call_bounded, BoundedTushareError, request_diagnostics, source_failure_message,
         )
@@ -127,7 +128,15 @@ class TushareHttpClient:
             ETF_RT_MIN_FIELDS, ETF_RT_MIN_PERIODS, ETF_RT_MIN_RESPONSE_CONTRACT, ETF_RT_MIN_SOURCE_API_NAME,
         )
 
-        if api_name == ETF_RT_MIN_SOURCE_API_NAME or response_contract == ETF_RT_MIN_RESPONSE_CONTRACT:
+        index_options = {}
+        if api_name == "rt_idx_k" or response_contract == "rt_idx_k/v1":
+            from src.foundation.clients.bounded_tushare_call import validate_index_request
+
+            fields = tuple(fields)
+            validate_index_request({"api_name": api_name, "params": params, "fields": ",".join(fields)},
+                                   response_contract, index_codes)
+            index_options = dict(index_codes=index_codes, timing=timing, send_before=send_before)
+        elif api_name == ETF_RT_MIN_SOURCE_API_NAME or response_contract == ETF_RT_MIN_RESPONSE_CONTRACT:
             from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 
             fields = tuple(fields)
@@ -170,7 +179,7 @@ class TushareHttpClient:
         try:
             result = call_bounded(base_url=self.base_url, payload={"api_name": api_name, "token": self.token,
                 "params": params, "fields": ",".join(fields)}, maximum=maximum, timeout=timeout, check=check, tick=tick,
-                response_contract=response_contract, **child_observer)
+                response_contract=response_contract, **child_observer, **index_options)
             if result[0] == 'rows':
                 return result[1]
             if result[0] in {'rate_limit', 'api_error'}:

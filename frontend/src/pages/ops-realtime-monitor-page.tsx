@@ -11,6 +11,7 @@ import type {
 import { formatDateTimeLabel } from "../shared/date-format";
 import { AlertBar } from "../shared/ui/alert-bar";
 import { OpsTable, OpsTableCell, OpsTableCellText, OpsTableHeaderCell } from "../shared/ui/ops-table";
+import { RealtimeIndexHealthSection } from "./realtime-index-health-section";
 import { SectionCard } from "../shared/ui/section-card";
 import { StatCard } from "../shared/ui/stat-card";
 import { StatusBadge } from "../shared/ui/status-badge";
@@ -77,7 +78,7 @@ export function OpsRealtimeMonitorPage() {
   return (
     <Stack gap="lg">
       <Text c="dimmed" size="sm">
-        这里监控实时行情流本身：collector 是否应当采集、Redis 当前批次是否可读、以及最近一次上游请求和写入是否正常。
+        查看采集时段、最近一次请求与写入，以及当前可以读取的行情。
       </Text>
 
       {dailyHealthQuery.isLoading || minuteHealthQuery.isLoading || etfHealthQuery.isLoading ? <Loader size="sm" /> : null}
@@ -100,6 +101,7 @@ export function OpsRealtimeMonitorPage() {
       {dailyHealth ? <DailyFeedSection health={dailyHealth} /> : null}
       {minuteHealth ? <MinuteFeedSection health={minuteHealth} /> : null}
       {etfHealth ? <EtfFeedSection health={etfHealth} /> : null}
+      <RealtimeIndexHealthSection />
     </Stack>
   );
 }

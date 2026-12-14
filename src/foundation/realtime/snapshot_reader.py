@@ -8,9 +8,11 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from src.foundation.realtime.config_catalog import INDEX_RT_DAILY_CATALOG
+from src.foundation.realtime.constants import INDEX_RT_DAILY_FEED_KEY
 from src.foundation.realtime.market_clock import RealtimeMarketClock
 from src.foundation.realtime.runtime_config import get_realtime_stock_rt_daily_config, get_realtime_stock_rt_min_config, normalize_stock_rt_min_freq
-from src.foundation.realtime.state_store import RealtimeFeedUnavailable, RealtimeStateStore
+from src.foundation.realtime.state_store import RealtimeFeedUnavailable, RealtimeStateStore, RealtimeStateStoreUnavailable
 
 
 CN_TIMEZONE = ZoneInfo("Asia/Shanghai")
@@ -46,6 +48,13 @@ class RealtimeSnapshotReadResult:
         return payload
 
 
+@dataclass(frozen=True, slots=True)
+class IndexSnapshotRead:
+    items: dict[str, dict]
+    health: dict
+    market_status: str
+
+
 class RealtimeSnapshotReader:
     def __init__(
         self,
@@ -55,6 +64,37 @@ class RealtimeSnapshotReader:
     ) -> None:
         self._store = store
         self._now_provider = now_provider or (lambda: datetime.now(CN_TIMEZONE))
+
+    def read_index_rt_daily_snapshot(self, session: Session, *, ts_codes: tuple[str, ...] | None) -> IndexSnapshotRead:
+        # Ops reads the universe actually loaded by the collector. Biz always supplies filtered codes.
+        try:
+            health = self._store.get_health(INDEX_RT_DAILY_FEED_KEY) or {}
+        except RealtimeStateStoreUnavailable:
+            if ts_codes is None:
+                raise
+            health = {}
+        codes = tuple(health.get("codes", ())) if ts_codes is None else ts_codes
+        rows = self._store.index_daily_store().read(codes) if codes else {}
+        now = self._now_provider().astimezone(CN_TIMEZONE)
+        market = RealtimeMarketClock().resolve(
+            session, exchange=INDEX_RT_DAILY_CATALOG.exchange,
+            collection_sessions=INDEX_RT_DAILY_CATALOG.collection_sessions, now=now,
+        )
+        threshold = health.get("stale_after_seconds")
+        items = {}
+        for code in codes:
+            row = rows.get(code)
+            if not row or row["trade_date"] != now.date().isoformat():
+                continue
+            stale = None
+            if market.collection_status == "open":
+                if health.get("enabled") is False or health.get("thread_running") is False:
+                    stale = True
+                elif threshold is not None:
+                    stamp = datetime.fromisoformat(row["trade_time"]).replace(tzinfo=CN_TIMEZONE)
+                    stale = (now - stamp).total_seconds() > threshold
+            items[code] = {**row, "stale": stale}
+        return IndexSnapshotRead(items, health, market.collection_status)
 
     def read_stock_rt_daily_snapshot(self, session: Session, *, ts_codes: Sequence[str]) -> RealtimeSnapshotReadResult:
         config = get_realtime_stock_rt_daily_config(session)

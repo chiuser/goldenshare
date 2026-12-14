@@ -4,11 +4,11 @@
 
 ## 1. 页面职责
 
-`/ops/v21/realtime` 展示股票实时日线、股票实时分钟、ETF 实时日线三组采集健康：运行状态、Redis 当前批次、源请求、错误及事件指标。它不是离线数据集 freshness、入库完整性或 TaskRun 页面，不提供手动同步、停止任务或直接触发采集。
+`/ops/v21/realtime` 展示股票实时日线、股票实时分钟和 ETF 实时日线三组批次健康。2026-12-14 本地增加独立的指数实时日线区块，尚未部署。它不是离线数据集 freshness、入库完整性或 TaskRun 页面，不提供手动同步、停止任务或直接触发采集。
 
 改配置与受控重启使用独立的[实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)。页面不直接调用 Tushare，不连接 Redis，不调用 Biz 行情快照 API，不自行推导交易时段、stale、feed key 或分钟频率清单。
 
-## 2. 三组接口与轮询
+## 2. 四组接口与轮询
 
 全部是管理员 GET 接口，路由见 [realtime.py](/Users/congming/github/goldenshare/src/ops/api/realtime.py)。
 
@@ -17,16 +17,19 @@
 | 股票实时日线 | `/api/v1/ops/realtime/stock-rt-daily/health` | 当前批次、股票快照数、请求与事件指标 |
 | 股票实时分钟 | `/api/v1/ops/realtime/stock-rt-min/health` | `items` 逐频率展示，`configured_freqs/supported_freqs` 区分配置和支持范围 |
 | ETF 实时日线 | `/api/v1/ops/realtime/etf-rt-daily/health` | 源批次数量、ETF Basic 当前可请求集合命中、请求段与无效行 |
+| 指数实时日线 | `/api/v1/ops/realtime/index-rt-daily/health` | 当日逐只行情时间和延迟、线程最近状态、名单及版本、当轮请求和最后失败 |
 
-页面首次分别读取三个接口，分钟请求不附加 `freq`；接口本身支持按频率查询，但页面使用后端返回的完整 items。分组独立加载，某组失败不隐藏另两组。
+页面首次分别读取四个接口，分钟请求不附加 `freq`；接口本身支持按频率查询，但页面使用后端返回的完整 items。分组独立加载，某组失败不隐藏其他组。
 
-定时刷新由每组响应的 `page_polling_enabled` 控制：交易日采集窗口内且对应对象启用才开启；分钟还要求请求频率与配置频率有交集。后端当前建议间隔为 60 秒，前端按 `max(10, recommended_poll_interval_seconds || 60)` 秒设置刷新。为 false 时停止定时轮询；不要把它解释成禁止首次读取或其他查询库触发的重新获取。
+定时刷新由每组响应的 `page_polling_enabled` 控制：交易日采集窗口内且对应对象启用才开启；分钟还要求请求频率与配置频率有交集。后端当前建议间隔为 60 秒，原三组按 `max(10, recommended_poll_interval_seconds || 60)` 秒设置刷新。指数区块直接使用服务端建议间隔。为 false 时停止定时轮询；不要把它解释成禁止首次读取或其他查询库触发的重新获取。
 
 这只是页面刷新间隔，不是 collector 的采集间隔。collector 间隔、限速、stale、TTL 和保留批次来自运行配置，不把旧稿中的 6/60 秒、72 小时、3 批或示例行数当成当前生产值。交易日历与时段由服务端解析，前端不设置自己的开收盘定时器。
 
 ## 3. 健康状态如何理解
 
-实现见 [RealtimeFeedHealthQueryService](/Users/congming/github/goldenshare/src/ops/queries/realtime_feed_health_query_service.py)。以下为当前 `_resolve_status` 分支顺序；Redis 异常等外层分支另述。
+[指数区块](/Users/congming/github/goldenshare/frontend/src/pages/realtime-index-health-section.tsx)从运行摘要取得名单与活动时间，按名单读当日行情键。上次报告的线程状态与请求次数以统计时刻为准，不能用来证明当前进程仍存活。每个指数独立标记延迟。本轮仅回九只时，当天仍可能可读十只。摘要缺失显示未知，Redis 读取失败返回 503。配置是否应用另查配置中心。详见[指数实时日线低层设计 §6](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。
+
+下文批次指标、状态优先级和异常处理只适用于原三组。实现见 [RealtimeFeedHealthQueryService](/Users/congming/github/goldenshare/src/ops/queries/realtime_feed_health_query_service.py)。以下为当前 `_resolve_status` 分支顺序；Redis 异常等外层分支另述。
 
 | 判定条件 | status | 含义 |
 | --- | --- | --- |
@@ -65,8 +68,8 @@ Redis 当前批次不是历史库，也不代表离线表已入库。批次发�
 
 ## 5. 验证入口与文档边界
 
-- 页面：[ops-realtime-monitor-page.tsx](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-monitor-page.tsx)；测试：[ops-realtime-monitor-page.test.tsx](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-monitor-page.test.tsx)，覆盖三组展示、分组失败隔离及只调用 Ops health 的边界。
+- 页面：[ops-realtime-monitor-page.tsx](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-monitor-page.tsx)；测试：[ops-realtime-monitor-page.test.tsx](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-monitor-page.test.tsx)，覆盖四组展示、分组失败隔离及只调用 Ops health 的边界。
 - 后端：[tests/web/test_realtime_api.py](/Users/congming/github/goldenshare/tests/web/test_realtime_api.py)，结合 health 查询/schema 检查交易时段、停用、空批次、Redis 异常、stale/degraded、频率及 ETF 命中字段。
-- 文档治理只运行完整性、链接和静态对账；未连接生产、未运行 collector、未进行页面构建或浏览器验收，不宣称当前生产状态正常。
+- 2026-09-09 文档治理只运行完整性、链接和静态对账；未连接生产、未运行 collector、未进行页面构建或浏览器验收，不宣称当前生产状态正常。
 
 原 HTML 的展示要求归入 §1–4；过时 API 清单、固定指标和视觉样式不再保留。旧全文可从合并前提交 `ac8b3abd` 追溯，[逐文件去向](/Users/congming/github/goldenshare/docs/governance/docs-information-architecture-v1.md#ops-realtime-consolidation-20260909)见治理记录。

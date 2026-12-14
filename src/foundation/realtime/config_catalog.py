@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from src.foundation.realtime.constants import (
+    INDEX_RT_DAILY_FEED_KEY,
+    INDEX_RT_DAILY_SOURCE_API_NAME,
     ETF_RT_DAILY_DISPLAY_NAME,
     ETF_RT_DAILY_FEED_KEY,
     ETF_RT_DAILY_SOURCE_API_NAME,
@@ -43,6 +45,22 @@ class RealtimeConfigCatalogEntry:
     feed_key: str | None = None
     feed_key_prefix: str | None = None
     request_segments: tuple[dict[str, str], ...] = ()
+
+
+INDEX_RT_DAILY_OBJECT_KEY = "index_rt_daily"
+INDEX_RT_DAILY_POLL_SECONDS = 3
+INDEX_RT_DAILY_TTL_SECONDS = 24 * 60 * 60
+INDEX_RT_DAILY_MAX_CALLS = 50
+INDEX_RT_DAILY_CATALOG = RealtimeConfigCatalogEntry(
+    object_key=INDEX_RT_DAILY_OBJECT_KEY,
+    object_kind="collector_feed",
+    display_name="指数实时日线",
+    source_api_name=INDEX_RT_DAILY_SOURCE_API_NAME,
+    exchange=STOCK_RT_EXCHANGE,
+    collection_sessions=STOCK_RT_COLLECTION_SESSIONS,
+    ts_code_pattern="",
+    feed_key=INDEX_RT_DAILY_FEED_KEY,
+)
 
 
 STOCK_RT_DAILY_CATALOG = RealtimeConfigCatalogEntry(

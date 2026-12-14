@@ -14,7 +14,7 @@
 - 业务请求不触发这三个 feed 的源请求。所谓“只读 Redis”仅指行情事实来源：配置、交易日历、ETF 资格等仍可能读 DB。
 - 股票分钟的每个频率有独立 feed、批次和健康状态；不能覆盖日线 feed，也不能把五频率混成一个快照身份。
 - WebSocket、tick、长期归档和[单股当日分时](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-intraday-minutes-on-demand-plan-v1.md)不在本文批次链路内。ETF 日线见[ETF 维护说明](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md)。[ETF 实时分钟](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-minute-stream-plan-v1.md)已接入统一采集器，使用独立的分钟存储。
-- [首页十大指数实时日线方案](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md)和[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)拟在同一服务内独立调度，每个指数只保存当天最新日线。业务口径已确认，尚未接入。下文股票批次、事件流、保留数量和按批次判断延迟的规则不适用于该设计。
+- [首页十大指数实时日线方案](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md)和[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)已在本地实现同一服务内的独立线程，每个指数只保存当天最新日线。默认关闭，尚未部署或启用。下文股票批次、事件流、保留数量和按批次判断延迟的规则不适用于该设计。
 
 ## 2. 当前实现入口
 
@@ -25,6 +25,7 @@
 | 调度 | `src/foundation/realtime/collector_service.py`：RealtimeCollectorService |
 | 股票采集 | `src/foundation/realtime/stock_rt_daily.py`、`stock_rt_min.py` |
 | ETF 采集 | `src/foundation/realtime/etf_rt_daily.py`、`etf_rt_min_collector.py` |
+| 指数实时日线 | `src/foundation/realtime/index_rt_daily_collector.py`、`index_rt_daily.py`、`index_rt_daily_store.py` |
 | 配置事实与校验 | `src/foundation/realtime/config_catalog.py`、`runtime_config.py` |
 | 批次发布/读取 | `src/foundation/realtime/state_store.py`、`snapshot_reader.py` |
 | 采集时钟 | `src/foundation/realtime/market_clock.py` |
@@ -80,7 +81,7 @@ Tushare 客户端还存在按 api_name 共享的进程内限速器和 transport 
 
 可编辑运行配置来自 `foundation.realtime_runtime_config`；catalog 锁定源 API、feed 身份、通配符和市场时段。旧 Settings/env 不再承载 feed 启停与轮询配置。连接地址、认证等基础环境配置不是被一并删除的对象。
 
-配置发布和受控重启见配置中心说明。股票日线、股票分钟、ETF 日线和 ETF 分钟的[初始化模板](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)均默认关闭。已发布值和采集器实际采用的版本须分别核对。
+配置发布和受控重启见配置中心说明。股票日线、股票分钟、ETF 日线、ETF 分钟和指数日线的[初始化模板](/Users/congming/github/goldenshare/src/foundation/realtime/runtime_config_seed_service.py)均默认关闭。已发布值和采集器实际采用的版本须分别核对。
 
 当前配置校验包括正整数、stale_after_seconds >= poll_interval_seconds、请求预算足以覆盖频率/分段数；没有“lease >= 3 倍 poll”或“stale >= 2 倍 poll”的通用校验。lease/source timeout 的运行安全仍需按实际耗时评估，不能把草案倍数冒充现行门禁。
 
@@ -127,7 +128,7 @@ batch snapshot/index/meta 默认 TTL 259200 秒，且只留最近 3 批；curren
 - 已支持频率不等于 enabled_freqs；读接口按支持范围和可读批次判断，不用禁用开关自动删除旧快照。
 - 批次或 meta 不存在为 503 REALTIME_FEED_UNAVAILABLE；Redis 不可读为 503 REALTIME_STATE_UNAVAILABLE；单只未命中通过 missing_ts_codes 返回。
 - 响应包含 feed_key、batch_id、received_at、published_at、stale、stale_after_seconds、collection_status、items、missing_ts_codes；分钟额外 freq。数值行情字段保持字符串/空值，具体字段见 schema。
-- Ops health 三组接口、状态优先级、collector_running 推导、ETF Basic 数量与配置失效处理只在[监控说明](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)维护。
+- Ops health 四组接口、状态优先级、collector_running 推导、ETF Basic 数量与配置失效处理只在[监控说明](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)维护。
 - 页面首次取 health，再按 page_polling_enabled/recommended_poll_interval_seconds 局部轮询；不显示 TaskRun/freshness，不手动同步，不整页刷新。
 
 ## 7. 维护与回归

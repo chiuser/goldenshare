@@ -1,6 +1,6 @@
 # 财势乾坤首页十大指数实时日线接入方案 v1
 
-2026-12-14 · Prod · **业务口径已确认，技术设计待评审，尚未开发、部署或启用。**
+2026-12-14 · Prod · **M1–M4 已完成本地开发与分阶段审计。真实交易窗口和生产环境尚未验收，未部署、未启用。**
 
 [低层设计与验收用例](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md) · [实时行情公共链路](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md) · [实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)
 
@@ -64,7 +64,7 @@ Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只
 
 1. **调度分开。** 在原服务内给指数单独的定时循环和会话，股票、ETF 仍走原循环。以上午和下午各自开市时刻为起点安排请求。上次还在进行就跳过错过的时刻，不排队、不追补。每 3 秒指计划发起间隔，不承诺每 3 秒源站一定产生新点位。
 2. **每个指数独立保存。** 现有[股票发布逻辑](/Users/congming/github/goldenshare/src/foundation/realtime/state_store.py)会切换当前批次并清理旧批次。若一轮只返回 9 个指数，直接按新批次读会丢掉第 10 个指数今天已有的行情。新设计只替换收到有效更新的指数，漏回的保留原时间和剩余有效期。较早行情不覆盖较新行情。
-3. **查询只读。** 拟新增 `GET /api/v1/realtime/index-rt-daily?ts_codes=000001.SH,899050.BJ`。每个指数用同一行的现价和昨收计算涨跌幅。过期、跨日或未覆盖代码列在 `missing_ts_codes`。Redis 不可用显式报错，不请求 Tushare 或回退盘后表。
+3. **查询只读。** 本地实现 `GET /api/v1/realtime/index-rt-daily?ts_codes=000001.SH,899050.BJ`。每个指数用同一行的现价和昨收计算涨跌幅。过期、跨日或未覆盖代码列在 `missing_ts_codes`。Redis 不可用显式报错，不请求 Tushare 或回退盘后表。
 4. **运营可核实。** 增加 `index_rt_daily` 配置，默认关闭。发布后沿用现有受控重启。分别显示配置是否应用、最近请求是否成功、每个指数的实际行情时间。采集进程在运行不代表 10 个指数都在更新。
 
 ## 4. 调用量、存储与异常
@@ -90,4 +90,4 @@ Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只
 | M4 配置与监控 | 接入运营配置中心、版本核对及采集状态展示。 | 默认关闭、发布、重启待生效、已生效与运行异常可区分。原四个配置和既有健康查询继续可用。 |
 | M5 生产发布 | 获授权后先补关闭配置，核对无误再部署，启用独立执行。 | 盘中按同一代码和行情时间核对源、Redis、API，记录真实请求间隔、漏次与 ETF 分钟运行情况。 |
 
-实施位置、失败处理、预算和反例见[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。技术评审、开发、真实采样、部署和正式启用各自保留边界。当前只交付文档。
+实施位置、失败处理、预算和反例见[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。技术评审、开发、真实采样、部署和正式启用各自保留边界。本地实现、盘中实测和上线结论分别记录在低层设计 §8.1。

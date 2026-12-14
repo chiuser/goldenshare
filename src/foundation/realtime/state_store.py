@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from src.foundation.realtime.redis_keys import RealtimeRedisKeys
 
 if TYPE_CHECKING:
+    from src.foundation.realtime.index_rt_daily_store import IndexDailyStore, MemoryIndexDailyStore
     from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
 
 
@@ -27,6 +28,9 @@ class RealtimePublishResult:
 
 
 class RealtimeStateStore(Protocol):
+    def index_daily_store(self) -> IndexDailyStore | MemoryIndexDailyStore:
+        ...
+
     def ping(self) -> bool:
         ...
 
@@ -88,6 +92,11 @@ class RealtimeStateStore(Protocol):
 class RedisRealtimeStateStore:
     def __init__(self, client: Any) -> None:
         self._client = client
+
+    def index_daily_store(self) -> IndexDailyStore:
+        from src.foundation.realtime.index_rt_daily_store import IndexDailyStore
+
+        return IndexDailyStore(self._client)
 
     def etf_minute_store(self) -> EtfMinuteStore:
         from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
@@ -281,6 +290,12 @@ class InMemoryRealtimeStateStore:
         self.delta_stream_ids: dict[str, str] = {}
         self.leases: dict[str, tuple[str, float]] = {}
         self._event_index = 0
+        from src.foundation.realtime.index_rt_daily_store import MemoryIndexDailyStore
+
+        self._index_store = MemoryIndexDailyStore()
+
+    def index_daily_store(self) -> MemoryIndexDailyStore:
+        return self._index_store
 
     def ping(self) -> bool:
         return True
@@ -394,6 +409,9 @@ class InMemoryRealtimeStateStore:
 class UnavailableRealtimeStateStore:
     def __init__(self, reason: str) -> None:
         self.reason = reason
+
+    def index_daily_store(self) -> IndexDailyStore:
+        raise RealtimeStateStoreUnavailable(self.reason)
 
     def ping(self) -> bool:
         raise RealtimeStateStoreUnavailable(self.reason)

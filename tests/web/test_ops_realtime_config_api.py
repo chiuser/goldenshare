@@ -53,7 +53,7 @@ def test_realtime_config_list_and_detail_return_field_metadata(app_client, user_
     list_response = app_client.get("/api/v1/ops/realtime/config/objects", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()
-    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min"]
+    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min", "index_rt_daily"]
     assert list_payload["items"][0]["apply_state"]["status"] == "unknown"
     assert list_payload["items"][0]["apply_state"]["restart_pending"] is None
 
@@ -418,3 +418,85 @@ def test_realtime_config_restart_collector_returns_failed_on_systemctl_error(app
     assert payload["status"] == "failed"
     assert payload["active"] is False
     assert payload["message"] == "not allowed"
+
+
+def test_index_disabled_publish_revision_restart_and_lock(app_client, user_factory, db_session):
+    headers = _login_headers(app_client, user_factory)
+    store = InMemoryRealtimeStateStore()
+    app.dependency_overrides[get_realtime_state_store] = lambda: store
+    path = "/api/v1/ops/realtime/config/objects/index_rt_daily"
+    detail = _get_detail(app_client, headers, "index_rt_daily")
+    assert detail["display_name"] == "指数实时日线" and detail["version"] == 1
+    draft = detail["effective_config"]
+    assert draft == {"enabled": False, "max_response_bytes": None, "lease_ttl_seconds": None,
+                     "source_timeout_seconds": None, "stale_after_seconds": None}
+    locked = detail["locked_config"]
+    assert locked["max_calls_per_minute"] == 50 and locked["poll_interval_seconds"] == 3
+    assert locked["snapshot_ttl_seconds"] == 86400 and locked["source_api_name"] == "rt_idx_k"
+    assert "首页主要指数" in locked["universe_source"] and "ts_codes" not in locked
+    for change in ({"enabled": True}, {"lease_ttl_seconds": False}, {"source_timeout_seconds": 0},
+                   {"max_response_bytes": -1}, {"stale_after_seconds": 1.2}, {"poll_interval_seconds": 4}):
+        result = app_client.post(path + "/validate", headers=headers, json={"runtime_config": draft | change})
+        assert result.status_code == 200 and not result.json()["valid"]
+    assert not app_client.post(path + "/validate", headers=headers, json={"runtime_config": {"enabled": False}}).json()["valid"]
+    valid = dict(enabled=True, source_timeout_seconds=3, max_response_bytes=4000,
+                 stale_after_seconds=5, lease_ttl_seconds=8)
+    validation = app_client.post(path + "/validate", headers=headers, json={"runtime_config": valid}).json()
+    assert validation["valid"] and validation["impact"]["affected_feeds"] == ["tushare_rt_idx_k"]
+    state = {"objects": {"index_rt_daily": {"version": 1}}, "collector_id": "test"}
+    store.set_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, state)
+    body = {"version": 1, "runtime_config": valid}
+    response = app_client.put(path, headers=headers, json=body)
+    assert response.json()["apply_state"]["status"] == "pending_restart"
+    assert app_client.put(path, headers=headers, json=body).status_code == 409
+    state["objects"]["index_rt_daily"]["version"] = 2
+    store.set_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, state)
+    unchanged = app_client.put(path, headers=headers, json={**body, "version": 2}).json()
+    assert unchanged["version"] == 2 and unchanged["apply_state"]["status"] == "applied"
+    assert app_client.get(path + "/revisions", headers=headers).json()["total"] == 1
+    assert app_client.get("/api/v1/ops/realtime/index-rt-daily/health", headers=headers).json()["thread_running"] is None
+    for key in ("stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min"):
+        assert db_session.get(RealtimeRuntimeConfigRecord, key).version == 1
+
+
+def test_index_health_today_versus_last_response(app_client, user_factory, trade_calendar_factory, monkeypatch):
+    from src.foundation.realtime.state_store import UnavailableRealtimeStateStore
+    from src.ops.queries import realtime_feed_health_query_service
+    from tests.test_realtime_index_rt_daily_collector import collector
+    from tests.test_realtime_index_rt_daily_source import CODES, sample_rows
+    from tests.test_realtime_index_rt_daily_store import AT
+    from datetime import timedelta
+
+    path = "/api/v1/ops/realtime/index-rt-daily/health"
+    headers = _login_headers(app_client, user_factory)
+    user = _login_headers(app_client, user_factory, username="staff", is_admin=False)
+    assert app_client.get(path, headers=user).status_code == 403
+    assert app_client.get("/api/v1/ops/realtime/config/objects/index_rt_daily", headers=user).status_code == 403
+    obj = collector()
+    obj.health.update(codes=list(CODES), universe_version="test", thread_running=True)
+    app.dependency_overrides[get_realtime_state_store] = lambda: obj.store
+    trade_calendar_factory(exchange="SSE", trade_date=AT.date(), is_open=True)
+    now = AT + timedelta(seconds=3)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(realtime_feed_health_query_service, "datetime", Clock)
+    obj.run_slot(AT)
+    obj.now = lambda: now
+    obj.client.call_bounded.return_value = [row for row in sample_rows() if row["ts_code"] != "899050.BJ"]
+    obj.run_slot(now)
+    health = app_client.get(path, headers=headers).json()
+    assert health["readable_count"] == health["target_count"] == 10
+    assert health["fetched_rows"] == health["valid_count"] == 9 and health["updated_count"] == 0
+    assert health["missing_codes"] == ["899050.BJ"] and health["items"][7]["trade_time"]
+    assert health["universe_version"] == "test" and health["collection_status"] == "open"
+    assert health["page_polling_enabled"] and health["recommended_poll_interval_seconds"] == 60
+    assert obj.client.call_bounded.call_count == 2
+    now = now.replace(hour=16)
+    closed = app_client.get(path, headers=headers).json()
+    assert not closed["page_polling_enabled"] and all(i["stale"] is None for i in closed["items"])
+    app.dependency_overrides[get_realtime_state_store] = lambda: UnavailableRealtimeStateStore("sensitive")
+    assert app_client.get(path, headers=headers).status_code == 503

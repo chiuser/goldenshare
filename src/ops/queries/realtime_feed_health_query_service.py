@@ -10,6 +10,7 @@ from src.foundation.dao.etf_basic_dao import EtfBasicDAO
 from src.foundation.realtime import (
     STOCK_RT_MIN_ALLOWED_FREQS,
     RealtimeMarketClock,
+    RealtimeSnapshotReader,
     RealtimeStateStore,
     RealtimeStateStoreUnavailable,
     get_realtime_etf_rt_daily_config,
@@ -17,7 +18,10 @@ from src.foundation.realtime import (
     get_realtime_stock_rt_min_config,
     normalize_stock_rt_min_freq,
 )
+from src.foundation.realtime.config_catalog import INDEX_RT_DAILY_MAX_CALLS
 from src.ops.schemas.realtime import (
+    OpsRealtimeIndexHealthResponse,
+    OpsRealtimeIndexItem,
     OpsRealtimeEtfRtDailyHealthResponse,
     OpsRealtimeStockRtDailyHealthResponse,
     OpsRealtimeStockRtMinHealthItem,
@@ -45,6 +49,39 @@ class RealtimeFeedHealthQueryService:
     ) -> None:
         self._store = store
         self._now_provider = now_provider or (lambda: datetime.now(CN_TIMEZONE))
+
+    def build_index_rt_daily_health(self, session: Session) -> OpsRealtimeIndexHealthResponse:
+        snapshot = RealtimeSnapshotReader(store=self._store, now_provider=self._now_provider).read_index_rt_daily_snapshot(
+            session, ts_codes=None,
+        )
+        health = snapshot.health
+        enabled = health.get("enabled")
+        status = health.get("collection_status", "unknown")
+        if status in ("open", "idle", "market_closed"):
+            status = snapshot.market_status
+        codes = health.get("codes", [])
+        items = []
+        for code in codes:
+            row = snapshot.items.get(code, {})
+            items.append(OpsRealtimeIndexItem(ts_code=code, trade_time=row.get("trade_time"), stale=row.get("stale")))
+        return OpsRealtimeIndexHealthResponse(
+            enabled=enabled, collection_status=status, collector_id=health.get("collector_id"),
+            thread_running=health.get("thread_running"), activity_at=health.get("activity_at"),
+            universe_version=health.get("universe_version"), applied_version=health.get("applied_version"),
+            scheduled_at=health.get("scheduled_at"), claimed=health.get("claimed"), attempt=health.get("attempt"),
+            request_at=health.get("request_at"), response_at=health.get("response_at"),
+            request_ms=health.get("request_ms"), last_write_at=health.get("last_write_at"),
+            last_error=health.get("last_error"), skipped_slots=health.get("skipped_slots"),
+            last_failure=health.get("last_failure"), last_failure_at=health.get("last_failure_at"),
+            unknown_attempts=health.get("unknown_attempts"), calls_last_minute=health.get("calls_last_minute"),
+            max_calls_per_minute=INDEX_RT_DAILY_MAX_CALLS, target_count=len(codes), fetched_rows=health.get("fetched_rows"),
+            valid_count=health.get("valid_count"), updated_count=health.get("updated_count"),
+            invalid_rows=health.get("invalid_rows"), unexpected_rows=health.get("unexpected_rows"),
+            readable_count=len(snapshot.items), missing_codes=health.get("missing_codes", []),
+            abnormal_codes=health.get("abnormal_codes", []), unknown_codes=health.get("unknown_codes", []),
+            items=items, page_polling_enabled=bool(enabled and snapshot.market_status == "open"),
+            recommended_poll_interval_seconds=OPS_HEALTH_POLL_INTERVAL_SECONDS,
+        )
 
     def build_stock_rt_daily_health(self, session: Session) -> OpsRealtimeStockRtDailyHealthResponse:
         config = get_realtime_stock_rt_daily_config(session)

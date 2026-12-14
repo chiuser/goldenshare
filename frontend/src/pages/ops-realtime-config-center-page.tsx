@@ -496,7 +496,7 @@ function ViewModePanel({
   return (
     <Stack gap="lg">
       <AlertBar tone="info" title="当前为查看态">
-        这里仅展示后端已经发布生效的配置事实；校验结果、发布影响和草稿差异只会在编辑态展示。
+        这里展示已发布配置。请核对采集器已应用的版本，再到实时流监控查看运行情况。
       </AlertBar>
       <ApplyStatePanel
         detail={detail}
@@ -506,7 +506,7 @@ function ViewModePanel({
       />
       <Grid>
         <Grid.Col span={{ base: 12, md: 6 }}>
-          <ConfigValueList title="有效配置" values={detail.effective_config} fields={detail.fields} />
+          <ConfigValueList title="已发布配置" values={detail.effective_config} fields={detail.fields} />
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 6 }}>
           <ConfigValueList title="锁定配置" values={detail.locked_config} fields={detail.fields} locked />
@@ -690,7 +690,7 @@ function ConfigValueList({
   const entries = Object.entries(values);
   const fieldLabelByKey = labelMapFromFields(fields);
   return (
-    <SectionCard title={title} description={locked ? "锁定配置只展示，不进入发布草稿。" : "有效配置来自当前已发布配置。"}>
+    <SectionCard title={title} description={locked ? "锁定配置只展示，不进入发布草稿。" : "发布后需要重启采集器才能应用。"}>
       <Stack gap="sm">
         {entries.length === 0 ? (
           <Text c="dimmed" size="sm">暂无配置项。</Text>

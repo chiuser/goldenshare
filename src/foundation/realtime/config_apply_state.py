@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from src.foundation.realtime.config_catalog import ETF_RT_MIN_OBJECT_KEY
+from src.foundation.realtime.config_catalog import ETF_RT_MIN_OBJECT_KEY, INDEX_RT_DAILY_OBJECT_KEY
 from src.foundation.realtime.runtime_config import RealtimeRuntimeConfig
 
 
@@ -32,5 +32,6 @@ def build_realtime_config_apply_state(
                 "version": config.etf_rt_daily.version,
             },
             ETF_RT_MIN_OBJECT_KEY: {"version": config.etf_rt_min.version},
+            INDEX_RT_DAILY_OBJECT_KEY: {"version": config.index_rt_daily.version},
         },
     }
