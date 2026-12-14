@@ -246,21 +246,15 @@ def test_older_disabled_preserves_the_original_scheduled_scope(january):
     assert "older_review" not in data and "older_review" not in attempt
 
 
-def test_older_scope_is_separate_and_only_new_scheduled_plans_can_claim_it(january, monkeypatch):
+def test_older_scope_is_separate_and_only_new_scheduled_plans_can_claim_it(january, case, monkeypatch):
     run, instance, root, _, calls = january
     monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
-    finish = tracking.RevisionTracking.finish
-    order = []
-
-    def observe(state):
-        # At the boundary before the signed summary, without doing step 2's comparisons.
-        order.extend([*calls, *state.older_review_dates()])
-        return finish(state)
-
-    monkeypatch.setattr(tracking.RevisionTracking, "finish", observe)
+    for day in NOVEMBER[:2]:
+        samples.files(case["lake"], day, samples.NEW, samples.NEW)
+    instance.add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, NOVEMBER[:2])
     first = run(JAN4, tags=SCHEDULED)
     assert first.success
-    assert order == [DEC31, FIRST, "2026-11-02", "2026-11-03"]
+    assert calls == [DEC31, FIRST, "2026-11-02", "2026-11-03"]
     data = summary(instance, first)
     attempt = json.loads((root / first.run_id / "attempt.json").read_bytes())
     plan = attempt["older_review"]
@@ -271,15 +265,70 @@ def test_older_scope_is_separate_and_only_new_scheduled_plans_can_claim_it(janua
     assert set(attempt["work"]) == set(data["days"]) == {DEC31, FIRST}
     assert not set(NOVEMBER[:2]).intersection(data["pending"])
     assert set(data["retained"]) == {"2026-11-19", "2026-11-20"}
-    # Step 1 only reserves dates. It cannot run them through the normal repair writer.
-    assert calls == [DEC31, FIRST]
-    assert data["older_review"]["days"] == {}
+    assert set(data["older_review"]["days"]) == set(NOVEMBER[:2])
+    assert data["older_review"]["remaining"] == NOVEMBER[2:]
+    assert data["older_review"]["last_run"]["requests"] == 2
+    assert not any((root / first.run_id / t).exists() for t in NOVEMBER[:2])
     assert data["older_review"]["scope"] == {"run_id": first.run_id, "sha256": data["attempt_sha256"]}
     for repeat in (run(JAN4, tags=SCHEDULED), run(JAN4, target_date=FIRST)):
         assert repeat.success
         scope = json.loads((root / repeat.run_id / "attempt.json").read_bytes())
         assert "older_review" not in scope
         assert summary(instance, repeat)["older_review"] == data["older_review"]
+
+
+def test_older_never_publishes_even_when_regular_work_repairs(january, case, monkeypatch):
+    run, instance, root, _, calls = january
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    for day in (DEC31, *NOVEMBER[:2]):
+        samples.files(case["lake"], day, samples.OLD, samples.OLD)
+    instance.add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, NOVEMBER[:2])
+    before = [samples.identities(case, day) for day in NOVEMBER[:2]]
+    prepared = []
+    prepare = samples.history.prepare_history_refresh
+
+    def record_preparation(**kwargs):
+        prepared.append(kwargs["start"])
+        return prepare(**kwargs)
+
+    monkeypatch.setattr(samples.history, "prepare_history_refresh", record_preparation)
+    result = run(JAN4, tags=SCHEDULED)
+    assert result.success and calls == [DEC31, DEC31, FIRST, *NOVEMBER[:2]]
+    assert prepared == [DEC31, FIRST]
+    assert samples.rows(samples.silver_adj_factor_path(case["lake"], DEC31)) == samples.NEW
+    assert before == [samples.identities(case, day) for day in NOVEMBER[:2]]
+    data = summary(instance, result)
+    assert data["days"][DEC31]["latest_status"] == "same"
+    for day in NOVEMBER[:2]:
+        assert data["older_review"]["days"][day]["counts"]["value"] == 1
+        assert samples.rows(samples.raw_adj_factor_path(case["lake"], day)) == samples.OLD
+        assert samples.rows(samples.silver_adj_factor_path(case["lake"], day)) == samples.OLD
+        folder = root / result.run_id / "older_review" / day
+        assert {p.name for p in folder.iterdir()} == {"receipt.json", "differences.parquet"}
+
+
+def test_older_failed_source_is_separate_and_only_unfinished_dates_repeat(january, case, monkeypatch):
+    run, instance, root, responses, calls = january
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    for day in [JAN4, SECOND, *NOVEMBER[:3]]:
+        samples.files(case["lake"], day, samples.NEW, samples.NEW)
+    instance.add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, [JAN4, *NOVEMBER[:3]])
+    responses[NOVEMBER[0]] = [RuntimeError("private transport detail")]
+    first = run(JAN4, tags=SCHEDULED)
+    data = summary(instance, first)
+    assert first.success and calls == [DEC31, FIRST, *NOVEMBER[:2]]
+    assert not set(NOVEMBER[:2]).intersection(data["pending"])
+    older = data["older_review"]
+    assert set(older["days"]) == {NOVEMBER[1]} and older["last_run"]["requests"] == 2
+    assert older["incomplete"][NOVEMBER[0]]["reason"] == "RuntimeError"
+    path = root / first.run_id / "older_review" / NOVEMBER[0] / "receipt.json"
+    assert "private transport detail" not in path.read_text() + json.dumps(older)
+    calls.clear()
+    again = run("2027-01-05", tags=SCHEDULED)
+    assert again.success and calls == [JAN4, SECOND, NOVEMBER[0], NOVEMBER[2]]
+    after = summary(instance, again)["older_review"]
+    assert not after["incomplete"] and after["remaining"] == NOVEMBER[3:]
+    assert after["days"][NOVEMBER[1]] == older["days"][NOVEMBER[1]]
 
 
 def test_older_missing_november_day_does_not_fail_january_regular_pair(january, case, monkeypatch):

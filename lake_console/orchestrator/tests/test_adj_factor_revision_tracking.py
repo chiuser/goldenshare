@@ -2,12 +2,16 @@
 
 import hashlib
 import json
+import logging
 from datetime import date
+from types import SimpleNamespace
 
 import dagster as dg
 import duckdb
 import pytest
 
+from orchestrator.defs import adj_factor_revision_older as older
+from orchestrator.defs import adj_factor_revision_tracking as tracking
 from orchestrator.defs.jobs.adj_factor_revision import raw_adj_factor_revision_audit_job
 from orchestrator.defs.resources import LakeRootResource, TushareResource, TushareResult
 from orchestrator.defs.stock_factor_price_checks import ADJ_FACTOR_PARTITION_SET
@@ -516,3 +520,172 @@ def test_cancellation_between_pages_cannot_close_existing_items(audit, monkeypat
     assert final["pending"][RECENT]["items"] == previous["pending"][RECENT]["items"]
     assert final["pending"][RECENT]["count"] is None
     assert final["pending"][RECENT]["problems"]["interrupted"]["run_id"] == interrupted.run_id
+
+
+def older_run(case, day=OLDER):
+    # §30.11.3: stand in for completed ordinary work and DG cancel polling only.
+    # Actual signed DG events and schedule selection are covered in the schedule suite.
+    ctx = SimpleNamespace(instance=None, job_name="audit", run_id=case["run_id"], op=SimpleNamespace(name=OP),
+                          run=SimpleNamespace(tags={"dagster/schedule_name": "raw_adj_factor_revision_audit_schedule"}))
+    state = tracking.RevisionTracking(ctx, case["lake"], case["staging"], ctx.run_id, "2027-01-04")
+    state.check_cancel = lambda: None
+    state.attempt = {"targets": {"2026-12-14": 14}, "sha256": "a" * 64,
+                     "older_review": {"selected": [day], "excluded": []}}
+    state.older_review = {"dates": [day], "days": {}}
+    state.days = {"2026-12-14": {"file_status": "unchanged", "failed_step": None}}
+    return state
+
+
+def execute_older(state, provider=samples.pages):
+    older.review_older_dates(state, lambda d: state.pages(provider, d), lambda _: True, logging.getLogger(__name__))
+
+
+def read_older(state, day=OLDER):
+    folder = state.directory / "older_review" / day
+    raw = (folder / "receipt.json").read_bytes()
+    receipt = json.loads(raw)
+    digest = receipt.pop("sha256")
+    assert digest == hashlib.sha256(json.dumps(
+        receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode()).hexdigest()
+    assert receipt["run_id"] == state.run_id and receipt["planned_date"] == "2027-01-04"
+    assert receipt["day"] == day and receipt["attempt_sha256"] == "a" * 64
+    section = "days" if receipt["status"] == "compared" else "incomplete"
+    ref = state.older_review[section][day]
+    assert ref["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert receipt["requests"] == ref["requests"] and receipt["elapsed_seconds"] >= 0
+    if "differences" in receipt:
+        assert receipt["differences"]["sha256"] == hashlib.sha256((folder / "differences.parquet").read_bytes()).hexdigest()
+    return receipt
+
+
+def test_older_unchanged_receipt_has_no_difference_file(case):
+    state = older_run(case)
+    before = identities(case, OLDER)
+    execute_older(state)
+    receipt = read_older(state)
+    assert receipt["status"] == "compared" and receipt["counts"] == {} and receipt["requests"] == 1
+    assert not state.older_review["remaining"] and not state.sources
+    assert before == identities(case, OLDER) == [receipt["inputs"][layer] for layer in ("raw", "silver")]
+    assert receipt["observation"]["rows"] == 2
+    page, = receipt["observation"]["pages"]
+    assert (page["offset"], page["rows"]) == (0, 2) and page["received_at"]
+    assert receipt["observation"]["values_sha256"] == hashlib.sha256(
+        b'{"300750.SZ":1.9568,"600000.SH":17.3771}'
+    ).hexdigest()
+    assert not (state.directory / "older_review" / OLDER / "differences.parquet").exists()
+
+
+def test_older_prior_retirement_and_suspension_are_observations_only(case):
+    from tests import test_adj_factor_revision_handoff as handoff
+
+    day = "2026-11-20"
+    state = older_run(case, day)
+    acceptance = handoff.acceptance(case["staging"], case["lake"])
+    evidence = json.loads(acceptance.read_text())["days"][1]
+    state.retained[day] = {"operation_id": handoff.OPERATION, "differences": evidence["differences"],
+                           "sha256": evidence["differences_sha256"]}
+    before = json.dumps(state.retained, sort_keys=True)
+    # One previously suspended stock returns at the original price. One new
+    # omission has both a suspension and a resumption on the same day.
+    # Independent §29.5 acceptance keys, also used to build the sealed handoff sample.
+    retired = {"000016.SZ", "002731.SZ", "301139.SZ", "601059.SH", "601198.SH"}
+    held = retired | {"600185.SH", "600567.SH", "688121.SH", "688496.SH", "688798.SH"}
+    returned = "600185.SH"
+    ended = {**dict.fromkeys(retired, "2026-10-23"), "688121.SH": "2026-12-04", "688496.SH": "2026-12-11"}
+    life = [(code, "D" if code in ended else "L", "2015-01-01",
+             ended.get(code), True) for code in sorted(held | {SPDB})]
+    samples.table(samples.silver_stock_lifecycle_path(case["lake"]),
+                  "ts_code VARCHAR, list_status VARCHAR, list_date DATE, delist_date DATE, is_cny_stock BOOLEAN", life)
+    samples.table(samples.silver_stock_suspend_daily_path(case["lake"], day),
+                  "ts_code VARCHAR, trade_date DATE, suspend_type VARCHAR, suspend_timing VARCHAR",
+                  [("600567.SH", day, "S", None), (SPDB, day, "S", None), (SPDB, day, "R", None)])
+    old = dict.fromkeys(held | {SPDB}, 2.0)
+    files(case["lake"], day, old, old)
+    execute_older(state, lambda d: [(0, source(d, {returned: 2.0}))])
+    receipt = read_older(state, day)
+    assert receipt["counts"] == {"source_missing": 10}
+    assert receipt["presence"] == {"returned": {returned: 2.0}, "retained_missing": sorted(held - {returned}),
+                                    "new_missing": [SPDB]}
+    assert receipt["suspension_events"]["600567.SH"] == [["S", None]]
+    assert receipt["suspension_events"][SPDB] == [["R", None], ["S", None]]
+    assert state.older_review["days"][day]["presence"] == {"returned": 1, "retained_missing": 9, "new_missing": 1}
+    assert json.dumps(state.retained, sort_keys=True) == before and not state.pending
+    assert returned not in json.dumps(state.older_review)
+    with duckdb.connect() as db:
+        assert db.execute("""SELECT list_status, delist_date FROM read_parquet(?)
+            WHERE ts_code='000016.SZ'""", [str(state.directory / "older_review" / day / "differences.parquet")]
+        ).fetchone() == ("D", date(2026, 10, 23))
+
+
+def test_older_uses_signed_items_for_a_later_retention_without_reopening_it(case):
+    state = older_run(case)
+    folder = state.directory / OLDER
+    folder.mkdir(parents=True)
+    samples.table(folder / "items.parquet", "ts_code VARCHAR, state VARCHAR, next_step VARCHAR",
+                  [(SPDB, "retained", None), (CATL, "resolved", None)])
+    state.retained[OLDER] = {"run_id": state.run_id, "sha256": hashlib.sha256((folder / "items.parquet").read_bytes()).hexdigest()}
+    execute_older(state, lambda d: [(0, source(d, {CATL: 1.9568}))])
+    data = read_older(state)
+    assert data["presence"] == {"returned": {}, "retained_missing": [SPDB], "new_missing": []}
+    assert data["inputs"]["suspension"] is None and data["suspension_events"] == {}
+    assert not state.pending and OLDER in state.retained
+
+
+def test_older_sixth_full_page_cannot_confirm_partial_source(case, monkeypatch):
+    state = older_run(case)
+    state.requests_remaining = 1
+    monkeypatch.setattr(samples.history, "PAGE_SIZE", 2)
+    calls = []
+
+    def pages(day):
+        calls.append(0)
+        yield 0, source(day, NEW)
+        calls.append(2)
+        yield 2, []
+
+    execute_older(state, pages)
+    receipt = read_older(state)
+    assert calls == [0] and receipt["reason"] == "RevisionRequestLimit" and receipt["requests"] == 1
+    assert not state.sources and not state.older_review["days"] and state.older_review["remaining"] == [OLDER]
+
+
+@pytest.mark.parametrize("failure", ["signature", "details", "storage", "cancel"])
+def test_older_cannot_confirm_corrupt_or_interrupted_evidence(case, monkeypatch, failure):
+    state = older_run(case)
+    checkpoint = older._checkpoint
+
+    def damage(path, data):
+        if failure == "storage":
+            raise OSError("storage unavailable")
+        checkpoint(path, data)
+        if failure == "signature":
+            path.write_text(json.dumps({**data, "requests": 77}))
+        else:
+            (path.parent / "differences.parquet").write_bytes(b"invalid")
+
+    def cancel():
+        raise dg.DagsterExecutionInterruptedError()
+
+    monkeypatch.setattr(older, "_checkpoint", damage)
+    if failure == "cancel":
+        state.check_cancel = cancel
+    exc = {"cancel": dg.DagsterExecutionInterruptedError, "storage": OSError}.get(failure, ValueError)
+    with pytest.raises(exc):
+        execute_older(state, lambda day: [(0, source(day, samples.OLD))])
+    assert not state.older_review["days"] and not state.sources
+
+
+def test_older_cancel_status_storage_error_inside_pagination_is_not_a_source_failure(case):
+    state = older_run(case)
+    calls = []
+
+    def check():
+        calls.append(None)
+        if len(calls) == 2:  # _read_day_source checks cancellation before requesting page 1.
+            raise OSError("DG status unavailable")
+
+    state.check_cancel = check
+    with pytest.raises(OSError, match="DG status unavailable"):
+        execute_older(state)
+    assert not state.older_review["days"] and not state.sources

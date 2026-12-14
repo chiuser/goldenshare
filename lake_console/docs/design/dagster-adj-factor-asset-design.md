@@ -876,4 +876,4 @@ CodeGraph已使用`status`、`explore`、`impact`、`callers`核对共享SQL及r
 
 **与现有审计的关系。** 月度排期只决定哪天再向源端核对，进度和结果保留在复查作业内。首批只读观察不改变原日报、待办、人工保留决定或飞书状态。今后即使批准自动修正，历史复查也不能被当成常规复查已执行或已恢复的证明。实际需要处理的异常沿用原交易日归属。暂未排到的日期不报「应查未运行」。
 
-**当前状态。** [步骤 1 日期和上限](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step1)已实现。用正式日历回放 2027 年 1 月，在每天按计划完成的假设下，20 个开市日分配完 11 月的 21 个交易日，没有漏选或重复。历史复查仍关闭，尚未接入步骤 2 的取源比较。§19.7 继续生效。若首批核实后不继续，保留结果，原有日更、常规复查和续办照常执行。
+**当前状态。** [步骤 1 日期和上限](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step1)已实现。用正式日历回放 2027 年 1 月，在每天按计划完成的假设下，20 个开市日分配完 11 月的 21 个交易日，没有漏选或重复。[步骤 2 只读比较](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-revision-older-step2)已接入，隔离作业验证了常规日期照常修正和复验、历史日期只留核对结果。首次取数失败的历史日仍待查，已完整比较的日期不重复取数。历史复查仍关闭，未取正式源数据。§19.7 继续生效。若首批核实后不继续，保留结果，原有日更、常规复查和续办照常执行。

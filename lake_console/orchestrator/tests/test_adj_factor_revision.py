@@ -3,6 +3,7 @@
 import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,7 @@ import duckdb
 import pytest
 
 from orchestrator.defs.adj_factor_revision import revision_targets
+from orchestrator.defs.adj_factor_revision_older import compare_older_day
 from orchestrator.defs.bootstrap import adj_factor_history_refresh as history
 from orchestrator.defs.io.adj_factor_silver_publication import (
     file_identity,
@@ -467,3 +469,103 @@ def test_missing_input_has_no_external_read_or_write(case):
     failed, other = run_revision(**case)
     assert calls == [OLDER] and other["file_status"] == "unchanged"
     assert failed["failed_step"] == "prepare" and not silver.exists() and identities(case) == before
+
+
+# §30.11.3. Use the same Raw VARCHAR and Silver DATE producers as the regular tests.
+# The 2026-11-20 projection was also checked against both files and the lifecycle.
+def older_comparison(case, *, provider=pages, registered=True):
+    state = SimpleNamespace(lake=case["lake"], retained={}, check_cancel=lambda: None)
+    return compare_older_day(state, RECENT, case["staging"], provider, lambda _: registered)
+
+
+def test_older_classifies_keys_and_values_without_writing_either_layer(case):
+    lake = case["lake"]
+    # Missing Raw, missing Silver, unknown identity, listed too late, and missing both.
+    late, unknown, new = "600111.SH", "600112.SH", "600113.SH"
+    table(silver_stock_lifecycle_path(lake),
+          "ts_code VARCHAR, list_status VARCHAR, list_date DATE, delist_date DATE, is_cny_stock BOOLEAN",
+          [(code, "L", "2026-12-04" if code == late else "2012-10-19", None, True)
+           for code in (CATL, SPDB, BOCOM, late, new)])
+    common = {CATL: 1.8928, late: 1.0, unknown: 2.0}
+    files(lake, RECENT, {**common, SPDB: 17.3771}, {**common, BOCOM: 2.8})
+    before = identities(case)
+    data = {**NEW, late: 1.0, unknown: 2.0, new: 3.0, BOCOM: 2.8}
+    result = older_comparison(case, provider=lambda day: [(0, source(day, data))])
+    assert result["status"] == "compared" and identities(case) == before
+    assert result["counts"] == {"value": 1, "missing_silver": 1, "missing_raw": 1, "missing_both": 1,
+                                "unknown_identity": 1, "lifecycle_conflict": 1}
+    with duckdb.connect() as db:
+        records = db.execute("""SELECT ts_code, revision_reason, old_raw_value, old_silver_value, source_value
+            FROM read_parquet(?) ORDER BY ts_code""", [str(case["staging"] / "differences.parquet")]).fetchall()
+    assert records == [
+        (CATL, "value", 1.8928, 1.8928, 1.9568),
+        (SPDB, "missing_silver", 17.3771, None, 17.3771),
+        (late, "lifecycle_conflict", 1.0, 1.0, 1.0),
+        (unknown, "unknown_identity", 2.0, 2.0, 2.0),
+        (new, "missing_both", None, None, 3.0),
+        (BOCOM, "missing_raw", None, 2.8, 2.8),
+    ]
+
+
+@pytest.mark.parametrize("fault", [
+    "unregistered", "missing_raw", "missing_silver", "missing_lifecycle",
+    "empty", "wrong_date", "duplicate", "nonpositive", "nonfinite", "schema",
+])
+def test_older_rejects_unusable_inputs_before_source(case, fault):
+    lake = case["lake"]
+    raw = raw_adj_factor_path(lake, RECENT)
+    silver = silver_adj_factor_path(lake, RECENT)
+    if fault.startswith("missing_"):
+        {"missing_raw": raw, "missing_silver": silver, "missing_lifecycle": silver_stock_lifecycle_path(lake)}[fault].unlink()
+    elif fault == "empty":
+        with duckdb.connect() as db:
+            db.execute("COPY (SELECT 'x' ts_code, 'x' trade_date, 1::DOUBLE adj_factor WHERE FALSE) TO ? (FORMAT PARQUET)",
+                       [str(raw)])
+    elif fault == "schema":
+        table(raw, "ts_code VARCHAR, trade_date DATE, adj_factor DOUBLE", [(CATL, RECENT, 1.0)])
+    elif fault in ("wrong_date", "duplicate", "nonpositive", "nonfinite"):
+        value = {"nonpositive": 0, "nonfinite": float("inf")}.get(fault, 1.0)
+        row = (CATL, OLDER if fault == "wrong_date" else RECENT, value)
+        table(silver, "ts_code VARCHAR, trade_date DATE, adj_factor DOUBLE", [row] * (2 if fault == "duplicate" else 1))
+    before = identities(case)
+    calls = []
+    result = older_comparison(case, provider=lambda day: calls.append(day) or pages(day),
+                              registered=fault != "unregistered")
+    assert result["status"] == "incomplete" and not calls and before == identities(case)
+    assert result["failed_step"] == ("partition" if fault == "unregistered" else "inputs")
+    assert not list(case["staging"].iterdir())
+
+
+@pytest.mark.parametrize("bad", [
+    [], [(0, [])], [(0, source(OLDER, NEW))], [(0, source(RECENT, NEW) * 2)],
+    [(0, source(RECENT, {CATL: 0}))], [(0, source(RECENT, {CATL: float("nan")}))],
+    [(0, source(RECENT, {CATL: float("inf")}))], [(1, source(RECENT, NEW))],
+    [(0, [{"trade_date": "20261203", "ts_code": CATL}])],
+])
+def test_older_invalid_source_is_not_a_complete_comparison(case, bad):
+    before = identities(case)
+    outcome = older_comparison(case, provider=lambda _: bad)
+    assert outcome["status"] == "incomplete" and outcome["failed_step"] == "source"
+    assert identities(case) == before and not list(case["staging"].iterdir())
+
+
+@pytest.mark.parametrize("layer", ["raw", "silver", "lifecycle", "suspension"])
+def test_older_detects_input_replacement_before_confirming(case, monkeypatch, layer):
+    lake = case["lake"]
+    suspension = silver_stock_suspend_daily_path(lake, RECENT)
+    table(suspension, "ts_code VARCHAR, trade_date DATE, suspend_type VARCHAR, suspend_timing VARCHAR",
+          [(SPDB, RECENT, "S", None)])
+    path = {"raw": raw_adj_factor_path(lake, RECENT), "silver": silver_adj_factor_path(lake, RECENT),
+            "lifecycle": silver_stock_lifecycle_path(lake), "suspension": suspension}[layer]
+    write = history.write_differences
+
+    def replace_after_read(db, target):
+        result = write(db, target)
+        other = path.with_suffix(".changed")
+        other.write_bytes(path.read_bytes())
+        other.replace(path)
+        return result
+
+    monkeypatch.setattr(history, "write_differences", replace_after_read)
+    result = older_comparison(case, provider=lambda d: [(0, source(d, {CATL: 1.9568}))])
+    assert result["status"] == "incomplete" and result["reason"] == "changed_" + layer

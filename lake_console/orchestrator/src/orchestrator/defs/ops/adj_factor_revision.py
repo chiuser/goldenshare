@@ -16,6 +16,7 @@ from orchestrator.defs.adj_factor_revision import (
     source_pages,
 )
 from orchestrator.defs.adj_factor_revision_decisions import ManualDecision
+from orchestrator.defs.adj_factor_revision_older import review_older_dates
 from orchestrator.defs.adj_factor_revision_planning import FIRST_PLANNED_DATE
 from orchestrator.defs.adj_factor_revision_recovery import (
     UnconfirmedPublication,
@@ -340,12 +341,19 @@ def raw_adj_factor_revision_audit_op(context: dg.OpExecutionContext, config: Rev
         )
 
     tracking = RevisionTracking(context, lake, staging, config.resume_run_id or context.run_id, config.planned_date)
+
+    def pages(day):
+        return tracking.pages(lambda d: source_pages(context.resources.tushare, d), day)
+
+    def is_registered(day):
+        return context.instance.has_dynamic_partition(ADJ_FACTOR_PARTITION_SET, day)
+
     results = run_revision(
         lake=lake, staging=staging, run_id=context.run_id, config=config,
-        pages=lambda day: tracking.pages(lambda d: source_pages(context.resources.tushare, d), day),
-        is_registered=lambda day: context.instance.has_dynamic_partition(ADJ_FACTOR_PARTITION_SET, day),
+        pages=pages, is_registered=is_registered,
         progress=report, tracking=tracking,
     )
+    review_older_dates(tracking, pages, is_registered, context.log)
     metadata = {"planned_date": config.planned_date, "targets": dg.MetadataValue.json(results),
                 "revision_summary": dg.MetadataValue.json(tracking.finish())}
     if any(row["file_status"] in ("blocked", "incomplete") or row.get("failed_step") for row in results):
