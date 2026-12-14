@@ -832,7 +832,9 @@ def test_turnover_selection(month):
     assert turnover_lab.pilot.month_impact(batch, DAY, bse)[0] == "rebuild"
 
 
-@pytest.mark.parametrize("day", ["2023-07-11", "2024-11-28"])
+@pytest.mark.parametrize(
+    "day", ["2023-04-12", "2023-07-11", "2024-11-28", "2025-12-11"]
+)
 def test_turnover_requires_five_verified_silver_releases(month, day):
     batch, _, entry = month
     entry = dict(entry, impact={"codes": ["920680.BJ"]})
@@ -854,7 +856,14 @@ def test_turnover_requires_five_verified_silver_releases(month, day):
     receipts[1][1]["silver"] = "pending"
     assert impact(batch, day, entry, receipts)[0] == "minutes_pending"
     receipts[1][1]["silver"] = "verified"
-    receipts[1][0].update(status="covered", candidates={})
+    path = str(work.paths.silver_stk_mins_path(batch.lake, 1, day))
+    receipts[1][0].update(
+        status="covered",
+        rows=0,
+        candidates={},
+        versions={path: [1, 2, 3, 4, 5]},
+        unchanged_counts=[241, 1],
+    )
     assert impact(batch, day, entry, receipts)[0] == "minutes_pending"
 
 
