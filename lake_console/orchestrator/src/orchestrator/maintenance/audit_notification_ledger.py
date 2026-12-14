@@ -239,7 +239,7 @@ class DeliveryLedger:
         )
         return batch_id
 
-    def split_pending(self, parent, held: list[dict], now: str) -> None:
+    def split_pending(self, parent, held: list[dict], now: str) -> str:
         # Snapshot attempts before the parent sends. Later requests exclude these members.
         child = self._new_delivery(parent["day"], parent["category"], now, parent["status"])
         self.conn.execute(
@@ -252,6 +252,7 @@ class DeliveryLedger:
             "INSERT INTO member(delivery_id,issue_id,kind,text,summary_run_id) VALUES (?,?,?,?,?)",
             ((child, m["issue_id"], m["kind"], m["text"], m["summary_run_id"]) for m in held),
         )
+        return child
 
     def batches(self, day: str):
         return self.conn.execute(
@@ -290,7 +291,7 @@ class DeliveryLedger:
             (now, batch_id),
         )
 
-    def finish(self, batch_id: str, receipt: CardReceipt, now: str) -> None:
+    def finish(self, batch_id: str, receipt: CardReceipt, now: str) -> str:
         status = receipt.status
         if status == "retryable":
             batch = self.status(batch_id)
@@ -300,6 +301,7 @@ class DeliveryLedger:
             "UPDATE delivery SET status=?, receipt_code=?, updated_at=? WHERE id=?",
             (status, receipt.code, now, batch_id),
         )
+        return status
 
     def status(self, batch_id: str) -> dict | None:
         # --status also works before the first writable open of an existing ledger.

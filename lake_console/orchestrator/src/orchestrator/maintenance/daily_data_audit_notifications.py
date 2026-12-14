@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 from collections import defaultdict, deque
 from contextlib import closing
 from dataclasses import replace
@@ -176,12 +177,13 @@ def _record_findings(ledger, day, findings, run_id, timestamp, revision_members)
             groups[delivery_category(key, kind)].append((issue_id, kind, message.encode()))
     for member in revision_members:
         groups[delivery_category(PREFIX, member[1])].append(member)
-    for category, members in groups.items():
-        ledger.queue(day, members, category, timestamp, run_id)
+    return [ledger.queue(day, members, category, timestamp, run_id) for category, members in groups.items()]
 
 
-def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, verify_overdue):
+def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, verify_overdue, review_log):
     pending = [(batch, ledger.members(batch["id"])) for batch in ledger.batches(day.isoformat())]
+    review_log["candidates"] = sum(len(members) for _, members in pending)
+    review_log["held"] = defaultdict(int)
     overdue = {
         m["asset"] for _, members in pending for m in members
         if m["kind"] == "overdue" and m["asset"] in findings
@@ -199,13 +201,16 @@ def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, v
             if asset.startswith(PREFIX):
                 verified = revisions.member(member)
                 if not verified:
+                    review_log["held"]["revision"] += 1
                     held.append(member)
                     continue
                 member["text"], member["summary_run_id"] = verified
             elif asset not in findings or publication == "unverified":
+                review_log["held"]["publication" if asset in findings else "report"] += 1
                 held.append(member)
                 continue
             elif publication == "published":
+                review_log["published"] = review_log.get("published", 0) + 1
                 ledger.withdraw_member(batch["id"], member["issue_id"])
                 continue
             elif member["kind"] != "recovered":
@@ -220,7 +225,7 @@ def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, v
             continue
         selected.add(batch["category"])
         if held:
-            ledger.split_pending(batch, held, now.isoformat())
+            review_log["reserved"].append(ledger.split_pending(batch, held, now.isoformat()))
         for member in ready:
             if member["kind"] != "recovered":
                 ledger.update_member(batch["id"], member["issue_id"], member["text"], member["summary_run_id"])
@@ -273,10 +278,13 @@ def reconcile_revision(ledger, now, start, day, load_calendar, fetch_report=read
     return {**result, "status": status, "issues": results}
 
 
-def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue):
+def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue, activity=None):
     """Commit the plan before releasing any batch to the network."""
     now = now.astimezone(SHANGHAI)
     timestamp = now.isoformat()
+    if activity is None:
+        activity = {}
+    activity.update(start_date=start.isoformat(), reviews=[])
     try:
         calendar = load_calendar(now.date())
     except (OSError, duckdb.Error) as exc:
@@ -285,11 +293,18 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
     selections = []
     with ledger.conn:
         ledger.recover_interrupted(timestamp)
-        if calendar is None:
+        if calendar is None or calendar.get(now.date() - timedelta(days=1)) is None:
+            activity["status"] = "calendar_unknown"
             return selections
+        scopes = _scopes(ledger, now.date(), start, calendar)
+        if not scopes:
+            previous = audit_refresh_dates(now.date(), calendar)[0]
+            activity["status"] = "before_start" if previous and previous < start else "no_business_day"
         revisions = RevisionRound(ledger, timestamp)
-        for day, selected in _scopes(ledger, now.date(), start, calendar).items():
+        for day, selected in scopes.items():
             label = day.isoformat()
+            record = {"day": label, "state": "calendar_unknown"}
+            activity["reviews"].append(record)
             ledger.checked(label, timestamp)
             try:
                 day_calendar = calendar if day in calendar else load_calendar(day)
@@ -297,20 +312,26 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                 _LOG.warning("%s 交易日历暂无法读取（%s）", label, type(exc).__name__)
                 continue
             if day_calendar.get(day) is not True:
+                if day_calendar.get(day) is False:
+                    record["state"] = "closed"
                 continue
             review = ledger.review(label)
             needs_revision = selected is None and (ledger.pending_revisions() or ledger.needs_plan_scope(label, MISSED))
             known = None if needs_revision or ledger.batches(label) else review["run_id"]
             snapshot = fetch_report(day, known)
+            record.update(state=snapshot.state, run_id=snapshot.run_id)
             if snapshot.state == "unchanged":
+                record["generated_at"] = review["generated_at"]
                 continue
             if snapshot.state == "unavailable":
-                _LOG.warning("日报 %s 暂无法核实：%s", label, snapshot.diagnosis)
+                _LOG.warning("日报 %s 暂无法核实", label)
             findings = {}
             revision_members = []
             if snapshot.state == "ready":
                 generated = snapshot.report["generated_at"]
+                record["generated_at"] = generated
                 if outdated_report(snapshot, review["generated_at"], review["run_id"]):
+                    record["state"] = "version_conflict"
                     continue
                 findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
                 if selected is None:
@@ -331,10 +352,14 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             if diagnostic:
                 findings[REPORT_ASSET] = diagnostic
             _withdraw_obsolete(ledger, label, findings, timestamp)
-            _record_findings(ledger, label, findings, snapshot.run_id, timestamp, revision_members)
+            record["reserved"] = _record_findings(ledger, label, findings, snapshot.run_id, timestamp, revision_members)
             selections.extend(_delivery_members(
-                ledger, day, findings, snapshot.run_id, revisions, day_calendar, now, verify_overdue,
+                ledger, day, findings, snapshot.run_id, revisions, day_calendar, now, verify_overdue, record,
             ))
+            if snapshot.state == "ready" and not record["candidates"]:
+                record["state"] = "no_new_notices"
+            elif snapshot.state != "ready":
+                record["report_alert"] = diagnostic is not None
     return selections
 
 
@@ -349,7 +374,7 @@ def _body(secret, batch, members, timestamp):
     raise ValueError("Even the audit card heading exceeds the body limit")
 
 
-def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card):
+def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card, activity=None):
     timestamps = deque()
     for batch, members in selections:
         now = monotonic()
@@ -366,10 +391,14 @@ def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card)
         body = _body(secret, batch, members, int(started.timestamp()))
         with ledger.conn:
             ledger.sending(batch["id"], started.isoformat())
+        sent = {"batch": batch["id"], "day": batch["day"], "members": len(members), "status": "sending"}
+        if activity is not None:
+            activity.setdefault("deliveries", []).append(sent)
         timestamps.append(monotonic())
         receipt = send(webhook, body)
         with ledger.conn:
-            ledger.finish(batch["id"], receipt, datetime.now(SHANGHAI).isoformat())
+            status = ledger.finish(batch["id"], receipt, datetime.now(SHANGHAI).isoformat())
+        sent.update(status=status, code=receipt.code)
 
 
 def _preview(path: Path, load_calendar) -> list[dict]:
@@ -405,6 +434,10 @@ def main() -> int:
     modes.add_argument("--reconcile-revision", type=_report_day, metavar="YYYY-MM-DD",
                        help="按已知处理日核实已跟踪的股票复权因子事项，本次不发送飞书")
     args = parser.parse_args()
+    if args.once:
+        started = datetime.now(SHANGHAI)
+        activity = {"started_at": started.isoformat(), "status": "started", "deliveries": []}
+        print(json.dumps(activity), file=sys.stderr, flush=True)
     try:
         if args.status:
             with closing(open_ledger(STATE_DIR / "delivery.sqlite3", read_only=True)) as conn:
@@ -448,6 +481,7 @@ def main() -> int:
                     print(json.dumps({"status": "skipped", "requested_day": directed.isoformat(),
                                       "reason": "通知账本正在使用"}, ensure_ascii=False))
                     return 1
+                activity["status"] = "locked"
                 return 0
             with closing(open_ledger(path)) as conn:
                 ledger = DeliveryLedger(conn)
@@ -456,15 +490,28 @@ def main() -> int:
                     print(json.dumps(result, ensure_ascii=False))
                     return 0 if result["status"] == "reconciled" else 1
                 selected = prepare_round(
-                    ledger, datetime.now(SHANGHAI), start, load_calendar, verify_overdue=read_overdue_publications,
+                    ledger, started, start, load_calendar, verify_overdue=read_overdue_publications, activity=activity,
                 )
-                deliver_round(ledger, selected, webhook, secret)
+                activity["planned"] = [batch["id"] for batch, _ in selected]
+                deliver_round(ledger, selected, webhook, secret, activity=activity)
+                if activity["status"] == "started":
+                    activity["status"] = "complete" if all(
+                        item["status"] == "accepted" for item in activity["deliveries"]
+                    ) else "delivery_failed"
             print(json.dumps({"processed_batches": len(selected)}))
             return 0
     except (OSError, KeyError, ValueError, TypeError, duckdb.Error, sqlite3.Error) as exc:
         # Exceptions from transport or configuration may carry a target URL.
+        if args.once:
+            activity.update(status="failed", error=type(exc).__name__)
         print(f"数据审计提醒本轮未完成（{type(exc).__name__}）。")
         return 1
+    finally:
+        if args.once:
+            if activity["status"] == "started":
+                activity["status"] = "interrupted"
+            activity["finished_at"] = datetime.now(SHANGHAI).isoformat()
+            print(json.dumps(activity, ensure_ascii=False), file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

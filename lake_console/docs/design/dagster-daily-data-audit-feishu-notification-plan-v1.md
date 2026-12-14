@@ -1,6 +1,6 @@
 # 财势乾坤数据审计飞书提醒方案 v1
 
-状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认。[步骤 1 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery-result)。[步骤 2 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-partial-delivery-result)。[步骤 3 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-directed-result)。步骤 4 未执行，未向真实群试发股票复权因子卡片，定时发送未启用。
+状态（2026-12-14）｜管理员已确认[启用前六项决定](#audit-feishu-activation-plan)。[实施设计与验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-activation-lld)已确认。[步骤 1 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-plan-recovery-result)。[步骤 2 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-partial-delivery-result)。[步骤 3 已通过隔离验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-directed-result)。[步骤 4 已试发并启用定时发送](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-launch-result)。首份适用日报及股票复权因子首次常规复查待实际发生后验收。
 
 此前已确认无链接卡片可用，完成超期复核隔离回放和 12 月 11 日单日试运行。[Figma 原评审稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2380-80) · [试发记录](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-transport-trial) · [超期复核](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-overdue-publication-recheck) · [单日验收](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-feishu-formal-single-day)
 
@@ -73,7 +73,7 @@
 
 **步骤 3 结果。** [隔离回放](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#adj-notice-acceptance)中，同一交易日 5,402 只股票两层已修正且复验请求失败，合成一项复查失败。首次模拟限流，次日沿原批次重试并确认接收。补验同值后仅发一条模拟恢复，重新打开账本没有重发。缺少证据时保留待核。复查事项不占普通历史资产的轮询名额。测试通过内部参数指定已知处理日，复用了原有旧日期名额。当时没有正式操作入口。
 
-12 月 13 日的隔离回放没有使用正式收件人、机器人、投递账本或定时启动项。[提醒 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md) §9 至 §13 的既有试发和单日验收只覆盖当时的提醒内容，股票复权因子复查提醒尚未真实试发。
+12 月 13 日的隔离回放没有使用正式收件人、机器人、投递账本或定时启动项。[提醒 LLD](dagster-daily-data-audit-feishu-notification-low-level-design-v1.md) §9 至 §13 的既有试发和单日验收只覆盖当时的提醒内容，当时尚未试发股票复权因子复查提醒。
 
 <a id="audit-feishu-activation-plan"></a>
 
@@ -110,4 +110,6 @@
 
 步骤 3 的隔离实测中，通知器错过 12 月 16 日的处理记录后，运营指定 16 日，只核对 17 日和 16 日的日报。确认 15 日原计划的两个交易日均已查后，先登记恢复。下一轮常规检查发送这条恢复和 17 日的新异常。再次指定 16 日不会重复登记。命令 `--reconcile-revision YYYY-MM-DD` 的日期取有处理记录的日报业务日。命令会更新通知账本，本次不发消息。
 
-步骤 4 的真实试发、写正式账本和加载启动项按各自授权执行。启用后如需暂停，只停通知启动项，保留账本和日报作业。
+步骤 4 已于 12 月 14 日分项获得授权并执行。管理员确认原专用群先后看到了同一问题的股票复权因子漏跑和恢复测试卡。定时项按北京时间每小时 00、10、20、30、40、50 分检查，从 12 月 14 日业务日报开始，保留 11 日试运行记录，不追发。17:30 首次自动运行正常退出。尚未轮到 14 日日报，没有检查旧日报，没有发送正式消息。需要暂停时只停通知启动项，保留账本和日报作业。
+
+12 月 15 日零点起核实 14 日日报首次读取和同版重读。到 00:10 仍未出报时按缺报规则判断。15 日 00:14 的股票复权因子常规复查归入 15 日日报，16 日零点起核实。两张试发卡只证明原群能收到测试消息，正式提醒以实际日报和投递记录为准。
