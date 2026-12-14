@@ -156,7 +156,8 @@ def _core_check(
     expected_types = {column.name: str(column.type).upper() for column in schema}
     quote_metadata: dict[str, object] = {}
     classification_codes = None
-    target_version = stat_version(path) if board_classification else None
+    member_check = relation_mode == "member_subset_index"
+    target_version = stat_version(path) if board_classification or member_check else None
     failed_rules: list[str] = []
     failed_row_count = 0
     samples: list[dict[str, Any]] = []
@@ -280,6 +281,9 @@ def _core_check(
                 failed_rules.append("same_day_board_relation_integrity")
                 failed_row_count += relation_failed_count
                 samples.extend(relation_samples)
+
+    if member_check and not failed_rules and target_version and stat_version(path) == target_version:
+        quote_metadata["audit_file_version"] = target_version
 
     if not failed_rules and classification_codes is not None and stat_version(path) == target_version:
         quote_metadata[BOARD_CLASSIFICATION_FILE_VERSION] = target_version

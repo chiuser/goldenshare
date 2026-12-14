@@ -127,8 +127,9 @@ def save_dc_index_standard(
 
 
 class _RecheckBudget:
-    def __init__(self, deadline):
+    def __init__(self, deadline, *, max_requests=None):
         self.deadline = deadline
+        self.max_requests = DC_BOARD_MAX_REQUESTS_PER_PARTITION if max_requests is None else max_requests
         self.request_count = 0
         self.retry_count = 0
 
@@ -136,7 +137,7 @@ class _RecheckBudget:
         return datetime.now(SHANGHAI) >= self.deadline
 
     def next_request_error(self, session_requests=0, *, delay=0):
-        if self.request_count + session_requests >= DC_BOARD_MAX_REQUESTS_PER_PARTITION:
+        if self.request_count + session_requests >= self.max_requests:
             return "已到本轮源端请求数上限"
         if (
             datetime.now(SHANGHAI) + timedelta(seconds=delay) + _REQUEST_TIMEOUT

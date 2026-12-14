@@ -12,7 +12,10 @@ from orchestrator.defs.bootstrap import dc_member_history_repair as repair
 from orchestrator.defs.bootstrap import dc_member_history_repair_cli as cli
 from orchestrator.defs.checks.dc_board_checks import raw_tushare_dc_member_core_check
 from orchestrator.defs.checks.dc_board_silver_checks import silver_dc_member_core_check
-from orchestrator.defs.duckdb_connection import connect_configured_duckdb
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
 from orchestrator.defs.resources import LakeRootResource
 from orchestrator.tushare_download.download_errors import DownloadErrorCode
 from orchestrator.tushare_download.download_models import AttemptFailure
@@ -124,7 +127,9 @@ def seed(instance, day, rule):
 @pytest.fixture
 def sample(tmp_path, monkeypatch):
     root = tmp_path / "lake"
-    with connect_configured_duckdb(temp_policy="existing_no_spill") as db:
+    with connect_configured_duckdb(
+        DuckDBConnectionSettings(temp_directory=tmp_path), temp_policy="existing_no_spill"
+    ) as db:
         _inputs(db, root)
         rule = replace(
             repair.DAYS[DAY],
@@ -298,6 +303,15 @@ def test_matches_formal_core_check(sample, raw, problem):
         _MemoryDuckDB(),
     )
     assert result.passed == (problem == "ok")
+    if not raw:
+        version = result.metadata.get("goldenshare/audit_file_version")
+        if result.passed:
+            info = paths.silver_dc_member_path(sample.root, DAY).stat()
+            assert version.value == [
+                info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            ]
+        else:
+            assert version is None
     if result.passed:
         repair._check_files(sample.db, sample.root, DAY, sample.targets, 2)
     else:
