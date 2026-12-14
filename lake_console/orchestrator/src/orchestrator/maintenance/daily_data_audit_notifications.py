@@ -143,40 +143,14 @@ def _report_finding(ledger, day, snapshot, now, review, scoped):
     return snapshot.state, CardNotice(subject, snapshot.diagnosis, fields)
 
 
-def _delivery_members(ledger, day, findings, timestamp, run_id, revisions, *, select):
-    """Check pending members before releasing slots or choosing this round's sends."""
-    eligible = {}
+def _withdraw_obsolete(ledger, day, findings, timestamp):
+    """Release old reservations before recording a change of notice kind."""
     for batch in ledger.batches(day):
-        ready = []
-        held = False
         for member in ledger.members(batch["id"]):
-            if member["asset"].startswith(PREFIX):
-                verified = revisions.member(member)
-                if not verified:
-                    held = True
-                elif select:
-                    member["text"], member["summary_run_id"] = verified
-                    ready.append(member)
-                continue
             result = findings.get(member["asset"])
-            if result is None:
-                held = True
-            elif result[0] != member["kind"]:
+            if result is not None and result[0] != member["kind"]:
                 ledger.withdraw_member(batch["id"], member["issue_id"])
-            elif select:
-                # Keep recovery evidence from the report that closed the issue.
-                if member["kind"] != "recovered":
-                    member["text"] = result[1].encode()
-                    member["summary_run_id"] = run_id
-                ready.append(member)
         ledger.cancel_empty(batch["id"], timestamp)
-        if ready and not held:
-            eligible.setdefault(batch["category"], (batch, ready))
-    for batch, members in eligible.values():
-        for member in members:
-            if member["kind"] != "recovered":
-                ledger.update_member(batch["id"], member["issue_id"], member["text"], member["summary_run_id"])
-    return eligible
 
 
 def _record_findings(ledger, day, findings, run_id, timestamp, revision_members):
@@ -207,24 +181,51 @@ def _record_findings(ledger, day, findings, run_id, timestamp, revision_members)
         ledger.queue(day, members, category, timestamp, run_id)
 
 
-def _recheck_overdue(ledger, batches, day, calendar, now, verify_overdue):
-    for batch, members in batches:
-        overdue = {member["asset"] for member in members if member["kind"] == "overdue"}
-        if overdue:
-            published = verify_overdue(day, calendar, now, overdue)
-            if published is None:
-                _LOG.warning("日报 %s 的待发超期事项暂无法复核交付，本轮保留待发", day)
+def _delivery_members(ledger, day, findings, run_id, revisions, calendar, now, verify_overdue):
+    pending = [(batch, ledger.members(batch["id"])) for batch in ledger.batches(day.isoformat())]
+    overdue = {
+        m["asset"] for _, members in pending for m in members
+        if m["kind"] == "overdue" and m["asset"] in findings
+    }
+    publications = verify_overdue(day, calendar, now, overdue) if overdue else {}
+    if "unverified" in publications.values():
+        _LOG.warning("日报 %s 部分待发超期事项暂无法复核交付，仅保留这些事项待核", day)
+
+    selected = set()
+    for batch, members in pending:
+        ready, held = [], []
+        for member in members:
+            asset = member["asset"]
+            publication = publications.get(asset, "unverified") if member["kind"] == "overdue" else None
+            if asset.startswith(PREFIX):
+                verified = revisions.member(member)
+                if not verified:
+                    held.append(member)
+                    continue
+                member["text"], member["summary_run_id"] = verified
+            elif asset not in findings or publication == "unverified":
+                held.append(member)
                 continue
-            remaining = []
-            for member in members:
-                if member["kind"] == "overdue" and member["asset"] in published:
-                    ledger.withdraw_member(batch["id"], member["issue_id"])
-                else:
-                    remaining.append(member)
-            members = remaining
+            elif publication == "published":
+                ledger.withdraw_member(batch["id"], member["issue_id"])
+                continue
+            elif member["kind"] != "recovered":
+                # Recovery keeps the report that closed the issue.
+                member["text"] = findings[asset][1].encode()
+                member["summary_run_id"] = run_id
+            ready.append(member)
+
+        if not ready and not held:
             ledger.cancel_empty(batch["id"], now.isoformat())
-        if members:
-            yield batch, members
+        if not ready or batch["category"] in selected:
+            continue
+        selected.add(batch["category"])
+        if held:
+            ledger.split_pending(batch, held, now.isoformat())
+        for member in ready:
+            if member["kind"] != "recovered":
+                ledger.update_member(batch["id"], member["issue_id"], member["text"], member["summary_run_id"])
+        yield batch, ready
 
 
 def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *, verify_overdue, revision_day=None):
@@ -291,10 +292,11 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             )
             if diagnostic:
                 findings[REPORT_ASSET] = diagnostic
-            _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, revisions, select=False)
+            _withdraw_obsolete(ledger, label, findings, timestamp)
             _record_findings(ledger, label, findings, snapshot.run_id, timestamp, revision_members)
-            batches = _delivery_members(ledger, label, findings, timestamp, snapshot.run_id, revisions, select=True)
-            selections.extend(_recheck_overdue(ledger, batches.values(), day, day_calendar, now, verify_overdue))
+            selections.extend(_delivery_members(
+                ledger, day, findings, snapshot.run_id, revisions, day_calendar, now, verify_overdue,
+            ))
     return selections
 
 

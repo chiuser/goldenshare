@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS delivery (
     attempts INTEGER NOT NULL DEFAULT 0, receipt_code INTEGER
 );
 CREATE INDEX IF NOT EXISTS sendable_delivery ON delivery(status, day);
+CREATE TABLE IF NOT EXISTS delivery_split (
+    delivery_id TEXT PRIMARY KEY REFERENCES delivery(id),
+    parent_id TEXT NOT NULL REFERENCES delivery(id), prior_attempts INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS member (
     delivery_id TEXT NOT NULL REFERENCES delivery(id),
     issue_id INTEGER NOT NULL REFERENCES issue(id), kind TEXT NOT NULL, text TEXT NOT NULL, summary_run_id TEXT,
@@ -171,7 +175,8 @@ class DeliveryLedger:
                WHERE i.id=coalesce((SELECT id FROM issue WHERE day=?1 AND asset=?2 AND status='open'),
                                    (SELECT id FROM issue WHERE day=?1 AND asset=?2 AND asset GLOB 'adj_factor_revision/*'
                                     ORDER BY id DESC LIMIT 1))
-               AND m.kind GLOB 'revision_*'""", (day, asset),
+               AND m.kind GLOB 'revision_*'
+               ORDER BY m.active DESC, m.rowid DESC LIMIT 1""", (day, asset),
         ).fetchone()
 
     def move_revision(self, issue_id, day, asset):
@@ -211,25 +216,45 @@ class DeliveryLedger:
             "SELECT 1 FROM member WHERE issue_id=? AND kind=? AND active=1", (issue_id, kind)
         ).fetchone() is not None
 
+    def _new_delivery(self, day: str, category: str, now: str, status: str) -> str:
+        batch_id = uuid4().hex[:16]
+        self.conn.execute(
+            "INSERT INTO delivery(id,day,category,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+            (batch_id, day, category, status, now, now),
+        )
+        return batch_id
+
     def queue(
         self, day: str, members: list[tuple[int, str, str]], category: str, now: str, run_id: str | None,
     ) -> None:
         if not members:
             return
-        batch_id = uuid4().hex[:16]
-        self.conn.execute(
-            "INSERT INTO delivery(id,day,category,status,created_at,updated_at) VALUES (?,?,?,'pending',?,?)",
-            (batch_id, day, category, now, now),
-        )
+        batch_id = self._new_delivery(day, category, now, "pending")
         self.conn.executemany(
             "INSERT INTO member(delivery_id,issue_id,kind,text,summary_run_id) VALUES (?,?,?,?,?)",
             ((batch_id, issue, kind, message, run_id) for issue, kind, message in members),
         )
 
+    def split_pending(self, parent, held: list[dict], now: str) -> None:
+        # Snapshot attempts before the parent sends. Later requests exclude these members.
+        child = self._new_delivery(parent["day"], parent["category"], now, parent["status"])
+        self.conn.execute(
+            "INSERT INTO delivery_split(delivery_id,parent_id,prior_attempts) VALUES (?,?,?)",
+            (child, parent["id"], parent["prior_attempts"] + parent["attempts"]),
+        )
+        for member in held:
+            self.withdraw_member(parent["id"], member["issue_id"])
+        self.conn.executemany(
+            "INSERT INTO member(delivery_id,issue_id,kind,text,summary_run_id) VALUES (?,?,?,?,?)",
+            ((child, m["issue_id"], m["kind"], m["text"], m["summary_run_id"]) for m in held),
+        )
+
     def batches(self, day: str):
         return self.conn.execute(
-            """SELECT * FROM delivery WHERE day=? AND status IN ('pending','retryable')
-               ORDER BY status='retryable' DESC, rowid""", (day,)
+            """SELECT d.*, coalesce(s.prior_attempts,0) AS prior_attempts FROM delivery d
+               LEFT JOIN delivery_split s ON s.delivery_id=d.id
+               WHERE d.day=? AND d.status IN ('pending','retryable')
+               ORDER BY d.status='retryable' DESC, d.rowid""", (day,)
         ).fetchall()
 
     def members(self, batch_id: str) -> list[dict]:
@@ -263,15 +288,23 @@ class DeliveryLedger:
 
     def finish(self, batch_id: str, receipt: CardReceipt, now: str) -> None:
         status = receipt.status
-        if status == "retryable" and self.status(batch_id)["attempts"] >= 2:
-            status = "rejected"
+        if status == "retryable":
+            batch = self.status(batch_id)
+            if batch["prior_attempts"] + batch["attempts"] >= 2:
+                status = "rejected"
         self.conn.execute(
             "UPDATE delivery SET status=?, receipt_code=?, updated_at=? WHERE id=?",
             (status, receipt.code, now, batch_id),
         )
 
     def status(self, batch_id: str) -> dict | None:
-        row = self.conn.execute("SELECT * FROM delivery WHERE id=?", (batch_id,)).fetchone()
+        # --status also works before the first writable open of an existing ledger.
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_split'").fetchone():
+            query = """SELECT d.*, s.parent_id, coalesce(s.prior_attempts,0) AS prior_attempts
+                       FROM delivery d LEFT JOIN delivery_split s ON s.delivery_id=d.id WHERE d.id=?"""
+        else:
+            query = "SELECT *, NULL AS parent_id, 0 AS prior_attempts FROM delivery WHERE id=?"
+        row = self.conn.execute(query, (batch_id,)).fetchone()
         return dict(row) if row else None
 
 

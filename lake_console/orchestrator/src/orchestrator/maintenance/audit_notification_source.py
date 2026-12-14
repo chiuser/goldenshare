@@ -62,20 +62,19 @@ class ReportRead:
 
 def read_overdue_publications(
     day: date, calendar: dict[date, bool], now: datetime, asset_keys: set[str],
-) -> set[str] | None:
-    """An empty set confirms no applicable publication. None leaves the batch pending."""
-    targets = [target for target in targets_for_day(day, calendar) if target.asset_key in asset_keys]
-    partitions = {
-        target.asset_key: index_weight_audit_partitions(day) if target.asset_key == INDEX_WEIGHT_ASSET
-        else (target.partition,)
-        for target in targets
-    }
-    if partitions.keys() != asset_keys or not all(partitions.values()):
-        return None
-    requested = tuple(
-        replace(target, partition=partition)
-        for target in targets for partition in partitions[target.asset_key]
-    )
+) -> dict[str, Literal["published", "unpublished", "unverified"]]:
+    """A missing result is inconclusive. A returned row with no event confirms absence."""
+    states = dict.fromkeys(asset_keys, "unverified")
+    requested = []
+    for target in targets_for_day(day, calendar):
+        if target.asset_key not in asset_keys or (target.exact_as_of and target.expected_date is None):
+            continue
+        if target.asset_key == INDEX_WEIGHT_ASSET:
+            requested.extend(replace(target, partition=p) for p in index_weight_audit_partitions(day))
+        else:
+            requested.append(target)
+    if not requested:
+        return states
     try:
         _, url = local_dagster_postgres_config(os.environ, Path.home())
         engine = create_engine(url, isolation_level="AUTOCOMMIT", connect_args={
@@ -88,25 +87,29 @@ def read_overdue_publications(
         finally:
             engine.dispose()
     except (StartupError, OSError, SQLAlchemyError):
-        return None
+        return states
 
-    published = set()
+    by_asset = defaultdict(set)
     for target in requested:
         key = target.asset_key, target.partition
+        parts = by_asset[target.asset_key]
         if key not in evidence:
-            return None
+            parts.add("unverified")
+            continue
         record = evidence[key].materialization
         if record is None:
+            parts.add("unpublished")
             continue
         if target.exact_as_of:
             actual = publication_business_date(target, record, metadata(record.asset_materialization))
-            if target.expected_date is None or actual != target.expected_date.isoformat():
-                return None
-        published.add(key)
-    return {
-        asset for asset, expected in partitions.items()
-        if all((asset, partition) in published for partition in expected)
-    }
+            if actual != target.expected_date.isoformat():
+                parts.add("unverified")
+                continue
+        parts.add("published")
+    for asset, parts in by_asset.items():
+        if "unverified" not in parts:
+            states[asset] = "unpublished" if "unpublished" in parts else "published"
+    return states
 
 
 def _timestamp(value):

@@ -40,7 +40,7 @@ def poll(book, *reports, calendar=CALENDAR):
 
     return notices.notifications.prepare_round(
         book, datetime.combine(latest + timedelta(days=1), notices.NOW.time(), notices.registry.SHANGHAI),
-        TUESDAY, lambda _: calendar, fetch, verify_overdue=lambda _, __, ___, keys: keys,
+        TUESDAY, lambda _: calendar, fetch, verify_overdue=notices._all_published,
     )
 
 

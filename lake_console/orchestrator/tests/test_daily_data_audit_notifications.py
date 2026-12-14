@@ -43,8 +43,12 @@ ETF = "silver_etf_daily"
 ACCEPTED = CardReceipt("accepted", 0)
 
 
-def _no_publications(*_args):
-    return set()
+def _no_publications(_day, _calendar, _now, keys):
+    return dict.fromkeys(keys, "unpublished")
+
+
+def _all_published(_day, _calendar, _now, keys):
+    return dict.fromkeys(keys, "published")
 
 
 def _row(day, key, status, *, update="updated", reason="check_passed", message="已核验"):
@@ -157,21 +161,23 @@ def test_overdue_batch_resumes_when_evidence_is_available_and_omits_already_publ
     def verified(day, calendar, now, keys):
         assert day == DAY and calendar[day] is True and now == NOW
         assert keys == {daily, member}
-        return {daily}
+        return {daily: "published", member: "unpublished"}
 
     path = tmp_path / "ledger.sqlite3"
     with closing(open_ledger(path)) as conn:
         ledger = DeliveryLedger(conn)
-        assert not _round(ledger, snapshot, verify_overdue=lambda *_: None)
+        gap, = _round(ledger, snapshot, verify_overdue=lambda *args: dict.fromkeys(args[-1], "unverified"))
+        card, = _deliver(ledger, [gap])
+        assert _card_text(card)[0] == ETF
         saved, = ledger.batches(DAY.isoformat())
-        assert saved["attempts"] == 0
+        assert saved["attempts"] == 0 and saved["id"] != gap[0]["id"]
     with closing(open_ledger(path)) as conn:
         ledger = DeliveryLedger(conn)
         delivery, = _round(ledger, snapshot, verify_overdue=verified)
         assert delivery[0]["id"] == saved["id"]
-        assert {entry["asset"] for entry in delivery[1]} == {ETF, member}
+        assert [entry["asset"] for entry in delivery[1]] == [member]
         card, = _deliver(ledger, [delivery])
-        assert _card_text(card)[0] == "2 项需要处理"
+        assert _card_text(card)[0] == member
         refreshed = {DAY: _ready(
             DAY, 12, _row(DAY, daily, "complete"), _row(DAY, member, "complete"), _row(DAY, ETF, "gap"),
         )}
@@ -206,8 +212,37 @@ def test_publication_recheck_uses_actual_event_cutoff_and_partition(tmp_path, mo
         monkeypatch.setattr(source, "local_dagster_postgres_config", lambda *_: (tmp_path, "fixture"))
         monkeypatch.setattr(source, "create_engine", connect)
         keys = {daily, member, ETF}
-        assert source.read_overdue_publications(DAY, SSE, NOW, keys) == {member}
-        assert source.read_overdue_publications(DAY, SSE, NOW + timedelta(minutes=3), keys) == {member, ETF}
+        assert source.read_overdue_publications(DAY, SSE, NOW, keys) == {
+            daily: "unpublished", member: "published", ETF: "unpublished",
+        }
+        assert source.read_overdue_publications(DAY, SSE, NOW + timedelta(minutes=3), keys) == {
+            daily: "unpublished", member: "published", ETF: "published",
+        }
+
+        # Only the notification reader loses the SZ binding. The report still covers all three assets.
+        snapshot = {DAY: _ready(DAY, 1, *(
+            _row(DAY, key, "pending", update="overdue") for key in (daily, member, SZ)
+        ))}
+        requests = []
+        read_events = source.load_publication_evidence
+
+        def read(connection, targets, day, now):
+            requests.append({(t.asset_key, t.partition) for t in targets})
+            return read_events(connection, targets, day, now)
+
+        monkeypatch.setattr(source, "load_publication_evidence", read)
+        monkeypatch.setattr(source, "targets_for_day", lambda *args: [
+            t for t in registry.targets_for_day(*args) if t.asset_key != SZ
+        ])
+        with closing(open_ledger(tmp_path / "mixed.sqlite3")) as conn:
+            book = DeliveryLedger(conn)
+            selections = _round(book, snapshot, verify_overdue=source.read_overdue_publications)
+            assert requests == [{(daily, str(DAY)), (member, str(DAY))}]
+            card, = _deliver(book, selections)
+            assert _card_text(card)[0] == daily
+            held, = book.batches(str(DAY))
+            assert [m["asset"] for m in book.members(held["id"])] == [SZ]
+            assert book.current_issue(str(DAY), member)["status"] == "open"
 
 
 def test_monthly_publication_recheck_requires_all_expected_partitions(tmp_path, monkeypatch):
@@ -229,9 +264,18 @@ def test_monthly_publication_recheck_requires_all_expected_partitions(tmp_path, 
         monkeypatch.setattr(source, "create_engine", lambda *_args, **_kwargs: EventEngine())
         with freeze_time(as_of - timedelta(minutes=1)):
             instance.report_runless_asset_event(dg.AssetMaterialization(index, partition="000001.SH__2026-12"))
-            assert source.read_overdue_publications(day, calendar, as_of, {index}) == set()
+            assert source.read_overdue_publications(day, calendar, as_of, {index}) == {index: "unpublished"}
             instance.report_runless_asset_event(dg.AssetMaterialization(index, partition="000300.SH__2026-12"))
-            assert source.read_overdue_publications(day, calendar, as_of, {index}) == {index}
+            assert source.read_overdue_publications(day, calendar, as_of, {index}) == {index: "published"}
+            read_events = source.load_publication_evidence
+
+            def missing_partition(*args):
+                evidence = read_events(*args)
+                del evidence[index, "000300.SH__2026-12"]
+                return evidence
+
+            monkeypatch.setattr(source, "load_publication_evidence", missing_partition)
+            assert source.read_overdue_publications(day, calendar, as_of, {index}) == {index: "unverified"}
 
 
 def test_old_day_recovery_survives_exit_after_issue_closed(tmp_path):
@@ -627,7 +671,7 @@ def test_revision_real_summary_cross_day_recheck_and_receipt(ledger, reports, au
 
     def published(_day, _calendar, _now, keys):
         assert AUDIT not in keys and keys
-        return keys
+        return dict.fromkeys(keys, "published")
 
     alarm, = _poll(ledger, before, verify=published)
     assert alarm[0]["id"] == mixed[0]["id"] and [m["asset"] for m in alarm[1]] == [AUDIT]
@@ -842,8 +886,7 @@ def test_revision_real_plan_calendar_resolves_separately_from_two_target_dates(l
     producer.samples.calendar(case["lake"], date(2026, 12, 23), exclude=[date(2026, 11, 26)])
     assert not reports.revise(MONDAY, "2026-12-14", first_planned_date="2026-12-14").success
     first = ReportRead("ready", "plan", reports.generate(MONDAY))
-    published = lambda _day, _cal, _now, keys: keys
-    alarm, = _poll(ledger, first, verify=published)
+    alarm, = _poll(ledger, first, verify=_all_published)
     card, = _deliver(ledger, [alarm])
     assert "计划复查日 2026-12-14" in " ".join(_card_text(card, MONDAY))
     assert "未知" in _card_text(card, MONDAY)
@@ -851,7 +894,7 @@ def test_revision_real_plan_calendar_resolves_separately_from_two_target_dates(l
     automatic[3][TARGET] = [RuntimeError("offline")]
     assert not reports.revise(TUESDAY, "2026-12-14", first_planned_date="2026-12-14").success
     after = ReportRead("ready", "two-targets", reports.generate(TUESDAY))
-    batches = _poll(ledger, after, first, verify=published)
+    batches = _poll(ledger, after, first, verify=_all_published)
     assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
         "recovery": ["2026-12-14"], "alerts": [TARGET, "2026-12-15"],
     }
@@ -895,7 +938,7 @@ def test_revision_ordinary_waiting_and_automatic_correction_silent(ledger, repor
     assert reports.revise(MONDAY, target_date=producer.RECENT).success
     actual = reports.generate(MONDAY)
     assert actual[REVISION]["totals"]["corrected"] == 1
-    assert not _poll(ledger, ReportRead("ready", "auto", actual), verify=lambda *args: args[-1])
+    assert not _poll(ledger, ReportRead("ready", "auto", actual), verify=_all_published)
     waiting = _snapshot(MONDAY, 2)
     waiting.report[REVISION]["status"] = "running"
     waiting.report[REVISION]["totals"]["recheck_pending"] = 1
@@ -1036,12 +1079,12 @@ def test_revision_retained_stocks_are_not_reported_as_source_matches(ledger, rep
     path.rename(path.with_suffix(".unavailable"))
     reports.revise(MONDAY, "2026-12-10", hour=13, target_date=target)
     partial = ReportRead("ready", "partial", reports.generate(MONDAY))
-    card, = _deliver(ledger, _poll(ledger, partial, verify=lambda *args: args[-1]))
+    card, = _deliver(ledger, _poll(ledger, partial, verify=_all_published))
     assert "5 只" in _card_text(card, MONDAY)
     decisions.suspension(case, day=target, codes=decisions.HALTED)
     assert reports.revise(TUESDAY, "2026-12-10", target_date=target).success
     done = ReportRead("ready", "complete", reports.generate(TUESDAY))
-    batches = _poll(ledger, done, partial, verify=lambda *args: args[-1])
+    batches = _poll(ledger, done, partial, verify=_all_published)
     assert {b["category"]: [m["day"] for m in ms] for b, ms in batches} == {
         "recovery": [target], "alerts": ["2026-12-15"],
     }
