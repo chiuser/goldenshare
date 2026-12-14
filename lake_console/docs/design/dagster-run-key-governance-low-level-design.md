@@ -1,5 +1,7 @@
 # Dagster Run Key 治理 Low Level 编码设计
 
+> 2026-12-14 设计已确认，待开发。股票基础信息沿用本文两阶段的 `build_repair_attempt_run_key` 及原始层、标准层各自的 subject。范围为交易日加阶段，`morning` 和 `afternoon` 各取序号 1 至 3，`morning_recheck` 只取 1。每日涨跌停价格首轮保留 `raw_stk_limit:{day}`，重试使用同一修复键构造函数，subject 为 `raw_stk_limit`，范围为日期，序号 1 至 5。按生成的键精确匹配，执行参数独立传递，事件编号不进入运行身份或配置。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
+
 状态：M1-M9 已完成实现、本地完整回归与最终专项验收。legacy bridge 已退出，本文保留为实现对账和回归测试参考。
 
 > **指数日线状态校正（2026-07-15）：** 本文第 4 节中的

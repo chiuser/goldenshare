@@ -1,5 +1,7 @@
 # Dagster Run Key 治理技术专项优化方案
 
+> 2026-12-14 设计已确认，待开发。拟对股票基础信息按早盘、必要时的缺项复查、盘后三种情况分别判重。每日涨跌停价格保留首次运行键，仅对未发布且确认数据暂缺的当日作业使用有限次修复键。其他数据集维持现行规则。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
+
 状态：M1-M9 已按本文核心口径落地并完成最终专项验收，legacy bridge 已退出。本文保留为 run key 治理长期方案与后续回归依据。
 
 更新时间：2026-10-11（DC 恢复设计增量；原 M1-M9 状态不变）
