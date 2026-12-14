@@ -56,8 +56,10 @@ def _stops(lab, day, code, *, timing="NULL", resume=False):
     return path
 
 
-def _references(lab, day, code):
-    stocks = f"(VALUES ('{code}'),('{PEER}'),('000002.SZ')) s(ts_code)"
+def _references(lab, day, code, *other_codes):
+    codes = (code, *other_codes)
+    values = ",".join(f"('{item}')" for item in (*codes, PEER, "000002.SZ"))
+    stocks = f"(VALUES {values}) s(ts_code)"
     write(
         lab.db,
         paths.silver_stock_lifecycle_path(lab.root),
@@ -81,7 +83,7 @@ def _references(lab, day, code):
         )
     batch = SimpleNamespace(lake=lab.root, directory=lab.directory, monthly=True)
     entry = {
-        "impact": {"codes": [code]},
+        "impact": {"codes": list(codes)},
         "frozen": [],
         "version": minutes.work.files.required_version(
             paths.silver_stock_daily_path(lab.root, day)
@@ -402,3 +404,106 @@ def test_opening_is_already_in_the_first_bucket(isolated):
 def test_opening_bucket_counterexamples(isolated, fault):
     with pytest.raises(ValueError, match="零价修正"):
         _auction(isolated, fault).build(5, lambda: None, correct_zero=True)
+
+
+def _flat_opening(lab, fault=""):
+    # LLD 34.45, 300362.SZ. Real opening and daily shares, artificial
+    # distribution afterwards. The first interval intentionally differs.
+    day = "2015-10-09" if fault == "day" else "2015-10-12"
+    code = "300363.SZ" if fault == "code" else "300362.SZ"
+    _stops(lab, day, "000003.SZ")
+    unit = _references(lab, day, code)
+    for freq in (1, 5, 15, 30, 60):
+        one = freq == 1
+        opening = 1000 if one else int(fault == "volume") * 100
+        first = 100 if one else 800
+        last = 1255090 - opening - first + int(not one and fault == "total")
+        zero = -1 if one else freq if fault == "time" else 0
+        write(
+            lab.db,
+            paths.raw_stk_mins_path(lab.root, freq, day),
+            f"""
+            WITH ticks AS (SELECT i m FROM range(0,121,{freq}) r(i)
+                UNION ALL SELECT i FROM range({210 + freq},331,{freq}) r(i)),
+            bars AS (SELECT m,IF(m={zero},0,32.29)::DOUBLE p,
+                CASE m WHEN 0 THEN {opening} WHEN {freq} THEN {first}
+                    WHEN 330 THEN {last} ELSE 0 END v FROM ticks)
+            SELECT '{code}' ts_code,{freq} freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+            p AS open,p AS close,IF(m=0 AND {one and fault == "range"},32.30,p) high,
+            p low,v::BIGINT vol,(v*32.29+IF(m=0,{int(not one and fault == "amount")},0))::DOUBLE amount,
+            'SZSE' exchange,p vwap FROM bars""",
+        )
+        if not one:
+            write(
+                lab.db,
+                paths.silver_stk_mins_path(lab.root, freq, day),
+                f"""SELECT '000002.SZ' ts_code,{freq} freq,DATE '{day}' trade_date,
+                TIMESTAMP '{day} 09:30' trade_time,10::DOUBLE AS open,10::DOUBLE high,
+                10::DOUBLE low,10::DOUBLE AS close,100::DOUBLE vol,1000::DOUBLE amount,'SZSE' exchange""",
+            )
+    return unit
+
+
+def test_flat_opening_keeps_native_volume_and_amount(isolated):
+    unit = _flat_opening(isolated)
+    for freq in (5, 15, 30, 60):
+        result = unit.build(freq, lambda: None, correct_zero=True)
+        assert result["status"] == "candidate"
+        assert result["corrected_zero"] == {"300362.SZ": ["09:30:00"]}
+        assert isolated.db.execute(
+            """SELECT open,high,low,close,vol,amount,sum(vol) over()
+               FROM read_parquet(?) WHERE ts_code='300362.SZ' ORDER BY trade_time LIMIT 2""",
+            [result["candidates"]["silver"]],
+        ).fetchall() == [
+            (32.29, 32.29, 32.29, 32.29, 0, 0, 1255090),
+            (32.29, 32.29, 32.29, 32.29, 800, 25832, 1255090),
+        ]
+        assert isolated.db.execute(
+            "SELECT vol,amount FROM coarse_recomputed_rows"
+        ).fetchone() == (1000, 32290)
+        assert unit.build(freq, lambda: None, correct_zero=True)["skipped"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["day", "code", "time", "range", "volume", "amount", "total"]
+)
+def test_flat_opening_rejects_other_evidence(isolated, fault):
+    with pytest.raises(ValueError, match="零价修正"):
+        _flat_opening(isolated, fault).build(5, lambda: None, correct_zero=True)
+
+
+def test_flat_opening_untraded_price_is_not_daily_open(isolated):
+    # 34.45: 002621.SZ had no opening trade. Its 19.18 placeholder differs
+    # from the first trade at 19.24. Only the closing volume is synthetic.
+    day = "2015-08-04"
+    _stops(isolated, day, "000003.SZ")
+    unit = _references(isolated, day, "002618.SZ", "002621.SZ")
+    for freq in (1, 5):
+        write(
+            isolated.db,
+            paths.raw_stk_mins_path(isolated.root, freq, day),
+            f"""WITH ticks AS (SELECT i m FROM range(0,121,{freq}) r(i)
+                UNION ALL SELECT i FROM range({210 + freq},331,{freq}) r(i)),
+            bars AS (SELECT ts_code,m,
+                IF(m=0,IF({freq}=1,opening,0),price)::DOUBLE p,
+                IF(m=0,IF({freq}=1,shares,0),
+                   IF(m={freq},100,IF(m=330,total-100-IF({freq}=1,shares,0),0)))::BIGINT v
+                FROM ticks CROSS JOIN (VALUES
+                  ('002618.SZ',27.55,27.55,500,3728361),('002621.SZ',19.18,19.24,0,4826808)
+                ) s(ts_code,opening,price,shares,total))
+            SELECT ts_code,{freq} freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+                p AS open,p AS close,p high,p low,v vol,v*p amount,'SZSE' exchange,p vwap FROM bars""",
+        )
+    write(
+        isolated.db,
+        paths.silver_stk_mins_path(isolated.root, 5, day),
+        f"""SELECT '000002.SZ' ts_code,5 freq,DATE '{day}' trade_date,
+            TIMESTAMP '{day} 09:30' trade_time,10::DOUBLE AS open,10::DOUBLE high,
+            10::DOUBLE low,10::DOUBLE AS close,100::DOUBLE vol,1000::DOUBLE amount,'SZSE' exchange""",
+    )
+    result = unit.build(5, lambda: None, correct_zero=True)
+    assert isolated.db.execute(
+        """SELECT ts_code,open,vol,amount FROM read_parquet(?)
+        WHERE trade_time::TIME=TIME '09:30' AND ts_code<>'000002.SZ' ORDER BY ts_code""",
+        [result["candidates"]["silver"]],
+    ).fetchall() == [("002618.SZ", 27.55, 0, 0), ("002621.SZ", 19.18, 0, 0)]
