@@ -1,13 +1,15 @@
-"""LLD §30.9–10. Isolated DG, synthetic files and clock, with a replacement Tushare client."""
+"""LLD §30.9–11. Isolated DG, synthetic files and clock, with a replacement Tushare client."""
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import dagster as dg
 import pytest
 
 from orchestrator.defs import adj_factor_revision as revision
+from orchestrator.defs import adj_factor_revision_planning as planning
 from orchestrator.defs import adj_factor_revision_tracking as tracking
 from orchestrator.defs.schedules import adj_factor_revision as schedules
 from tests import test_adj_factor_revision as samples
@@ -185,3 +187,254 @@ def test_manual_run_still_finishes_more_than_six_pages(automatic, case, monkeypa
     manual = run(SECOND)
     assert manual.success and calls == [FIRST] * 4 + [NOV25] * 4
     assert not summary(instance, manual)["pending"]
+
+
+JAN4 = "2027-01-04"
+DEC31 = "2026-12-31"
+# LLD §30.11.1–2, SSE dates checked independently on 2026-12-14.
+NOVEMBER = [f"2026-11-{d:02d}" for d in (
+    2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 23, 24, 25, 26, 27, 30,
+)]
+
+
+def older_calendar(lake, *, closed=(), invalid=None):
+    # Silver projection from duckdb_sql.silver_trade_calendar_select. Only the three
+    # columns used here. Other closures and malformed rows are deliberate counterexamples.
+    holidays = {date(2027, 1, 1), *(date(2027, 2, d) for d in (5, 8, 9, 10, 11, 12)), *closed}
+    start = date(2026, 11, 1)
+    rows = []
+    for i in range((date(2027, 2, 28) - start).days + 1):
+        day = start + timedelta(days=i)
+        rows.append(("SSE", day, day.weekday() < 5 and day not in holidays))
+    if invalid == "missing":
+        rows.pop(3)
+    elif invalid == "duplicate":
+        rows.append(rows[3])
+    elif invalid == "unknown":
+        rows[3] = ("SSE", date(2026, 11, 4), None)
+    samples.table(samples.silver_trade_calendar_path(lake),
+                  "exchange VARCHAR, trade_date DATE, is_open BOOLEAN", rows)
+
+
+@pytest.fixture
+def january(automatic, case, monkeypatch):
+    class TestDate(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is samples.history.SHANGHAI:
+                return cls(2027, 1, 5, 18, tzinfo=tz)
+            return datetime.now(tz)
+
+    monkeypatch.setattr(handoff.ops, "datetime", TestDate)
+    monkeypatch.setattr(samples.history, "datetime", TestDate)
+    run, instance, root, responses, calls = automatic
+    older_calendar(case["lake"])
+    samples.files(case["lake"], DEC31, samples.NEW, samples.NEW)
+    instance.add_dynamic_partitions(handoff.ADJ_FACTOR_PARTITION_SET, [DEC31])
+    assert run(FIRST, first_planned_date=FIRST).success
+    calls.clear()
+    return run, instance, root, responses, calls
+
+
+def test_older_disabled_preserves_the_original_scheduled_scope(january):
+    run, instance, root, _, calls = january
+    result = run(JAN4, tags=SCHEDULED)
+    data = summary(instance, result)
+    attempt = json.loads((root / result.run_id / "attempt.json").read_bytes())
+    assert result.success and calls == [DEC31, FIRST]
+    assert attempt["targets"] == {DEC31: 1, FIRST: 14}
+    assert "older_review" not in data and "older_review" not in attempt
+
+
+def test_older_scope_is_separate_and_only_new_scheduled_plans_can_claim_it(january, monkeypatch):
+    run, instance, root, _, calls = january
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    finish = tracking.RevisionTracking.finish
+    order = []
+
+    def observe(state):
+        # At the boundary before the signed summary, without doing step 2's comparisons.
+        order.extend([*calls, *state.older_review_dates()])
+        return finish(state)
+
+    monkeypatch.setattr(tracking.RevisionTracking, "finish", observe)
+    first = run(JAN4, tags=SCHEDULED)
+    assert first.success
+    assert order == [DEC31, FIRST, "2026-11-02", "2026-11-03"]
+    data = summary(instance, first)
+    attempt = json.loads((root / first.run_id / "attempt.json").read_bytes())
+    plan = attempt["older_review"]
+    assert plan["dates"] == NOVEMBER and plan["selected"] == NOVEMBER[:2]
+    assert plan["available"] == 20 and plan["due"] == "2026-12-18"
+    assert plan["previous"] == attempt["previous"]
+    assert attempt["targets"] == {DEC31: 1, FIRST: 14}
+    assert set(attempt["work"]) == set(data["days"]) == {DEC31, FIRST}
+    assert not set(NOVEMBER[:2]).intersection(data["pending"])
+    assert set(data["retained"]) == {"2026-11-19", "2026-11-20"}
+    # Step 1 only reserves dates. It cannot run them through the normal repair writer.
+    assert calls == [DEC31, FIRST]
+    assert data["older_review"]["days"] == {}
+    assert data["older_review"]["scope"] == {"run_id": first.run_id, "sha256": data["attempt_sha256"]}
+    for repeat in (run(JAN4, tags=SCHEDULED), run(JAN4, target_date=FIRST)):
+        assert repeat.success
+        scope = json.loads((root / repeat.run_id / "attempt.json").read_bytes())
+        assert "older_review" not in scope
+        assert summary(instance, repeat)["older_review"] == data["older_review"]
+
+
+def test_older_missing_november_day_does_not_fail_january_regular_pair(january, case, monkeypatch):
+    run, instance, root, _, calls = january
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    older_calendar(case["lake"], invalid="missing")
+    result = run(JAN4, tags=SCHEDULED)
+    assert result.success and calls == [DEC31, FIRST]
+    data = summary(instance, result)
+    assert set(data["days"]) == {DEC31, FIRST} and "older_review" not in data
+    attempt = json.loads((root / result.run_id / "attempt.json").read_bytes())
+    assert attempt["calendar_error"] is None and attempt["older_review"]["reason"] == "calendar"
+    assert attempt["older_review"]["selected"] == []
+
+
+@pytest.fixture
+def older_state(case, monkeypatch):
+    older_calendar(case["lake"])
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2027, 1, 4))
+    # Real tracking/limiting logic. This fixture bypasses the DG persistence layer only.
+    ctx = SimpleNamespace(instance=None, run_id=case["run_id"], job_name="audit",
+                          op=SimpleNamespace(name="op"), run=SimpleNamespace(tags=SCHEDULED))
+    return tracking.RevisionTracking(ctx, case["lake"], case["staging"], case["run_id"], JAN4)
+
+
+def older_plan(state, *, work=(DEC31, FIRST), missed=()):
+    return planning.plan_older_review(state, dict.fromkeys(work),
+                                      {"through": state.planned, "missed": dict.fromkeys(missed)})
+
+
+def test_older_activation_and_strict_month_boundary(older_state, monkeypatch):
+    state = older_state
+    state.planned = "2026-12-31"
+    assert older_plan(state) is None
+    state.planned = JAN4
+    state.scheduled = False
+    assert older_plan(state) is None
+    state.scheduled = True
+    assert planning.plan_older_review(state, {}, {}) is None
+    assert planning.plan_older_review(state, {}, {"handoff": {}}) is None
+    # The first open day can itself be the 14th day. A later D in January
+    # must still use that month's first open day, not today's cutoff.
+    state.planned = "2027-01-05"
+    older_calendar(state.lake, closed=[date(2026, 12, d) for d in range(18, 32)])
+    plan = older_plan(state)
+    assert plan["selected"] == [] and plan["reason"] == "not_due"
+    older_calendar(state.lake, closed=[date(2026, 12, d) for d in range(19, 32)])
+    plan = older_plan(state)
+    assert plan["due"] == "2026-12-18" and plan["selected"] == NOVEMBER[:2]
+    assert plan["available"] == 19
+    # A plan month before the whole target month has passed T+14 is also ineligible.
+    monkeypatch.setattr(planning, "OLDER_REVIEW_START", date(2026, 12, 15))
+    state.planned = "2026-12-21"
+    assert older_plan(state)["reason"] == "not_due"
+
+
+def test_older_month_allocates_one_extra_date_once_then_stops(older_state):
+    state = older_state
+    verified = {}
+    selected = []
+    # Simulate input from the verified progress index. No new receipt is produced here.
+    for d in (4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 25, 26, 27, 28, 29):
+        state.planned = f"2027-01-{d:02d}"
+        plan = older_plan(state)
+        assert len(plan["selected"]) == (2 if d == 4 else 1)
+        selected.extend(plan["selected"])
+        verified.update(dict.fromkeys(plan["selected"]))
+        state.older_review = {"month": "2026-11", "dates": NOVEMBER, "days": verified}
+    assert selected == NOVEMBER
+    state.planned = "2027-02-01"
+    assert older_plan(state) is None
+
+
+@pytest.mark.parametrize("invalid", ["unknown", "missing", "duplicate"])
+def test_older_invalid_calendar_pauses_only_older_dates(older_state, invalid):
+    older_calendar(older_state.lake, invalid=invalid)
+    plan = older_plan(older_state)
+    assert plan["reason"] == "calendar" and not plan["selected"]
+
+
+def test_older_capacity_overlap_and_rollover_preserve_scope(older_state):
+    state = older_state
+    state.pending = {NOVEMBER[0]: {}}
+    state.retained = {NOVEMBER[2]: {}}
+    assert older_plan(state, missed=[NOVEMBER[1]])["selected"] == NOVEMBER[2:4]
+    assert older_plan(state, work=(NOVEMBER[1], DEC31, FIRST))["selected"] == [NOVEMBER[2]]
+    state.pending.clear()
+    # Only verified receipt keys count. The earliest hole must survive month end.
+    state.older_review = {"month": "2026-11", "dates": NOVEMBER, "days": dict.fromkeys(NOVEMBER[1:-1])}
+    state.planned = "2027-01-29"
+    assert older_plan(state)["selected"] == [NOVEMBER[0], NOVEMBER[-1]]
+    state.planned = "2027-02-01"
+    plan = older_plan(state)
+    assert plan["available"] == 14 and plan["selected"] == [NOVEMBER[0]]
+    # An updated plan-month calendar changes B without changing eligible November dates.
+    older_calendar(state.lake, closed=[date(2027, 2, 2)])
+    changed = older_plan(state)
+    assert changed["calendar_sha256"] != plan["calendar_sha256"]
+    assert changed["available"] == 13 and changed["selected"] == [NOVEMBER[0]]
+    older_calendar(state.lake, closed=[date(2026, 11, 3)])
+    changed = older_plan(state)
+    assert changed["reason"] == "scope_changed" and not changed["selected"]
+    assert changed["removed"] == [NOVEMBER[1]] and changed["added"] == []
+    assert state.older_review["dates"] == NOVEMBER
+    state.older_review["days"] = dict.fromkeys(NOVEMBER)
+    assert older_plan(state) is None
+
+
+def ready_for_older(state):
+    state.attempt = {"targets": {DEC31: 1, FIRST: 14}, "older_review": older_plan(state)}
+    state.days = {day: {"file_status": "unchanged", "failed_step": None} for day in (DEC31, FIRST)}
+
+
+@pytest.mark.parametrize("failure", [{"file_status": "blocked"}, {"file_status": "incomplete"},
+                                     {"failed_step": "recheck"}])
+def test_older_waits_for_successful_regular_work(older_state, failure):
+    state = older_state
+    ready_for_older(state)
+    state.days[FIRST].update(failure)
+    assert not list(state.older_review_dates())
+    del state.days[FIRST]
+    assert not list(state.older_review_dates())
+
+
+@pytest.mark.parametrize("used, full, expected", [
+    (2, False, 2), (4, True, 1), (5, False, 1), (5, True, 0), (6, False, 0),
+])
+def test_older_uses_remaining_pages_only(older_state, monkeypatch, used, full, expected):
+    state = older_state
+    ready_for_older(state)
+    calls = []
+    monkeypatch.setattr(samples.history, "PAGE_SIZE", 2)
+
+    def provider(day):
+        calls.append((day, 0))
+        if full and day in NOVEMBER:
+            yield 0, samples.source(day, samples.NEW)
+            calls.append((day, 2))
+            yield 2, []
+        else:
+            yield 0, samples.source(day, {samples.CATL: 1.0})
+
+    def read(day):
+        return samples.history._read_day_source(day, lambda d: state.pages(provider, d), lambda: None)
+
+    for _ in range(used):
+        read(DEC31)
+    done = []
+    try:
+        for day in state.older_review_dates():
+            read(day)
+            done.append(day)
+    except tracking.RevisionRequestLimit:
+        assert used == 5 and full
+    assert done == NOVEMBER[:expected]
+    assert len(calls) == min(6, used + 2) and state.requests_remaining == 6 - len(calls)
+    if full:
+        assert calls[used:] == [(NOVEMBER[0], 0), (NOVEMBER[0], 2)][:6 - used]

@@ -24,6 +24,7 @@ from orchestrator.defs.adj_factor_revision_decisions import (
 from orchestrator.defs.adj_factor_revision_planning import (
     ACCEPTED_RETENTIONS,
     accepted_history,
+    plan_older_review,
     plan_revision,
     with_missed,
 )
@@ -377,6 +378,7 @@ class RevisionTracking:
         self.last_days = {}
         self.recovered = []
         self.previous = None
+        self.older_review = None
         self.unmerged = None
         self.sources = []
 
@@ -530,6 +532,7 @@ class RevisionTracking:
             raise ValueError("Revision attempt and summary disagree")
         if summary:
             self.previous = _reference(summary)
+            self.older_review = summary.get("older_review")
             self.pending = dict(summary["pending"])
             self.coverage = dict(summary["coverage"])
             self.handoff = summary["handoff"]
@@ -561,8 +564,15 @@ class RevisionTracking:
             "operations": {t: str(uuid5(UUID(w["original"]), t)) for t, w in work.items()},
             "calendar_error": calendar_error,
         }
+        older = plan_older_review(self, work, registration)
+        if older is not None:
+            self.attempt["older_review"] = older
         _checkpoint(path, _signed(self.attempt))
         self.attempt["sha256"] = _sha256(path)
+        if older and "dates" in older and self.older_review is None:
+            # Freeze the scope, never count a reservation as a verified comparison.
+            self.older_review = {"scope": _reference(self.attempt), "month": older["month"],
+                                 "dates": older["dates"], "days": {}}
         self.instance.add_run_tags(self.run_id, {STARTED: "1"})
         self._calendar(self.attempt)
         return work
@@ -741,6 +751,17 @@ class RevisionTracking:
         if _sha256(path) != ref["sha256"]:
             raise ValueError("Revision item digest mismatch")
         return path
+
+    def older_review_dates(self):
+        """Only release reserved dates after normal receipts, checking credit between dates."""
+        if self.days.keys() != self.attempt["targets"].keys() or any(
+            row["file_status"] in ("blocked", "incomplete") or row["failed_step"] for row in self.days.values()
+        ):
+            return
+        for day in self.attempt.get("older_review", {}).get("selected", []):
+            if not self.requests_remaining:
+                return
+            yield day
 
     def pages(self, pages, day):
         # Keep only the codes in this response, only until this day's receipt.
@@ -959,4 +980,5 @@ class RevisionTracking:
             "registered_through": self.registered_through, "handoff": self.handoff,
             "coverage": self.coverage, "days": self.days, "recovered": self.recovered,
             "pending": self.pending, "retained": self.retained,
+            **({"older_review": self.older_review} if self.older_review is not None else {}),
         })
