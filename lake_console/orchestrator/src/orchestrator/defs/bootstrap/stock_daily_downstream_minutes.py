@@ -309,6 +309,10 @@ def _pilot_tail_clocks(freq):
 
 # LLD 34.16: exact additional daily codes outside the stock-daily repair list.
 _BSE_MISSING = {
+    "2024-11-28": (
+        (1, 5, 15, 30, 60),
+        "7bb1690d329fe1854a60c445e671a0787d3bab75ac1986061426c748e68c6f88",
+    ),
     "2023-07-11": (
         (1,),
         "6d8c536a8fdcc149e53b795069e8232a58e8981677dab70736264f5c6aa68436",
@@ -1190,6 +1194,8 @@ class MinuteDay:
                 k.endswith(".BJ") for k in result["missing"]
             )
             return finish("partial" if added else "unresolved")
+        if day == "2024-11-28":
+            result["bse_unresolved"] = False
         return finish("candidate")
 
     def _aggregate(self, native, result):

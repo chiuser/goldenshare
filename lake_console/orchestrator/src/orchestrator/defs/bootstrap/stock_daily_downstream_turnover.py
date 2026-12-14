@@ -25,11 +25,12 @@ CHECK = wmt.WEALTH_MARKET_TURNOVER_CHECK_NAME
 CHECKS = {ASSET: (CHECK,)}
 KEYS = (dg.AssetCheckKey(dg.AssetKey(ASSET), CHECK),)
 FREQS = tuple(wmt.STK_MINS_FREQS)
+FIRST_INSERT_DAY = "2024-11-28"
 
 
 def month_impact(batch, day, entry, receipts=None):
     """Read only minute receipts. A changed file outside the session has no turnover impact."""
-    if day < "2021-11-15" or day == "2024-11-28":
+    if day < "2021-11-15":
         return "historical_exception", {}
     bse = any(c.endswith(".BJ") for c in entry["impact"]["codes"])
     if not set(entry["impact"]["codes"]) - work.FROZEN and not bse:
@@ -53,7 +54,10 @@ def month_impact(batch, day, entry, receipts=None):
             r["day"] != day
             or r["freq"] != f
             or r["pending"]
-            or (day == "2023-07-11" and "silver" not in r["candidates"])
+            or (
+                day in ("2023-07-11", FIRST_INSERT_DAY)
+                and "silver" not in r["candidates"]
+            )
             or r["status"] not in ("covered", "candidate")
         ):
             return "minutes_pending", {}
@@ -397,15 +401,21 @@ def _read(connection, day, *, preview=False):
             (wmt.WEALTH_MARKET_TURNOVER_TYPE, wmt.WEALTH_MARKET_TURNOVER_MARKET, day),
         )
         rows = cursor.fetchall()
+        if day == FIRST_INSERT_DAY and not rows:
+            return ()
         if preview and len(rows) != len(FREQS):
             return None
         return prod._normalize_read_back_rows(rows, partition_key=day)
 
 
 def _current_state(rows, data):
+    if data["day"] == FIRST_INSERT_DAY and not rows:
+        return "insert"
     sha = work.digest(_canonical(rows))
     if sha == data["after_hash"]:
         return "matched"
+    if data["day"] == FIRST_INSERT_DAY:
+        raise ValueError("生产首次写入要求当日为空或与目标一致")
     if sha != data["before_hash"]:
         raise ValueError("生产成交额与原始或目标曲线均不一致")
     return "replace"
@@ -427,7 +437,7 @@ def _sync(resource, db, day, state, path, decision, cancel):
     cancel()
     connect = (
         resource.connect
-        if decision["action"] == "replace"
+        if decision["action"] in ("replace", "insert")
         else resource.connect_readonly
     )
     with connect() as cx:
@@ -435,13 +445,23 @@ def _sync(resource, db, day, state, path, decision, cancel):
         action = _current_state(previous, data)
         if action != decision["action"]:
             raise ValueError("生产状态已变化，重新预览")
-        if action == "replace":
+        if action == "insert":
+            work.unchanged(versions)
+            cancel()
+            with cx.cursor() as cursor:
+                cursor.executemany(
+                    prod.PROD_CORE_WEALTH_MARKET_TURNOVER_INSERT_SQL,
+                    [prod._insert_params(row) for row in gold],
+                )
+            if prod._rows_by_freq(_read(cx, day)) != prod._rows_by_freq(gold):
+                raise ValueError("生产首次写入五行与 Gold 不符")
+        elif action == "replace":
             work.unchanged(versions)
             cancel()
             prod.replace_prod_core_wealth_market_turnover_partition(
                 connection=cx, rows=gold, partition_key=day
             )
-    if action == "replace":
+    if action in ("replace", "insert"):
         with resource.connect_readonly() as cx:
             current = _read(cx, day)
         if prod._rows_by_freq(current) != prod._rows_by_freq(gold):
@@ -696,13 +716,12 @@ class Pilot:
                             item.update(action="hold", blocked="生产未有完整五行")
                             continue
                         data = self.records[d]["result"]
-                        if self.batch.monthly and work.digest(_canonical(rows)) not in (
-                            data["before_hash"],
-                            data["after_hash"],
-                        ):
-                            item.update(action="hold", blocked="生产与原值及目标均不符")
-                            continue
-                        item["action"] = _current_state(rows, data)
+                        try:
+                            item["action"] = _current_state(rows, data)
+                        except ValueError as exc:
+                            if not self.batch.monthly:
+                                raise
+                            item.update(action="hold", blocked=str(exc))
         return view
 
     def execute(self, stage, apply, confirm, resource=None, *, reviewed=None):

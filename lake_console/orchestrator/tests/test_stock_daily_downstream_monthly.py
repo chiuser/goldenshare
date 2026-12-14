@@ -274,9 +274,14 @@ def test_bse_scope():
     # LLD 34.16, the second day has no 60-minute gap.
     m = pilot.minutes
     assert m.bse_supplement("2022-08-03", 1, [{}]) == ()
-    for day, freq in (("2022-08-03", 1), ("2023-03-13", 5)):
+    for day, freq in (("2022-08-03", 1), ("2023-03-13", 5), ("2024-11-28", 60)):
         with pytest.raises(ValueError, match="补充名单"):
             m.bse_supplement(day, freq, [{"bse_missing": ["920680.BJ"]}])
+    # LLD 34.53, the projected 256 additional codes have the same five gaps.
+    assert m._BSE_MISSING["2024-11-28"] == (
+        (1, 5, 15, 30, 60),
+        "7bb1690d329fe1854a60c445e671a0787d3bab75ac1986061426c748e68c6f88",
+    )
 
 
 def test_bound_supplement(month, lab):
@@ -764,7 +769,7 @@ def test_turnover_month_mixed(sample, lab, instance):
             base / "latest.json", {"input": "seed", "digest": work.digest(r)}
         )
     assert t.month_impact(batch, day, entry)[0] == "rebuild"
-    assert t.month_impact(batch, "2024-11-28", entry)[0] == "historical_exception"
+    assert t.month_impact(batch, "2024-11-28", entry)[0] == "minutes_pending"
     assert t.month_impact(batch, "2020-04-30", entry)[0] == "historical_exception"
     sample.start = lambda: t.Pilot(
         instance, batch, {day: entry}, lab.db, pilot.noop, lambda _: None
@@ -793,6 +798,9 @@ def test_turnover_month_mixed(sample, lab, instance):
     partial = turnover_lab.Store(old[:-1])
     blocked = turnover_lab.stage(sample, "prod-turnover", partial)
     assert blocked["pending"] == 1 and not partial.transport.executemany_calls
+    empty = turnover_lab.Store([])
+    assert turnover_lab.stage(sample, "prod-turnover", empty)["pending"] == 1
+    assert not empty.transport.executemany_calls
     resource = turnover_lab.Store(old)
     assert turnover_lab.stage(sample, "prod-turnover", resource)["rows"] == 5
     assert turnover_lab.stage(sample, "prod-turnover", resource)["total"] == 0
@@ -824,9 +832,9 @@ def test_turnover_selection(month):
     assert turnover_lab.pilot.month_impact(batch, DAY, bse)[0] == "rebuild"
 
 
-def test_july_turnover_requires_five_verified_silver_releases(month):
+@pytest.mark.parametrize("day", ["2023-07-11", "2024-11-28"])
+def test_turnover_requires_five_verified_silver_releases(month, day):
     batch, _, entry = month
-    day = "2023-07-11"
     entry = dict(entry, impact={"codes": ["920680.BJ"]})
     receipts = {}
     impact = turnover_lab.pilot.month_impact
@@ -842,7 +850,6 @@ def test_july_turnover_requires_five_verified_silver_releases(month):
         }
         receipts[freq] = (row, {"silver": "verified"})
     assert impact(batch, day, entry, receipts)[0] == "rebuild"
-    assert impact(batch, "2024-11-28", entry, receipts)[0] == "historical_exception"
     assert impact(batch, "2015-07-08", entry, receipts)[0] == "historical_exception"
     receipts[1][1]["silver"] = "pending"
     assert impact(batch, day, entry, receipts)[0] == "minutes_pending"

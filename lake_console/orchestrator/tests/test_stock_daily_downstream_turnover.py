@@ -267,6 +267,71 @@ class Store:
         yield self
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_first_insert_after_verified_releases(
+    request, monkeypatch, lab, instance, interrupted
+):
+    day = "2024-11-28"
+    monkeypatch.setitem(globals(), "DAY", day)
+    s = request.getfixturevalue("sample")
+    batch = replace(s.batch, monthly=True)
+    entry = dict(s.entry, impact={"codes": ["920001.BJ"]})
+    # Bind the synthetic upstream proofs to actual monthly input digests.
+    for freq in (1, 5, 15, 30, 60):
+        base = batch.directory / day / "minutes" / str(freq)
+        folder = base / "seed" / "silver"
+        record = {
+            "day": day,
+            "freq": freq,
+            "pending": 0,
+            "status": "candidate",
+            "candidates": {"silver": "used"},
+            "rows": 1,
+        }
+        work.checkpoint(folder.parent / "result.json", record)
+        digest = work.digest(record)
+        work.checkpoint(base / "latest.json", {"input": "seed", "digest": digest})
+        state = work.read_json(folder / "file.json")
+        state["result"]["input"] = digest
+        work.checkpoint(folder / "file.json", state)
+        event = work.read_json(folder / "events.json")
+        work.checkpoint(folder / "events.json", dict(event, receipt=work.digest(state)))
+    s.start = lambda: pilot.Pilot(instance, batch, {day: entry}, lab.db, noop, print)
+    before = pilot._rows(lab.db, read_parquet(s.target, hive_partitioning=False))
+    for name in pilot.STAGES[:3]:
+        stage(s, name)
+    resource = Store([])
+    name = "prod-turnover"
+    view = s.start().execute(name, False, None, resource)
+    assert view["preview"][day]["action"] == "insert"
+    for rows in (before[:4], before):
+        resource.transport.read_back_rows = rows
+        assert stage(s, name, resource)["pending"] == 1
+    with pytest.raises(ValueError, match="首次写入"):
+        s.start().execute(
+            name, True, view["confirmation"], resource, reviewed=view["preview"]
+        )
+    assert not resource.transport.executemany_calls
+    resource.transport.read_back_rows = []
+    resource.stop = interrupted
+    if interrupted:
+        with pytest.raises(InterruptedError):
+            stage(s, name, resource)
+        assert work.read_json(s.folder / "prod.json")["status"] == "intent"
+        assert stage(s, name, resource)["skipped"] == 1
+    else:
+        resource.transport.execute_calls.clear()
+        assert stage(s, name, resource)["rows"] == 5
+        # Preview, in-transaction precondition, pre-commit and post-commit reads.
+        assert len(resource.transport.execute_calls) == 4
+    assert stage(s, name, resource)["total"] == 0
+    [(sql, rows)] = resource.transport.executemany_calls
+    assert sql == pilot.prod.PROD_CORE_WEALTH_MARKET_TURNOVER_INSERT_SQL
+    assert [r[3] for r in rows] == [1, 5, 15, 30, 60]
+    assert all("DELETE" not in sql for sql, _ in resource.transport.execute_calls)
+    assert work.read_json(s.folder / "prod.json")["rows"] == 5
+
+
 def test_prod_after_commit_and_conflict(sample, lab):
     data = pilot._rows(lab.db, read_parquet(sample.target, hive_partitioning=False))
     resource = Store(data)
