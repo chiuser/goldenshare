@@ -1,6 +1,6 @@
 # Dagster `dc_index` / `dc_member` / `dc_daily` 数据集接入技术方案
 
-> 截至 2026-12-14，东方财富板块成分 10 月 20 日的正式文件、物化和检查均已修复并通过独立验收。11 月 13 日、26 日尚未发布。历史修复范围见[方案第 15 节](dagster-dc-board-data-onboarding-plan.md#dc-member-history-plan)和[低层设计第 15 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-lld)。日更、每日审计规则和历史报告未改动。
+> 截至 2026-12-14，东方财富板块成分 10 月 20 日、11 月 13 日的正式文件、物化和检查均已修复并通过独立验收。11 月 26 日尚未发布。历史修复范围见[方案第 15 节](dagster-dc-board-data-onboarding-plan.md#dc-member-history-plan)和[低层设计第 15 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-lld)。日更、每日审计规则和历史报告未改动。
 
 > 2026-10-09 当前实施口径：[DC 板块暂未形成行情的处理 LLD v1](./dagster-dc-board-quote-availability-low-level-design-v1.md)。条件覆盖判定、三类源冻结/复核、Raw/Silver 核心 check metadata 与 staging 原子提升已在工作区落地，354项隔离回归通过，正式 Lake 历史存在性只读容量验证通过。23:25两日真实源双快照只读预检已通过；正式code location仍为旧代码，正式写入和上线验收未执行；下文历史集合门禁及阶段记录保留，当前代码对账以补充 LLD §8.1 为准。
 
@@ -1238,3 +1238,9 @@ M1C 的 300 秒是 2026-07-14 profiling 的历史基线，不再是当前生效�
 10 月 20 日毫米波概念（`BK1124.DC`）的正式原始层和标准层已依次替换。每层从 98,858 条增至 98,908 条。毫米波概念从 6 只增至 56 只，新增的 50 条关系均获前后开市日支持。原记录没有删除或改名，其他板块 98,852 条记录不变。重新计算后，移远通信是唯一封板股，四份榜单前 20 名顺序均未改变。
 
 [正式文件和事件预览](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-first-day-files)已核实。文件发布后单独完成了[新版物化和检查登记](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-first-day-events)。独立读回确认旧检查仍绑定原物化，新检查绑定修订后的物化，两层每日审计均判定齐备。没有重跑历史日报或触发通知。
+
+### 15.7 11 月 13 日汽车电子正式文件和事件验收（2026-12-14）
+
+首日事件和每日审计判定通过后，按原方案修订了汽车电子（`BK1783.DC`）。原始层和标准层各从 104,011 行增至 104,143 行，仅新增 132 条关系。汽车电子由 200 只补齐至 332 只，新增股票全部得到 11 月 12 日、16 日两份名单支持。上涨 33 家、下跌 298 家、平盘 1 家。收盘封板仍为东方中科、飞乐音响、日盈电子 3 家。概念和二级行业两种榜单的前 20 名顺序均未改变。
+
+[正式文件发布和独立读回](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-nov13-files)已通过。两层各追加一项物化和一项阻断检查。[事件登记与独立验收](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-nov13-events)确认旧检查仍对应原物化，新检查对应修订后的文件和物化。两层每日审计均判定齐备，历史报告未改动。
