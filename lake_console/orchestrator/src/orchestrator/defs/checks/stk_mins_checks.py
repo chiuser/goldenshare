@@ -3108,6 +3108,7 @@ def _build_partition_registered_check(asset, freq: int):
 def _build_raw_contract_check(asset, freq: int):
     @dg.asset_check(
         asset=asset,
+        partitions_def=asset.partitions_def,
         name=RAW_STK_MINS_CONTRACT_CHECK,
         blocking=True,
     )
@@ -3129,6 +3130,7 @@ def _build_raw_contract_check(asset, freq: int):
 def _build_raw_key_integrity_check(asset, freq: int):
     @dg.asset_check(
         asset=asset,
+        partitions_def=asset.partitions_def,
         name=RAW_STK_MINS_KEY_INTEGRITY_CHECK,
         blocking=True,
     )
@@ -3150,6 +3152,7 @@ def _build_raw_key_integrity_check(asset, freq: int):
 def _build_raw_value_domain_check(asset, freq: int):
     @dg.asset_check(
         asset=asset,
+        partitions_def=asset.partitions_def,
         name=RAW_STK_MINS_VALUE_DOMAIN_CHECK,
         blocking=True,
     )
@@ -3240,6 +3243,7 @@ def _build_silver_check(
 ):
     @dg.asset_check(
         asset=asset,
+        partitions_def=asset.partitions_def,
         name=name,
         blocking=True,
         additional_deps=additional_deps,

@@ -13,7 +13,11 @@ from orchestrator.defs.wealth_market_turnover_contract import (
 )
 
 
-@dg.asset_check(asset=gold_wealth_market_turnover, blocking=True)
+@dg.asset_check(
+    asset=gold_wealth_market_turnover,
+    partitions_def=gold_wealth_market_turnover.partitions_def,
+    blocking=True,
+)
 def gold_wealth_market_turnover_integrity_check(
     context: dg.AssetCheckExecutionContext,
     lake_root: LakeRootResource,
