@@ -274,3 +274,131 @@ def test_disputed_inputs_block_even_with_other_resumptions(
         _check(isolated, target)
     with pytest.raises(ValueError, match=error):
         readiness._silver_full_day_suspend_counts(isolated.db, [adjacent, target])
+
+
+def _hour(isolated, fault=""):
+    # LLD 34.42. One opening lot of 3,900 shares and one odd share at 10:24
+    # are the only trades in this synthetic 60-minute window.
+    day = "2015-07-23" if fault == "date" else "2015-07-24"
+    code = "002505.SZ" if fault == "code" else "002504.SZ"
+    _stops(isolated, day, "000003.SZ")
+    unit = _references(isolated, day, code)
+    one = f"""WITH ticks AS (
+        SELECT i AS m FROM range(121) r(i)
+        UNION ALL SELECT i FROM range(211,331) r(i)),
+        lots AS (SELECT m,CASE m WHEN 1 THEN 3900 WHEN {53 if fault == "time" else 54}
+            THEN 1 ELSE 0 END v FROM ticks)
+        SELECT '{code}' ts_code,1 freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+        18.34::DOUBLE AS open,18.34::DOUBLE AS close,18.34::DOUBLE high,18.34::DOUBLE low,
+        v::BIGINT vol, (v*18.34)::DOUBLE amount,'SZSE' exchange,18.34::DOUBLE vwap
+        FROM lots {"WHERE m<>2" if fault == "missing" else ""}"""
+    write(isolated.db, paths.raw_stk_mins_path(isolated.root, 1, day), one)
+    write(
+        isolated.db,
+        paths.raw_stk_mins_path(isolated.root, 60, day),
+        f"""SELECT '{code}' ts_code,60 freq,TIMESTAMP '{day} 10:30' trade_time,
+        0::DOUBLE AS open,18.34::DOUBLE AS close,
+        {18.35 if fault == "price" else 18.34}::DOUBLE high,0::DOUBLE low,
+        {3902 if fault == "volume" else 3901}::BIGINT vol,
+        {71544.35 if fault == "amount" else 71544.34}::DOUBLE amount,
+        'SZSE' exchange,18.34::DOUBLE vwap""",
+    )
+    write(
+        isolated.db,
+        paths.silver_stk_mins_path(isolated.root, 60, day),
+        f"""SELECT '000002.SZ' ts_code,60 freq,DATE '{day}' trade_date,
+        TIMESTAMP '{day} 10:30' trade_time,10::DOUBLE AS open,10::DOUBLE high,
+        10::DOUBLE low,10::DOUBLE AS close,100::DOUBLE vol,1000::DOUBLE amount,'SZSE' exchange""",
+    )
+    return unit
+
+
+def test_zero_hour_preserves_source_turnover_and_resumes(isolated):
+    unit = _hour(isolated)
+    result = unit.build(60, lambda: None, correct_zero=True)
+    assert result["rows"] == 1 and result["status"] == "partial"
+    assert isolated.db.execute(
+        """SELECT open,high,low,close,vol,amount FROM read_parquet(?)
+        WHERE ts_code='002504.SZ'""",
+        [result["candidates"]["silver"]],
+    ).fetchall() == [(18.34, 18.34, 18.34, 18.34, 3901, 71544.34)]
+    assert isolated.db.execute(
+        "SELECT vol,amount FROM coarse_recomputed_rows"
+    ).fetchall() == [(3900, 71526)]
+    restarted = minutes.MinuteDay(None, unit.batch, unit.day, unit.entry)
+    assert restarted.build(60, lambda: None, correct_zero=True)["skipped"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["volume", "amount", "time", "price", "missing", "code", "date"]
+)
+def test_zero_hour_rejects_other_differences(isolated, fault):
+    unit = _hour(isolated, fault)
+    with pytest.raises(ValueError, match="零价修正"):
+        unit.build(60, lambda: None, correct_zero=True)
+
+
+def _auction(isolated, fault=""):
+    # LLD 34.43. Synthetic first bucket contains the 1,000-share auction
+    # and 100 more shares. The balance trades at the close.
+    day = "2015-09-22" if fault == "day" else "2015-09-23"
+    code = "002505.SZ" if fault == "code" else "002504.SZ"
+    _stops(isolated, day, "000003.SZ")
+    unit = _references(isolated, day, code)
+    write(
+        isolated.db,
+        paths.raw_stk_mins_path(isolated.root, 1, day),
+        f"""
+        WITH ticks AS (SELECT i m FROM range(121) r(i) UNION ALL SELECT i FROM range(211,331) r(i)),
+        bars AS (SELECT m, CASE m WHEN 0 THEN 1000 WHEN 1 THEN 100 WHEN 330 THEN 2977684 ELSE 0 END v FROM ticks)
+        SELECT '{code}' ts_code,1 freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+        17.75::DOUBLE AS open,17.75::DOUBLE AS close,17.75::DOUBLE high,17.75::DOUBLE low,
+        v::BIGINT vol,(v*17.75)::DOUBLE amount,'SZSE' exchange,17.75::DOUBLE vwap FROM bars""",
+    )
+    first = {"missing": 100, "twice": 2100}.get(fault, 1100)
+    for f in (5, 15, 30, 60):
+        write(
+            isolated.db,
+            paths.raw_stk_mins_path(isolated.root, f, day),
+            f"""
+            WITH ticks AS (SELECT 0 m UNION ALL SELECT i FROM range({f},121,{f}) r(i)
+                UNION ALL SELECT i FROM range({210 + f},331,{f}) r(i)),
+            bars AS (SELECT m,IF(m=0,0,17.75)::DOUBLE p,
+                CASE m WHEN {f} THEN {first} WHEN 330 THEN {2978784 - first + int(fault == "total")} ELSE 0 END v FROM ticks)
+            SELECT '{code}' ts_code,{f} freq,TIMESTAMP '{day} 09:30'+m*INTERVAL '1 minute' trade_time,
+            p AS open,p AS close,p high,p low,v::BIGINT vol,
+            (v*17.75+IF(m={f},{int(fault == "amount")},0))::DOUBLE amount,'SZSE' exchange,p vwap FROM bars""",
+        )
+        write(
+            isolated.db,
+            paths.silver_stk_mins_path(isolated.root, f, day),
+            f"""
+            SELECT '000002.SZ' ts_code,{f} freq,DATE '{day}' trade_date,
+            TIMESTAMP '{day} 09:30' trade_time,10::DOUBLE AS open,10::DOUBLE high,
+            10::DOUBLE low,10::DOUBLE AS close,100::DOUBLE vol,1000::DOUBLE amount,'SZSE' exchange""",
+        )
+    return unit
+
+
+def test_opening_is_already_in_the_first_bucket(isolated):
+    unit = _auction(isolated)
+    for f in (5, 15, 30, 60):
+        result = unit.build(f, lambda: None, correct_zero=True)
+        assert result["status"] == "candidate"
+        assert isolated.db.execute(
+            """SELECT open,high,low,close,vol,amount,sum(vol) over()
+               FROM read_parquet(?) WHERE ts_code='002504.SZ' ORDER BY trade_time LIMIT 2""",
+            [result["candidates"]["silver"]],
+        ).fetchall() == [
+            (17.75, 17.75, 17.75, 17.75, 0, 0, 2978784),
+            (17.75, 17.75, 17.75, 17.75, 1100, 19525, 2978784),
+        ]
+        assert unit.build(f, lambda: None, correct_zero=True)["skipped"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["day", "code", "total", "amount", "missing", "twice"]
+)
+def test_opening_bucket_counterexamples(isolated, fault):
+    with pytest.raises(ValueError, match="零价修正"):
+        _auction(isolated, fault).build(5, lambda: None, correct_zero=True)

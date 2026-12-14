@@ -677,6 +677,9 @@ def execute(args, cancel, report=work.daily._print):
             view["correct_open"] = True
         if correct_zero:
             view["correct_zero"] = True
+            for day, row in view["days"].items():
+                for freq in freqs:
+                    row.update(minutes.zero_rule(day, freq))
         pages = ()
         pilot = None
         if pilot_pages:

@@ -341,6 +341,73 @@ def bse_supplement(day, freq, pages, supplement=None):
     return codes
 
 
+def zero_rule(day, freq):
+    if (day, freq) == ("2015-07-24", 60):
+        return {"retain_native_turnover": "002504.SZ 10:30:00"}
+    if day == "2015-09-23" and freq in (5, 15, 30, 60):
+        return {"opening_in_first_bar": "002504.SZ 09:30:00"}
+    return {}
+
+
+def _retain_hour_turnover(db, result):
+    """LLD 34.42. Reconcile the single odd share before retaining native totals."""
+    if not db.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM ds_zero z
+            JOIN target_filtered t USING(ts_code,trade_time)
+            JOIN coarse_recomputed_rows c USING(ts_code,trade_time)
+            WHERE z.ts_code='002504.SZ' AND z.trade_time=TIMESTAMP '2015-07-24 10:30'
+              AND t.open=0 AND t.low=0 AND t.high=c.high AND t.close=c.close
+              AND t.high=18.34 AND t.close=18.34
+              AND z.vol=3901 AND z.amount=71544.34 AND c.one_minute_row_count=60
+              AND c.vol=3900 AND c.amount=71526
+              AND EXISTS (
+                  SELECT 1 FROM one_minute_filtered
+                  WHERE ts_code=z.ts_code AND trade_time>z.trade_time-INTERVAL '60 minutes'
+                    AND trade_time<=z.trade_time
+                  HAVING sum(vol)=3901 AND sum(amount)=71544.34
+                    AND countif(vol>0 AND vol<100)=1
+                    AND countif(trade_time::TIME=TIME '10:24' AND vol=1 AND amount=18.34)=1
+              )
+        )
+    """).fetchone()[0]:
+        return
+    db.execute("""
+        UPDATE silver_final_rows AS s SET vol=z.vol, amount=z.amount
+        FROM ds_zero z WHERE s.ts_code=z.ts_code AND s.trade_time=z.trade_time
+          AND z.ts_code='002504.SZ' AND z.trade_time=TIMESTAMP '2015-07-24 10:30'
+    """)
+    result.update(zero_rule(result["day"], result["freq"]))
+
+
+def _verify_opening_bucket(db, freq):
+    """LLD 34.43. Compare each native first interval with 09:30 plus (09:30,end]."""
+    opening = "TIMESTAMP '2015-09-23 09:30'"
+    end = f"{opening} + INTERVAL '{freq} minutes'"
+    return db.execute(f"""
+        WITH ticks AS (
+            SELECT sum(vol) AS day_vol,
+                   sum(vol) FILTER (WHERE trade_time<={end}) AS first_vol,
+                   sum(amount) FILTER (WHERE trade_time<={end}) AS first_amount,
+                   count(*) FILTER (WHERE trade_time<={end}) AS n
+            FROM one_minute_filtered WHERE ts_code='002504.SZ'
+        ), native AS (
+            SELECT *,sum(vol) OVER () AS day_vol FROM target_filtered
+            WHERE ts_code='002504.SZ'
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM native a CROSS JOIN native b CROSS JOIN ticks t
+            JOIN coarse_recomputed_rows c ON c.ts_code=a.ts_code AND c.trade_time=a.trade_time
+            WHERE a.trade_time={opening} AND b.trade_time={end}
+              AND a.open=0 AND a.high=0 AND a.low=0 AND a.close=0 AND a.vol=0 AND a.amount=0
+              AND c.open=17.75 AND c.high=17.75 AND c.low=17.75 AND c.close=17.75
+              AND c.vol=1000 AND c.amount=17750 AND t.n={freq + 1}
+              AND b.vol=t.first_vol AND b.amount=t.first_amount
+              AND t.day_vol=2978784 AND a.day_vol=t.day_vol
+        )
+    """).fetchone()[0]
+
+
 def candidate_token(
     day,
     entry,
@@ -366,6 +433,7 @@ def candidate_token(
             "aggregate": aggregate,
             **({"correct_open": True} if correct_open else {}),
             **({"correct_zero": True} if correct_zero else {}),
+            **(zero_rule(day, freq) if correct_zero and monthly else {}),
             "pages": pages,
             **({"supplement": supplement} if supplement else {}),
             **({"pilot": "bse-session-20261212"} if pilot else {}),
@@ -417,7 +485,9 @@ class MinuteDay:
         )
         resolved = apply_trading_exceptions(db, "ds_stops", (day,))
         if resolved != "ds_stops":
-            db.execute(f"CREATE OR REPLACE TEMP TABLE ds_stops AS SELECT * FROM {resolved}")
+            db.execute(
+                f"CREATE OR REPLACE TEMP TABLE ds_stops AS SELECT * FROM {resolved}"
+            )
         db.execute(
             f"CREATE OR REPLACE TEMP TABLE ds_daily_codes AS SELECT ts_code FROM {_read(projection)}"
         )
@@ -798,15 +868,25 @@ class MinuteDay:
                 "CREATE OR REPLACE TEMP TABLE one_minute_filtered AS SELECT * FROM target_filtered WHERE false"
             )
         counts = _finish(db, freq)
+        rule = zero_rule(day, freq) if correct_zero and monthly else {}
+        if "retain_native_turnover" in rule:
+            _retain_hour_turnover(db, result)
+        if "opening_in_first_bar" in rule and _verify_opening_bucket(db, freq):
+            db.execute("""UPDATE silver_final_rows SET vol=0, amount=0
+                WHERE ts_code='002504.SZ' AND trade_time=TIMESTAMP '2015-09-23 09:30'""")
+            result.update(rule)
+        zero_totals = "s" if rule else "c"
         if correct_zero and (
             counts["missing_source_fallback_row_count"]
             or counts["recomputed_row_count"] != _count(db, "ds_zero")
             or _count(
                 db,
                 f"""ds_zero z LEFT JOIN coarse_recomputed_rows c USING(ts_code,trade_time)
+                {"LEFT JOIN silver_final_rows s USING(ts_code,trade_time)" if rule else ""}
                 WHERE c.one_minute_row_count IS DISTINCT FROM
                     CASE WHEN z.trade_time::TIME=TIME '09:30:00' THEN 1 ELSE {freq} END
-                OR z.vol IS DISTINCT FROM c.vol OR z.amount IS DISTINCT FROM c.amount""",
+                OR z.vol IS DISTINCT FROM {zero_totals}.vol
+                OR z.amount IS DISTINCT FROM {zero_totals}.amount""",
             )
         ):
             raise ValueError("零价修正时点、分钟条数或量额不符")
