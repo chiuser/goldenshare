@@ -84,7 +84,7 @@ def month_impact(batch, day, entry, receipts=None):
     return ("rebuild" if bse or changed else "unaffected"), unchanged
 
 
-def _inputs(batch, day, entry, unchanged=None, live=None):
+def _inputs(batch, day, entry, unchanged=None, live=None, *, pointers=None):
     """The Silver release already validated every bar. Only bind its receipts here."""
     base = batch.directory / day
     daily = str(paths.silver_stock_daily_path(batch.lake, day))
@@ -124,7 +124,11 @@ def _inputs(batch, day, entry, unchanged=None, live=None):
             counts[str(freq)] = observed
             continue
         p = base / "minutes" / str(freq)
-        pointer = work.read_json(p / "latest.json")
+        pointer = (
+            pointers[freq]
+            if pointers is not None
+            else work.read_json(p / "latest.json")
+        )
         folder = p / pointer["input"] / "silver"
         state = work.read_json(folder / "file.json")
         event = work.read_json(folder / "events.json")
@@ -346,6 +350,8 @@ def _event(day, asset, r, name, mat):
         "curve_sha256": data["after_hash"],
         "freqs": list(FREQS),
     }
+    if "build_version" in data:
+        extra["build_version"] = data["build_version"]
     key = dg.AssetKey(asset)
     if name == delivery.MATERIALIZE:
         return dg.AssetMaterialization(
@@ -385,6 +391,10 @@ def _verify(r, event, name):
         or md.get("curve_sha256") != r["result"]["after_hash"]
         or md.get("file_sha256") != r["sha256"]
         or md.get("source_materializations") != r["result"]["ids"]
+        or (
+            "build_version" in r["result"]
+            and md.get("build_version") != r["result"]["build_version"]
+        )
         or (
             name
             and (
@@ -489,6 +499,17 @@ def _sync(resource, db, day, state, path, decision, cancel):
         ),
     )
     return {"rows": len(current), "skipped": action == "matched"}
+
+
+def publish_partition(batch, day, directory, target, item, cancel):
+    prior = directory / "prior.json"
+    with work.io._writer_lock(
+        batch.staging / "stock_daily_downstream" / "locks" / ASSET / day
+    ):
+        if not prior.exists():
+            work.checkpoint(prior, item)
+        r = work.promote(directory, target, item["input"], cancel)
+    return {"rows": len(FREQS), "file_bytes": r["after"][2]}
 
 
 class Pilot:
@@ -638,15 +659,9 @@ class Pilot:
         return view
 
     def publish(self, day, item):
-        directory = self.folder(day)
-        prior = directory / "prior.json"
-        with work.io._writer_lock(
-            self.batch.staging / "stock_daily_downstream" / "locks" / ASSET / day
-        ):
-            if not prior.exists():
-                work.checkpoint(prior, item)
-            r = work.promote(directory, self.target(day), item["input"], self.cancel)
-        return {"rows": len(FREQS), "file_bytes": r["after"][2]}
+        return publish_partition(
+            self.batch, day, self.folder(day), self.target(day), item, self.cancel
+        )
 
     def _published(self):
         if not self.batch.monthly and (

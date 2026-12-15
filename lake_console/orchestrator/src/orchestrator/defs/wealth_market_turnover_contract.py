@@ -6,8 +6,9 @@ import hashlib
 import json
 import os
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,210 @@ def wealth_market_turnover_source_paths(
             for freq in normalized_freqs
         ),
         stock_daily_path=silver_stock_daily_path(lake_root, partition_key),
+    )
+
+
+EARLY_TURNOVER_START = "2014-01-02"
+EARLY_TURNOVER_END = "2021-11-12"
+
+
+@contextmanager
+def early_turnover_minutes(connection, sources, day, counts=None):
+    """Project each approved Silver file once. Reuse the relation for the check."""
+    if not EARLY_TURNOVER_START <= day <= EARLY_TURNOVER_END:
+        raise ValueError("非早期市场成交额分区")
+    selects = [
+        f"""SELECT {item.freq} AS file_freq, freq::SMALLINT freq,
+                   trade_date::DATE trade_date, trade_time::TIMESTAMP trade_time,
+                   ts_code::VARCHAR ts_code, vol::BIGINT vol, amount::DECIMAL(38,4) amount
+            FROM {read_parquet(item.path, hive_partitioning=False)}"""
+        for item in sources.minute_paths
+    ]
+    connection.execute(
+        "CREATE TEMP TABLE early_minutes AS " + " UNION ALL ".join(selects)
+    )
+    try:
+        stats = connection.execute(
+            """
+            SELECT file_freq, count(*), count(DISTINCT ts_code),
+                   count(*) FILTER (WHERE freq IS DISTINCT FROM file_freq
+                       OR trade_date IS DISTINCT FROM ?::DATE
+                       OR trade_time::DATE IS DISTINCT FROM ?::DATE
+                       OR ts_code IS NULL OR trim(ts_code) = ''
+                       OR vol IS NULL OR amount IS NULL),
+                   count(DISTINCT (ts_code, trade_time))
+            FROM early_minutes GROUP BY file_freq ORDER BY file_freq
+        """,
+            [day, day],
+        ).fetchall()
+        if tuple(r[0] for r in stats) != tuple(STK_MINS_FREQS):
+            raise ValueError("五频分钟来源不全")
+        for freq, rows, codes, invalid, unique in stats:
+            if invalid or unique != rows:
+                raise ValueError(f"{day} {freq} 分钟输入分区、字段或唯一键不符")
+            if counts is not None and counts[str(freq)] != [rows, codes]:
+                raise ValueError(f"{day} {freq} 分钟行数或股票数与回执不符")
+        yield
+    finally:
+        connection.execute("DROP TABLE temp.early_minutes")
+
+
+# v1 (fde1920a7): the two sums round independently, in thousands of yuan.
+EARLY_TURNOVER_SQL = """
+WITH points AS (
+    SELECT trade_date, freq, trade_time,
+           round(sum(amount) / 1000, 2)::DECIMAL(20,2) amount,
+           sum(vol)::BIGINT vol, count(DISTINCT ts_code)::INTEGER securities
+    FROM early_minutes GROUP BY trade_date, freq, trade_time
+), curves AS (
+    SELECT trade_date, freq, to_json(list(struct_pack(
+        tradeTime := strftime(trade_time, '%H:%M'),
+        tradeTimeTs := strftime(trade_time, '%Y-%m-%d %H:%M:%S'),
+        amount := amount, vol := vol, securityCount := securities
+    ) ORDER BY trade_time))::JSON points_json
+    FROM points GROUP BY trade_date, freq
+), totals AS (
+    SELECT trade_date, freq, max(trade_time) latest_trade_time,
+           round(sum(amount) / 1000, 2)::DECIMAL(20,2) total_amount,
+           sum(vol)::BIGINT total_vol, count(DISTINCT ts_code)::INTEGER security_count,
+           count(*)::BIGINT source_row_count
+    FROM early_minutes GROUP BY trade_date, freq
+)
+SELECT 'stock' AS type, 'CN_A' market, trade_date, freq, 'READY' build_status,
+       latest_trade_time, total_amount, total_vol, security_count, source_row_count,
+       points_json, 'v1' build_version, current_timestamp built_at, NULL::VARCHAR build_note
+FROM totals JOIN curves USING (trade_date, freq) ORDER BY freq
+"""
+
+
+def early_turnover_file_rows(connection, path, day, *, built_at=None):
+    """Read a single v1 Gold file, keeping the production loader strictly v2."""
+    if not EARLY_TURNOVER_START <= day <= EARLY_TURNOVER_END:
+        raise ValueError("非早期市场成交额分区")
+    if not _schema_result(connection, path)["schema_matches"]:
+        raise ValueError("早期成交额列或类型不符")
+    rows = connection.execute(
+        f"SELECT {', '.join(GOLD_WEALTH_MARKET_TURNOVER_COLUMNS)} "
+        f"FROM {read_parquet(path, hive_partitioning=False)} ORDER BY freq"
+    ).fetchall()
+    if tuple(row[3] for row in rows) != tuple(STK_MINS_FREQS):
+        raise ValueError("早期成交额频率不全或重复")
+    result = {}
+    for row in rows:
+        if (
+            None in row[:13]
+            or row[0:2] != ("stock", "CN_A")
+            or str(row[2]) != day
+            or row[4] != "READY"
+            or str(row[5]) != f"{day} 15:00:00"
+            or row[11] != "v1"
+            or row[13] is not None
+        ):
+            raise ValueError("早期成交额分区或版本不符")
+        try:
+            # The shared normalizer casts counts to int. Check the original values
+            # before conversion, so a fractional volume cannot match a whole share.
+            points = json.loads(row[10], parse_float=Decimal)
+            if any(p[k] != int(p[k]) for p in points for k in ("vol", "securityCount")):
+                raise ValueError("早期成交股数或股票数不是整数")
+            item = _normalise_compare_row((*row[:10], points, row[11], row[13]))
+            times = [point["tradeTimeTs"] for point in item["points_json"]]
+            if (
+                not times
+                or times != sorted(set(times))
+                or times[-1] != str(row[5])
+                or any(
+                    t[:10] != day or t[11:16] != point["tradeTime"]
+                    for t, point in zip(times, item["points_json"], strict=True)
+                )
+            ):
+                raise ValueError("时点不符")
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise ValueError("早期成交额曲线不合法") from error
+        result[row[3]] = item
+        if built_at is not None:
+            built_at[row[3]] = row[12]
+    return result
+
+
+def compare_early_turnover(connection, rows, day):
+    """Second stage of the native check, also used on decoded candidates."""
+    expected = {
+        row[3]: _normalise_compare_row(row[:12] + row[13:])
+        for row in connection.execute(EARLY_TURNOVER_SQL).fetchall()
+    }
+    metadata = {"partition_key": day, "build_version": "v1"}
+    if rows != expected:
+        return _failed_audit(
+            failure_stage="recomputed_from_sources",
+            reason_code="gold_source_recompute_mismatch",
+            checked_row_count=len(rows),
+            failed_row_count=sum(rows[f] != expected[f] for f in rows),
+            sample_rows=_mismatch_sample(rows, expected),
+            metadata=metadata,
+        )
+    return WealthMarketTurnoverIntegrityAudit(
+        passed=True,
+        failure_stage=None,
+        reason_code=None,
+        checked_row_count=len(rows),
+        failed_row_count=0,
+        missing_file_paths=(),
+        sample_rows=(),
+        metadata=metadata,
+    )
+
+
+def audit_turnover_gold(*, connection, target_path, source_paths, partition_key):
+    """Native check and Lake readiness share this dispatch. Writers never use it."""
+    if (
+        EARLY_TURNOVER_START <= partition_key <= EARLY_TURNOVER_END
+        and target_path.is_file()
+        and _schema_result(connection, target_path)["schema_matches"]
+        and connection.execute(
+            f"SELECT count(*) FROM {read_parquet(target_path, hive_partitioning=False)} WHERE build_version='v1'"
+        ).fetchone()[0]
+    ):
+        metadata = {"partition_key": partition_key, "build_version": "v1"}
+        try:
+            rows = early_turnover_file_rows(connection, target_path, partition_key)
+        except ValueError as error:
+            return _failed_audit(
+                failure_stage="file_contract",
+                reason_code="invalid_contract_rows",
+                failed_row_count=1,
+                metadata={**metadata, "error": str(error)},
+            )
+        missing = [
+            str(p.path) for p in source_paths.minute_paths if not p.path.is_file()
+        ]
+        if missing:
+            return _failed_audit(
+                failure_stage="recomputed_from_sources",
+                reason_code="missing_source_input",
+                missing_file_paths=missing,
+                metadata=metadata,
+            )
+        try:
+            with early_turnover_minutes(connection, source_paths, partition_key):
+                return compare_early_turnover(connection, rows, partition_key)
+        except ValueError as error:
+            return _failed_audit(
+                failure_stage="recomputed_from_sources",
+                reason_code="invalid_minute_source",
+                failed_row_count=1,
+                metadata={**metadata, "error": str(error)},
+            )
+    file_audit = audit_gold_wealth_market_turnover_file_contract(
+        connection=connection, target_path=target_path, partition_key=partition_key
+    )
+    if not file_audit.passed:
+        return file_audit
+    return audit_gold_wealth_market_turnover_recomputed_from_sources(
+        connection=connection,
+        target_path=target_path,
+        source_paths=source_paths,
+        partition_key=partition_key,
     )
 
 

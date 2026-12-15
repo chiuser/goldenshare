@@ -11,8 +11,7 @@ from orchestrator.defs.paths import gold_wealth_market_turnover_path
 from orchestrator.defs.run_contracts.stk_mins import STK_MINS_CONTINUITY_WINDOW_LIMIT
 from orchestrator.defs.wealth_market_turnover_contract import (
     WEALTH_MARKET_TURNOVER_CHECK_NAME,
-    audit_gold_wealth_market_turnover_file_contract,
-    audit_gold_wealth_market_turnover_recomputed_from_sources,
+    audit_turnover_gold,
     wealth_market_turnover_source_paths,
 )
 
@@ -56,11 +55,15 @@ class WealthMarketTurnoverBatchReadiness:
     elapsed_ms: float
     statuses_by_trade_date: Mapping[str, WealthMarketTurnoverDateReadiness]
 
-    def status_for_trade_date(self, trade_date: str) -> WealthMarketTurnoverDateReadiness:
+    def status_for_trade_date(
+        self, trade_date: str
+    ) -> WealthMarketTurnoverDateReadiness:
         try:
             return self.statuses_by_trade_date[trade_date]
         except KeyError as error:
-            raise KeyError(f"Unknown wealth market turnover trade date: {trade_date}") from error
+            raise KeyError(
+                f"Unknown wealth market turnover trade date: {trade_date}"
+            ) from error
 
 
 def batch_gold_wealth_market_turnover_lake_readiness(
@@ -103,53 +106,22 @@ def _status_for_trade_date(
 ) -> WealthMarketTurnoverDateReadiness:
     target_path = gold_wealth_market_turnover_path(lake_root, trade_date)
     source_paths = wealth_market_turnover_source_paths(lake_root, trade_date)
-    file_audit = audit_gold_wealth_market_turnover_file_contract(
-        connection=connection,
-        target_path=target_path,
-        partition_key=trade_date,
-    )
-    if not file_audit.passed:
-        return WealthMarketTurnoverDateReadiness(
-            trade_date=trade_date,
-            ready=False,
-            materialized=target_path.exists(),
-            checks_passed=False,
-            reason=file_audit.reason_code or "file_contract_failed",
-            failed_check_names=(WEALTH_MARKET_TURNOVER_CHECK_NAME,),
-            missing_file_paths=file_audit.missing_file_paths,
-            checked_row_count=file_audit.checked_row_count,
-            failed_row_count=file_audit.failed_row_count,
-            sample_rows=file_audit.sample_rows,
-            summary=file_audit.metadata,
-        )
-
-    recompute_audit = audit_gold_wealth_market_turnover_recomputed_from_sources(
+    audit = audit_turnover_gold(
         connection=connection,
         target_path=target_path,
         source_paths=source_paths,
         partition_key=trade_date,
     )
-    if not recompute_audit.passed:
-        return WealthMarketTurnoverDateReadiness(
-            trade_date=trade_date,
-            ready=False,
-            materialized=True,
-            checks_passed=False,
-            reason=recompute_audit.reason_code or "recomputed_from_sources_failed",
-            failed_check_names=(WEALTH_MARKET_TURNOVER_CHECK_NAME,),
-            missing_file_paths=recompute_audit.missing_file_paths,
-            checked_row_count=recompute_audit.checked_row_count,
-            failed_row_count=recompute_audit.failed_row_count,
-            sample_rows=recompute_audit.sample_rows,
-            summary=recompute_audit.metadata,
-        )
-
     return WealthMarketTurnoverDateReadiness(
         trade_date=trade_date,
-        ready=True,
-        materialized=True,
-        checks_passed=True,
-        reason="ready",
-        checked_row_count=recompute_audit.checked_row_count,
-        summary=recompute_audit.metadata,
+        ready=audit.passed,
+        materialized=target_path.exists(),
+        checks_passed=audit.passed,
+        reason="ready" if audit.passed else audit.reason_code or audit.failure_stage,
+        failed_check_names=() if audit.passed else (WEALTH_MARKET_TURNOVER_CHECK_NAME,),
+        missing_file_paths=audit.missing_file_paths,
+        checked_row_count=audit.checked_row_count,
+        failed_row_count=audit.failed_row_count,
+        sample_rows=audit.sample_rows,
+        summary=audit.metadata,
     )

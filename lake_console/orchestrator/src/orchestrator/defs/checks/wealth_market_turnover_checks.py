@@ -7,8 +7,7 @@ from orchestrator.defs.run_contracts.metadata import CheckScope, build_check_met
 from orchestrator.defs.wealth_market_turnover_contract import (
     WEALTH_MARKET_TURNOVER_CHECK_NAME,
     WealthMarketTurnoverIntegrityAudit,
-    audit_gold_wealth_market_turnover_file_contract,
-    audit_gold_wealth_market_turnover_recomputed_from_sources,
+    audit_turnover_gold,
     wealth_market_turnover_source_paths,
 )
 
@@ -26,24 +25,14 @@ def gold_wealth_market_turnover_integrity_check(
     partition_key = context.partition_key
     target_path = gold_wealth_market_turnover_path(lake_root.root(), partition_key)
     source_paths = wealth_market_turnover_source_paths(lake_root.root(), partition_key)
-    duckdb_resource = duckdb
-
-    with duckdb_resource.connect() as connection:
-        file_audit = audit_gold_wealth_market_turnover_file_contract(
-            connection=connection,
-            target_path=target_path,
-            partition_key=partition_key,
-        )
-        if not file_audit.passed:
-            return _check_result_from_audit(file_audit, file_path=target_path)
-
-        recompute_audit = audit_gold_wealth_market_turnover_recomputed_from_sources(
+    with duckdb.connect() as connection:
+        audit = audit_turnover_gold(
             connection=connection,
             target_path=target_path,
             source_paths=source_paths,
             partition_key=partition_key,
         )
-        return _check_result_from_audit(recompute_audit, file_path=target_path)
+        return _check_result_from_audit(audit, file_path=target_path)
 
 
 def _check_result_from_audit(
@@ -61,6 +50,12 @@ def _check_result_from_audit(
         if audit.passed
         else "先修复缺失的 silver_stk_mins 五频度、silver_stock_daily 同日输入或 gold points_json 输出，再重跑 gold_wealth_market_turnover。"
     )
+    if audit.metadata.get("build_version") == "v1":
+        next_action = (
+            "历史成交额已核实，不同步生产。"
+            if audit.passed
+            else "检查当日五频 Silver 及历史成交额文件，按早期修复方案处理。"
+        )
     return dg.AssetCheckResult(
         passed=audit.passed,
         metadata=build_check_metadata(

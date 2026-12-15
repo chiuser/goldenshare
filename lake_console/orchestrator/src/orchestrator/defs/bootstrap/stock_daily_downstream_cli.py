@@ -414,7 +414,7 @@ def review_runs(batch, instance, jobs, selected, *, since=None):
     return conflicts
 
 
-def review_scope(args, batch, instance, stack=None, report=None):
+def review_scope(args, batch, instance, stack=None, report=None, *, selected_assets=None):
     """Use the reviewed workspace inventory, never evaluate sensors in a preview."""
     review = work.read_json(Path(args.environment_reviewed))
     if (
@@ -426,7 +426,9 @@ def review_scope(args, batch, instance, stack=None, report=None):
         or review["conflicts"]
     ):
         raise ValueError("工作区核实记录不适用于本次执行或存在冲突")
-    if args.stage == "index":
+    if selected_assets is not None:
+        selected = set(selected_assets)
+    elif args.stage == "index":
         selected = set()
     elif args.stage == "moneyflow":
         selected = set(flow.CHECKS)
