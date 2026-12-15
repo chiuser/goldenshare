@@ -2016,3 +2016,73 @@ Tushare 仍是日常 Raw 的内容来源；prod 仍只提供完成时机与差�
 三组查询分析中均为五个 Parquet 扫描，每个读取一个文件，临时磁盘用量零。缓冲峰值只计 DuckDB，不代表进程总内存。上述总耗时不含排队、真实网络及限速等待。不能据此判断生产作业的完成时间。
 
 [新增测试](../../orchestrator/tests/test_daily_data_audit_dc_member.py)与概念板块日报、[历史修复](../../orchestrator/tests/test_dc_member_history_repair.py)、标准层写入检查及定义共五份测试，97 项通过。复查入口单独做定义加载验证。项目静态错误检查、五份 Python 文件的 Ruff 检查通过。真实源分页稳定性、生产轮询耗时、真实日报及页面展示不在本轮验收范围内。
+
+<a id="dc-member-dec14-recovery-lld"></a>
+## 17. 2026 年 12 月 14 日东方财富板块成分单日恢复（两层已补齐）
+
+1. 对应[原方案第 17 节](dagster-dc-board-data-onboarding-plan.md#dc-member-dec14-recovery)。当日原任务 `8f033e39-55f4-4af6-874c-0010a1b840d7` 超时，重试次数为零，请求次数含前置核对。12 月前九个交易日的物化元数据依次为 1,097、1,097、1,097、1,102、1,102、1,102、1,102、1,102、1,111 次，耗时按毫秒换算约 180、189、183、185、196、486、291、200、232 秒。没有足够证据需要改变 600 秒上限。
+2. 使用本机服务，`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，工作目录及命令如下。请求为 GraphQL `launchRun`，选择 `orchestrator/__repository__` 中请求文件名加 `_update_job` 的完整作业，只标记 `dagster/partition=2026-12-14`。Raw 按 `defs/run_contracts/configs.py` 从原任务仅取同日 `source_proof`，不沿用自动运行身份及 sensor 标签。`dc_board_run_recovery.py` 和 `dc_board_raw.py` 按原手动任务合同验证。Silver 使用空配置。执行前查分区、目录、上游文件、现有运行及检查，已有同层在途或成功任务时不再提交。
+3. `defs/assets/dc_board.py` 从当日 Raw 目录文件取板块候选，按板块从 Tushare 分页下载。按现行 `dc_board_source_freeze.py` 在取数前和提升前各核对同日 Prod 只读参照和源端目录、日线及覆盖证明。原证据无缺行情代码、无历史文件。若新出现缺行情代码，按原规则仅对缺码核对 2024 年 1 月 2 日至目标日前的交易日和板块日线，最多每批 64 文件、合计文件大小上限 128 MiB、投影行数上限 200 万、时限 5 秒，证据变化阻断。成分与参照不一致时只复取受影响板块，仍执行稳定性检查。各轮共用 1,200 次请求、600 秒取数时限，含分页和重试，末次来源核对预留 16 次，不能保证作业墙钟时长。超时或来源变化不重发，已消费次数按运行记录核对，若另行批准重做失败 Raw 要重新获取该日期，最多另用 1,200 次请求。
+4. 现行任务产生 Dagster 运行和事件，可能触发已有下游自动接续。候选位于 `/Volumes/datasource/data_lake_staging`，正式仅为 `/Volumes/datasource/data_lake` 下 `raw/board/dc_member` 和 `silver/board/dc_member` 的 `trade_date=2026-12-14/part-000.parquet`。每步核对运行成功、物化及其对应的核心检查、当日文件行数、日期和主键，再接续下一步。Silver 优先观察原传感器，若尚未提交且条件满足才手动补一次。两份文件终验只读同日，比较成分键，记录实际文件大小，耗时与行数不预设，不再回源。中断先读运行状态和两层文件，已有成果不重做，文件与事件冲突时停止。与板块成分日报复查作业分开，不人工触发复查。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-recover-20261214.teP705/raw_tushare_dc_member.json
+curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-recover-20261214.teP705/silver_dc_member.json
+```
+
+**正式只读复核。** 12 月 15 日核实，目标分区已登记。同日原始层与标准层的板块目录和板块日线四项产出均有匹配版本的成功核心检查，原始层目录 1,103 行、1,103 个不同板块代码。同日板块成分仍缺两层文件。按现行作业逐个板块取数，1,103 是候选数，实际请求还包括首末来源核对、翻页、受影响板块确认和重试。
+
+<a id="dc-member-dec14-new-proof"></a>
+### 17.1 首次执行结果与重新核对（已另行批准一次）
+
+12 月 15 日 16:00:08，手动运行 `7a88f646-ef76-4a92-a961-9967a62568e3` 在首次复核报 `source_changed_after_freeze`，事件 9007936。未发布，未提交标准层。此处只说明 Prod 参照、源端目录及日线、历史覆盖证明中至少一项已变化。原 sensor 在人工运行失败后不会自动生成新证明。
+
+建议在同一工作目录使用 `dc_board_source_freeze.py` 的原观察和确认函数独立核对一次。须明确批准本次调用 DG 原只读资源，采用与日更相同的 `ProdPostgresResource.connect_readonly_transaction`，只读三次目标日查询，结束回滚。经原 Tushare 资源重取同日目录和日线，按每次观察上限 16 次请求，沿用原预算。必要时按第 17 节核对缺行情代码，不做全局明细导出。只比较新旧证明的变化项、当日源端与正式目录的板块代码。无法确认、目录代码有差异或发生错误就停，不人为填入证明。临时请求只写任务目录，不写 DG 状态。
+
+满足条件后复核无同日成功或在途任务、文件仍缺，使用新证明对该日另提交一次完整 Raw，取数前及提升前继续按第 17 节核验。新证明观察加作业合计最多 16 + 1,200 = 1,216 次请求。若已通过则只接续尚未运行的 Silver。检查、影响、终验沿用第 17 节。再次失败即停，不能使用旧候选或擅自重试。下列命令分步执行。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+.venv/bin/python3 -B - <<'PY'
+import json
+from datetime import datetime
+from pathlib import Path
+import dagster as dg
+from orchestrator.defs.resources import LakeRootResource, DuckDBResource, ProdPostgresResource, TushareResource
+from orchestrator.defs.asset_guards.dc_board_source_freeze import observe_dc_board_source, confirm_dc_board_source
+from orchestrator.defs.run_contracts.configs import build_raw_dc_board_update_job_run_config
+from orchestrator.defs.paths import raw_dc_index_path
+root = LakeRootResource().root()
+day, asset = "2026-12-14", "raw_tushare_dc_member"
+folder = Path("/private/tmp/dg-recover-20261214.teP705")
+payload = json.loads((folder / "raw_tushare_dc_member.json").read_text())
+params = payload["variables"]["p"]
+old = params["runConfigData"]["ops"][asset]["config"]["source_proof"]
+duck = DuckDBResource()
+obs = observe_dc_board_source(lake_root=root, duckdb_resource=duck,
+    prod_postgres=ProdPostgresResource(), tushare=TushareResource(token=dg.EnvVar("TUSHARE_TOKEN").get_value()),
+    trade_date=day)
+proof = confirm_dc_board_source(obs, asset_name=asset, prior=None,
+    now=datetime.fromisoformat(obs.source_observed_at))
+with duck.connect() as db:
+    local = {row[0] for row in db.execute("SELECT DISTINCT upper(trim(ts_code)) FROM read_parquet(?,hive_partitioning=false)",[str(raw_dc_index_path(root,day))]).fetchall()}
+source = {code for _,code in obs.source.snapshot.index_identity}
+print("requests",obs.source.request_count,"gaps",obs.coverage.gap_count,"directory",len(local),len(source),"code differences",len(local ^ source))
+if proof is None or local != source:
+    raise SystemExit("No verified source proof for the current directory")
+fresh = proof.model_dump()
+print("changed evidence",[key for key in old if old[key]!=fresh[key] and "observed_at" not in key])
+params["runConfigData"] = build_raw_dc_board_update_job_run_config(asset_name=asset,partition_key=day,proof=proof)
+with (folder / "member-current.json").open("x") as stream:
+    json.dump(payload,stream,sort_keys=True)
+PY
+curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-recover-20261214.teP705/member-current.json
+curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-recover-20261214.teP705/silver_dc_member.json
+```
+
+**现场核对。** 北京时间 2026 年 12 月 15 日 16:03:40，重新核对 12 月 14 日。实际发生 4 次 Tushare 请求。源端和正式原始层目录各有 1,103 个不同板块代码，两边差集均为空，目录与行情之间无缺码。与昨晚证明相比，除两处观测时间外，只有 Tushare 目录和日线的联合摘要 `source_fingerprint_second` 发生变化，Prod 完成参照及覆盖证明未变。无法由联合摘要判断哪一行或哪一列发生了修订。新旧请求除来源证明外完全相同。未修改目录、日线或检查逻辑。
+
+**原始层验收。** 12 月 15 日 16:08:58，运行 `7170d582-9479-4df0-9417-f7690f8fd642` 成功，物化 9008043，阻断检查匹配该次产出并通过。作业记录 1,111 次请求、零重试，取数和写入计时 224.967 秒。加上准备新证明的 4 次，本次重新核对及原始层共 1,115 次请求，不含先前已停止的任务。原始层文件 476,308 字节。共 111,724 条互不重复的板块与股票组合，包含 5,664 个股票代码，当日目录的 1,103 个板块均有成分，未多出板块。作业记录与 Prod 参照相比，缺少和多出的成分组合均为零。
+
+**标准层验收。** 12 月 15 日 16:10:49，原 `silver_dc_member_update_job_sensor` 自动提交运行 `6d14b6e5-5a31-43c5-8c35-dc32b85b3452`，16:11:04 成功，物化 9008096。未手动执行上述标准层命令。核心检查通过，目标编号及运行匹配。文件 476,283 字节，两层合计 952,591 字节。标准层 111,724 行，拒绝行数为零。对当日两份文件按现行日期转换、代码去空格和大写、名称去空格规则逐字段双向比对，差集为零，板块代码与当日目录一致。以上临时命令仅用于记录本次操作，后续不得重放旧证明。

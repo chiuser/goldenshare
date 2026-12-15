@@ -1,5 +1,6 @@
 """Verified synthetic bootstrap baselines, using isolated files and native events."""
 
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -9,6 +10,8 @@ from dagster._core.definitions.asset_checks.asset_check_evaluation import (
     AssetCheckEvaluation,
     AssetCheckEvaluationTargetMaterializationData,
 )
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from orchestrator.defs.checks.moneyflow_daily import (
     audit_daily_moneyflow_file,
@@ -24,6 +27,26 @@ from orchestrator.defs.io.moneyflow_daily_raw_writer import (
 from orchestrator.defs.paths import raw_moneyflow_path
 from orchestrator.defs.run_contracts import moneyflow_automation as automation
 from orchestrator.defs.run_contracts.moneyflow_daily import daily_fields
+
+
+@contextmanager
+def count_moneyflow_check_queries(counts, dates):
+    """Observe real SQL on the isolated SQLite instance, including bound dates."""
+    def observe(_connection, _cursor, statement, parameters, _context, _many):
+        if "FROM asset_check_executions" in statement:
+            counts["checks"] += 1
+            assert "asset_check_executions.partition IN" in statement
+            assert "ORDER BY asset_check_executions.id DESC" in statement
+            assert "LIMIT ?" in statement
+            # Asset and check, then all requested dates, LIMIT and SQLite OFFSET.
+            assert set(parameters[2:-2]) == set(dates)
+            assert parameters[-2:] == (100, 0)
+
+    event.listen(Engine, "before_cursor_execute", observe)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "before_cursor_execute", observe)
 
 
 def seed_moneyflow_baseline(

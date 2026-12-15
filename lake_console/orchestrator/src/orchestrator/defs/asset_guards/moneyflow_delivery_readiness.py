@@ -4,6 +4,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import dagster as dg
+import sqlalchemy as sa
+from dagster._core.storage.asset_check_execution_record import AssetCheckExecutionRecord
+from dagster._core.storage.event_log.schema import AssetCheckExecutionsTable
 
 from orchestrator.defs.io.moneyflow_candidates import candidate_file_hash
 from orchestrator.defs.paths import raw_moneyflow_path, silver_moneyflow_path
@@ -53,6 +56,31 @@ def latest_moneyflow_check_evaluations(records, dates):
     return latest
 
 
+def _moneyflow_check_history(storage, check_key, dates):
+    """Filter before LIMIT so historical backfills cannot displace daily checks."""
+    columns = AssetCheckExecutionsTable.c
+    query = (
+        sa.select(
+            columns.id,
+            columns.run_id,
+            columns.execution_status,
+            columns.evaluation_event,
+            columns.create_timestamp,
+            columns.partition,
+        )
+        .where(
+            columns.asset_key == check_key.asset_key.to_string(),
+            columns.check_name == check_key.name,
+            columns.partition.in_(dates),
+        )
+        .order_by(columns.id.desc())
+        .limit(MONEYFLOW_EVENT_RECORD_LIMIT)
+    )
+    with storage.index_connection() as connection:
+        rows = connection.execute(query).mappings().all()
+    return [AssetCheckExecutionRecord.from_db_row(row, check_key) for row in rows]
+
+
 def batch_moneyflow_readiness(
     instance, lake_root: Path, dates, *, contract, layers=("raw", "silver")
 ):
@@ -89,16 +117,16 @@ def batch_moneyflow_readiness(
             dg.AssetRecordsFilter(asset_key=key, asset_partitions=list(dates)),
             limit=MONEYFLOW_EVENT_RECORD_LIMIT,
         ).records
-        checks = instance.event_log_storage.get_asset_check_execution_history(
-            dg.AssetCheckKey(key, check_name), limit=MONEYFLOW_EVENT_RECORD_LIMIT
-        )
         latest = {}
         for record in records:
             if record.partition_key in dates:
                 latest.setdefault(record.partition_key, record)
-        latest_checks = latest_moneyflow_check_evaluations(checks, dates)
         if len(records) >= MONEYFLOW_EVENT_RECORD_LIMIT and set(latest) != set(dates):
             raise MoneyflowContractError("readiness_record_limit")
+        checks = _moneyflow_check_history(
+            instance.event_log_storage, dg.AssetCheckKey(key, check_name), dates
+        )
+        latest_checks = latest_moneyflow_check_evaluations(checks, dates)
         if len(checks) >= MONEYFLOW_EVENT_RECORD_LIMIT and not set(latest).issubset(
             latest_checks
         ):

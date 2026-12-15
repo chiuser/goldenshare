@@ -23,6 +23,7 @@ from orchestrator.defs.run_contracts.moneyflow import MoneyflowContractError
 from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 
 from . import test_moneyflow_dc_definitions as support
+from .moneyflow_baseline_support import count_moneyflow_check_queries
 from .test_moneyflow_dc_definitions import row, run
 
 pytestmark = pytest.mark.usefixtures("isolated_moneyflow_transport")
@@ -324,7 +325,6 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
     publish(env)
     counts = {"materializations": 0, "checks": 0, "hashes": 0}
     original_mat = env.instance.fetch_materializations
-    original_checks = env.instance.event_log_storage.get_asset_check_execution_history
     original_hash = guard.candidate_file_hash
 
     def mats(*args, **kwargs):
@@ -332,23 +332,16 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
         assert kwargs["limit"] == 100
         return original_mat(*args, **kwargs)
 
-    def checks(*args, **kwargs):
-        counts["checks"] += 1
-        assert kwargs["limit"] == 100
-        return original_checks(*args, **kwargs)
-
     def hash_file(path):
         counts["hashes"] += 1
         return original_hash(path)
 
     monkeypatch.setattr(env.instance, "fetch_materializations", mats)
-    monkeypatch.setattr(
-        env.instance.event_log_storage, "get_asset_check_execution_history", checks
-    )
     monkeypatch.setattr(guard, "candidate_file_hash", hash_file)
     started = perf_counter()
-    ready = batch_stock_moneyflow_dc_readiness(env.instance, env.lake, [DAY])
-    assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
+    with count_moneyflow_check_queries(counts, [DAY]):
+        ready = batch_stock_moneyflow_dc_readiness(env.instance, env.lake, [DAY])
+        assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
     elapsed = perf_counter() - started
     assert counts == {"materializations": 2, "checks": 2, "hashes": 2}
     proof = {
@@ -386,13 +379,69 @@ def test_non_executed_check_does_not_erase_prior_green_proof(env):
     ].ready
 
 
+def test_history_outside_window_cannot_hide_delivery_or_baseline(env):
+    from uuid import uuid4
+
+    from dagster._core.definitions.asset_checks.asset_check_evaluation import (
+        AssetCheckEvaluation,
+    )
+
+    # As on Dec 14, a full page of later inserts is unrelated to the daily window.
+    # Use native check events, as in moneyflow_baseline_support, in the local instance.
+    next_day = "2026-10-12"
+    ctx = context(env, dates=(DAY, next_day))
+    publish(env)
+    key = dg.AssetCheckKey(
+        dg.AssetKey("raw_tushare_moneyflow_dc"),
+        "raw_tushare_moneyflow_dc_file_contract_check",
+    )
+
+    def record_check(day, passed):
+        env.instance.report_dagster_event(
+            dg.DagsterEvent(
+                event_type_value=dg.DagsterEventType.ASSET_CHECK_EVALUATION.value,
+                job_name="isolated_moneyflow_dc_check",
+                event_specific_data=AssetCheckEvaluation(
+                    asset_key=key.asset_key, check_name=key.name,
+                    partition=day, passed=passed, blocking=True,
+                ),
+            ),
+            run_id=str(uuid4()),
+        )
+
+    for _ in range(100):
+        record_check("2024-12-31", True)
+    history = env.instance.event_log_storage.get_asset_check_execution_history(key, limit=100)
+    assert [record.partition for record in history] == ["2024-12-31"] * 100
+    now = NOW.replace(day=12)
+    raw = sensors.evaluate_stock_moneyflow_dc(ctx, now)
+    assert decision(raw) == "request_run"
+    assert [request.partition_key for request in raw.run_requests] == [next_day]
+    support.set_rows(env, support.sample(day=next_day))
+    assert run(env, sensors.RAW_JOB, day=next_day).success
+    silver = sensors.evaluate_stock_moneyflow_dc(ctx, now, silver=True)
+    assert [request.partition_key for request in silver.run_requests] == [next_day]
+    assert run(env, sensors.SILVER_JOB, day=next_day).success
+    assert decision(sensors.evaluate_stock_moneyflow_dc(ctx, now, silver=True)) == "all_ready"
+
+    record_check(DAY, False)
+    blocked = sensors.evaluate_stock_moneyflow_dc(ctx, now)
+    assert decision(blocked) == "check_failed_or_stale"
+    assert not blocked.run_requests
+
+    # The limit still applies within the window. The second day's materialization
+    # now has no matching check among the 100 most recent in-window evaluations.
+    for _ in range(99):
+        record_check(DAY, False)
+    truncated = sensors.evaluate_stock_moneyflow_dc(ctx, now)
+    assert decision(truncated) == "readiness_record_limit"
+    assert not truncated.run_requests
+
+
 def test_saturated_history_without_window_coverage_fails_closed():
     instance = SimpleNamespace(
         fetch_materializations=lambda *a, **k: SimpleNamespace(
             records=[SimpleNamespace(partition_key="2026-09-01")] * 100
-        ),
-        event_log_storage=SimpleNamespace(
-            get_asset_check_execution_history=lambda *a, **k: []
         ),
     )
     with pytest.raises(MoneyflowContractError, match="readiness_record_limit"):
@@ -501,7 +550,6 @@ def test_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, monkeyp
         "calendar_sql": 0,
     }
     original_mat = env.instance.fetch_materializations
-    original_checks = env.instance.event_log_storage.get_asset_check_execution_history
     original_hash = guard.candidate_file_hash
     original_runs = env.instance.get_runs
     original_parts = env.instance.get_dynamic_partitions
@@ -512,11 +560,6 @@ def test_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, monkeyp
         assert kwargs["limit"] == 100
         assert set(args[0].asset_partitions) == set(dates)
         return original_mat(*args, **kwargs)
-
-    def checks(*args, **kwargs):
-        counts["checks"] += 1
-        assert kwargs["limit"] == 100
-        return original_checks(*args, **kwargs)
 
     def hashing(path):
         counts["hashes"] += 1
@@ -547,16 +590,14 @@ def test_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, monkeyp
             yield Query()
 
     monkeypatch.setattr(env.instance, "fetch_materializations", mats)
-    monkeypatch.setattr(
-        env.instance.event_log_storage, "get_asset_check_execution_history", checks
-    )
     monkeypatch.setattr(guard, "candidate_file_hash", hashing)
     monkeypatch.setattr(env.instance, "get_runs", runs)
     monkeypatch.setattr(env.instance, "get_dynamic_partitions", parts)
     ctx.resources.duckdb.connect = measured_connect
     source_calls = len(env.source.calls)
     started = perf_counter()
-    result = sensors.evaluate_stock_moneyflow_dc(ctx, NOW.replace(day=21), silver=True)
+    with count_moneyflow_check_queries(counts, dates):
+        result = sensors.evaluate_stock_moneyflow_dc(ctx, NOW.replace(day=21), silver=True)
     elapsed = perf_counter() - started
     assert decision(result) == "all_ready" and not result.run_requests
     assert counts == {

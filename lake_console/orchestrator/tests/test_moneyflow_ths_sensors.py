@@ -24,6 +24,7 @@ from orchestrator.defs.run_contracts.moneyflow import MoneyflowContractError
 from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 
 from . import test_moneyflow_ths_definitions as support
+from .moneyflow_baseline_support import count_moneyflow_check_queries
 from .test_moneyflow_ths_definitions import row, run
 from .test_moneyflow_ths_silver_handoff import handoff
 
@@ -339,7 +340,6 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
     publish(env)
     counts = {"materializations": 0, "checks": 0, "hashes": 0}
     original_mat = env.instance.fetch_materializations
-    original_checks = env.instance.event_log_storage.get_asset_check_execution_history
     original_hash = guard.candidate_file_hash
 
     def mats(*args, **kwargs):
@@ -347,23 +347,16 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
         assert kwargs["limit"] == 100
         return original_mat(*args, **kwargs)
 
-    def checks(*args, **kwargs):
-        counts["checks"] += 1
-        assert kwargs["limit"] == 100
-        return original_checks(*args, **kwargs)
-
     def hash_file(path):
         counts["hashes"] += 1
         return original_hash(path)
 
     monkeypatch.setattr(env.instance, "fetch_materializations", mats)
-    monkeypatch.setattr(
-        env.instance.event_log_storage, "get_asset_check_execution_history", checks
-    )
     monkeypatch.setattr(guard, "candidate_file_hash", hash_file)
     started = perf_counter()
-    ready = batch_stock_moneyflow_ths_readiness(env.instance, env.lake, [DAY])
-    assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
+    with count_moneyflow_check_queries(counts, [DAY]):
+        ready = batch_stock_moneyflow_ths_readiness(env.instance, env.lake, [DAY])
+        assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
     elapsed = perf_counter() - started
     assert counts == {"materializations": 2, "checks": 2, "hashes": 2}
     proof = {
@@ -525,7 +518,6 @@ def test_raw_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, mon
         "calendar_sql": 0,
     }
     original_mat = env.instance.fetch_materializations
-    original_checks = env.instance.event_log_storage.get_asset_check_execution_history
     original_hash = guard.candidate_file_hash
     original_runs = env.instance.get_runs
     original_parts = env.instance.get_dynamic_partitions
@@ -536,11 +528,6 @@ def test_raw_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, mon
         assert kwargs["limit"] == 100
         assert set(args[0].asset_partitions) == set(dates)
         return original_mat(*args, **kwargs)
-
-    def checks(*args, **kwargs):
-        counts["checks"] += 1
-        assert kwargs["limit"] == 100
-        return original_checks(*args, **kwargs)
 
     def hashing(path):
         counts["hashes"] += 1
@@ -571,16 +558,14 @@ def test_raw_ten_date_window_uses_batch_queries_and_bounded_file_hashes(env, mon
             yield Query()
 
     monkeypatch.setattr(env.instance, "fetch_materializations", mats)
-    monkeypatch.setattr(
-        env.instance.event_log_storage, "get_asset_check_execution_history", checks
-    )
     monkeypatch.setattr(guard, "candidate_file_hash", hashing)
     monkeypatch.setattr(env.instance, "get_runs", runs)
     monkeypatch.setattr(env.instance, "get_dynamic_partitions", parts)
     monkeypatch.setattr(selection, "moneyflow_ths_connection", lambda deadline: measured_connect())
     source_calls = len(env.source.calls)
     started = perf_counter()
-    result = sensors.evaluate_stock_moneyflow_ths(ctx, NOW.replace(day=21))
+    with count_moneyflow_check_queries(counts, dates):
+        result = sensors.evaluate_stock_moneyflow_ths(ctx, NOW.replace(day=21))
     elapsed = perf_counter() - started
     assert decision(result) == "all_ready" and not result.run_requests
     assert counts == {

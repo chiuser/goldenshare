@@ -23,6 +23,7 @@ from orchestrator.defs.run_contracts.moneyflow import MoneyflowContractError
 from orchestrator.defs.sensors.readiness import CN_A_SENSOR_TIMEZONE
 
 from . import test_moneyflow_mkt_dc_definitions as support
+from .moneyflow_baseline_support import count_moneyflow_check_queries
 from .test_moneyflow_mkt_dc_definitions import row, run
 
 pytestmark = pytest.mark.usefixtures("isolated_moneyflow_transport")
@@ -320,7 +321,6 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
     publish(env)
     counts = {"materializations": 0, "checks": 0, "hashes": 0}
     original_mat = env.instance.fetch_materializations
-    original_checks = env.instance.event_log_storage.get_asset_check_execution_history
     original_hash = guard.candidate_file_hash
 
     def mats(*args, **kwargs):
@@ -328,23 +328,16 @@ def test_bounded_hash_size_and_query_count_real_evidence(env, monkeypatch):
         assert kwargs["limit"] == 100
         return original_mat(*args, **kwargs)
 
-    def checks(*args, **kwargs):
-        counts["checks"] += 1
-        assert kwargs["limit"] == 100
-        return original_checks(*args, **kwargs)
-
     def hash_file(path):
         counts["hashes"] += 1
         return original_hash(path)
 
     monkeypatch.setattr(env.instance, "fetch_materializations", mats)
-    monkeypatch.setattr(
-        env.instance.event_log_storage, "get_asset_check_execution_history", checks
-    )
     monkeypatch.setattr(guard, "candidate_file_hash", hash_file)
     started = perf_counter()
-    ready = batch_market_moneyflow_readiness(env.instance, env.lake, [DAY])
-    assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
+    with count_moneyflow_check_queries(counts, [DAY]):
+        ready = batch_market_moneyflow_readiness(env.instance, env.lake, [DAY])
+        assert ready["raw"][DAY].ready and ready["silver"][DAY].ready
     elapsed = perf_counter() - started
     assert counts == {"materializations": 2, "checks": 2, "hashes": 2}
     proof = {
