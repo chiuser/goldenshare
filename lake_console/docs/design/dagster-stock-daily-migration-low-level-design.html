@@ -209,7 +209,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration LLD / 2026-05-21</p>
     <h1>Stock Daily 历史迁移 Low Level Design</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线历史修复已验收</a>　<a href="#downstream-contract">下游修复 LLD</a>　<a href="#local-check-repair">本机市场宽度检查修正</a>　<a href="#monthly-input">按月批量修复 LLD</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-15</strong>　<a href="#history-closeout">专项最终验收</a>　<a href="#history-exceptions">保留事项</a>　<a href="#daily-history-result">股票日线结果</a>　<a href="#downstream-contract">下游设计</a>　<a href="#local-check-repair">本机市场宽度检查修正</a>　<a href="#monthly-input">按月修复</a></p>
     <p class="lead">
       本文档把 <code>dagster-stock-daily-migration.html</code> 中已经拍板的历史迁移设计落成技术实现方案。
       它是历史 bootstrap 记录，不是当前日常生产入口说明；当前 Tushare API 更新、sensor、run contract 和 metadata helper 口径以 Phase 2 收口文档、topology 和 run contract governance 为准。
@@ -220,8 +220,9 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 股票日线已完成正式修复 · 在用下游四阶段已开发，尚未正式执行</p>
+    <p class="muted">2026-12-15 · 股票日线及获准的下游修复已收尾</p>
     <h2>股票日线历史修复详细设计</h2>
+    <p>股票日线及两份市场统计各验收 2,989 日。五频股票分钟行情和市场分时成交额各交付 2,938 日，另 51 日仅涉及冻结股。东方财富个股资金流的补检范围与保留事项单列。各节保留执行当时的判断，最终结果见<a href="#history-closeout">第 34.62 节</a>。</p>
     <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">历史修复方案</a>。目标是从已有 Raw 补回真实行情，保证旧行情不变、文件可恢复、检查可归属。第 1 至 7 节保留获准的设计口径，实际开发和隔离验收见<a href="#daily-history-developed">第 8 节</a>。原迁移实现和 12 月 4 日单日恢复记录保留，下列约束只覆盖本次专项。</p>
     <p><a href="#daily-history-input">输入</a> · <a href="#daily-history-rules">交易状态</a> · <a href="#daily-history-checks">生成和检查</a> · <a href="#daily-history-resume">中断恢复</a> · <a href="#daily-history-events">事件</a> · <a href="#daily-history-cost">预算</a> · <a href="#daily-history-tests">验收</a> · <a href="#daily-history-result">正式日线结果</a> · <a href="#downstream-contract">下游 LLD</a> · <a href="#downstream-review">开工核对</a></p>
 
@@ -1499,8 +1500,31 @@ DB=postgresql://congming@localhost:5432/goldenshare_dagster
     <p>本日核对的 192 股中，920689.BJ、920402.BJ、920429.BJ 的前四频原始成交量比日线多出的 320000、720000、367514 股均在盘后，盘中与日线一致。前四频成交量额折算均价超出本条高低价的盘中记录分别为 403、127、51、32 条，另核对广道退原 60 分钟一条。以上三日具体清单保存在各月暂存目录对应交易日的 <code>source/last-four-candidates.json</code>。按各频率分别记录，不能合计为独立成交笔数。</p>
     <p>2015-07-01 完全复用已有来源。四个粗频候选预览引用 672 份文件，40189080 字节。候选核验含生成 2.75 秒，发布至读回 20.46 秒。股票分钟行情两层各新增 52965 行，无删除，五频各 2340 股。物化 8986461 至 8986470，检查 2120894 至 2120928。002770.SZ 的四个粗频 Raw 开盘四价均为零，Silver 均为 10.85 元，量额仍为零。四个粗频全天各 12019 股、130406.15 元。一分钟 Raw 为 11519 股、124981.15 元，14:53 仍为 500 股，未补无法定位的另 500 股。与此分别计算，一分钟 Silver 按原规则另排除不足 100 股的成交量额 90 股、976.50 元，合计 11429 股、124004.65 元。未动早期市场成交额和生产数据。</p>
     <p>四日正式回执合计 Raw 新增 305469 行，Silver 新增 293280 行、排除北交所旧盘后 1731 行，净增 291549 行。43 份正式文件、43 条不同物化、143 项不同检查及三日生产市场成交额 15 行读回通过。各日就绪，终验未发现计划外相关运行，无须重载 DG。20 份 Raw 原生检查通过，但没有足够的旧事件和文件版本证据登记历史全名单覆盖，沿用待核。原 50 日按已批准的范围累计交付 50 日。日线极值与分钟极值的差异、不能定位的 500 股及原始量价疑点仍保留，未重新审计前 46 日。</p>
-    <h4 id="early-turnover">34.61 P1 早期市场分时成交额（2026-12-15 设计已批准）</h4>
-    <p>承接第 13.1 节及 135 个月验收中单列的 1,915 日。旧版试算、可复用凭据、计算、验收及预算统一见<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover">成交额 LLD</a>。保留原月清单、分钟回执和原月汇总。原程序对早期日期返回 <code>historical_exception</code>，新结果由本专项独立核销，不写入会把生产同步标为待办的原成交额回执位置。原批次授权不延伸至本次写入。</p>
+    <h4 id="early-turnover">34.61 P1 早期市场分时成交额（2026-12-15 已验收）</h4>
+    <p>第 13.1 节及第 34.4 节单列的早期日期已全部交付。<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-january">首月 21 日</a>、<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-remaining">后续 94 个月先通过的 1,892 日</a>和<a href="dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-corrected">最后两日</a>合计 1,915 日。2017-11-27 的 60 分钟和 2021-08-23 的一分钟已按第 34.35 节更正。核对新旧文件、物化和四项检查后，分别用当日五频行情重算。两份 Gold 的新物化为 9007858、9007860，阻断检查执行编号为 2129099、2129100，均已绑定当日物化并通过。</p>
+    <p><code>stock_daily_downstream_turnover.month_impact</code> 对 2021-11-15 前的日期仍返回 <code>historical_exception</code>。这些日期以 <code>wealth_market_turnover_early_history.summary</code> 核实的独立文件和登记回执为准，保留原月汇总。没有早期生产同步待办。</p>
+
+    <h4 id="history-closeout">34.62 股票日线及在用下游最终验收（2026-12-15）</h4>
+    <p>对应<a href="dagster-stock-daily-migration.html#daily-history-repair">总方案</a>。以第 9 节日线清单为范围，按不同交易日合并分批验收记录。一次发布后的更正仍算原交易日。下表汇总截至交付时的结果，未重新查询正式实例、生产库或历史行情。</p>
+    <table>
+      <thead><tr><th>交付对象</th><th>按交易日核对</th><th>分批验收依据</th></tr></thead>
+      <tbody>
+        <tr><td>标准股票日线</td><td>2,989 日，新增 75 ＋ 21,027 ＋ 418,754 ＝ 439,856 行。新增 2,989 条物化，17,934 项阻断检查通过。</td><td><a href="#daily-history-result">第 9 节</a>，执行号 <code>stock-daily-20261212-01</code>。</td></tr>
+        <tr><td>市场宽度和股票收益率分布</td><td>两份 Gold 各 2,989 日。本机与生产 ClickHouse 各核对 2,989 日的市场宽度。</td><td><a href="#pilot-result">试点 3 日</a> ＋ <a href="#month-april-result">2025 年 4 月其余 18 日</a> ＋ <a href="#may-result">5 月的 19 个交易日</a> ＋ <a href="#repair-216-result">此后 216 日</a> ＋ <a href="#remaining-135-results">2025 年 4 月前的 2,733 日</a>。</td></tr>
+        <tr><td>五频股票分钟行情 Raw 和 Silver</td><td>首轮 3 ＋ 18 ＋ 19 ＋ 161 ＋ 2,309 ＝ 2,510 日。后续补齐 428 日，共 2,938 日。另 51 日只涉及冻结股。</td><td><a href="#minute-release-result">三日分钟发布</a>及上行各批。后续为<a href="#zero-results">零价修正 39 日</a>、<a href="#bj-results">广道退 115 日</a>、<a href="#bj-retry-accepted">试点 2 日</a>、<a href="#night-result">批量 246 日</a>和最后 26 日。</td></tr>
+        <tr><td>市场分时成交额 Gold 和生产快照</td><td>DG 合计 1,915 ＋ 1,023 ＝ 2,938 日。2021-11-15 起清单内 818 ＋ 3 ＋ 18 ＋ 19 ＋ 216 ＝ 1,074 日，扣除仅冻结的 51 日，生产同步 1,023 日，按五频计 5,115 行。</td><td><a href="#early-turnover">早期仅更新 DG</a>。生产从<a href="#turnover-pilot-result">三日试点</a>起逐日读回，<a href="#bse-november-accepted">2024-11-28 首次写入五行</a>。下文按实际交付批次复算。</td></tr>
+      </tbody>
+    </table>
+    <p><strong>最后 50 日如何计数。</strong><a href="#night-296">第 34.26 节</a>的 272 个未交付日有 246 日先通过，余下 26 日与 24 个已发布但另有缺口的日期合并处理。<a href="#correct-25-closed">首批 25 日</a>包含这 24 日及 2023-03-14，<a href="#last-four-evidence">截至第 34.60 节</a>其余 25 日也已交付。新增交易日只有 1 ＋ 25 ＝ 26 日。24 日中的 22 日再次同步生产，另外两日随 P1 验收，均未重复计数。</p>
+    <p><strong>生产快照复算。</strong>首轮 3 ＋ 18 ＋ 19 ＋ 161 ＋ 522 ＝ 723 日，后续 115 ＋ 2 ＋ 174 ＝ 291 日。最后新增的 9 日分别见<a href="#correct-25-closed">第 34.36 节</a>、<a href="#trading-16-first">第 34.42 节</a>、<a href="#two-july-accepted">第 34.52 节</a>、<a href="#bse-november-accepted">第 34.55 节</a>各 1 日，<a href="#bse-mean-accepted">第 34.58 节</a>的 2 日和<a href="#last-four-evidence">第 34.60 节</a>的 3 日。723 ＋ 291 ＋ 9 ＝ 1,023 日。5,115 行指这些日期对应的结果行数，不累计重复写入次数。</p>
+
+    <h4 id="history-exceptions">34.63 保留事项和证据范围</h4>
+    <ul>
+      <li><strong>东方财富个股资金流。</strong>本次按需补检，未重采或改写资金流。<a href="#downstream-turnover">第 13.2 节</a>的 628 日中，<a href="#monthly-input">三日试点</a>（2025-04-03、04-07、04-08）没有本批覆盖检查验收结论。其余 372 ＋ 18 ＋ 19 ＋ 216 ＝ 625 日有补检记录。Silver 对账通过只说明标准化结果与 Raw 相符。<a href="#through-2018">第 34.2 节</a>仍保留 Raw 来源缺口。<a href="#month-april-result">2025 年 4 月四日的 741 项代码差异</a>均能对应北交所旧码，保留源代码和原检查结果。另有 2023-11-22 两层均缺文件，未进入补检，沿用<a href="dagster-moneyflow-tushare-low-level-design-v1.md">资金流详细设计</a>的历史缺口记录。</li>
+      <li><strong>历史检查和名单。</strong>第 9 节另有 20,914 项历史原始股票日线与停复牌检查证据未知。部分 Raw 股票分钟行情缺原始取数名单和旧文件版本依据。按<a href="#monthly-minute-proof">第 27.2 节</a>保留待核。已通过的文件检查仅证明对应检查的实际范围。</li>
+      <li><strong>冻结与行情差异。</strong>600355.SH、300344.SZ、300391.SZ 仍执行<a href="#downstream-minutes">三股冻结</a>，有效日线继续计入日线市场统计。按<a href="#last-four-evidence">第 34.60 节</a>保留广道退三日的日线与分钟高低价差异、原始量价疑点和零股清洗差异。2015-07-01 的 002770.SZ 另有 500 股无法定位，未分配到任一分钟。</li>
+    </ul>
+    <p>停更分支、既有历史事件和日常调度保持原状。本次收尾仅汇总既有证据，未执行新的补数、补检或生产同步。</p>
   </section>
 
   <section>

@@ -273,7 +273,7 @@
   <header>
     <p class="muted">Goldenshare Dagster / Stock Daily Migration / 2026-05-21</p>
     <h1>Stock Daily 历史迁移设计</h1>
-    <p><strong>2026-12-12</strong>　<a href="#daily-history-repair">股票日线已补齐</a>　<a href="#downstream-repair">在用下游修复方案</a>　<a href="#downstream-pilot">三日试点与本机检查修正</a>　<a href="#downstream-monthly">按月批量修复方案</a>　下方原迁移结论按当时口径保留。</p>
+    <p><strong>2026-12-15</strong>　<a href="#daily-history-repair">专项交付与保留事项</a>　<a href="#downstream-repair">在用下游范围</a>　<a href="#downstream-pilot">三日试点</a>　<a href="#downstream-monthly">按月修复</a>　<a href="#early-turnover">早期市场分时成交额</a></p>
     <p class="lead">
       本文档单独记录 <code>daily</code> 从旧湖迁移到新湖的历史口径。它不是当前日常生产入口说明，也不是新 asset/check metadata 的通用模板。
       当前活跃入口以 <code>raw_stock_daily_update_job / silver_stock_daily_update_job</code>、<code>raw_suspend_d_update_job / silver_suspend_d_update_job</code> 和 topology 文档为准。它不是一个孤立数据集迁移，
@@ -283,10 +283,16 @@
   </header>
 
   <section id="daily-history-repair">
-    <p class="muted">2026-12-12 · 日线文件和事件已验收 · 下游另行修复</p>
+    <p class="muted">2026-12-15 · 股票日线及获准的下游修复已收尾</p>
     <h2>恢复退市股票在实际交易期间的日线</h2>
-    <p class="lead">已从现有 Raw 恢复 241 只股票的 439,856 条行情。2,989 个交易日的文件和事件均已验收，已有行情没有删除或改值。后续仅处理仍在日更的下游。</p>
-    <p>本节与<a href="dagster-stock-daily-migration-low-level-design.html#daily-history-repair">本次详细设计</a>共同约束后续修复。原迁移记录中的“3,004 个日期已交付”指分区覆盖，不能据此判定每只股票齐备。12 月 4 日的单日恢复已经结束。本节以下旧章的当前上市过滤、历史迁移入口和执行记录仅供追溯。</p>
+    <p class="lead">2014-01-02 至 2026-04-21 的修复清单共 2,989 个交易日。从原始股票日线补回 241 只股票在实际交易期间的 439,856 条行情，原有标准股票日线没有删除或改值。受影响的市场统计、股票分钟行情和市场分时成交额已按批准范围交付。<a href="dagster-stock-daily-migration-low-level-design.html#history-closeout">查看各批次如何合计及验收依据</a>。</p>
+    <p>2025-04-07 补回的 25 只股票中，19 只在当日同花顺跌停池内。<a href="dagster-stock-daily-migration-low-level-design.html#pilot-result">市场宽度统计</a>从 5,366 只增至 5,391 只，下跌 5,284 只，红盘率 1.97%。</p>
+    <ul>
+      <li><strong>市场统计。</strong>市场宽度、股票收益率分布各验收 2,989 日。本机和生产 ClickHouse 的市场宽度各完成 2,989 日的同步和读回。</li>
+      <li><strong>股票分钟行情和市场分时成交额。</strong>五个频率按目标清单交付 2,938 日。其中早期 1,915 日的成交额只更新 DG Gold，另 1,023 日同步生产快照。其余 51 日的日线新增股票均在三股冻结范围内，分钟行情和成交额按决定保留。</li>
+      <li><strong>保留事项。</strong>东方财富个股资金流仅按范围补检，仍有来源缺口和未核实日期。部分历史检查、分钟原始取数名单及量价差异的证据限制见<a href="dagster-stock-daily-migration-low-level-design.html#history-exceptions">保留事项</a>。停更分支未重算。</li>
+    </ul>
+    <p>以下方案及分批记录保留当时的范围、批准和判断。中途列出的待补日期按上述最终结果核对。旧迁移记录中的“3,004 个日期已交付”仅指分区覆盖。12 月 4 日的单日恢复已经结束，早期的当前上市过滤和迁移入口仅供追溯。</p>
     <p><a href="#daily-history-scope">修复清单</a> · <a href="#daily-history-facts">交易状态</a> · <a href="#daily-history-stages">实施顺序</a> · <a href="#daily-history-effects">下游与交付</a> · <a href="#downstream-repair">下游修复方案</a></p>
 
     <h3 id="daily-history-scope">1. 修复清单与范围</h3>
@@ -533,8 +539,8 @@
     <p>在不推造分钟高低价、不填造成交时间的前提下补齐五频股票分钟行情。按<a href="dagster-stock-daily-migration-low-level-design.html#last-four">第 34.59 节</a>替代第 34.24、34.27、34.44 节仅这四日的暂缓决定。先做 2021-11-16，复用同月合并请求做 11-15，再做 2023-05-11 和 2015-07-01。逐日核准文件、发布 Raw 和 Silver、追加物化与检查。仅前三日重算市场成交额 Gold 并各同步生产五行。冻结股、早期成交额、日常调度和历史事件不动。</p>
     <p>广道退三日的五频原生盘中成交股数逐频对日线，日线与分钟高低价分别保留。合并 11 月两天同股的一分钟缺项。只有明确空字段或超时的原请求可另存失败证据再补一次，已成功、结果不明或再次失败均不再请求。2015-07-01 只用 002770.SZ 开盘时确定的 10.85 元修 Silver 四个粗频的 09:30 零价。14:51 至 14:55 的 500 股差异不得补入任一分钟。交付结论限于原始行情、已批准的清洗规则和正式读回，仍保留价格与成交量疑点。</p>
     <p>2026-12-14 已按顺序交付四日，原 50 日的正式发布均已完成。四日实发 849 次取源请求，无补发。Raw 新增 305469 行，Silver 新增 293280 行、排除旧盘后记录 1731 行。三日市场成交额 Gold 及生产 15 行均已核对。<a href="dagster-stock-daily-migration-low-level-design.html#last-four-evidence">第 34.60 节</a>保留价格、500 股成交时点、零股清洗和历史取数名单的限制。不得将按原始行情发布解释为这些差异已经消失。</p>
-    <h4 id="early-turnover">P1 早期市场分时成交额（2026-12-15 设计已批准）</h4>
-    <p>此前未改的 1,915 日中，四日样本已经复现旧版成交额。拟按<a href="dagster-gold-wealth-market-turnover-dataset-design.md#early-turnover">市场成交额专项方案</a>只更新实际变化的 DG Gold，保留原五频算法和生产覆盖范围。第 34.60 节的分钟验收及原有差异继续有效。详见<a href="dagster-stock-daily-migration-low-level-design.html#early-turnover">第 34.61 节</a>。</p>
+    <h4 id="early-turnover">P1 早期市场分时成交额（2026-12-15 已验收）</h4>
+    <p>按<a href="dagster-gold-wealth-market-turnover-dataset-design.md#early-turnover">市场分时成交额专项方案</a>沿用原五频算法，1,915 日均已发布、登记并通过检查。最后两日使用已更正的分钟行情回执。生产快照的历史范围保持不变。详见<a href="dagster-stock-daily-migration-low-level-design.html#early-turnover">第 34.61 节</a>。</p>
     <h4 id="month-run-time">按实际起点核对新增运行（2026-12-13 已批准）</h4>
     <p>月批结束后要能查到从本阶段开始新增的相关运行。首月终验发现，离线程序把北京时间直接用来查询按 UTC 存储的创建时间，漏掉了已知任务。仅在查询时将起点换算为 UTC，回执仍显示北京时间。保留原日期、任务、资产及本次提交识别规则。按<a href="dagster-stock-daily-migration-low-level-design.html#month-run-time-filter">第 31.1 节</a>用隔离实例验收，复用首月已更正的核对结果。无需重载 DG，不重跑修复或改写历史。</p>
     <h4 id="monthly-pages">跨批次复用股票分钟线来源（2026-12-13 已批准）</h4>
