@@ -6,7 +6,7 @@
 
 **独立修正轮次已在生产生效。** 盘中只采固定 14 只的 1 分钟线，收盘 HDD 只存监控证据。15:05 定时器已同步，首次按新时刻自动落盘待验收。[第 7 节](#etf-monitor-collection-archive-correction)
 
-**生产从 2026-12-14 起启用 16 只，首日盘前和盘中验收已通过，待收盘对账。** 本轮范围、推进顺序和验收见 [§8](#etf-realtime-watchlist-expansion)，生产启用和首日验收记录见 [LLD §10.7](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-production)。§1–7 保留 14 只版本的规则和历史证据。
+**生产从 2026-12-14 起启用 16 只，首日验收已完成。** 盘前、盘中及自动归档均通过核对。11:30 有一处分钟行情缺口，按部分覆盖归档。本轮范围、推进顺序和验收见 [§8](#etf-realtime-watchlist-expansion)，生产启用和首日验收记录见 [LLD §10.7](./ops-etf-realtime-volume-anomaly-monitor-low-level-design-v1.md#etf-realtime-watchlist-expansion-production)。§1–7 保留 14 只版本的规则和历史证据。
 
 ## 1. 目标与范围
 
