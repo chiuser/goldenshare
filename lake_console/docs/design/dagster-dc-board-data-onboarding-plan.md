@@ -1,5 +1,7 @@
 # Dagster `dc_index` / `dc_member` / `dc_daily` 数据集接入技术方案
 
+> 2026-12-15 [东方财富板块成分日更复查](#dc-member-review-cutover)首日设为 12 月 15 日。正式 DG 已重载，等待次日零点日报和首次自动复查验收。
+
 > 2026-12-14 [东方财富板块成分日更复查方案见第 16 节](#dc-member-daily-review-plan)，本地筛选和独立作业已通过[隔离验收](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-review-isolated)及[三个交易日真实接口验证](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-review-live-result)。差异仅供核实。已完成[日报与数据中心隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)，未重载或启用。
 
 > 截至 2026-12-14，东方财富板块成分 10 月 20 日、11 月 13 日和 11 月 26 日三日指定范围的正式文件、物化和检查均已修复并通过独立验收，合计补入 507 条成分关系。历史修复范围见[方案第 15 节](dagster-dc-board-data-onboarding-plan.md#dc-member-history-plan)和[低层设计第 15 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-history-lld)。日更、每日审计规则和历史报告未改动。
@@ -1336,6 +1338,15 @@ M1C 的 300 秒是 2026-07-14 profiling 的历史基线，不再是当前生效�
 ### 16.9 日报和数据中心接入结果（2026-12-14）
 
 已按本节方案实现双目标刷新及单栏合并，实际开发和独立验收见[每日审计低层设计 §24.5](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。复查栏默认未切换。两次无变化轮询各查询一次变更、一次最新运行，没有重新取数。日报列表显示标准层摘要，同版详情区分疑似板块、额外对照、总差异和有限样例。未执行正式重载、历史修订或启用。
+
+<a id="dc-member-review-cutover"></a>
+### 16.10 首次启用准备（2026-12-15）
+
+目标是让首份复查有连续两个开市日的成分版本可核实。12 月 14 日恢复后的标准层检查已记录文件版本，与现存文件一致。管理员已批准以 12 月 15 日为首个业务日，使用 14 日成分和收盘封板名单作对照。15 日 19:09 核对时，当日股票未复权日线行情已通过六项检查，板块列表和成分尚未到更新时间。正式日报刷新传感器已运行，能提交汇总和独立复查两项作业。此时尚未配置首日。
+
+按[低层设计 §16.13](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-review-cutover-lld)，先核实两日交付和检查，再配置首日并隔离验证。由管理员重载正式 orchestrator。沿用现有零点日报和刷新传感器，获准使用现有 Tushare 凭据经公共下载组件，按 §16.3 的单轮预算只查疑点及必要对照，不改变主采集、生产结论、通知、正式文件或切换前的报告。重载后核实首次派发、后续去重、同版日报和数据中心展示后再判定上线结果。
+
+**重载核验。** 12 月 15 日 21:50:35 管理员已重载正式代码位置。零点日报计划和原刷新传感器均在运行，21:56 的评估没有提交任务。15 日的日报应在 16 日零点生成，独立复查由后续刷新评估派发。本阶段不手工补跑。
 
 <a id="dc-member-dec14-recovery"></a>
 ## 17. 2026 年 12 月 14 日东方财富板块成分恢复方案（两层已补齐）

@@ -678,7 +678,7 @@ def test_merged_evidence_rejects_unbound_or_missing_check(published):
         review.review_inputs(instance, DAY, PREV, datetime.now(review.SHANGHAI))
 
 
-def test_only_refresh_sensor_targets_both_jobs_and_cutover_is_disabled(monkeypatch):
+def test_only_refresh_sensor_targets_both_jobs_and_respects_first_day(monkeypatch):
     from orchestrator.definitions import defs
 
     monkeypatch.delenv("DAGSTER_HOME", raising=False)
@@ -701,7 +701,10 @@ def test_only_refresh_sensor_targets_both_jobs_and_cutover_is_disabled(monkeypat
         "goldenshare/sensor_target_layer": "platform",
         "goldenshare/sensor_role": "asset_update",
     }
-    assert not jobs.dc_member_refresh.enabled(DAY)
+    # §16.13 首个业务日为 15 日，14 日仅用作成分与封板名单对照。
+    assert not refresh.enabled(date(2026, 12, 14))
+    assert refresh.enabled(date(2026, 12, 15))
+    assert refresh.enabled(date(2026, 12, 16))
     assert jobs._request(DAY, D).job_name == "daily_data_audit_summary_job"
 
 def _audit_calendar():

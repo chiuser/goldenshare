@@ -15,7 +15,7 @@ from orchestrator.defs.daily_data_audit.registry import targets_for_day
 from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
 
 # Set only after both adjacent trading days have versioned membership checks.
-FIRST_DAY: date | None = None
+FIRST_DAY: date | None = date(2026, 12, 15)
 JOB = review.silver_dc_member_review_job.name
 TERMINAL = {"checked", "review", "incomplete"}
 
