@@ -1,6 +1,6 @@
 # 财势乾坤首页十大指数实时日线接入方案 v1
 
-2026-12-14 · Prod · **M1–M4 已完成本地开发与分阶段审计。M5 已部署，统一采集器恢复运行。指数采集保持关闭，盘中实测和正式启用待执行。**
+2026-12-15 · Prod · **M1–M4 已完成本地开发与分阶段审计。M5 已部署，统一采集器恢复运行。盘中直连和本机隔离回放通过，正式指数采集仍关闭。**
 
 [低层设计与验收用例](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md) · [实时行情公共链路](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md) · [实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)
 
@@ -48,7 +48,13 @@ Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只
 
 三轮分别省略 `fields`、指定全部 10 列、指定 7 个业务关键列。每轮都用一个逗号分隔的 `ts_code` 请求，均返回 10 个不同代码，按代码逐项核对无缺失。各指数的时间前进、点位发生变化，累计成交量和成交额增加，昨收不变。第三轮同一响应内行情时间相差 2 秒。正常运行时允许不同步，也允许点位不变。
 
-这些样本证明范围和字段可用。未按 3 秒连续采样，未测 Prod 直连耗时、开收盘最后一笔或全天可靠性。来源见[本地交易所指数实时日线文档，doc_id 403](/Users/congming/github/goldenshare/docs/sources/tushare/指数专题/0403_交易所指数实时日线.md)和 [Tushare 接口说明](https://tushare.pro/document/2?doc_id=403)。
+上述 MCP 样本用于核对范围和字段。来源见[本地交易所指数实时日线文档，doc_id 403](/Users/congming/github/goldenshare/docs/sources/tushare/指数专题/0403_交易所指数实时日线.md)和 [Tushare 接口说明](https://tushare.pro/document/2?doc_id=403)。
+
+### 2.3 盘中每 3 秒能否取齐
+
+2026-12-15 北京时间 13:45:00 至 13:46:00（不含结束时刻），在 Prod 独立进程复用已部署的客户端，按计划发出 20 次合并请求，每次 10 只全部可用。每只行情时间均逐轮推进 3 秒，深证成指、创业板指在每轮均比其余 8 只早 2 秒。取源、回收和选行等步骤从唤醒到完成最慢 1.138 秒，不含 Redis。同期正式 ETF 分钟行情 16 只全部到齐。
+
+同一批响应在本机隔离 Redis 回放，200 次更新逐条读回一致。登录后单查与批查的点位和涨跌幅均与样本一致。详见低层设计 §8.1。仍须核实同一采集服务内含写入的周期、生产参数和正式启用后的查询结果。此分钟未覆盖开收盘、跨日或全天稳定性。
 
 ## 3. 如何接入
 
