@@ -1,6 +1,6 @@
 # 财势乾坤首页十大指数实时日线接入方案 v1
 
-2026-12-15 · Prod · **指数采集 v2 已启用，首次生产验收未通过。** 14:31 仅 3 轮写入成功，正式入口的子进程启动耗时漏测。详见低层设计 §8.1。
+2026-12-15 · Prod · **指数采集 v2 已正式上线，14:44 修复正式启动入口，恢复每 3 秒发起一次合并请求。** 首次失败经过见低层设计 §8.1，修复和复验见 §8.2–§8.3。
 
 [低层设计与验收用例](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md) · [实时行情公共链路](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md) · [实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)
 
@@ -70,6 +70,10 @@ Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只
 
 正式启用后的第一个完整验收分钟只成功更新 3 轮。原因和修正记录见低层设计 §8.1。管理员已批准在本机修改统一采集服务的启动方式。父进程继续使用同一个 `realtime-collector-serve` 命令，子进程重新加载入口时不导入整套 CLI。保留有界调用、进程隔离、3 秒周期、延迟标记和现有 Redis 行情。ETF 和指数仍在同一服务。只快进同步已核实的提交，差异安装该服务的 unit 并重启一次，不改其他服务。对照正式时序、读回和 ETF 分钟重新验收。
 
+修复提交 `a10ba1f88` 已在 Prod 生效。14:45 和 14:48 各发出 20 次请求，均无超时或跳过。14:45 有两次源端 HTTP 502，均在下一轮恢复。14:48 每轮 10 只均有效，北证 50 有 3 次重复，实际写入 197 条。即便请求成功，个别源行情时间也可能短暂超过 8 秒，继续显示真实延迟。正式 Redis、查询服务、运营监控及未登录 401 通过核对，登录后的生产行情 HTTP 访问待验证。首页原有接口保持不变。
+
+收盘前另在 14:55:45 记录到一次 HTTP 502。15:00 最后一轮收到 10 只有效行情，盘后采集转为空闲，15:01:37 核对各时间均未再推进。10 只均可读，源时间分布为 14:59:12 至 14:59:59，按当日最后的实时行情展示。运营请求计数按最后活动时刻解读。
+
 ## 3. 如何接入
 
 ```text
@@ -110,4 +114,4 @@ Prod 的 `goldenshare-realtime-collector.service` 当时正在运行。13:58 只
 | M4 配置与监控 | 接入运营配置中心、版本核对及采集状态展示。 | 默认关闭、发布、重启待生效、已生效与运行异常可区分。原四个配置和既有健康查询继续可用。 |
 | M5 生产发布 | 获授权后先补关闭配置，核对无误再部署，启用独立执行。 | 盘中按同一代码和行情时间核对源、Redis、API，记录真实请求间隔、漏次与 ETF 分钟运行情况。 |
 
-实施位置、失败处理、预算和反例见[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。技术评审、开发、真实采样、部署和正式启用各自保留边界。本地实现、盘中实测和上线结论分别记录在低层设计 §8.1。
+实施位置、失败处理、预算和反例见[低层设计](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。技术评审、开发、真实采样、部署和正式启用各自保留边界。本地实现、盘中实测和上线结论分别记录在低层设计 §8.1–§8.3。
