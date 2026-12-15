@@ -8,6 +8,8 @@ from time import monotonic
 from src.biz.queries.wealth.market.major_etf_monitor import share_unit_events
 from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
 from src.biz.schemas.wealth.market.major_etf_monitor import (
+    MajorEtfIndexGroupDto,
+    MajorEtfShareDetailDto,
     NetSubscriptionDto,
     NetSubscriptionLatestDto,
     NetSubscriptionMissingReason,
@@ -19,19 +21,23 @@ from src.foundation.clients.local_lake.etf_daily_reader import (
     remaining_etf_read_seconds,
 )
 from src.foundation.clients.reference_data import ReferenceDataReadError, TradeCalendarRow
+from src.foundation.config.major_etf_watchlist import load_realtime_etf_watchlist
 
 _logger = logging.getLogger(__name__)
 _SHARE_COLUMNS = {
     "trade_date": "VARCHAR",
     "ts_code": "VARCHAR",
     "total_share": "DECIMAL(24,6)",
+    "total_size": "DECIMAL(24,6)",
     "nav": "DECIMAL(18,8)",
 }
-LatestShareAmounts = dict[str, tuple[float | None, NetSubscriptionMissingReason | None]]
+LatestShareAmounts = dict[str, tuple[float | None, NetSubscriptionMissingReason | None, MajorEtfShareDetailDto]]
+# Only the static membership is shared. Daily monitoring does not follow intraday activation dates.
+_INDEX_BY_CODE = {code: name for name, members in load_realtime_etf_watchlist().index_groups for code in members}
 
 _SHARE_SQL = """
 WITH watchlist AS (
-    SELECT unnest(?::VARCHAR[]) AS ts_code
+    SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::VARCHAR[]) AS index_name
 ), file_days AS (
     SELECT unnest(?::VARCHAR[]) AS filename, unnest(?::DATE[]) AS file_day
 ), calendar AS (
@@ -46,21 +52,22 @@ WITH watchlist AS (
                WHERE NOT regexp_full_match(trade_date, '[0-9]{8}')
                   OR CAST(try_strptime(trade_date, '%Y%m%d') AS DATE) IS DISTINCT FROM file_day
            ) AS wrong_dates,
-           max(total_share) AS total_share, max(nav) AS nav
+           max(total_share) AS total_share, max(total_size) AS total_size, max(nav) AS nav
     FROM read_parquet(?, filename=true, hive_partitioning=false)
     JOIN file_days USING (filename)
     SEMI JOIN watchlist USING (ts_code)
     GROUP BY file_day, ts_code
 ), valid AS MATERIALIZED (
-    SELECT file_day, ts_code, total_share, nav
+    SELECT file_day, ts_code, CASE WHEN total_share > 0 THEN total_share END AS total_share,
+           CASE WHEN total_size > 0 THEN total_size END AS total_size, nav
     FROM observations
-    WHERE row_count = 1 AND wrong_dates = 0 AND total_share > 0
+    WHERE row_count = 1 AND wrong_dates = 0
 ), changes AS (
-    SELECT trade_day, ts_code,
+    SELECT trade_day, ts_code, index_name, current_share, total_size,
            CASE WHEN NOT unit_change THEN current_share - previous_share END AS share_delta,
            nav, unit_change
     FROM (
-        SELECT cal.trade_day, watch.ts_code, cur.total_share AS current_share,
+        SELECT cal.trade_day, watch.ts_code, watch.index_name, cur.total_share AS current_share, cur.total_size,
                prev.total_share AS previous_share, cur.nav,
                evt.ts_code IS NOT NULL AS unit_change
         FROM calendar cal CROSS JOIN watchlist watch
@@ -69,7 +76,7 @@ WITH watchlist AS (
         LEFT JOIN confirmed_changes evt ON evt.trade_day = cal.trade_day AND evt.ts_code = watch.ts_code
     )
 ), amounts AS MATERIALIZED (
-    SELECT trade_day, ts_code, share_delta,
+    SELECT trade_day, ts_code, index_name, current_share, total_size, share_delta,
            CASE WHEN nav > 0 THEN share_delta * nav END AS amount_wan,
            CASE
              WHEN unit_change THEN 'shareUnitChange'
@@ -77,6 +84,27 @@ WITH watchlist AS (
              WHEN nav IS NULL OR nav <= 0 THEN 'navUnavailable'
            END AS missing_reason
     FROM changes
+), funds AS MATERIALIZED (
+    SELECT ts_code, index_name,
+           first(current_share ORDER BY trade_day DESC) AS shares,
+           first(total_size ORDER BY trade_day DESC) AS size_wan,
+           first(share_delta ORDER BY trade_day DESC) AS delta,
+           first(amount_wan ORDER BY trade_day DESC) AS day_wan,
+           first(missing_reason ORDER BY trade_day DESC) AS reason,
+           CASE WHEN count(amount_wan) FILTER (WHERE pos <= 5) = 5
+                THEN sum(amount_wan) FILTER (WHERE pos <= 5) END AS five_wan,
+           CASE WHEN count(amount_wan) FILTER (WHERE pos <= 20) = 20
+                THEN sum(amount_wan) FILTER (WHERE pos <= 20) END AS twenty_wan,
+           list(struct_pack(tradeDate := trade_day, totalShares := current_share * 10000,
+                            netSubscriptionAmountYuan := amount_wan * 10000) ORDER BY trade_day) AS trend
+    FROM (SELECT *, row_number() OVER (PARTITION BY ts_code ORDER BY trade_day DESC) AS pos FROM amounts)
+    GROUP BY ts_code, index_name
+), groups_by_index AS (
+    SELECT index_name, count(*) AS members,
+           CASE WHEN count(day_wan) = count(*) THEN sum(day_wan) END AS day_wan,
+           CASE WHEN count(five_wan) = count(*) THEN sum(five_wan) END AS five_wan,
+           CASE WHEN count(twenty_wan) = count(*) THEN sum(twenty_wan) END AS twenty_wan
+    FROM funds GROUP BY index_name
 ), daily AS MATERIALIZED (
     SELECT trade_day,
            CASE WHEN count(amount_wan) = (SELECT count(*) FROM watchlist) THEN sum(amount_wan) END AS amount_wan,
@@ -120,8 +148,13 @@ SELECT (
         cumulative_six := cumulative_six, cumulative_year := cumulative_year
     ) ORDER BY trade_day) FROM cumulative
 ), (
-    SELECT list(struct_pack(ts_code := ts_code, amount_wan := amount_wan, reason := missing_reason))
-    FROM amounts WHERE trade_day = (SELECT max(trade_day) FROM calendar)
+    SELECT list(funds) FROM funds
+), (
+    SELECT list(groups_by_index ORDER BY index_name) FROM groups_by_index
+), (
+    SELECT CASE WHEN count(shares) = count(*) THEN sum(shares) END FROM funds
+), (
+    SELECT CASE WHEN count(size_wan) = count(*) THEN sum(size_wan) END FROM funds
 ), five_amount, five_count, twenty_amount, twenty_count, (
     SELECT count(*) FILTER (WHERE row_count > 1) FROM observations
 ), (
@@ -145,11 +178,11 @@ def _validate_calendar(rows: tuple[TradeCalendarRow, ...], start: date, end: dat
     return days
 
 
-def _to_yuan(amount_wan: Decimal | None) -> float | None:
+def _from_wan(value: Decimal | None) -> float | None:
     # Multiplication by a power of ten is exact before conversion to a JSON number.
-    if amount_wan is None:
+    if value is None:
         return None
-    parts = amount_wan.as_tuple()
+    parts = value.as_tuple()
     return float(Decimal((parts.sign, parts.digits, int(parts.exponent) + 4)))
 
 
@@ -182,10 +215,11 @@ def query_net_subscription(
             for event in share_unit_events.CONFIRMED_SHARE_UNIT_CHANGES
             if event.ts_code in codes and start <= event.share_unit_change_trade_date <= share_day
         })
-        [(points, amounts, five, five_count, twenty, twenty_count, duplicate_keys, wrong_date_keys)] = reader.query_parquet(
+        [(points, funds, groups, shares, size, five, five_count, twenty, twenty_count,
+          duplicate_keys, wrong_date_keys)] = reader.query_parquet(
             _SHARE_SQL,
             [
-                list(codes), paths, input_days, actual_days, previous_days,
+                list(codes), [_INDEX_BY_CODE[code] for code in codes], paths, input_days, actual_days, previous_days,
                 [code for code, _ in events], [day for _, day in events],
                 starts["oneMonthStartDate"], starts["threeMonthStartDate"], starts["sixMonthStartDate"], paths,
             ],
@@ -201,11 +235,11 @@ def query_net_subscription(
         stage = "ETF 份额响应"
         trend = []
         for point in points:
-            point["netSubscriptionAmountYuan"] = _to_yuan(point.pop("amount_wan"))
-            one = _to_yuan(point.pop("cumulative_one"))
-            three = _to_yuan(point.pop("cumulative_three"))
-            six = _to_yuan(point.pop("cumulative_six"))
-            year = _to_yuan(point.pop("cumulative_year"))
+            point["netSubscriptionAmountYuan"] = _from_wan(point.pop("amount_wan"))
+            one = _from_wan(point.pop("cumulative_one"))
+            three = _from_wan(point.pop("cumulative_three"))
+            six = _from_wan(point.pop("cumulative_six"))
+            year = _from_wan(point.pop("cumulative_year"))
             trend.append(NetSubscriptionTrendPointDto(
                 **point,
                 oneMonthCumulativeNetSubscriptionAmountYuan=one,
@@ -214,16 +248,33 @@ def query_net_subscription(
                 oneYearCumulativeNetSubscriptionAmountYuan=year,
             ))
         latest = NetSubscriptionLatestDto(
-            **points[-1],
-            fiveTradeDayNetSubscriptionAmountYuan=_to_yuan(five),
+            **points[-1], totalShares=_from_wan(shares), fundSizeYuan=_from_wan(size),
+            fiveTradeDayNetSubscriptionAmountYuan=_from_wan(five),
             fiveTradeDayCoverageCount=five_count,
-            twentyTradeDayNetSubscriptionAmountYuan=_to_yuan(twenty),
+            twentyTradeDayNetSubscriptionAmountYuan=_from_wan(twenty),
             twentyTradeDayCoverageCount=twenty_count,
         )
         result = NetSubscriptionDto(
             status="ready", shareTradeDate=share_day, trend=trend, latest=latest, **starts,
+            indexGroups=[
+                MajorEtfIndexGroupDto(
+                    indexName=row["index_name"], fundCount=row["members"],
+                    netSubscriptionAmountYuan=_from_wan(row["day_wan"]),
+                    fiveTradeDayNetSubscriptionAmountYuan=_from_wan(row["five_wan"]),
+                    twentyTradeDayNetSubscriptionAmountYuan=_from_wan(row["twenty_wan"]),
+                ) for row in groups
+            ],
         )
-        latest_amounts = {row["ts_code"]: (_to_yuan(row["amount_wan"]), row["reason"]) for row in amounts}
+        latest_amounts: LatestShareAmounts = {}
+        for row in funds:
+            detail = MajorEtfShareDetailDto(
+                indexName=row["index_name"], totalShares=_from_wan(row["shares"]),
+                shareChange=_from_wan(row["delta"]), fundSizeYuan=_from_wan(row["size_wan"]),
+                fiveTradeDayNetSubscriptionAmountYuan=_from_wan(row["five_wan"]),
+                twentyTradeDayNetSubscriptionAmountYuan=_from_wan(row["twenty_wan"]),
+                trend=row["trend"],
+            )
+            latest_amounts[row["ts_code"]] = (_from_wan(row["day_wan"]), row["reason"], detail)
         remaining_etf_read_seconds(deadline)
         _logger.debug(
             "ETF 份额读取 request_id=%s 份额日=%s 文件数=%s 开市日=%s 金额覆盖=%s 份额覆盖=%s "

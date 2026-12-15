@@ -7,7 +7,33 @@ export interface MajorEtfTrendPoint {
 
 export type NetSubscriptionMissingReason = "shareUnavailable" | "navUnavailable" | "shareUnitChange";
 
+export interface FundDay {
+  tradeDate: string;
+  totalShares: number | null;
+  netSubscriptionAmountYuan: number | null;
+}
+
+interface Periods {
+  fiveTradeDayNetSubscriptionAmountYuan: number | null;
+  twentyTradeDayNetSubscriptionAmountYuan: number | null;
+}
+
+export interface ShareDetail extends Periods {
+  indexName: string;
+  totalShares: number | null;
+  shareChange: number | null;
+  fundSizeYuan: number | null;
+  trend: FundDay[];
+}
+
+export interface IndexGroup extends Periods {
+  indexName: string;
+  fundCount: number;
+  netSubscriptionAmountYuan: number | null;
+}
+
 export interface MajorEtfQuote {
+  shareDetail: ShareDetail | null;
   tsCode: string;
   name: string | null;
   closePrice: number | null;
@@ -45,7 +71,10 @@ export interface NetSubscription extends MajorEtfWindowStarts {
   status: "ready" | "empty" | "unavailable";
   shareTradeDate: string | null;
   trend: NetSubscriptionTrendPoint[];
+  indexGroups: IndexGroup[];
   latest: (NetSubscriptionDay & {
+    totalShares: number | null;
+    fundSizeYuan: number | null;
     fiveTradeDayNetSubscriptionAmountYuan: number | null;
     fiveTradeDayCoverageCount: number;
     twentyTradeDayNetSubscriptionAmountYuan: number | null;

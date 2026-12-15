@@ -1,53 +1,80 @@
 import { useState } from "react";
 
 import { Panel } from "../../../../shared/ui/Panel";
+import { RangeSwitch } from "../../../../shared/ui/RangeSwitch";
 import { formatEtfPrice, formatEtfPriceChange, formatTurnover } from "../../etf-activity/model/etfActivityFormatters";
 import type { MajorEtfQuote, NetSubscriptionMissingReason } from "../api/majorEtfMonitorApi";
-import { formatNetSubscription } from "../model/formatNetSubscription";
+import { formatHolding, formatNetSubscription } from "../model/formatNetSubscription";
+import { sortQuotes, type SortField, type QuoteSort } from "../model/majorEtfSort";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
+import { MajorEtfIndexGroups } from "./MajorEtfIndexGroups";
 
-const TITLE = "主要ETF（国家队）行情";
-const COLUMNS = [
-  { label: "ETF 代码", field: null },
-  { label: "ETF 名称", field: null },
-  { label: "现价（元）", field: null },
-  { label: "涨跌幅", field: "priceChangePct" },
-  { label: "成交额（亿元）", field: "amountYuan" },
-  { label: "净申购额（估算，亿元）", field: "netSubscriptionAmountYuan" },
-] as const;
-type SortField = NonNullable<(typeof COLUMNS)[number]["field"]>;
-type QuoteSort = { field: SortField; direction: "ascending" | "descending" };
+const VIEWS = [
+  { label: "行情", value: "quotes" }, { label: "申赎", value: "flows" }, { label: "指数汇总", value: "indices" },
+];
+type Column = { label: string; field?: SortField };
+const IDENTITY = [{ label: "ETF 代码" }, { label: "ETF 名称" }];
+const QUOTE_COLUMNS: Column[] = [
+  ...IDENTITY, { label: "现价（元）" }, { label: "涨跌幅", field: "priceChangePct" },
+  { label: "成交额（亿元）", field: "amountYuan" }, { label: "净申购额（估算，亿元）", field: "netSubscriptionAmountYuan" },
+];
+const FLOW_COLUMNS: Column[] = [
+  ...IDENTITY, { label: "跟踪指数" }, { label: "最新份额", field: "totalShares" },
+  { label: "份额变动", field: "shareChange" }, { label: "当日净申购", field: "netSubscriptionAmountYuan" },
+  { label: "近 5 日", field: "fiveTradeDayNetSubscriptionAmountYuan" },
+  { label: "近 20 日", field: "twentyTradeDayNetSubscriptionAmountYuan" },
+];
 const MISSING_REASONS: Record<NetSubscriptionMissingReason, string> = {
   shareUnavailable: "份额数据不足",
   navUnavailable: "当日单位净值不可用",
   shareUnitChange: "份额单位变更",
 };
 
-function QuoteRow({ quote }: { quote: MajorEtfQuote }) {
-  const { tsCode, name, closePrice, priceChangePct, amountYuan, netSubscriptionMissingReason } = quote;
-  const change = priceChangePct === null ? { text: "—", className: "flat" } : formatEtfPriceChange(priceChangePct);
-  const netSubscription = formatNetSubscription(quote.netSubscriptionAmountYuan);
-  const missingReason = netSubscriptionMissingReason === null ? undefined : MISSING_REASONS[netSubscriptionMissingReason];
-  return (
-    <tr>
-      <td className="num etf-code">{tsCode}</td>
-      <td className="major-etf-name" title={name ?? undefined}>{name ?? "—"}</td>
-      <td className="num">{closePrice === null ? "—" : formatEtfPrice(closePrice)}</td>
-      <td className={`num ${change.className}`}>{change.text}</td>
-      <td className="num">{formatTurnover(amountYuan)}</td>
-      <td className={`num ${netSubscription.className}`} title={missingReason} aria-label={missingReason}>
-        {netSubscription.text}
-      </td>
-    </tr>
-  );
+function SignedCell({ value, reason }: { value: number | null; reason?: string }) {
+  const { text, className } = formatNetSubscription(value);
+  return <td className={`num ${className}`} title={reason} aria-label={reason}>{text}</td>;
 }
 
-export function MajorEtfQuotes({ state, onRetry }: { state: MajorEtfMonitorState; onRetry: () => void }) {
-  const [sort, setSort] = useState<QuoteSort | null>(null);
+function QuoteCells({ quote, flows }: { quote: MajorEtfQuote; flows: boolean }) {
+  const { closePrice, priceChangePct, amountYuan, shareDetail, netSubscriptionMissingReason } = quote;
+  const reason = netSubscriptionMissingReason === null ? undefined : MISSING_REASONS[netSubscriptionMissingReason];
+  const day = <SignedCell value={quote.netSubscriptionAmountYuan} reason={reason} />;
+  if (flows && shareDetail) {
+    return <>
+      <td>{shareDetail.indexName}</td><td className="num">{formatHolding(shareDetail.totalShares)}</td>
+      <SignedCell value={shareDetail.shareChange} />{day}
+      <SignedCell value={shareDetail.fiveTradeDayNetSubscriptionAmountYuan} />
+      <SignedCell value={shareDetail.twentyTradeDayNetSubscriptionAmountYuan} />
+    </>;
+  }
+  const change = priceChangePct === null ? { text: "—", className: "flat" } : formatEtfPriceChange(priceChangePct);
+  return <>
+    <td className="num">{closePrice === null ? "—" : formatEtfPrice(closePrice)}</td>
+    <td className={`num ${change.className}`}>{change.text}</td>
+    <td className="num">{formatTurnover(amountYuan)}</td>{day}
+  </>;
+}
+
+interface Props {
+  state: MajorEtfMonitorState;
+  onRetry: () => void;
+  selectedCode: string | null;
+  onSelect: (code: string) => void;
+}
+
+export function MajorEtfQuotes({ state, onRetry, selectedCode, onSelect }: Props) {
+  const [tab, setTab] = useState("flows");
+  const [sorts, setSorts] = useState<Record<string, QuoteSort | null>>({
+    flows: { field: "netSubscriptionAmountYuan", direction: "descending" }, quotes: null,
+  });
   const { data, status } = state;
   const quotes = data?.quotes ?? [];
-  const displayedQuotes = sort ? [...quotes].sort((a, b) => compareQuotes(a, b, sort)) : quotes;
   const hasQuotes = quotes.length > 0;
+  const canExplore = data?.netSubscription.status === "ready";
+  const view = canExplore ? tab : "quotes";
+  const flows = view === "flows";
+  const columns = flows ? FLOW_COLUMNS : QUOTE_COLUMNS;
+  const sort = sorts[view];
   const tradeDate = quotes.some(({ closePrice }) => closePrice !== null) ? data?.tradeDate : null;
   const shareTradeDate = data?.netSubscription.shareTradeDate;
   const loading = status === "loading";
@@ -57,62 +84,69 @@ export function MajorEtfQuotes({ state, onRetry }: { state: MajorEtfMonitorState
   if (status === "timeout") message = "主要ETF行情请求超时";
 
   function changeSort(field: SortField) {
-    setSort((current) => {
-      if (current?.field !== field) return { field, direction: "descending" };
-      return current.direction === "descending" ? { field, direction: "ascending" } : null;
-    });
+    const next: QuoteSort | null = sort?.field !== field ? { field, direction: "descending" }
+      : sort.direction === "descending" ? { field, direction: "ascending" } : null;
+    setSorts({ ...sorts, [view]: next });
   }
 
   return (
-    <Panel title={TITLE} className="etf-activity-panel major-etf-quotes"
-      meta={hasQuotes && data && <span className="etf-panel-meta">{data.watchlistCount} 只 ETF</span>}>
+    <Panel title="主要ETF（国家队）监测" className="etf-activity-panel major-etf-quotes"
+      meta={canExplore && <RangeSwitch value={view} options={VIEWS} onChange={setTab} ariaLabel="主要ETF 监测视图" />}>
       <div className="etf-rank-dates" role={loading ? "status" : undefined}>
         {loading ? "正在读取主要ETF行情…" : (
           <>
-            <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>
+            {view === "quotes" && <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>}
             <span>份额数据日 <time className="num" dateTime={shareTradeDate ?? undefined}>{shareTradeDate ?? "—"}</time></span>
+            {view === "indices" && <span>{data?.netSubscription.indexGroups.length} 个指数</span>}
+            {hasQuotes && data && <span>{data.watchlistCount} 只 ETF</span>}
+            {canExplore && view !== "indices" && <span>点击行查看趋势</span>}
+            {flows && <span className="major-etf-units">份额（亿份）　净申购额估算（亿元）</span>}
           </>
         )}
       </div>
-      <div className="major-etf-quotes-scroll" role="region" aria-label="主要ETF 行情表体"
-        tabIndex={hasQuotes ? 0 : undefined} aria-busy={loading}>
-        <table aria-label={TITLE}>
-          <colgroup>{COLUMNS.map(({ label }) => <col key={label} />)}</colgroup>
-          <thead><tr>{COLUMNS.map(({ label, field }) => {
-            const direction = sort?.field === field ? sort.direction : undefined;
-            return (
-              <th key={label} scope="col" aria-sort={direction}>
-                {field && hasQuotes ? (
-                  <button className="major-etf-sort-button" type="button" onClick={() => changeSort(field)}>
-                    {label}<span aria-hidden="true">{direction === "descending" ? "↓" : direction === "ascending" ? "↑" : "↕"}</span>
-                  </button>
-                ) : label}
-              </th>
-            );
-          })}</tr></thead>
-          <tbody>
-            {displayedQuotes.map((quote) => <QuoteRow key={quote.tsCode} quote={quote} />)}
-            {loading && Array.from({ length: 10 }, (_, index) => (
-              <tr key={index} aria-hidden="true">{COLUMNS.map(({ label }) => <td key={label}><i /></td>)}</tr>
-            ))}
-          </tbody>
-        </table>
-        {!hasQuotes && !loading && (
-          <div className="etf-state major-etf-quotes-state" role={failed ? "alert" : "status"}>
-            {message}
-            {failed && <button className="tab-btn" type="button" onClick={onRetry}>重试</button>}
-          </div>
-        )}
-      </div>
+      {canExplore && (
+        <MajorEtfIndexGroups active={view === "indices"} data={data} selectedCode={selectedCode} onSelect={onSelect} />
+      )}
+      {view !== "indices" && (
+        <div key={view} className={`major-etf-quotes-scroll${flows ? " major-etf-flows" : ""}`}
+          role="region" aria-label={flows ? "主要ETF 申赎表体" : "主要ETF 行情表体"} tabIndex={hasQuotes ? 0 : undefined} aria-busy={loading}>
+          <table aria-label={flows ? "主要ETF（国家队）申赎" : "主要ETF（国家队）行情"}>
+            <colgroup>{columns.map(({ label }) => <col key={label} />)}</colgroup>
+            <thead><tr>{columns.map(({ label, field }) => {
+              const direction = sort?.field === field ? sort?.direction : undefined;
+              return (
+                <th key={label} scope="col" aria-sort={direction}>
+                  {field && hasQuotes ? (
+                    <button className="major-etf-sort-button" type="button" onClick={() => changeSort(field)}>
+                      {label}<span aria-hidden="true">{direction === "descending" ? "↓" : direction === "ascending" ? "↑" : "↕"}</span>
+                    </button>
+                  ) : label}
+                </th>
+              );
+            })}</tr></thead>
+            <tbody>
+              {sortQuotes(quotes, sort).map(quote => (
+                <tr key={quote.tsCode} className={canExplore ? "major-etf-pick" : undefined} data-selected={selectedCode === quote.tsCode}
+                  onClick={canExplore ? () => onSelect(quote.tsCode) : undefined}>
+                  <td className="num etf-code">{canExplore
+                    ? <button type="button" aria-pressed={selectedCode === quote.tsCode}>{quote.tsCode}</button> : quote.tsCode}</td>
+                  <td className="major-etf-name" title={quote.name ?? undefined}>{quote.name ?? "—"}</td>
+                  <QuoteCells quote={quote} flows={flows} />
+                </tr>
+              ))}
+              {loading && Array.from({ length: 10 }, (_, index) => (
+                <tr key={index} aria-hidden="true">{columns.map(({ label }) => <td key={label}><i /></td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+          {!hasQuotes && !loading && (
+            <div className="etf-state major-etf-quotes-state" role={failed ? "alert" : "status"}>
+              {message}
+              {failed && <button className="tab-btn" type="button" onClick={onRetry}>重试</button>}
+            </div>
+          )}
+        </div>
+      )}
     </Panel>
   );
-}
-
-function compareQuotes(a: MajorEtfQuote, b: MajorEtfQuote, { field, direction }: QuoteSort) {
-  const left = a[field];
-  const right = b[field];
-  if (left === right) return 0;
-  if (left === null) return 1;
-  if (right === null) return -1;
-  return direction === "ascending" ? left - right : right - left;
 }

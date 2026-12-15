@@ -1,6 +1,8 @@
 # 财势探查｜主要ETF（国家队）净申赎监测 LLD v1
 
-**2026-12-15，桌面时间滑块已开发并通过本机验证。** 见 [§15](#major-etf-time-slider-lld) 与 [§15.5 验证记录](#major-etf-time-slider-check)。下文保留各阶段原验收记录。
+**2026-12-15，组合规模、单只 ETF 趋势、申赎表和指数汇总已开发并通过本机验证，待管理员验收。** 见 [§16](#etf-detail-lld) 和 [§16.5 验证记录](#etf-detail-check)。
+
+**2026-12-15，管理员确认桌面时间滑块验收通过，滑块需求收尾。** 见 [§15](#major-etf-time-slider-lld)、[§15.5 验证记录](#major-etf-time-slider-check)与[§15.6 验收结论](#major-etf-time-slider-acceptance)。下文保留各阶段原验收记录。
 
 **首版桌面页、API 及正式 DG 每日自动筛查接续均已验收。** [配套方案及已评审 Figma](./major-etf-monitor-net-subscription-product-plan-v1.md#2-已通过评审的-figma)定义页面功能。原成交额及行情口径见[原 LLD](./major-etf-monitor-low-level-design-v1.md)。首版本机验收见[§10](#major-etf-net-subscription-page-acceptance)，正式筛查接续验收见[§13.1](#major-etf-share-unit-screening-formal-acceptance)。
 
@@ -499,3 +501,71 @@ Ruff、文档完整性和差异检查通过。阶段范围为本机后端和 API
 浏览器实测 12 月 11 日成交额 581.01 亿元。选区变化后摘要仍为 +48.40、+272.98、+3,257.15 亿元。右表按涨跌幅降序时，拖动前后首行均为 `159845.SZ`。复测 1600 和 1460 像素桌面对应的内容宽度，两卡均高 448 像素，摘要高 50 像素，滑块区高 46 像素。已修正提示框覆盖滑块及较窄桌面标题换行，未发现控制台错误。五次完整加载各一次模块请求，均为 HTTP 200，每次 116,587 字节。隔离路由处理及响应读取耗时依次为 1,871.56、967.50、603.71、541.10、731.25 毫秒，均低于 5 秒。页面内交互无新增请求。
 
 §15.4 的后端路由测试 48 项、主要 ETF 前端测试 25 项通过。真实样本没有缺口，缺数、错日、拖动取消、窗口边界、滚动保持和失败重试使用受控测试。Wealth 全量测试 197 个文件、1,833 项通过。执行 `npm --prefix wealth run typecheck`、`npm --prefix wealth run test`，在仓库外的同源副本执行 `npm --prefix wealth run build` 和 `npm --prefix wealth run build -- --mode local-dg`，均通过。Vite 提示主包大于 500 kB。浏览器验证范围是主要 ETF 组件，完整 ETF 动态页装配由页面测试覆盖。
+
+<a id="major-etf-time-slider-acceptance"></a>
+
+### 15.6 桌面时间滑块验收及收尾
+
+2026-12-15，管理员确认提交 `4ff342362` 的时间滑块验收通过。两图联动、区间缩放与平移、四档切换、区间合计及缺数显示均已交付。本轮无剩余开发项。后续单只 ETF、跟踪指数及组合规模设计另行评审。
+
+<a id="etf-detail-lld"></a>
+
+## 16. 主要 ETF 申赎明细、指数汇总和规模
+
+### 16.1 开工核对
+
+按[方案 §9](./major-etf-monitor-net-subscription-product-plan-v1.md#etf-detail-plan)及其 Figma 节点执行。CodeGraph explore、impact、callers、callees 和源码交叉核对发现，现有唯一模块路由由 MajorEtfMonitor 通过 useMajorEtfMonitor 请求，查询已经按代码和开市日计算净申购额，但只返回最新单只金额，缺少单只历史、指数和规模。EtfActivityPage 的其余两排独立。2026-12-14 DG Raw 文件实查 total_size 是 DECIMAL(24,6)，16 只合计 12,592.73467356 亿元。原有按日时间轴、日差、五日和二十日完整性、拖动与排序均可复用。按下列顺序开发，先验证数据合同，再接入界面，最后浏览器复核。
+
+### 16.2 后端及接口
+
+- 保持 §14.2 的 GET、鉴权、无参数、no-store、状态码与日期语义。major_etf_net_subscription_query.py 的 _SHARE_SQL 在现有一次份额查询内按交易日和名单计算。只增加读取 ETF 份额规模原列 total_size。名单仍为 major-etf-daily-monitor-codes.json。复用已有 load_realtime_etf_watchlist().index_groups 的静态代码归属，按日线名单查组，既不按盘中生效日切换也不读取盘中行情。测试比对 7 组恰好覆盖日线 16 只。
+- 对每个合法日期代码键，正总份额、正总规模各自有效，源值分别乘 10,000 转份、元。日差用 SSE 前一开市日，总份额变动乘当日有效单位净值估算金额。沿用重复键、错日、已确认份额单位变更、缺净值的规则。存量不依赖前日或当日净值。按交易日倒排后只取前 5 或 20 个位置，金额完整才加总。指数按固定成员对三期各自完整求和。先在 DuckDB 按十进制原精度聚合再转 JSON，零有效。组内不能跳过缺值。组合金额继续独立取现有合计。
+- major_etf_monitor.py 的 DTO 与 majorEtfMonitorApi.ts 同步增量。quotes[] 增加 shareDetail，份额非 ready 时为 null。可用时含 indexName、totalShares、shareChange、fundSizeYuan、fiveTradeDayNetSubscriptionAmountYuan、twentyTradeDayNetSubscriptionAmountYuan 和 trend（tradeDate 升序、totalShares、netSubscriptionAmountYuan）。当日金额与缺失原因仍在原行情行。netSubscription.latest 增加 totalShares 与 fundSizeYuan。netSubscription.indexGroups 每项为 indexName、fundCount、netSubscriptionAmountYuan 和同名两项累计，份额非 ready 返回空数组。日期为 ISO，指标均为可空数字，缺数不补零。例：588080.SH 在 2026-12-14 的份额变动为 2736000000 份，估算净申购额为 3729441600 元，规模为 92473560163 元。
+- 读取上限沿用 §14.4。年度交易日上限 367，最多增加 16 × 367 = 5,872 条单只日点、16 项单只摘要和 7 项指数摘要。不增加文件、SQL 批次或前端请求。浏览器在内存切换，拖动仅截取所选对象已有日期和日值。单次首次加载、中断后另一次完整重试、最终验收的一次真实加载各自沿用 5 秒时限，验收复算有界读取同一年度与首日前值。取消与局部失败沿用 §15，无落盘、无后台重试，回退同步撤本节客户端与接口改动。
+
+### 16.3 桌面交互
+
+- MajorEtfMonitor 管理选中代码，MajorEtfQuotes 在原面板内切换三个视图，保留各自排序，MajorEtfIndexGroups 按方案 §9 组织展开与比较。横条按所选周期最大绝对值线性缩放，缺数留空，零不画柱。表格按原值稳定排序，键盘可操作。行情或份额单侧缺失时仅展示可用的字段，份额不可用时展示行情与原提示。名称按原基础信息，不以代码推断。
+- MajorEtfTurnoverChart 保持跨对象的日期选区，单只快捷档两图按份额日期截取，手动区间保持 §15 并集日期，单侧空槽不跨越。EtfTurnoverPlot 复用折线与读数，单只按亿份显示、纵轴按可见份额范围，组合成交额仍从零起。MajorEtfNetSubscription 和其 Plot 对单只隐藏组合覆盖项。单只区间线复用 §15.2 的逐日未舍入值从选区首日重算，首次缺口后只留有效柱。组合预设累计仍用原字段。单只切换清旧读数，回到组合保留选区，重试恢复默认。复用 token，保持 680 / 872 比例、12 像素间隔与 448 像素卡高，右表内滚动，无遮盖、无新增整行。
+
+### 16.4 编码门禁矩阵
+
+| 通用清单 | 适用、落点和验收 |
+| --- | --- |
+| §2.1、2.6、2.12、2.13 | 适用。§9、§16、Figma 三视图与布局逐项核对，无新增例外。 |
+| §2.2、2.7、2.8、2.10 | 适用。原路由和真实 DuckDB，tests/web/test_wealth_market_major_etf_monitor_api.py 核对完整与不足、有效零、重复、错日、净值、单位变更、非名单、双日期、断档、读文件边界与非本机隔离。 |
+| §2.3–2.5、2.9、2.14、2.16 | 适用。MajorEtfMonitor 测试覆盖选中与返回、三视图、排序与展开、单日及区间、正负零和空值、键盘、超时、失败、重试。1600 和 1460 桌面检查卡片与表格。 |
+| §2.11、2.15 | 不涉及策略配置和双图并排，沿用上下图。 |
+| §2.17、2.18 | 适用。真实本机路由用 DG 复算 §16.2 的 16 只、7 组与组合三期、日期、份额、规模，浏览器对照同一响应，记录耗时与请求数，检查原滑块、全市场和分钟模块。复用本模块查询、图表和公共请求，不引入新依赖。 |
+
+<a id="etf-detail-check"></a>
+
+### 16.5 本机验证记录
+
+2026-12-15 完成开发与本机复核，待管理员验收。仅扩展原有监测响应，复用原时间滑块、行情图和三个独立页面请求。新增指数汇总组件与本模块的排序逻辑。沿用 ETF 基础信息中的名称，申赎表给名称列留足两只科创 50 的全名。指数表在卡片内按行数分配剩余高度，避免全局表格行高挤掉展开后的合计。未修改工程规则、名单、采集、筛查、盘中阈值和其他页面接口。
+
+**真实接口与数据复算。** 本机隔离 FastAPI 挂载原监测路由，测试身份替代登录，真实读取 DG。一次 `GET /api/v1/wealth/market/major-etf-monitor` 返回 200，响应体 488,795 字节，耗时 1.01 秒（单次实测，不含真实登录与浏览器渲染）。行情日、份额数据日均为 2026-12-14。另按 SSE 开市日历读取 2025-12-15 至 2026-12-14 的 242 个交易日及首日前值，限定名单 16 只，共 243 × 16 = 3,888 条输入。独立用十进制数逐只复算当日与前一开市日的总份额差乘当日单位净值，核对 242 × 16 = 3,872 个单只日点的日期、份额、金额，以及 16 只的最新份额、变动、规模和三期估算金额。再按配置独立核对 7 个指数的成员、只数、三期金额与组合三期金额、总规模和总份额，全数一致。
+
+| 对象 | 当日估算净申购额（亿元） | 近 5 日累计（亿元） | 近 20 日累计（亿元） |
+| --- | ---: | ---: | ---: |
+| 16 只组合 | +48.40 | +272.98 | +3,257.15 |
+| 科创50（2 只） | +59.61 | +172.13 | +452.28 |
+| 588080.SH | +37.29 | +144.70 | +420.37 |
+
+组合规模 12,592.73 亿元，总份额 4,690.74 亿份，金额覆盖 16 / 16。单只 588080.SH 规模 924.74 亿元，份额 678.41 亿份，份额变动 +27.36 亿份，成交额 61.48 亿元。组合「1 个月」快捷档为 2026-11-16 至 2026-12-14，共 21 个交易日，区间合计 +3,420.13 亿元，与近 20 个交易日累计分开展示。
+
+**桌面浏览器。** 隔离服务只监听本机回环，使用现有 Chrome、EtfActivityPage、构建出的 Wealth 样式和三个真实 DG 路由。全市场、主要 ETF、分钟异动各请求一次，均返回 200。组合、单只和指数三期金额与上表一致。1600 和 1460 像素桌面左右卡均高 448 像素。展开科创50 的 2 只或沪深300 的 4 只时，成分、合计、名称与数值均完整。用鼠标将年度选区拖到 2026-03-16 至 2026-12-14，切换单只并返回组合保留 185 个交易日。键盘选择、排序和视图切换没有新增请求，切回指数汇总保留比较周期与展开项，未见页面脚本错误。
+
+**独立的缺数样本。** 浏览器另一次加载只回放受控响应，模拟 588080.SH 末日无单位净值。组合金额覆盖 15 / 16，单只、该指数与组合受影响的金额均留空，区间累计截至 12 月 11 日。有效份额变动和规模继续展示。此样本用于检验缺数显示，真实当日数据完整。
+
+**执行与范围。** 以下命令按仓库根目录列出。实测时 pytest 临时目录和 Wealth 构建副本放在仓库外，构建命令的 --prefix 指向该副本。后端真实路由配合隔离文件夹具验证错误分支，另用本机 DG 与 Chrome 做上述实测。前端测试覆盖原滑块、行情六列、申赎八列、三期对比、成分展开、单只与组合切换、缺数、重试和请求次数。
+
+```bash
+.venv/bin/python -m pytest -q -p no:cacheprovider tests/web/test_wealth_market_major_etf_monitor_api.py tests/web/test_wealth_market_major_etf_minute_volume_api.py tests/web/test_wealth_market_etf_activity_api.py
+npm --prefix wealth run test -- --no-cache src/pages/wealth-exploration/{EtfActivityPage,MajorEtfMinuteVolume,MajorEtfMonitor}.test.tsx
+npm --prefix wealth run test -- --no-cache --maxWorkers=4
+npm --prefix wealth run typecheck
+npm --prefix wealth run build
+```
+
+后端 83 项通过，前端 ETF 页 35 项通过，包含在 Wealth 全量 197 个文件、1,836 项通过的结果中。类型检查和构建通过。Starlette 测试客户端提示 httpx 弃用，Vite 提示打包文件较大。临时浏览器和隔离服务均已退出。未连接 Prod，未验证真实登录或部署环境。

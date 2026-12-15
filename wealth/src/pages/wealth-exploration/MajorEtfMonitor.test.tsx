@@ -8,7 +8,7 @@ const MARKET_API = "/api/v1/wealth/market/etf-activity";
 const MAJOR_API = "/api/v1/wealth/market/major-etf-monitor";
 const MINUTE_API = `${MAJOR_API}/minute-volume`;
 const TREND = "主要ETF（国家队）成交额趋势";
-const QUOTES = "主要ETF（国家队）行情";
+const QUOTES = "主要ETF（国家队）监测";
 const HEADERS = ["ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "净申购额（估算，亿元）"];
 const CODES = [
   "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH", "510180.SH", "510500.SH", "512500.SH",
@@ -17,7 +17,7 @@ const CODES = [
 const EMPTY_DATES = { oneMonthStartDate: null, threeMonthStartDate: null, sixMonthStartDate: null, oneYearStartDate: null };
 const EMPTY: MajorEtfMonitorResponse = {
   status: "empty", tradeDate: null, watchlistCount: 16, ...EMPTY_DATES, trend: [], quotes: [],
-  netSubscription: { status: "empty", shareTradeDate: null, ...EMPTY_DATES, trend: [], latest: null },
+  netSubscription: { status: "empty", indexGroups: [], shareTradeDate: null, ...EMPTY_DATES, trend: [], latest: null },
 };
 // Sparse display samples follow the four-window contract in LLD §14.2. The
 // historic daily values originate in §8. Coverage and added dates are synthetic.
@@ -44,6 +44,10 @@ const MISSING_RECENT = {
   fiveTradeDayNetSubscriptionAmountYuan: null, fiveTradeDayCoverageCount: 4,
   twentyTradeDayNetSubscriptionAmountYuan: null, twentyTradeDayCoverageCount: 19,
 };
+// Same fixed membership as LLD §16. The short series isolates row, period and gap rendering.
+const INDEX_NAMES = ["沪深300", "上证50", "上证180", "中证500", "中证1000", "创业板指", "科创50"];
+const MEMBERS = [4, 1, 1, 2, 4, 2, 2];
+const TRACK = INDEX_NAMES.flatMap((name, i) => Array<string>(MEMBERS[i]).fill(name));
 const READY: MajorEtfMonitorResponse = {
   status: "ready", tradeDate: "2026-11-26", watchlistCount: 16,
   oneMonthStartDate: "2026-10-26", threeMonthStartDate: "2026-08-26",
@@ -65,9 +69,24 @@ const READY: MajorEtfMonitorResponse = {
     amountYuan: index === 3 ? null : 3_419_450_769,
     netSubscriptionAmountYuan: [-8_273_750_400, 100_000_000, 0, -1, 1][index] ?? -100_000_000,
     netSubscriptionMissingReason: null,
+    shareDetail: {
+      indexName: TRACK[index], totalShares: 3_000_000_000, shareChange: index === 2 ? 0 : -100_000_000,
+      fundSizeYuan: 6_000_000_000, fiveTradeDayNetSubscriptionAmountYuan: index === 3 ? null : 120_000_000,
+      twentyTradeDayNetSubscriptionAmountYuan: -80_000_000,
+      trend: [
+        { tradeDate: "2026-10-29", totalShares: null, netSubscriptionAmountYuan: null },
+        { tradeDate: "2026-11-27", totalShares: 3_100_000_000, netSubscriptionAmountYuan: 200_000_000 },
+        { tradeDate: "2026-11-30", totalShares: 3_000_000_000, netSubscriptionAmountYuan: -100_000_000 },
+      ],
+    },
   })),
   netSubscription: {
     status: "ready", shareTradeDate: "2026-11-30",
+    indexGroups: INDEX_NAMES.map((indexName, i) => ({
+      indexName, fundCount: MEMBERS[i], netSubscriptionAmountYuan: [0, 2, -3, 4, null, 1, 8][i],
+      fiveTradeDayNetSubscriptionAmountYuan: [null, -5, 2, 0, 8, 3, 1][i],
+      twentyTradeDayNetSubscriptionAmountYuan: [17, 0, -4, 3, 2, 5, 10][i],
+    })),
     oneMonthStartDate: "2026-10-30", threeMonthStartDate: "2026-08-30",
     sixMonthStartDate: "2026-05-30", oneYearStartDate: "2025-11-30",
     trend: [
@@ -78,7 +97,7 @@ const READY: MajorEtfMonitorResponse = {
       trendDay(LATEST, -14_332_370_320, -3_452_370_320, 1_547_629_680, -28_452_370_320),
     ],
     latest: {
-      ...LATEST, fiveTradeDayNetSubscriptionAmountYuan: 68_002_639_790, fiveTradeDayCoverageCount: 5,
+      ...LATEST, totalShares: 48_000_000_000, fundSizeYuan: 96_000_000_000, fiveTradeDayNetSubscriptionAmountYuan: 68_002_639_790, fiveTradeDayCoverageCount: 5,
       twentyTradeDayNetSubscriptionAmountYuan: 308_693_445_440, twentyTradeDayCoverageCount: 20,
     },
   },
@@ -140,6 +159,7 @@ it("renders six fields and switches both monitor charts without moving the table
   const fetchMock = useFetchFixture(async () => json(READY));
   render(<EtfActivityPage />);
   await panel(QUOTES).findByText(CODES[15]);
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "行情" }));
   assertHeaders();
   const body = panel(QUOTES).getByRole("region", { name: "主要ETF 行情表体" });
   const rows = within(body).getAllByRole("row").slice(1);
@@ -269,6 +289,7 @@ it("sorts all three numeric columns by raw values with stable ties and missing v
   }));
   render(<EtfActivityPage />);
   await panel(QUOTES).findByText(CODES[15]);
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "行情" }));
   const order = () => panel(QUOTES).getAllByRole("row").slice(1)
     .map((row) => within(row).getAllByRole("cell")[0].textContent);
   const columns = HEADERS.slice(3);
@@ -323,18 +344,19 @@ it.each([
     })),
     netSubscription: {
       ...READY.netSubscription, trend: [...READY.netSubscription.trend.slice(0, -1), trendDay(gap, null, null, null, null)],
-      latest: { ...gap, ...MISSING_RECENT },
+      latest: { ...gap, totalShares: null, fundSizeYuan: null, ...MISSING_RECENT },
     },
   }));
   render(<EtfActivityPage />);
   await panel(QUOTES).findByText(CODES[15]);
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "行情" }));
   expect(panel(QUOTES).getByText("行情日")).toHaveTextContent("—");
   expect(panel(QUOTES).getByText("份额数据日")).toHaveTextContent("2026-11-30");
   const cell = panel(QUOTES).getByRole("cell", { name: label });
   expect(cell).toHaveTextContent("—");
   expect(cell).toHaveAttribute("title", label);
   const summary = panel(TREND).getByLabelText("最新份额数据摘要");
-  expect(within(summary).getAllByText("—")).toHaveLength(3);
+  expect(within(summary).getAllByText("—")).toHaveLength(4);
   expect(within(summary).getByText("15 / 16")).toHaveClass("major-etf-incomplete-coverage");
   expect(panel(TREND).getByText(/近 5 个交易日有效/)).toHaveTextContent("4 / 5 天");
   expect(panel(TREND).getByText(/近 20 个交易日有效/)).toHaveTextContent("19 / 20 天");
@@ -380,7 +402,7 @@ it("can browse an all-missing share series with no turnover dates and distinguis
   const fetchMock = useFetchFixture(vi.fn()
     .mockResolvedValueOnce(json({
       ...READY,
-      quotes: READY.quotes.map((quote) => ({ ...quote, netSubscriptionAmountYuan: null })),
+      quotes: READY.quotes.map((quote) => ({ ...quote, netSubscriptionAmountYuan: null, shareDetail: null })),
       netSubscription: { ...EMPTY.netSubscription, status: "unavailable" },
     }))
     .mockResolvedValueOnce(json({
@@ -388,10 +410,15 @@ it("can browse an all-missing share series with no turnover dates and distinguis
       quotes: READY.quotes.map((quote) => ({
         ...quote, closePrice: null, priceChangePct: null, amountYuan: null,
         netSubscriptionAmountYuan: null, netSubscriptionMissingReason: "shareUnavailable",
+        shareDetail: {
+          indexName: quote.shareDetail!.indexName, totalShares: null, fundSizeYuan: null, shareChange: null,
+          fiveTradeDayNetSubscriptionAmountYuan: null, twentyTradeDayNetSubscriptionAmountYuan: null,
+          trend: [{ tradeDate: gap.tradeDate, totalShares: null, netSubscriptionAmountYuan: null }],
+        },
       })),
       netSubscription: {
         ...READY.netSubscription, trend: [trendDay(gap, null, null, null, null)],
-        latest: { ...gap, ...MISSING_RECENT, fiveTradeDayCoverageCount: 0, twentyTradeDayCoverageCount: 0 },
+        latest: { ...gap, totalShares: null, fundSizeYuan: null, ...MISSING_RECENT, fiveTradeDayCoverageCount: 0, twentyTradeDayCoverageCount: 0 },
       },
     })));
   render(<EtfActivityPage />);
@@ -407,6 +434,12 @@ it("can browse an all-missing share series with no turnover dates and distinguis
   expect(panel(TREND).getByText("区间累计缺数")).toBeInTheDocument();
   fireEvent.keyDown(netChart(), { key: "ArrowRight" });
   expect(within(netChart()).getByRole("status")).toHaveTextContent("合计缺失");
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: CODES[0] }));
+  const single = panel("华泰柏瑞沪深300ETF");
+  expect(single.getByText("所选区间暂无可用份额")).toBeInTheDocument();
+  const lower = single.getByRole("group", { name: /净申购额趋势图/ });
+  fireEvent.keyDown(lower, { key: "ArrowRight" });
+  expect(within(lower).getByRole("status")).toHaveTextContent("当日缺数");
   expect(fetchMock.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(2);
 });
 
@@ -486,6 +519,7 @@ it("drags either edge, stops at a gap, rebases after it and restores a cancelled
 
 it("pans a constant number of days, recenters and zooms only inside the rail without changing latest data", async () => {
   const { requests, slider, start, end, rail, move } = await renderSlider();
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "行情" }));
   const preview = rail.querySelector("path")!.getAttribute("d");
   const body = panel(QUOTES).getByRole("region", { name: "主要ETF 行情表体" });
   const summary = panel(TREND).getByRole("group", { name: "最新份额数据摘要" });
@@ -620,6 +654,7 @@ it("times out JSON reading, ignores a late response after retry and aborts a pen
   expect(request.mock.calls[0][0].signal?.aborted).toBe(true);
   await act(async () => { fireEvent.click(panel(QUOTES).getByRole("button", { name: "重试" })); });
   await act(async () => { slowBody.resolve({ ...READY, tradeDate: "2026-08-26" }); });
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "行情" }));
   expect(panel(QUOTES).getByText("行情日")).toHaveTextContent("2026-11-26");
   page.unmount();
 
@@ -630,5 +665,116 @@ it("times out JSON reading, ignores a late response after retry and aborts a pen
   next.unmount();
   expect(signal?.aborted).toBe(true);
   await act(async () => { pendingFetch.resolve(json(READY)); });
-  expect(screen.queryByRole("table", { name: QUOTES })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: QUOTES })).not.toBeInTheDocument();
+});
+
+it("sorts the subscription columns numerically, keeps missing values last and restores each table's order", async () => {
+  const { requests } = await renderSlider(READY);
+  const right = panel(QUOTES);
+  const table = right.getByRole("table", { name: "主要ETF（国家队）申赎" });
+  const order = () => Array.from(table.querySelectorAll("tbody tr"), row => row.children[0].textContent);
+  const header = (name: string) => within(table).getByRole("button", { name });
+  expect(right.getByRole("button", { name: "申赎" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(table).getAllByRole("columnheader")).toHaveLength(8);
+  expect(order().slice(0, 4)).toEqual([CODES[1], CODES[4], CODES[2], CODES[3]]);
+  expect([...table.querySelectorAll("tbody tr")[2].children].map(cell => cell.textContent)).toEqual([
+    CODES[2], "华夏沪深300ETF", "沪深300", "30.00", "0.00", "0.00", "+1.20", "−0.80",
+  ]);
+  fireEvent.click(header("当日净申购"));
+  expect(order()[0]).toBe(CODES[0]);
+  fireEvent.click(header("当日净申购"));
+  expect(order()).toEqual(CODES);
+  fireEvent.click(header("份额变动"));
+  expect(order()[0]).toBe(CODES[2]);
+  fireEvent.click(header("最新份额"));
+  expect(order()).toEqual(CODES);
+  fireEvent.click(header("近 20 日"));
+  expect(header("近 20 日").closest("th")).toHaveAttribute("aria-sort", "descending");
+  fireEvent.click(header("近 5 日"));
+  expect(order().at(-1)).toBe(CODES[3]);
+  fireEvent.click(header("近 5 日"));
+  expect(order().at(-1)).toBe(CODES[3]);
+  fireEvent.click(right.getByRole("button", { name: "行情" }));
+  fireEvent.click(right.getByRole("button", { name: /涨跌幅/ }));
+  fireEvent.click(right.getByRole("button", { name: "申赎" }));
+  expect(right.getByRole("columnheader", { name: /近 5 日/ })).toHaveAttribute("aria-sort", "ascending");
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+});
+
+it("keeps the window through a fund, a gap, a quote pick and back, clearing only the old chart readouts", async () => {
+  const { requests } = await renderSlider(READY);
+  const right = panel(QUOTES);
+  const windowLabel = () => screen.getByRole("group", { name: "主要ETF 时间范围" });
+  const summary = () => screen.getByRole("group", { name: "最新份额数据摘要" });
+  expect(summary()).toHaveTextContent("组合规模960.00");
+  expect(panel(TREND).getByText(/组合总份额/)).toHaveTextContent("480.00 亿份");
+  fireEvent.keyDown(netChart(), { key: "ArrowRight" });
+  fireEvent.click(right.getByRole("button", { name: CODES[5] }));
+  const single = panel(CODES[5]);
+  expect(single.queryByRole("status")).not.toBeInTheDocument();
+  expect(single.getByText(/上证180/)).toHaveTextContent("510180.SH · 上证180 · 份额（亿份）");
+  expect(single.getByText(/行情日/)).toHaveTextContent("2026-11-26 · 成交额 34.19 亿元");
+  expect(summary()).toHaveTextContent("基金规模60.00");
+  expect(summary()).toHaveTextContent("份额变动（亿份）−1.00");
+  expect(windowLabel()).toHaveTextContent("2026-11-27 至 2026-11-30 · 2 个交易日");
+  expect(single.getByText(/区间合计/)).toHaveTextContent("+1.00 亿元");
+  const top = single.getByRole("group", { name: /单只 ETF 份额趋势图/ });
+  fireEvent.keyDown(top, { key: "ArrowLeft" });
+  expect(within(top).getByRole("status")).toHaveTextContent("30.00 亿份");
+  fireEvent.click(single.getByRole("button", { name: "3 个月" }));
+  expect(single.getByText("区间累计缺数")).toBeInTheDocument();
+  const plot = single.getByRole("group", { name: /净申购额趋势图/ });
+  expect(plot.querySelectorAll("[data-trade-date]")).toHaveLength(2);
+  fireEvent.keyDown(plot, { key: "ArrowRight" });
+  expect(within(plot).getByRole("status")).toHaveTextContent("区间累计—");
+  expect(within(plot).getByRole("status")).not.toHaveTextContent("覆盖");
+  fireEvent.keyDown(within(windowLabel()).getByRole("slider", { name: "开始日" }), { key: "End" });
+  expect(single.getByText(/区间合计/)).toHaveTextContent("−1.00 亿元");
+  fireEvent.click(right.getByRole("button", { name: "行情" }));
+  expect(right.getByRole("button", { name: CODES[5] })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(right.getByText("华夏沪深300ETF"));
+  expect(panel("华夏沪深300ETF").queryByRole("status")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "全部" }));
+  expect(windowLabel()).toHaveTextContent("2026-11-30 至 2026-11-30 · 1 个交易日");
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("−143.32 亿元");
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+});
+
+it("compares all seven indices in the chosen period, expands one group and picks a constituent", async () => {
+  const { requests } = await renderSlider(READY);
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  pick("指数汇总");
+  const table = right.getByRole("table", { name: "指数汇总" });
+  const groups = () => Array.from(table.querySelectorAll("button[aria-expanded]"), b => b.textContent!.slice(1));
+  expect(groups()).toEqual(["科创50", "中证500", "上证50", "创业板指", "沪深300", "上证180", "中证1000"]);
+  expect(table.querySelectorAll(".major-etf-bar i")).toHaveLength(5);
+  expect(table.querySelector(".positive")).toHaveStyle({ width: "50%" });
+  expect(table.querySelector(".negative")).toHaveStyle({ width: "18.75%" });
+  expect(table.querySelector("tfoot")).toHaveTextContent("−143.32+680.03+3,086.93");
+  pick("近 5 日");
+  expect(groups()[0]).toBe("中证1000");
+  expect(groups().at(-1)).toBe("沪深300");
+  pick("近 20 日");
+  expect(groups()[0]).toBe("沪深300");
+  pick("沪深300");
+  expect(table.querySelectorAll(".major-etf-member")).toHaveLength(4);
+  pick("当日");
+  expect(table.querySelector(".major-etf-member")).toHaveTextContent(CODES[1]);
+  pick("科创50");
+  expect(table.querySelectorAll(".major-etf-member")).toHaveLength(2);
+  expect(right.getByRole("button", { name: "沪深300" })).toHaveAttribute("aria-expanded", "false");
+  pick("科创50");
+  expect(table.querySelectorAll(".major-etf-member")).toHaveLength(0);
+  pick("科创50");
+  pick("近 20 日");
+  pick(CODES[15]);
+  expect(panel(CODES[15]).getByText(/科创50/)).toBeInTheDocument();
+  pick("申赎");
+  expect(right.getByRole("button", { name: CODES[15] })).toHaveAttribute("aria-pressed", "true");
+  pick("指数汇总");
+  expect(right.getByRole("button", { name: "近 20 日" })).toHaveAttribute("aria-pressed", "true");
+  expect(right.getByRole("button", { name: "科创50" })).toHaveAttribute("aria-expanded", "true");
+  expect(right.getByRole("button", { name: CODES[15] })).toHaveAttribute("aria-pressed", "true");
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
 });

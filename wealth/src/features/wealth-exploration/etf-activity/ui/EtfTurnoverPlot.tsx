@@ -13,7 +13,17 @@ const WIDTH = 656;
 const LEFT = 56;
 const RIGHT = 638;
 
-function axisTicks(amounts: (number | null)[]): number[] {
+function axisTicks(amounts: (number | null)[], fit: boolean): number[] {
+  if (fit) {
+    const values = amounts.filter((value): value is number => value !== null).map(yuanToYi);
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const rough = (high - low || high) / 3;
+    const scale = 10 ** Math.floor(Math.log10(rough));
+    const step = ([1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5, 10].find(n => n * scale >= rough) ?? 10) * scale;
+    const start = high === low ? 0 : Math.floor(low / step);
+    return Array.from({ length: Math.ceil(high / step) - start + 1 }, (_, i) => (start + i) * step);
+  }
   const maximum = Math.max(0, ...amounts.map((amount) => amount ?? 0));
   const roughStep = maximum === 0 ? 1 : yuanToYi(maximum) / 4;
   const magnitude = 10 ** Math.floor(Math.log10(roughStep));
@@ -42,20 +52,22 @@ interface EtfTurnoverPlotProps<Field extends string> {
   onSelectDate: (date: string) => void;
   formatDateLabel?: (date: string) => string;
   compact?: boolean;
+  fitValues?: boolean;
+  legendValue?: string;
 }
 
 export function EtfTurnoverPlot<Field extends string>({
   points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate,
-  formatDateLabel = (date) => date.slice(5), compact = false,
+  formatDateLabel = (date) => date.slice(5), compact = false, fitValues = false, legendValue,
 }: EtfTurnoverPlotProps<Field>) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const { height, top, bottom, dateLabelY } = compact
     ? { height: 112, top: 2, bottom: 94, dateLabelY: 109 }
     : { height: 354, top: 11, bottom: 325, dateLabelY: 345 };
-  const ticks = axisTicks(points.flatMap((point) => series.map(({ field }) => point[field])));
+  const ticks = axisTicks(points.flatMap((point) => series.map(({ field }) => point[field])), fitValues);
   const last = points.length - 1;
   const x = (index: number) => last === 0 ? (LEFT + RIGHT) / 2 : LEFT + index * (RIGHT - LEFT) / last;
-  const plotY = (value: number) => bottom - value * (bottom - top) / ticks[ticks.length - 1];
+  const plotY = (value: number) => bottom - (value - ticks[0]) * (bottom - top) / (ticks[ticks.length - 1] - ticks[0]);
   const y = (value: number) => plotY(yuanToYi(value));
   const activeIndex = points.findIndex((point) => point.tradeDate === (hoveredDate ?? selectedDate));
   const active = points[activeIndex];
@@ -79,7 +91,7 @@ export function EtfTurnoverPlot<Field extends string>({
   return (
     <>
       <div className="etf-chart-legend" aria-label="图例">
-        {series.map(({ label, color }) => <span key={color} className={`etf-series-${color}`}><i aria-hidden="true" />{label}</span>)}
+        {series.map(({ label, color }) => <span key={color} className={`etf-series-${color}`}><i aria-hidden="true" />{label}{legendValue && ` ${legendValue}`}</span>)}
       </div>
       <div className="etf-chart-plot" role="group" tabIndex={0} aria-label={ariaLabel}
         onKeyDown={selectWithKeyboard}>
@@ -87,7 +99,7 @@ export function EtfTurnoverPlot<Field extends string>({
           {ticks.map((value) => (
             <g key={value}>
               <line className={value === 0 ? "etf-chart-zero" : "etf-chart-grid"} x1={LEFT} x2={RIGHT} y1={plotY(value)} y2={plotY(value)} />
-              <text textAnchor="end" x={46} y={plotY(value) + 4}>{Number(value.toPrecision(3))}</text>
+              <text textAnchor="end" x={46} y={plotY(value) + 4}>{Number(value.toPrecision(fitValues ? 7 : 3))}</text>
             </g>
           ))}
           {labels.map((index) => (

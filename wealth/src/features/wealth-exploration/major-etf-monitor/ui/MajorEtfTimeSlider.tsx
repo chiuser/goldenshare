@@ -1,6 +1,5 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
-import type { MajorEtfTrendPoint } from "../api/majorEtfMonitorApi";
 import { moveSpan, placeSpan, zoomSpan, type DaySpan, type DragTarget, type Timeline } from "../model/majorEtfTimeline";
 import "./major-etf-time-slider.css";
 
@@ -20,18 +19,20 @@ interface Drag {
   width: number;
 }
 
-const TurnoverOverview = memo(function TurnoverOverview({ points }: { points: MajorEtfTrendPoint[] }) {
-  const max = Math.max(0, ...points.map(point => point.amountYuan ?? 0));
+const TrendOverview = memo(function TrendOverview({ points, fit }: { points: Timeline["overview"]; fit: boolean }) {
+  const values = points.filter(value => value !== null);
+  const min = fit && values.length ? Math.min(...values) : 0;
+  const max = Math.max(0, ...values);
   const lines: string[] = [];
   const areas: string[] = [];
   let segment = "";
   let start = 0;
-  points.forEach(({ amountYuan }, index) => {
-    if (amountYuan === null) return;
-    const y = 22 - (max ? amountYuan / max * 20 : 0);
+  points.forEach((value, index) => {
+    if (value === null) return;
+    const y = max > min ? 22 - (value - min) / (max - min) * 20 : fit ? 12 : 22;
     if (!segment) start = index;
     segment += `${segment ? "L" : "M"}${index + 0.5},${y}`;
-    if (points[index + 1]?.amountYuan == null) {
+    if (points[index + 1] == null) {
       lines.push(start === index ? `M${index},${y}h1` : segment);
       areas.push(`${segment}V24H${start + 0.5}Z`);
       segment = "";
@@ -49,7 +50,7 @@ export function MajorEtfTimeSlider({ timeline, span, onChange, onCancel }: Slide
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [active, setActive] = useState<DragTarget | null>(null);
-  const { dates, turnover } = timeline;
+  const { dates, overview } = timeline;
   const count = dates.length;
   const { start, end } = span;
   const length = end - start + 1;
@@ -122,7 +123,7 @@ export function MajorEtfTimeSlider({ timeline, span, onChange, onCancel }: Slide
       <div className="major-etf-slider-rail" ref={rail}
         onPointerDown={begin} onPointerMove={move} onPointerUp={finish}
         onPointerCancel={finish} onLostPointerCapture={finish}>
-        <TurnoverOverview points={turnover} />
+        <TrendOverview points={overview} fit={!!timeline.fund} />
         <div className="major-etf-slider-selection" style={{ left: `${start * 100 / count}%`, width: `${length * 100 / count}%` }}>
           {handle("start")}
           <button type="button" className="major-etf-slider-move" data-drag="move"

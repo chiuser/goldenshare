@@ -21,6 +21,31 @@ class MajorEtfTrendPointDto(BaseModel):
 NetSubscriptionMissingReason = Literal["shareUnavailable", "navUnavailable", "shareUnitChange"]
 
 
+class MajorEtfFundPointDto(BaseModel):
+    tradeDate: date
+    totalShares: FiniteFloat | None
+    netSubscriptionAmountYuan: FiniteFloat | None
+
+
+class MajorEtfPeriodsDto(BaseModel):
+    fiveTradeDayNetSubscriptionAmountYuan: FiniteFloat | None
+    twentyTradeDayNetSubscriptionAmountYuan: FiniteFloat | None
+
+
+class MajorEtfShareDetailDto(MajorEtfPeriodsDto):
+    indexName: str
+    totalShares: FiniteFloat | None
+    shareChange: FiniteFloat | None
+    fundSizeYuan: FiniteFloat | None
+    trend: list[MajorEtfFundPointDto]
+
+
+class MajorEtfIndexGroupDto(MajorEtfPeriodsDto):
+    indexName: str
+    fundCount: int
+    netSubscriptionAmountYuan: FiniteFloat | None
+
+
 class MajorEtfQuoteDto(BaseModel):
     tsCode: str
     name: str | None
@@ -29,6 +54,7 @@ class MajorEtfQuoteDto(BaseModel):
     amountYuan: FiniteFloat | None
     netSubscriptionAmountYuan: FiniteFloat | None = None
     netSubscriptionMissingReason: NetSubscriptionMissingReason | None = None
+    shareDetail: MajorEtfShareDetailDto | None
 
 
 class NetSubscriptionDayDto(BaseModel):
@@ -49,6 +75,8 @@ class NetSubscriptionTrendPointDto(NetSubscriptionDayDto):
 
 
 class NetSubscriptionLatestDto(NetSubscriptionDayDto):
+    totalShares: FiniteFloat | None
+    fundSizeYuan: FiniteFloat | None
     fiveTradeDayNetSubscriptionAmountYuan: FiniteFloat | None
     fiveTradeDayCoverageCount: int = Field(ge=0, le=5)
     twentyTradeDayNetSubscriptionAmountYuan: FiniteFloat | None
@@ -60,6 +88,7 @@ class NetSubscriptionDto(MajorEtfWindowStartsDto):
     shareTradeDate: date | None = None
     trend: list[NetSubscriptionTrendPointDto] = Field(default_factory=list)
     latest: NetSubscriptionLatestDto | None = None
+    indexGroups: list[MajorEtfIndexGroupDto] = Field(default_factory=list)
 
 
 class MajorEtfMonitorResponseDto(MajorEtfWindowStartsDto):

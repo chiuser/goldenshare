@@ -1,6 +1,8 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-15，桌面时间滑块已开发并通过本机验证。** 见 [§8](#major-etf-time-slider-plan) 与 [LLD §15.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-check)。下文保留各阶段原验收记录。
+**2026-12-15，组合规模、单只 ETF 趋势、申赎表和指数汇总已开发并通过本机验证，待管理员验收。** 见 [§9](#etf-detail-plan) 和 [LLD 验证记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-detail-check)。
+
+**2026-12-15，管理员确认桌面时间滑块验收通过，滑块需求收尾。** 交付范围见 [§8](#major-etf-time-slider-plan)，[本机验证](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-check)与[验收结论](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-acceptance)见配套 LLD。下文保留各阶段原验收记录。
 
 **2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
@@ -119,3 +121,15 @@
 - 摘要始终是最新份额日的当日、近 5 日及近 20 日数据。右表行情、排序、滚动位置、全市场 ETF 日成交额与盘中监控独立。只改桌面前端，不改 16 只名单、来源、接口、服务端统计或采集配置。
 
 沿用[通用检查清单](../../system/module-delivery-checklist-v1.md) §2.18。原则 1、2 复用现有日合计和四档契约，手动起点仅影响图上累计展示。原则 3 无新增配置。原则 4、5 默认 1 个月并按日期升序选取。原则 6 一次本机请求，交互零新增请求。原则 7 沿用已有错误、空态与重试。原则 8 按 LLD §15 用真实 DG 接口核对图、合计与日期，受控样本覆盖缺口。
+
+<a id="etf-detail-plan"></a>
+
+## 9. 桌面版组合、单只 ETF 与指数汇总
+
+2026-12-15 管理员确认 [布局示意](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2451-19777)、[申赎](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2437-25393)、[单只](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2441-25288) 和 [指数展开](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2437-25402)。本节和 [LLD §16](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-detail-lld) 增补 §7–8。只改第二排，沿用桌面左右两张等高卡片。第一排全市场、第三排分钟异动、盘中监控和每日筛查保持原样。
+
+1. 左侧默认看 16 只组合。在当日、近 5 日、近 20 日估算净申购额后加组合规模，底部展示总份额，保留方向、覆盖和时间滑块。右侧份额可用时先展示申赎，按当日净申购额降序。保留行情六列和原排序。在申赎表按代码、名称、跟踪指数、最新份额、份额变动、当日、近 5 日和近 20 日展示，后五列都能排序。同列降序、升序、名单顺序循环，缺数始终排在有值之后，同值保留名单顺序。
+2. 指数汇总在当日、近 5 日、近 20 日间切换，按所选金额从高到低排列，正红向右、负绿向左，零居中。显示各组只数、三期金额和组合合计。点指数展开或收起成分，一次展开一组，成分按同一周期排列。固定分组为沪深300、上证50、上证180、中证500、中证1000、创业板指和科创50。
+3. 从三个视图点选一只 ETF，左侧上图替换为总份额，下面展示该只的单日、区间累计、当日及近 5 / 20 日、基金规模和份额变动。显示代码、名称、跟踪指数、单只成交额，保留行情日与份额数据日的区别。滑块缩略图跟随上图。切换对象保留快捷档或手选日期，切换右侧视图保留选中对象，「全部」返回组合，始终只用首次模块响应。
+4. 继续只读本地 DG 原四项数据，份额规模多取原始总规模 total_size（万元）。同日 16 只分别加总总规模、总份额，单位分别展示为亿元、亿份。规模不等于国家队持仓金额。日差及净申赎沿用 §4、§7，不取成交额代替。各指标按所需字段独立判缺，缺一只或一个应有交易日，该组对应金额留空，其他组与可用单只正常。缺净值仍可展示有效份额、规模及份额变动。份额接口异常时保留行情、组合成交额和重试，不用部分合计。无新配置、数据源或写入，不连接 Prod。
+5. 验收按 LLD §16。先核对单只、指数、组合与真实 API，再做桌面联动、缺数和无重复请求验证。沿用 5 秒时限，中断后按原请求重试。

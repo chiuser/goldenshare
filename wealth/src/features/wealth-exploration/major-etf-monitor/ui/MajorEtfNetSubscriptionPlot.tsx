@@ -41,12 +41,13 @@ interface MajorEtfNetSubscriptionPlotProps {
   dailyAxisAmounts: number[];
   showYear: boolean;
   watchlistCount: number;
+  single?: boolean;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
 }
 
 export function MajorEtfNetSubscriptionPlot({
-  points, dailyAxisAmounts, showYear, watchlistCount, selectedDate, onSelectDate,
+  points, dailyAxisAmounts, showYear, watchlistCount, single, selectedDate, onSelectDate,
 }: MajorEtfNetSubscriptionPlotProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const activeIndex = hoveredIndex ?? points.findIndex(({ tradeDate }) => tradeDate === selectedDate);
@@ -90,6 +91,7 @@ export function MajorEtfNetSubscriptionPlot({
     onSelectDate(points[next].tradeDate);
   }
 
+  const coverage = active?.day && "amountCoverageCount" in active.day ? active.day : null;
   const amount = formatNetSubscription(active?.day?.netSubscriptionAmountYuan ?? null);
   const cumulative = formatNetSubscription(active?.cumulativeYuan ?? null);
   const total = formatNetSubscription(points[last].cumulativeYuan);
@@ -147,16 +149,18 @@ export function MajorEtfNetSubscriptionPlot({
           <div className="etf-chart-tooltip" role="status" style={{ left: `clamp(0px, ${100 * x(activeIndex) / WIDTH}% ${activeIndex > last / 2 ? "- 228px" : "+ 16px"}, 100% - 210px)` }}>
             <time className="num" dateTime={active.tradeDate}>{active.tradeDate}</time>
             <div><span>净申购额（估算）</span><span className={`num ${amount.className}`}>
-              {active.day?.netSubscriptionAmountYuan == null ? "合计缺失" : `${amount.text} 亿元`}
+              {active.day?.netSubscriptionAmountYuan == null ? (single ? "当日缺数" : "合计缺失") : `${amount.text} 亿元`}
             </span></div>
             <div><span>区间累计</span><span className="num major-etf-cumulative-readout">
               {cumulative.text === "—" ? cumulative.text : `${cumulative.text} 亿元`}
             </span></div>
-            <div><span>净申购 / 净赎回 / 持平</span><span className="num">
-              {active.day ? `${active.day.subscriptionCount} / ${active.day.redemptionCount} / ${active.day.unchangedCount}` : "—"}
-            </span></div>
-            <div><span>金额覆盖</span><span className="num">{active.day?.amountCoverageCount ?? "—"} / {watchlistCount}</span></div>
-            <div><span>份额变化覆盖</span><span className="num">{active.day?.shareChangeCoverageCount ?? "—"} / {watchlistCount}</span></div>
+            {!single && <>
+              <div><span>净申购 / 净赎回 / 持平</span><span className="num">
+                {coverage ? `${coverage.subscriptionCount} / ${coverage.redemptionCount} / ${coverage.unchangedCount}` : "—"}
+              </span></div>
+              <div><span>金额覆盖</span><span className="num">{coverage?.amountCoverageCount ?? "—"} / {watchlistCount}</span></div>
+              <div><span>份额变化覆盖</span><span className="num">{coverage?.shareChangeCoverageCount ?? "—"} / {watchlistCount}</span></div>
+            </>}
           </div>
         )}
       </div>

@@ -99,9 +99,9 @@ def query_major_etf_monitor(
                 for code in _WATCH_CODES
             ]
         for row in quote_rows:
-            amount, reason = amounts.get(row["tsCode"], (None, None))
+            amount, reason, detail = amounts.get(row["tsCode"], (None, None, None))
             quotes.append(MajorEtfQuoteDto(
-                **row, netSubscriptionAmountYuan=amount, netSubscriptionMissingReason=reason,
+                **row, netSubscriptionAmountYuan=amount, netSubscriptionMissingReason=reason, shareDetail=detail,
             ))
     result = MajorEtfMonitorResponseDto(
         status="ready" if trade_date is not None or subscription.status == "ready" else "empty",

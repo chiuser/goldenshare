@@ -12,3 +12,7 @@ export function formatNetSubscription(value: number | null) {
   const sign = value < 0 ? "−" : value > 0 ? "+" : "";
   return { text: `${sign}${amountFormatter.format(yuanToYi(Math.abs(value)))}`, className };
 }
+
+export function formatHolding(value: number | null) {
+  return value === null ? "—" : amountFormatter.format(value / 100_000_000);
+}

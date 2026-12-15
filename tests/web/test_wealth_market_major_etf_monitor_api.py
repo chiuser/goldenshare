@@ -40,8 +40,8 @@ _CUMULATIVE_KEYS = (
     "oneMonthCumulativeNetSubscriptionAmountYuan", "threeMonthCumulativeNetSubscriptionAmountYuan",
     "sixMonthCumulativeNetSubscriptionAmountYuan", "oneYearCumulativeNetSubscriptionAmountYuan",
 )
-_EMPTY_NET = {"status": "empty", "shareTradeDate": None, **_EMPTY_WINDOWS, "trend": [], "latest": None}
-_NO_SHARE = {"netSubscriptionAmountYuan": None, "netSubscriptionMissingReason": None}
+_EMPTY_NET = {"indexGroups": [], "status": "empty", "shareTradeDate": None, **_EMPTY_WINDOWS, "trend": [], "latest": None}
+_NO_SHARE = {"shareDetail": None, "netSubscriptionAmountYuan": None, "netSubscriptionMissingReason": None}
 _EMPTY = {
     "status": "empty", "tradeDate": None, **_EMPTY_WINDOWS, "watchlistCount": 16, "trend": [], "quotes": [],
     "netSubscription": _EMPTY_NET,
@@ -83,14 +83,14 @@ def _write_names(path, rows):
         _write_parquet(db, path, "basic")
 
 
-def _write_shares(path, rows, *, nav_type="DECIMAL(18,8)"):
+def _write_shares(path, rows, *, nav_type="DECIMAL(18,8)", size=300):
     # Physical DG RAW_ETF_SHARE_SIZE_SCHEMA preserves source dates and DECIMAL precisions.
     with duckdb.connect(":memory:") as db:
         db.execute(f"""CREATE TABLE shares (
-            trade_date VARCHAR, ts_code VARCHAR, total_share DECIMAL(24,6), nav {nav_type}
+            trade_date VARCHAR, ts_code VARCHAR, total_share DECIMAL(24,6), nav {nav_type}, total_size DECIMAL(24,6)
         )""")
         if rows:
-            db.executemany("INSERT INTO shares VALUES (?, ?, ?, ?)", rows)
+            db.executemany("INSERT INTO shares VALUES (?, ?, ?, ?, ?)", [(*row, size) for row in rows])
         _write_parquet(db, path, "shares")
 
 
@@ -440,13 +440,15 @@ def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, sha
     assert len(net["trend"]) < len(share_history.calendar)
     assert net["trend"][-6]["netSubscriptionAmountYuan"] is None
     assert net["latest"] == {
+        "totalShares": 16_050_000.0, "fundSizeYuan": 48_000_000.0,
         "tradeDate": "2026-03-31", "netSubscriptionAmountYuan": 60_000.0,
         "amountCoverageCount": 16, "shareChangeCoverageCount": 16, "subscriptionCount": 1, "redemptionCount": 1,
         "unchangedCount": 14, "fiveTradeDayNetSubscriptionAmountYuan": 300_000.0, "fiveTradeDayCoverageCount": 5,
         "twentyTradeDayNetSubscriptionAmountYuan": None, "twentyTradeDayCoverageCount": 5,
     }
     assert net["trend"][-5] == {
-        key: value for key, value in net["latest"].items() if not key.startswith(("fiveTradeDay", "twentyTradeDay"))
+        key: value for key, value in net["latest"].items()
+        if not key.startswith(("fiveTradeDay", "twentyTradeDay")) and key not in {"totalShares", "fundSizeYuan"}
     } | {"tradeDate": "2026-03-25", **dict.fromkeys(_CUMULATIVE_KEYS)}
     assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
     assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 14)]
@@ -506,6 +508,9 @@ def test_four_cumulative_windows_and_twenty_day_summary(request_api, lake, share
     assert net["latest"]["fiveTradeDayNetSubscriptionAmountYuan"] == 40_000
     assert net["latest"]["twentyTradeDayNetSubscriptionAmountYuan"] == 190_000
     assert net["latest"]["twentyTradeDayCoverageCount"] == 20
+    group = next(item for item in net["indexGroups"] if item["indexName"] == "沪深300")
+    assert group["twentyTradeDayNetSubscriptionAmountYuan"] == 190_000
+    assert group["fiveTradeDayNetSubscriptionAmountYuan"] == 40_000
 
     def mask_nav(day):
         first, *remaining = inputs[day]
@@ -696,9 +701,15 @@ def test_confirmed_event_affects_only_the_cross_unit_comparison(request_api, lak
 
     latest_record = share_unit_events.ShareUnitChange(_CODES[0], _TODAY, record.announcement_url, event)
     monkeypatch.setattr(share_unit_events, "CONFIRMED_SHARE_UNIT_CHANGES", (latest_record,))
+    detail = request_api.client.get(_PATH).json()["quotes"][0]["shareDetail"]
+    assert detail["totalShares"] == 10_020_000
+    assert detail["shareChange"] is None and detail["trend"][-1]["netSubscriptionAmountYuan"] is None
     _write_shares(_share_path(lake.root, _TODAY), current_rows[1:])
     data = request_api.client.get(_PATH).json()
     assert data["quotes"][0]["netSubscriptionMissingReason"] == "shareUnitChange"
+    detail = data["quotes"][0]["shareDetail"]
+    assert detail["shareChange"] is None and detail["totalShares"] is None
+    assert detail["trend"][-1]["netSubscriptionAmountYuan"] is None
 
 
 @pytest.mark.parametrize("problem", ["dir", "schema", "calendar_gap", "closed_latest", "prior_link", "path_escape"])
@@ -741,3 +752,51 @@ def test_share_source_error_preserves_original_quotes_and_retry_recovers(request
     else:
         _write_calendar(lake.root, share_history.calendar)
     assert request_api.client.get(_PATH).json()["netSubscription"]["status"] == "ready"
+
+
+def test_share_details_and_seven_index_groups_follow_daily_list(request_api, lake, share_history):
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    # Six known open dates. First fund gains 2 万份 at NAV 4, second loses 1 at NAV 2.
+    expected_groups = (["沪深300"] * 4 + ["上证50", "上证180"] + ["中证500"] * 2
+                       + ["中证1000"] * 4 + ["创业板指"] * 2 + ["科创50"] * 2)
+    assert [row["shareDetail"]["indexName"] for row in data["quotes"]] == expected_groups
+    one, two = [row["shareDetail"] for row in data["quotes"][:2]]
+    assert [item["tradeDate"] for item in one["trend"]] == [item["tradeDate"] for item in net["trend"]]
+    assert one["trend"][-6]["totalShares"] == 1_000_000
+    assert one["trend"][-6]["netSubscriptionAmountYuan"] is None
+    assert one["trend"][-1] == {
+        "tradeDate": "2026-03-31", "totalShares": 1_100_000, "netSubscriptionAmountYuan": 80_000,
+    }
+    assert one["shareChange"] == 20_000 and two["shareChange"] == -10_000
+    assert one["fundSizeYuan"] == 3_000_000  # Published size differs from total shares times NAV.
+    assert one["fiveTradeDayNetSubscriptionAmountYuan"] == 400_000
+    assert two["fiveTradeDayNetSubscriptionAmountYuan"] == -100_000
+    assert one["twentyTradeDayNetSubscriptionAmountYuan"] is None
+    groups = {row["indexName"]: row for row in net["indexGroups"]}
+    assert len(groups) == len(net["indexGroups"]) == 7
+    assert {name: row["fundCount"] for name, row in groups.items()} == {
+        "沪深300": 4, "上证50": 1, "上证180": 1, "中证500": 2, "中证1000": 4, "创业板指": 2, "科创50": 2,
+    }
+    assert groups["沪深300"]["netSubscriptionAmountYuan"] == 60_000
+    assert groups["沪深300"]["fiveTradeDayNetSubscriptionAmountYuan"] == 300_000
+    assert groups["科创50"]["fiveTradeDayNetSubscriptionAmountYuan"] == 0
+
+
+@pytest.mark.parametrize("fault", ["nav", "size", "missing"])
+def test_incomplete_groups_preserve_independent_metrics(request_api, lake, share_history, fault):
+    first, *rows = share_history.inputs[_TODAY]
+    if fault != "missing":
+        rows.append((*first[:3], None) if fault == "nav" else first)
+    _write_shares(_share_path(lake.root, _TODAY),
+                  rows, size=None if fault == "size" else 300)
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    detail = data["quotes"][0]["shareDetail"]
+    groups = {row["indexName"]: row for row in net["indexGroups"]}
+    assert groups["沪深300"]["fiveTradeDayNetSubscriptionAmountYuan"] == (300_000 if fault == "size" else None)
+    assert groups["科创50"]["fiveTradeDayNetSubscriptionAmountYuan"] == 0
+    assert net["latest"]["totalShares"] == (None if fault == "missing" else 16_050_000)
+    assert net["latest"]["fundSizeYuan"] == (48_000_000 if fault == "nav" else None)
+    assert detail["shareChange"] == (None if fault == "missing" else 20_000)
+    assert detail["fundSizeYuan"] == (3_000_000 if fault == "nav" else None)
