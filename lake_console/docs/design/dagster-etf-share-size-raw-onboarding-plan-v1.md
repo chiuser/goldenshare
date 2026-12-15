@@ -1,6 +1,6 @@
 # DG ETF 份额规模 Raw 接入方案 v1
 
-**第 3 阶段首轮历史回补和独立审计已完成。第 4 阶段已通过首日正式发布、首次自动日更和周六接续验收，分区登记和日更 sensor 均已启用。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
+**第 3 阶段首轮历史回补和独立审计已完成。第 4 阶段已通过首日正式发布、首次自动日更和周六接续验收，分区登记和日更 sensor 均已启用。2026-12-15，单日更正及后续自动日更接续验收通过，本次更正收尾。** 本方案定义 Tushare ETF 份额规模（`etf_share_size`）在 DG 的 Raw 接入。本方案的交付边界是源数据下载、历史补录、日更、Raw 文件与 Dagster 检查。
 
 实现口径见 [DG ETF 份额规模 Raw LLD](./dagster-etf-share-size-raw-low-level-design-v1.md)。
 
@@ -85,6 +85,8 @@ Parquet 只含八个业务字段，运行来源、取数时间、页账和摘要
 - **早间正式发布与启用。** 管理员确认从 **次日 08:35（北京时间）** 起，DG 单日作业取当时 Tushare 已提供的数据，通过现有校验后即交付 Raw。取消原先需要等待晚间再次采样与对账的发布条件。首次正式发布从 2026-12-01 接续，核对该日文件、物化和两项检查后，先启用分区登记 sensor，再启用日更 sensor。周五的数据从周六 08:35 起进入日更，作为启用后的接续验收。 [发布和验收细则](./dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-daily-trial)
 
 按 `goldenshare/sensor_domain`、`goldenshare/sensor_target_layer`、`goldenshare/sensor_role` 的顺序，登记 sensor 分类为 `quote_data / partition / partition_registration`，日更 sensor 分类为 `quote_data / raw / asset_update`。实现时使用统一标签构建器，由 Definitions 测试和静态门禁验证。 [运行合同治理](./dagster-run-contract-governance.html) · [资产与任务拓扑](../architecture/dagster-asset-job-topology.html)
+
+更正后的下一交易日为 2026-12-14。DG 于北京时间 12 月 15 日 08:35 自动采集并发布该日 ETF 份额规模，正式文件 1,748 行，两项阻断检查通过。一次性验收已结束，后续按现有日更机制运行。 [更正后日更接续验收](./dagster-etf-share-size-raw-low-level-design-v1.md#etf-share-size-correction-daily-follow-up)
 
 ## 7. 检查和完成条件
 
