@@ -2,9 +2,9 @@
 
 <a id="early-turnover"></a>
 
-## 2026-12-15 P1 早期市场分时成交额修复方案（已完成隔离验收）
+## 2026-12-15 P1 早期市场分时成交额修复方案（2014 年 1 月已验收）
 
-目标是让早期 DG 市场分时成交额与已发布的股票分钟行情一致。已复用此前四日试算，完成开发和隔离验收，停在 DG 重载前。未读取全段行情，未生成正式候选、发布文件或登记事件。股票日线及其下游已完成部分以[原专项验收记录](dagster-stock-daily-migration-low-level-design.html#last-four-evidence)为准。
+目标是让早期 DG 市场分时成交额与已发布的股票分钟行情一致。重载后按批准范围先验收 2014-01-02，再完成当月其余 20 日。21 份 Gold 文件均有实际差异，已发布并登记，详见[首月验收和耗时](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-january)。剩余 94 个月的 1,894 个交易日尚未执行。股票日线及其下游已完成部分以[原专项验收记录](dagster-stock-daily-migration-low-level-design.html#last-four-evidence)为准。
 
 ### 为什么单独处理
 
