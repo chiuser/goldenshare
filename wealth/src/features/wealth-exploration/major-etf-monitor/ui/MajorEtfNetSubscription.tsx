@@ -1,27 +1,30 @@
+import type { ReactNode } from "react";
+
 import { yuanToYi } from "../../etf-activity/model/etfActivityFormatters";
 import type { MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
 import { formatNetSubscription, RECENT_TRADE_DAY_COUNT, RECENT_TWENTY_TRADE_DAY_COUNT } from "../model/formatNetSubscription";
-import type { MajorEtfRange } from "../model/majorEtfRanges";
+import type { visibleWindow } from "../model/majorEtfTimeline";
 import { MajorEtfNetSubscriptionPlot } from "./MajorEtfNetSubscriptionPlot";
 
 interface MajorEtfNetSubscriptionProps {
   data: MajorEtfMonitorResponse | null;
-  range: MajorEtfRange;
+  view: ReturnType<typeof visibleWindow> | null;
+  windowKey: string;
+  children: ReactNode;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
   onRetry: () => void;
 }
 
-export function MajorEtfNetSubscription({ data, range, selectedDate, onSelectDate, onRetry }: MajorEtfNetSubscriptionProps) {
+export function MajorEtfNetSubscription({ data, view, windowKey, selectedDate, onSelectDate, onRetry, children }: MajorEtfNetSubscriptionProps) {
   const subscription = data?.netSubscription;
   const latest = subscription?.latest;
   const shareDate = subscription?.shareTradeDate;
-  const start = subscription?.[range.start];
-  const points = start ? subscription.trend.filter(({ tradeDate }) => tradeDate >= start) : [];
+  const points = view?.subscription ?? [];
   const threeMonthStart = subscription?.threeMonthStartDate;
-  const axisPoints = range.showYear || !threeMonthStart
-    ? points : subscription.trend.filter(({ tradeDate }) => tradeDate >= threeMonthStart);
-  const dailyAxisAmounts = axisPoints.map(({ netSubscriptionAmountYuan }) => yuanToYi(netSubscriptionAmountYuan ?? 0));
+  const dailyAxisAmounts = view?.range && !view.range.showYear && threeMonthStart
+    ? subscription.trend.filter(day => day.tradeDate >= threeMonthStart).map(day => yuanToYi(day.netSubscriptionAmountYuan ?? 0))
+    : points.map(point => yuanToYi(point.day?.netSubscriptionAmountYuan ?? 0));
   const watchlistCount = data?.watchlistCount;
 
   return (
@@ -56,19 +59,22 @@ export function MajorEtfNetSubscription({ data, range, selectedDate, onSelectDat
             </dl>
           </div>
           {points.length > 0 && (
-            <MajorEtfNetSubscriptionPlot key={range.value} points={points} dailyAxisAmounts={dailyAxisAmounts}
-              range={range} watchlistCount={watchlistCount} selectedDate={selectedDate} onSelectDate={onSelectDate} />
+            <MajorEtfNetSubscriptionPlot key={windowKey} points={points} dailyAxisAmounts={dailyAxisAmounts}
+              showYear={!!view?.showYear} watchlistCount={watchlistCount} selectedDate={selectedDate} onSelectDate={onSelectDate} />
           )}
-          <div className="major-etf-subscription-note">
-            <span>按份额变化和当日单位净值估算 · 份额变化覆盖 <span className="num">{latest.shareChangeCoverageCount} / {watchlistCount}</span></span>
-            {latest.fiveTradeDayCoverageCount < RECENT_TRADE_DAY_COUNT && (
-              <span>近 5 个交易日有效 <span className="num">{latest.fiveTradeDayCoverageCount} / {RECENT_TRADE_DAY_COUNT}</span> 天</span>
-            )}
-            {latest.twentyTradeDayCoverageCount < RECENT_TWENTY_TRADE_DAY_COUNT && (
-              <span>近 20 个交易日有效 <span className="num">{latest.twentyTradeDayCoverageCount} / {RECENT_TWENTY_TRADE_DAY_COUNT}</span> 天</span>
-            )}
-          </div>
         </>
+      )}
+      {children}
+      {latest && watchlistCount !== undefined && (
+        <div className="major-etf-subscription-note">
+          <span>按份额变化和当日单位净值估算 · 份额变化覆盖 <span className="num">{latest.shareChangeCoverageCount} / {watchlistCount}</span></span>
+          {latest.fiveTradeDayCoverageCount < RECENT_TRADE_DAY_COUNT && (
+            <span>近 5 个交易日有效 <span className="num">{latest.fiveTradeDayCoverageCount} / {RECENT_TRADE_DAY_COUNT}</span> 天</span>
+          )}
+          {latest.twentyTradeDayCoverageCount < RECENT_TWENTY_TRADE_DAY_COUNT && (
+            <span>近 20 个交易日有效 <span className="num">{latest.twentyTradeDayCoverageCount} / {RECENT_TWENTY_TRADE_DAY_COUNT}</span> 天</span>
+          )}
+        </div>
       )}
     </section>
   );

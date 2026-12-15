@@ -366,12 +366,12 @@ it.each([0, -120_000_000_000])("keeps zero and the full signed amount %s inside 
   expect(labels[0].getAttribute("y")).toBe(labels[1].getAttribute("y"));
   expect(bar).toHaveClass(value === 0 ? "flat" : "down");
   expect(top).toBe(value === 0 ? zero - 1 : zero);
-  expect(top + height).toBeLessThanOrEqual(137);
+  expect(top + height).toBeLessThanOrEqual(104);
   expect(height).toBeGreaterThan(0);
   const dot = netChart().querySelector('[data-series="cumulative"]');
   expect(dot?.tagName).toBe("circle");
   expect(Number(dot?.getAttribute("cy"))).toBeGreaterThanOrEqual(zero);
-  expect(Number(dot?.getAttribute("cy"))).toBeLessThanOrEqual(137);
+  expect(Number(dot?.getAttribute("cy"))).toBeLessThanOrEqual(104);
 });
 
 it("can browse an all-missing share series with no turnover dates and distinguishes unavailable from empty", async () => {
@@ -410,6 +410,162 @@ it("can browse an all-missing share series with no turnover dates and distinguis
   expect(fetchMock.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(2);
 });
 
+// Sparse, aligned date slots from the §15.2 contract. Day two lacks the group amount.
+// The last four values in yuan add to +0.008 yi, although the two small days each display +0.00.
+const SLIDER_DAYS = ["2026-10-26", "2026-10-29", "2026-11-02", "2026-11-24", "2026-11-27", "2026-11-30"];
+const SLIDER_AMOUNTS = [-300_000_000, null, 400_000, 400_000, 0, 0];
+const SLIDER_CUMULATIVE = [null, null, 400_000, 800_000, 800_000, 800_000];
+const SLIDER: MajorEtfMonitorResponse = {
+  ...READY, tradeDate: "2026-11-30", oneMonthStartDate: "2026-10-30",
+  trend: SLIDER_DAYS.map((tradeDate, index) => ({ tradeDate, amountYuan: (index + 1) * 100_000_000 })),
+  netSubscription: {
+    ...READY.netSubscription,
+    trend: SLIDER_DAYS.map((tradeDate, index) => {
+      const day = {
+        ...(index >= 4 ? ZERO : LATEST), tradeDate, netSubscriptionAmountYuan: SLIDER_AMOUNTS[index],
+        amountCoverageCount: index === 1 ? 15 : 16,
+      };
+      const long = index === 0 ? -300_000_000 : null;
+      return trendDay(day, SLIDER_CUMULATIVE[index], long, long, long);
+    }),
+    latest: { ...READY.netSubscription.latest!, ...ZERO, tradeDate: "2026-11-30" },
+  },
+};
+
+async function renderSlider(data = SLIDER) {
+  const requests = useFetchFixture(async () => json(data));
+  render(<EtfActivityPage />);
+  const slider = await screen.findByRole("group", { name: "主要ETF 时间范围" });
+  const start = within(slider).getByRole("slider", { name: "开始日" });
+  const end = within(slider).getByRole("slider", { name: "结束日" });
+  const move = within(slider).getByRole("button", { name: /^平移/ });
+  const rail = slider.querySelector<HTMLDivElement>(".major-etf-slider-rail")!;
+  // jsdom lacks pointer capture and layout. A slot here is 100 CSS pixels.
+  rail.setPointerCapture = vi.fn();
+  vi.spyOn(rail, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 0, 600, 28));
+  return { requests, slider, start, end, move, rail };
+}
+
+it("drags either edge, stops at a gap, rebases after it and restores a cancelled drag", async () => {
+  const { slider, start, end, rail } = await renderSlider();
+  expect(slider).toHaveTextContent("2026-11-02 至 2026-11-30 · 4 个交易日");
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("+0.01 亿元");
+  fireEvent.pointerDown(start, { pointerId: 1, clientX: 220, button: 0 });
+  expect(rail.setPointerCapture).toHaveBeenCalledWith(1);
+  expect(fireEvent.wheel(rail, { deltaY: 1, cancelable: true })).toBe(true);
+  fireEvent.pointerMove(rail, { pointerId: 2, clientX: 20 });
+  expect(start).toHaveAttribute("aria-valuetext", "2026-11-02");
+  fireEvent.pointerMove(rail, { pointerId: 1, clientX: 120 });
+  expect(panel(TREND).getByText("区间累计缺数")).toBeInTheDocument();
+  fireEvent.pointerMove(rail, { pointerId: 1, clientX: 0 });
+  expect(panel(TREND).getByText("10-29 缺数，累计截至 10-26")).toBeInTheDocument();
+  expect(netChart().querySelectorAll("[data-trade-date]")).toHaveLength(5);
+  expect(netChart().querySelector('[data-series="cumulative"]')?.tagName).toBe("circle");
+  fireEvent.pointerCancel(rail, { pointerId: 1 });
+  expect(range("1 个月")).toHaveAttribute("aria-pressed", "true");
+  expect(start).toHaveAttribute("aria-valuetext", "2026-11-02");
+
+  fireEvent.pointerDown(end, { pointerId: 3, clientX: 620, button: 0 });
+  fireEvent.pointerMove(rail, { pointerId: 3, clientX: 420 });
+  fireEvent.pointerUp(rail, { pointerId: 3 });
+  expect(slider).toHaveTextContent("2026-11-02 至 2026-11-24 · 2 个交易日");
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("+0.01 亿元");
+  expect(range("1 个月")).toHaveAttribute("aria-pressed", "false");
+  expect(within(chart()).getByText("11-24")).toBeInTheDocument();
+  expect(netChart().querySelectorAll("[data-trade-date]")).toHaveLength(2);
+  fireEvent.keyDown(netChart(), { key: "ArrowLeft" });
+  expect(within(netChart()).getByRole("status")).toHaveTextContent("区间累计+0.01 亿元");
+  fireEvent.keyDown(end, { key: "Home" });
+  expect(slider).toHaveTextContent("2026-11-02 至 2026-11-02 · 1 个交易日");
+  expect(netChart().querySelector('[data-series="cumulative"]')?.tagName).toBe("circle");
+  expect(within(netChart()).queryByRole("status")).toBeNull();
+  expect(chart().querySelector("circle")).toBeInTheDocument();
+  fireEvent.keyDown(end, { key: "End" });
+  expect(range("1 个月")).toHaveAttribute("aria-pressed", "true");
+});
+
+it("pans a constant number of days, recenters and zooms only inside the rail without changing latest data", async () => {
+  const { requests, slider, start, end, rail, move } = await renderSlider();
+  const preview = rail.querySelector("path")!.getAttribute("d");
+  const body = panel(QUOTES).getByRole("region", { name: "主要ETF 行情表体" });
+  const summary = panel(TREND).getByRole("group", { name: "最新份额数据摘要" });
+  const original = summary.textContent;
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: /涨跌幅/ }));
+  body.scrollTop = 110;
+  fireEvent.pointerDown(move, { pointerId: 4, clientX: 400, button: 0 });
+  fireEvent.pointerMove(rail, { pointerId: 4, clientX: 300 });
+  fireEvent.pointerMove(rail, { pointerId: 4, clientX: 280 });
+  expect(slider).toHaveTextContent("2026-10-29 至 2026-11-27 · 4 个交易日");
+  fireEvent.pointerMove(rail, { pointerId: 4, clientX: -100 });
+  fireEvent.lostPointerCapture(rail, { pointerId: 4 });
+  expect(slider).toHaveTextContent("2026-10-26 至 2026-11-24 · 4 个交易日");
+  fireEvent.pointerDown(rail, { pointerId: 5, clientX: 619, button: 0 });
+  fireEvent.pointerCancel(rail, { pointerId: 5 });
+  expect(slider).toHaveTextContent("2026-10-26 至 2026-11-24 · 4 个交易日");
+  fireEvent.pointerDown(rail, { pointerId: 6, clientX: 619, button: 0 });
+  fireEvent.pointerUp(rail, { pointerId: 6 });
+  expect(start).toHaveAttribute("aria-valuetext", "2026-11-02");
+  expect(fireEvent.wheel(rail, { deltaY: -1, clientX: 620, cancelable: true })).toBe(false);
+  expect(slider).toHaveTextContent("2026-11-24 至 2026-11-30 · 3 个交易日");
+  expect(fireEvent.wheel(rail, { deltaY: 1, ctrlKey: true, cancelable: true })).toBe(true);
+  expect(fireEvent.wheel(rail, { deltaY: 1, metaKey: true, cancelable: true })).toBe(true);
+  expect(fireEvent.wheel(chart(), { deltaY: 1, cancelable: true })).toBe(true);
+  fireEvent.keyDown(move, { key: "Home" });
+  fireEvent.keyDown(move, { key: "ArrowRight" });
+  expect(slider).toHaveTextContent("2026-10-29 至 2026-11-24 · 3 个交易日");
+  fireEvent.wheel(rail, { deltaY: 1, clientX: 120 });
+  expect(end).toHaveAttribute("aria-valuetext", "2026-11-27");
+  fireEvent.keyDown(start, { key: "End" });
+  fireEvent.keyDown(start, { key: "ArrowRight" });
+  expect(slider).toHaveTextContent("2026-11-27 至 2026-11-27 · 1 个交易日");
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("0.00 亿元");
+  fireEvent.click(range("1 年"));
+  expect(slider).toHaveTextContent("2026-10-26 至 2026-11-30 · 6 个交易日");
+  expect(rail.querySelector("path")).toHaveAttribute("d", preview);
+  expect(summary.textContent).toBe(original);
+  expect(body.scrollTop).toBe(110);
+  expect(panel(QUOTES).getByRole("columnheader", { name: /涨跌幅/ })).toHaveAttribute("aria-sort", "descending");
+  expect(requests.mock.calls.map(([url]) => url).sort()).toEqual([MARKET_API, MAJOR_API, MINUTE_API]);
+});
+
+it("uses actual dates across unequal series and resets to independent cutoffs on a preset", async () => {
+  const { start, end, slider } = await renderSlider({
+    ...SLIDER, tradeDate: "2026-11-27", oneMonthStartDate: "2026-10-27", trend: SLIDER.trend.slice(0, 5),
+  });
+  expect(slider).toHaveTextContent("2026-10-29 至 2026-11-30 · 5 个交易日");
+  expect(within(chart()).queryByText("11-30")).toBeNull();
+  fireEvent.keyDown(start, { key: "ArrowUp" });
+  expect(range("1 个月")).toHaveAttribute("aria-pressed", "false");
+  fireEvent.keyDown(chart(), { key: "ArrowRight" });
+  expect(within(chart()).getByRole("status")).toHaveTextContent("2026-11-30合计成交额—");
+  expect(netChart().querySelectorAll("[data-trade-date]")).toHaveLength(4);
+  fireEvent.keyDown(end, { key: "ArrowDown" });
+  expect(netChart().querySelectorAll("[data-trade-date]")).toHaveLength(3);
+  fireEvent.click(range("1 个月"));
+  expect(within(chart()).queryByRole("status")).toBeNull();
+  expect(slider).toHaveTextContent("2026-10-29 至 2026-11-30 · 5 个交易日");
+});
+
+it("shows a missing share day at the newer quote cutoff without extending the latest summary", async () => {
+  const { start, end, slider } = await renderSlider({
+    ...SLIDER,
+    netSubscription: {
+      ...SLIDER.netSubscription, shareTradeDate: "2026-11-27", oneMonthStartDate: "2026-10-27",
+      latest: { ...SLIDER.netSubscription.latest!, tradeDate: "2026-11-27" },
+      trend: SLIDER.netSubscription.trend.slice(0, 5).map(day => ({ ...day, oneMonthCumulativeNetSubscriptionAmountYuan: null })),
+    },
+  });
+  fireEvent.keyDown(start, { key: "ArrowRight" });
+  expect(slider).toHaveTextContent("2026-11-02 至 2026-11-30 · 4 个交易日");
+  expect(panel(TREND).getByText("11-30 缺数，累计截至 11-27")).toBeInTheDocument();
+  fireEvent.keyDown(netChart(), { key: "ArrowRight" });
+  expect(within(netChart()).getByRole("status")).toHaveTextContent("合计缺失");
+  expect(within(netChart()).getByRole("status")).toHaveTextContent("金额覆盖— / 16");
+  expect(panel(TREND).getByText(/份额数据日/)).toHaveTextContent("2026-11-27");
+  fireEvent.keyDown(end, { key: "ArrowLeft" });
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("+0.01 亿元");
+});
+
 it("keeps the six headings through loading, HTTP failure, retry and empty response", async () => {
   const response = deferred<Response>();
   const retried = deferred<Response>();
@@ -418,6 +574,7 @@ it("keeps the six headings through loading, HTTP failure, retry and empty respon
   render(<EtfActivityPage />);
   assertHeaders();
   expect(screen.getByText("正在读取主要ETF成交额…")).toBeInTheDocument();
+  expect(screen.queryByRole("slider")).toBeNull();
   expect(screen.getByText("正在读取主要ETF行情…")).toBeInTheDocument();
   expect(panel(QUOTES).getByRole("table").querySelectorAll("tbody tr")).toHaveLength(10);
   expect(range("3 个月")).toBeDisabled();

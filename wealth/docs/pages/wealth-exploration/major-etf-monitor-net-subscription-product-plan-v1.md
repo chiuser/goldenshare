@@ -1,5 +1,7 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
+**2026-12-15，桌面时间滑块已开发并通过本机验证。** 见 [§8](#major-etf-time-slider-plan) 与 [LLD §15.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-check)。下文保留各阶段原验收记录。
+
 **2026-12-08，需求已完成验收并收尾。** 本机桌面页和 API 已验收，ETF 份额规模自动日更、周六接续和正式 DG 每日自动筛查均已验收通过。 [第 3 阶段验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-page-acceptance) · [每日筛查开发审计](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-audit) · [正式自动筛查验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-share-unit-screening-formal-acceptance)
 
 **2026-12-12，管理员确认四档桌面版整体验收通过，本轮需求收尾。** 数值、交互和数据边界见 [§7](#major-etf-net-subscription-cumulative-plan)，接口对账和桌面验证见 [LLD §14.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-1-audit) 与 [§14.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-2-audit)，验收结论见 [§14.10](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-3-acceptance)。§1–6 保留首版已验收口径。
@@ -103,3 +105,17 @@
 1. 阶段一交付本机后端和 API。按 [累计折线 LLD](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-net-subscription-cumulative-lld) 先确认实现、消费者与读取预算，再开发。独立复算真实 DG 的四档首日、末日及共同日期、20 日摘要、覆盖和缺数，实测最长窗口的本机 API。对账完成并经管理员确认后交接前端。
 2. 阶段二交付已确认的桌面 Figma。对齐 16 只覆盖、四档、双轴、卡片和排序，并验证切换零新增请求。
 3. 阶段三本机页面整体验收通过，管理员已确认。已确认范围内无剩余开发任务。 [验收记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-four-ranges-phase-3-acceptance)
+
+<a id="major-etf-time-slider-plan"></a>
+
+## 8. 桌面时间滑块
+
+2026-12-15 确认。[默认稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2399-4795) · [向前扩展](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2424-9826) · [缩短](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2424-11248) · [平移](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2424-12634) · [缺数后重新起算](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2426-17057) · [实现与验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-lld)
+
+在主要 ETF 左侧净申赎图与底部说明之间增加一条全年成交额缩略图。左右把手分别调整开始日和结束日，拖动选区平移，点击轨道空白处移到该位置，在轨道上滚轮缩放。按交易日吸附，最少保留一天。两端标示全年首尾年月，中间显示选区完整日期和含首尾的交易日数。焦点所在的把手或选区支持方向键和 Home、End。沿用财势乾坤的深色底、灰蓝色轮廓和金色选区。保持原桌面左右布局及 448 像素卡片高度。
+
+- 默认仍为 1 个月。四个快捷按钮保持 §7 的两套数据日期和服务端累计。滑块显示两图所覆盖的日期范围。手动选择时上下图按同一个起止日期查看，按交易日对齐，单边没有数据的日期留空。只在选区与快捷档一致时高亮，点击快捷按钮随时回到该档。
+- 图例右侧显示「区间合计」。手动区间的累计线从选中首日开始，使用接口给出的组合单日估算金额。示例为首日 +10 亿元、次日 −3 亿元，合计 +7 亿元。把起点移到次日，合计为 −3 亿元。缺数时用 §7 的断点提示代替合计，不跨缺口相加。把开始日拖到缺口之后即可恢复。有效零保留。
+- 摘要始终是最新份额日的当日、近 5 日及近 20 日数据。右表行情、排序、滚动位置、全市场 ETF 日成交额与盘中监控独立。只改桌面前端，不改 16 只名单、来源、接口、服务端统计或采集配置。
+
+沿用[通用检查清单](../../system/module-delivery-checklist-v1.md) §2.18。原则 1、2 复用现有日合计和四档契约，手动起点仅影响图上累计展示。原则 3 无新增配置。原则 4、5 默认 1 个月并按日期升序选取。原则 6 一次本机请求，交互零新增请求。原则 7 沿用已有错误、空态与重试。原则 8 按 LLD §15 用真实 DG 接口核对图、合计与日期，受控样本覆盖缺口。

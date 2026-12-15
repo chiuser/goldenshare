@@ -1,17 +1,16 @@
 import { type KeyboardEvent, type PointerEvent, useState } from "react";
 
 import { yuanToYi } from "../../etf-activity/model/etfActivityFormatters";
-import type { NetSubscriptionTrendPoint } from "../api/majorEtfMonitorApi";
 import { formatNetSubscription } from "../model/formatNetSubscription";
-import type { MajorEtfRange } from "../model/majorEtfRanges";
+import type { SubscriptionPoint } from "../model/majorEtfTimeline";
 
 // Keep the left margin aligned with turnover and reserve space for the right axis.
 const WIDTH = 656;
-const HEIGHT = 157;
+const HEIGHT = 123;
 const LEFT = 56;
 const RIGHT = 588;
 const TOP = 9;
-const BOTTOM = 137;
+const BOTTOM = 104;
 const axisFormatter = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 3 });
 
 function roundedStep(roughStep: number) {
@@ -38,16 +37,16 @@ function cumulativeAxisStep(amounts: number[], zeroIndex: number, intervals: num
 }
 
 interface MajorEtfNetSubscriptionPlotProps {
-  points: NetSubscriptionTrendPoint[];
+  points: SubscriptionPoint[];
   dailyAxisAmounts: number[];
-  range: MajorEtfRange;
+  showYear: boolean;
   watchlistCount: number;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
 }
 
 export function MajorEtfNetSubscriptionPlot({
-  points, dailyAxisAmounts, range, watchlistCount, selectedDate, onSelectDate,
+  points, dailyAxisAmounts, showYear, watchlistCount, selectedDate, onSelectDate,
 }: MajorEtfNetSubscriptionPlotProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const activeIndex = hoveredIndex ?? points.findIndex(({ tradeDate }) => tradeDate === selectedDate);
@@ -63,10 +62,10 @@ export function MajorEtfNetSubscriptionPlot({
   const barWidth = Math.min(14, 0.56 * slot);
   const labelCount = Math.min(6, points.length);
   const labels = Array.from({ length: labelCount }, (_, index) => Math.round(index * last / Math.max(1, labelCount - 1)));
-  const firstMissing = points.findIndex((point) => point[range.cumulative] === null);
+  const firstMissing = points.findIndex((point) => point.cumulativeYuan === null);
   const through = firstMissing === -1 ? points.length : firstMissing;
   const cumulativeAmounts = points.slice(0, through).flatMap((point) => {
-    const amount = point[range.cumulative];
+    const amount = point.cumulativeYuan;
     return amount === null ? [] : [yuanToYi(amount)];
   });
   const zeroIndex = ticks.indexOf(0);
@@ -91,14 +90,17 @@ export function MajorEtfNetSubscriptionPlot({
     onSelectDate(points[next].tradeDate);
   }
 
-  const amount = active ? formatNetSubscription(active.netSubscriptionAmountYuan) : null;
-  const cumulative = formatNetSubscription(active && activeIndex < through ? active[range.cumulative] : null);
+  const amount = formatNetSubscription(active?.day?.netSubscriptionAmountYuan ?? null);
+  const cumulative = formatNetSubscription(active?.cumulativeYuan ?? null);
+  const total = formatNetSubscription(points[last].cumulativeYuan);
   return (
     <>
       <div className="major-etf-subscription-legend" aria-label="净申赎图例">
         <span><i className="major-etf-daily-key" aria-hidden="true" />单日（左轴）</span>
         <span><i className="major-etf-cumulative-key" aria-hidden="true" />区间累计（右轴）</span>
-        {cumulativeNotice && <span className="major-etf-cumulative-notice" role="status">{cumulativeNotice}</span>}
+        {cumulativeNotice
+          ? <span className="major-etf-cumulative-notice" role="status">{cumulativeNotice}</span>
+          : <span className="major-etf-cumulative-total">区间合计 <span className="num">{total.text} 亿元</span></span>}
       </div>
       <div className="etf-chart-plot major-etf-subscription-plot" role="group" tabIndex={0}
         aria-label="主要ETF 净申购额趋势图，使用左右方向键选择交易日" onKeyDown={selectWithKeyboard}>
@@ -116,13 +118,14 @@ export function MajorEtfNetSubscriptionPlot({
           {labels.map((index) => (
             <g key={index}>
               <line className="etf-chart-grid" x1={x(index)} x2={x(index)} y1={TOP} y2={BOTTOM} />
-              <text textAnchor="middle" x={x(index)} y={152}>
-                {range.showYear ? points[index].tradeDate.slice(2, 7) : points[index].tradeDate.slice(5)}
+              <text textAnchor="middle" x={x(index)} y={HEIGHT - 5}>
+                {showYear ? points[index].tradeDate.slice(2, 7) : points[index].tradeDate.slice(5)}
               </text>
             </g>
           ))}
-          {points.map(({ tradeDate, netSubscriptionAmountYuan: value }, index) => {
-            if (value === null) return null;
+          {points.map(({ tradeDate, day }, index) => {
+            const value = day?.netSubscriptionAmountYuan;
+            if (value == null) return null;
             const valueY = y(yuanToYi(value));
             const color = value === 0 ? "flat" : value > 0 ? "up" : "down";
             return <rect key={tradeDate} data-trade-date={tradeDate} className={`major-etf-subscription-bar ${color}`}
@@ -140,20 +143,20 @@ export function MajorEtfNetSubscriptionPlot({
             onPointerLeave={() => setHoveredIndex(null)}
             onPointerDown={(event) => onSelectDate(points[indexUnderPointer(event)].tradeDate)} />
         </svg>
-        {active && amount && (
+        {active && (
           <div className="etf-chart-tooltip" role="status" style={{ left: `clamp(0px, ${100 * x(activeIndex) / WIDTH}% ${activeIndex > last / 2 ? "- 228px" : "+ 16px"}, 100% - 210px)` }}>
             <time className="num" dateTime={active.tradeDate}>{active.tradeDate}</time>
             <div><span>净申购额（估算）</span><span className={`num ${amount.className}`}>
-              {active.netSubscriptionAmountYuan === null ? "合计缺失" : `${amount.text} 亿元`}
+              {active.day?.netSubscriptionAmountYuan == null ? "合计缺失" : `${amount.text} 亿元`}
             </span></div>
             <div><span>区间累计</span><span className="num major-etf-cumulative-readout">
               {cumulative.text === "—" ? cumulative.text : `${cumulative.text} 亿元`}
             </span></div>
             <div><span>净申购 / 净赎回 / 持平</span><span className="num">
-              {active.subscriptionCount} / {active.redemptionCount} / {active.unchangedCount}
+              {active.day ? `${active.day.subscriptionCount} / ${active.day.redemptionCount} / ${active.day.unchangedCount}` : "—"}
             </span></div>
-            <div><span>金额覆盖</span><span className="num">{active.amountCoverageCount} / {watchlistCount}</span></div>
-            <div><span>份额变化覆盖</span><span className="num">{active.shareChangeCoverageCount} / {watchlistCount}</span></div>
+            <div><span>金额覆盖</span><span className="num">{active.day?.amountCoverageCount ?? "—"} / {watchlistCount}</span></div>
+            <div><span>份额变化覆盖</span><span className="num">{active.day?.shareChangeCoverageCount ?? "—"} / {watchlistCount}</span></div>
           </div>
         )}
       </div>

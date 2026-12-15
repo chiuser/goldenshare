@@ -23,17 +23,21 @@
   white-space: nowrap;
 }
 
+.etf-activity-workspace.major-etf-monitor .major-etf-trend {
+  padding-bottom: var(--cs-space-8);
+}
+
 .major-etf-trend > .etf-chart-legend {
   margin: 0 18px 0 0;
 }
 
 .major-etf-trend > .etf-chart-plot {
-  flex: 0 0 112px;
+  flex: 0 0 97px;
   margin-top: 0;
 }
 
 .major-etf-trend > .major-etf-turnover-state {
-  flex: 0 0 120px;
+  flex: 0 0 111px;
 }
 
 .major-etf-trend .etf-chart-crosshair {
@@ -54,9 +58,9 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  margin-top: 8px;
+  margin-top: calc(var(--cs-space-8) / 2);
   min-height: 0;
-  padding-top: 8px;
+  padding-top: calc(var(--cs-space-8) / 2);
 }
 
 .major-etf-subscription-header,
@@ -80,9 +84,9 @@
 .major-etf-subscription-summary {
   --cs-color-market-flat: var(--cs-color-text-secondary);
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2.3fr);
+  grid-template-columns: repeat(3, minmax(max-content, 1fr)) minmax(0, 2.3fr);
   gap: 8px;
-  margin: 5px 0 0;
+  margin: 2px 0 0;
   min-height: 50px;
 }
 
@@ -111,6 +115,7 @@
 }
 
 .major-etf-subscription-summary dt {
+  white-space: nowrap;
   color: var(--cs-color-text-secondary);
   font-size: 11px;
   line-height: 14px;
@@ -128,7 +133,7 @@
   color: var(--cs-color-brand);
 }
 
-.major-etf-subscription-plot {
+.major-etf-trend .major-etf-subscription-plot {
   margin-top: 0;
 }
 
@@ -140,7 +145,7 @@
   font-size: 11px;
   gap: 2px 14px;
   line-height: 15px;
-  margin-top: 3px;
+  margin-top: 1px;
 }
 
 .major-etf-subscription-legend > span {
@@ -154,7 +159,10 @@
   color: var(--cs-color-brand);
 }
 
-.major-etf-cumulative-notice { margin-left: auto; }
+.major-etf-cumulative-notice,
+.major-etf-cumulative-total { margin-left: auto; }
+
+.major-etf-cumulative-total { color: var(--cs-color-brand); }
 
 .major-etf-daily-key {
   align-items: end;
@@ -186,9 +194,10 @@
 }
 
 .major-etf-subscription-plot .etf-chart-tooltip {
-  gap: 3px;
-  padding-block: 7px;
-  top: 4px;
+  bottom: 2px;
+  gap: 2px;
+  padding-block: 5px;
+  top: auto;
 }
 
 .major-etf-subscription-bar.up { fill: var(--cs-color-market-up); }
@@ -197,7 +206,7 @@
 
 .major-etf-subscription-note {
   flex-wrap: wrap;
-  margin-top: 5px;
+  margin-top: 1px;
 }
 
 .major-etf-monitor .major-etf-quotes > .section-header {
