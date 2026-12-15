@@ -48,6 +48,17 @@ from orchestrator.defs.sensors.stock_daily_audit_coverage import (
     late_stock_daily_coverage_request,
 )
 
+
+def _summary_repo(*other_jobs, assets=None, sensors=()):
+    # Both sensor targets must resolve even when no membership job is dispatched.
+    return dg.Definitions(
+        jobs=[jobs.daily_data_audit_summary_job, jobs.dc_member_review.silver_dc_member_review_job, *other_jobs],
+        assets=assets,
+        sensors=[*sensors, jobs.daily_data_audit_summary_refresh_sensor],
+        resources={"lake_root": LakeRootResource(root_path="/unused"), "duckdb": DuckDBResource()},
+    ).get_repository_def()
+
+
 DAY = date(2026, 11, 20)
 PARTITION = DAY.isoformat()
 CALENDAR = {
@@ -1400,10 +1411,7 @@ def test_etf_share_and_margin_refresh_the_original_day_without_new_events(tmp_pa
             return report if requested_day == day else None
 
         monkeypatch.setattr(jobs, "read_summary", read_report)
-        repo = dg.Definitions(
-            jobs=[jobs.daily_data_audit_summary_job],
-            sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-        ).get_repository_def()
+        repo = _summary_repo()
         context = dg.build_sensor_context(instance=instance, repository_def=repo)
 
         def tick(now):
@@ -1489,11 +1497,7 @@ def test_refresh_sensor_picks_up_new_evidence_for_an_existing_day(
         def silver():
             pass
 
-        repository = dg.Definitions(
-            assets=[member, silver],
-            jobs=[jobs.daily_data_audit_summary_job],
-            sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-        ).get_repository_def()
+        repository = _summary_repo(assets=[member, silver])
         context = dg.build_sensor_context(instance=instance, repository_def=repository)
         evaluation = jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(context)
         request = evaluation.run_requests[0]
@@ -1605,10 +1609,7 @@ def test_index_weight_refresh_closes_after_in_flight_run_finishes(tmp_path, monk
         pass
 
     with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
-        repo = dg.Definitions(
-            jobs=[jobs.daily_data_audit_summary_job],
-            sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-        ).get_repository_def()
+        repo = _summary_repo()
 
         def evaluate(cursor=None):
             context = dg.build_sensor_context(instance=instance, repository_def=repo, cursor=cursor)
@@ -1686,10 +1687,7 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
     ]
     target_version = [2, 3, 4, 5, 6]
     monkeypatch.setattr(jobs, "read_calendar", lambda _root, _day: CALENDAR)
-    repo = dg.Definitions(
-        jobs=[jobs.daily_data_audit_summary_job, daily_data_audit_board_confirm_job],
-        sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-    ).get_repository_def()
+    repo = _summary_repo(daily_data_audit_board_confirm_job)
 
     def audit(instance, config):
         assert jobs.daily_data_audit_summary_job.execute_in_process(
@@ -1926,10 +1924,7 @@ def test_board_source_gap_and_repaired_historical_publication_refresh(tmp_path, 
     def isolated_recheck():
         confirm_source_gap()
 
-    repo = dg.Definitions(
-        jobs=[jobs.daily_data_audit_summary_job, daily_data_audit_board_confirm_job, isolated_recheck],
-        sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-    ).get_repository_def()
+    repo = _summary_repo(daily_data_audit_board_confirm_job, isolated_recheck)
 
     def evaluate(instance, cursor=None):
         context = dg.build_sensor_context(instance=instance, repository_def=repo, cursor=cursor)

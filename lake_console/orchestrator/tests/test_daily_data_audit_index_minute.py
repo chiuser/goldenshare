@@ -35,6 +35,7 @@ from orchestrator.defs.prod_db.index_mins import IndexMinsActivePool
 from orchestrator.defs.sensors import (
     daily_data_audit_index_minute_sensor as automatic_audit,
 )
+from tests.test_daily_data_audit_evidence import _summary_repo
 from tests.test_index_mins_replace_existing import (
     CODE,
     FakeProd,
@@ -360,10 +361,7 @@ def test_late_audit_result_refreshes_its_historical_report_once(isolated, monkey
     def no_stat(*_):
         pytest.fail("the report sensor must only read Dagster records")
 
-    repo = dg.Definitions(
-        jobs=[jobs.daily_data_audit_summary_job],
-        sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-    ).get_repository_def()
+    repo = _summary_repo()
 
     def tick(cursor=None):
         with monkeypatch.context() as patch:
@@ -429,10 +427,7 @@ def test_automatic_audit_waits_for_upstream_and_refreshes_published_gold(isolate
     sensor = automatic_audit.daily_data_audit_index_minute_job_sensor
     assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
     assert sensor.minimum_interval_seconds == 600
-    repository = dg.Definitions(
-        jobs=[index_minute_audit.daily_data_audit_index_minute_job, jobs.daily_data_audit_summary_job],
-        sensors=[sensor, jobs.daily_data_audit_summary_refresh_sensor],
-    ).get_repository_def()
+    repository = _summary_repo(index_minute_audit.daily_data_audit_index_minute_job, sensors=[sensor])
 
     def tick():
         return sensor.evaluate_tick(dg.build_sensor_context(instance=instance, repository_def=repository))

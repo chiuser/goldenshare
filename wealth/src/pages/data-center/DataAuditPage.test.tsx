@@ -79,6 +79,55 @@ describe("local data audit", () => {
     vi.useRealTimers();
   });
 
+  it("shows membership findings only on Silver and keeps the selected report for details", async () => {
+    // §24.1. One suspect and the extra control. Only the control has a name change.
+    const silver = { ...row("silver_dc_member", "complete", "updated"), layer: "silver", dataset_name: "东方财富板块成分" };
+    const raw = row("raw_tushare_dc_member", "complete", "updated");
+    const section = { business_date: DAY, previous_trade_date: "2026-11-19", observed_at: checked,
+      checked_at: checked, status: "review" as const, reason: "成分差异或板块统计仍待核实",
+      counts: { suspected: 1, planned: 2, compared: 2, failed: 0, unstarted: 0, changed: 1,
+        unresolved: 0, excess: 0, requests: 2, retries: 0 } };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...stockDay, rows: [raw, silver], dc_member_review: section });
+    const detail = vi.spyOn(dataAuditApi, "detail").mockResolvedValue({
+      ...stockDetail(1), scope: silver.scope, dataset_name: silver.dataset_name,
+      dc_member_review: { ...section, control: { available: true, local: { not_confirmed: 1, absent: 0 } },
+        difference_count: 1,
+        boards: [
+          { code: "BK1050.DC", name: "昨日涨停_含一字", category: "概念板块", status: "changed", reasons: [],
+            local_count: 1, reported: 1, source_count: 1, added: 0, removed: 0, renamed: 1, reason: null },
+          { code: "BK0001.DC", name: "空板块", category: "行业板块", status: "both_empty", reasons: ["empty"],
+            local_count: 0, reported: 0, source_count: 0, added: 0, removed: 0, renamed: 0, reason: null },
+        ],
+        samples: { excess: [], unstarted: [], differences: [{ code: "BK1050.DC", stock: "000001.SZ",
+          change: "renamed", local_name: "原名", source_name: "新名" }] },
+      },
+    });
+    render(<DataAuditPage />);
+    const table = within(await screen.findByRole("table"));
+    expect(table.getAllByText("成分复查 · 待核实")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "已确认齐备 2" })).toBeInTheDocument();
+    fireEvent.click(table.getByRole("button", { name: "查看东方财富板块成分" }));
+    const panel = within(await screen.findByRole("region", { name: "东方财富板块成分复查" }));
+    expect(panel.getByText(/对照板块 昨日涨停_含一字.*名称不同 原名 → 新名/)).toBeInTheDocument();
+    expect(panel.getByText(/本地名单中未确认封板 1 只/)).toBeInTheDocument();
+    fireEvent.click(panel.getByText(/逐板块核对结果/));
+    expect(panel.getByText(/两侧均为空/)).toBeVisible();
+    expect(detail).toHaveBeenCalledWith(DAY, "silver_dc_member", RUN, expect.any(AbortSignal));
+  });
+
+  it.each(["waiting", "checked", "incomplete"] as const)("keeps %s separate from delivery", async (status) => {
+    const label = { waiting: "等待复查", checked: "已复查", incomplete: "复查未完成" }[status];
+    const reason = status === "checked" ? "本地未发现疑点，未回源" : "未取得结果";
+    const counts = status === "checked" ? { suspected: 0, planned: 0, compared: 0, failed: 0, unstarted: 0,
+      changed: 0, unresolved: 0, excess: 0, requests: 0, retries: 0 } : null;
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [row("silver_dc_member", "complete", "updated")],
+      dc_member_review: { business_date: DAY, previous_trade_date: "2026-11-19", status, reason,
+        observed_at: checked, checked_at: null, counts } });
+    render(<DataAuditPage />);
+    expect(await screen.findByText(`成分复查 · ${label}`)).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+  });
+
   it("keeps historical revision counts off the daily metrics and shows each layer on the pinned version", async () => {
     const day = vi.spyOn(dataAuditApi, "day").mockResolvedValue(stockDay);
     const detail = vi.spyOn(dataAuditApi, "detail")

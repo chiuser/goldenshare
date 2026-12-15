@@ -59,9 +59,7 @@ def reports(case, automatic, monkeypatch):
     class Reports:
         def tick(self, day, cursor=None):
             Clock.at = datetime.combine(day, datetime.min.time(), SHANGHAI) + timedelta(hours=1)
-            repo = dg.Definitions(
-                jobs=[jobs.daily_data_audit_summary_job], sensors=[jobs.daily_data_audit_summary_refresh_sensor],
-            ).get_repository_def()
+            repo = evidence._summary_repo()
             context = dg.build_sensor_context(instance=instance, cursor=cursor, repository_def=repo)
             return jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(context)
 

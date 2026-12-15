@@ -5,9 +5,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.biz.schemas.wealth.data_center.dc_member_review import SUMMARY_FIELDS
 from src.biz.services.wealth.data_center.data_audit import DataAuditReader
 
 _STOCK_ADJ_FACTOR = {"raw_tushare_adj_factor", "silver_adj_factor"}
+_SECTIONS = ("board_review", "adj_factor_revision", "dc_member_review")
 
 
 class BoardConfirmRequest(BaseModel):
@@ -28,12 +30,14 @@ def build_data_audit_router(reader: DataAuditReader, get_current_user: Callable,
     @router.get("/days/{day}")
     def read_day(day: date, user=authenticated) -> dict:
         result = reader.read(day)
+        if "dc_member_review" in result:
+            result["dc_member_review"] = {key: result["dc_member_review"][key] for key in SUMMARY_FIELDS}
         return {
             **result,
             "can_operate": result["state"] == "ready" and user.is_admin,
             "rows": [
                 {
-                    **{key: value for key, value in row.items() if key not in ("board_review", "adj_factor_revision")},
+                    **{key: value for key, value in row.items() if key not in _SECTIONS},
                     "completeness": {
                         field: row["completeness"][field]
                         for field in ("status", "reason", "checked_at", "components")
@@ -50,7 +54,9 @@ def build_data_audit_router(reader: DataAuditReader, get_current_user: Callable,
             raise HTTPException(503, detail={"message": "暂时无法读取本机 DG 总结"})
         for row in result["rows"]:
             if row["scope"]["asset_key"] == asset_key:
-                detail = {key: value for key, value in row.items() if key not in ("board_review", "adj_factor_revision")}
+                detail = {key: value for key, value in row.items() if key not in _SECTIONS}
+                if asset_key == "silver_dc_member" and "dc_member_review" in result:
+                    detail["dc_member_review"] = result["dc_member_review"]
                 if asset_key in _STOCK_ADJ_FACTOR and "adj_factor_revision" in result:
                     detail["adj_factor_revision"] = result["adj_factor_revision"]
                 return detail

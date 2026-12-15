@@ -62,3 +62,6 @@
 .dc-revision-counts dt { font-size: 12px; color: var(--cs-color-text-secondary); }
 .dc-revision-counts dd { margin: var(--cs-space-8) 0 0; font-size: 15px; }
 .dc-revision ol { margin: var(--cs-space-12) 0 0; padding-left: var(--cs-space-20); line-height: 1.8; color: var(--cs-color-text-secondary); }
+
+.dc-member-boards { margin-top: var(--cs-space-16); }
+.dc-member-boards summary { cursor: pointer; color: var(--cs-color-info); }

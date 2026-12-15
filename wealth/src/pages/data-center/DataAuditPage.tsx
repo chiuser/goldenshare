@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   completenessLabels, dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, STOCK_ADJ_FACTOR, updateLabels,
-  type AuditDay, type AuditDetail, type AuditRevision, type AuditRow, type AuditSummaryRun, type UpdateStatus,
+  DC_MEMBER_SILVER, type AuditDay, type AuditDetail, type AuditRevision, type AuditRow, type AuditSummaryRun,
+  type MemberSummary, type UpdateStatus,
 } from "../../features/data-center/api/dataAuditApi";
 import { clientPolicy } from "../../features/data-center/api/clientPolicy";
 import { errorMessage } from "../../features/data-center/api/dataCenterApi";
 import { BoardAuditDialog } from "../../features/data-center/ui/BoardAuditDialog";
 import { RevisionDetails, RevisionSummary } from "../../features/data-center/ui/AdjFactorRevision";
+import { MemberReviewDetails, MemberReviewSummary } from "../../features/data-center/ui/MemberReview";
 import { Button, Empty, Field, Notice, Pagination, Panel } from "../../features/data-center/ui/primitives";
 import { DataCenterShell } from "./DataCenterShell";
 import "./data-audit-page.css";
@@ -230,7 +232,8 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
               <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>{matched.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((row) =>
               <Fragment key={row.scope.asset_key}>
-                <AuditTableRow row={row} revision={result.adj_factor_revision} onOpen={() => openDetails(row)} />
+                <AuditTableRow row={row} revision={result.adj_factor_revision} member={result.dc_member_review}
+                  onOpen={() => openDetails(row)} />
                 {row.completeness.components.filter((component) =>
                   component.name === "东方财富概念板块" && (!completeness || displayStatus(component) === completeness)).map((component) =>
                   <AuditTableRow key={component.name} row={row} component={component}
@@ -256,7 +259,8 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
   </DataCenterShell>;
 }
 
-function AuditTableRow({ row, component, revision, onOpen }: {
+function AuditTableRow({ row, component, revision, member, onOpen }: {
+  member?: MemberSummary;
   row: AuditRow; component?: AuditRow["completeness"]["components"][number]; revision?: AuditRevision; onOpen: () => void;
 }) {
   const status = component ?? row.completeness;
@@ -265,7 +269,8 @@ function AuditTableRow({ row, component, revision, onOpen }: {
   const label = displayStatus(status);
   return <tr>
     <td>{name}{!component && STOCK_ADJ_FACTOR.includes(row.scope.asset_key) &&
-      <RevisionSummary report={revision} />}</td>
+      <RevisionSummary report={revision} />}
+      {!component && row.scope.asset_key === DC_MEMBER_SILVER && member && <MemberReviewSummary report={member} />}</td>
     <td>{layers[row.layer] ?? row.layer}</td><td>{row.scope.frequency ?? "—"}</td>
     <td className="dc-audit-time">{row.scope.as_of_date ?? "—"}</td>
     <td><span className={`dc-audit-status ${row.update.status}`}>{updateLabels[row.update.status]}</span></td>
@@ -299,6 +304,8 @@ function Details({ day, assetKey, name, run, onClose, onBoardStandard }: {
     {error ? <Notice>{error}</Notice> : !detail ? <Empty title="正在读取审计详情…" /> : <>
       {STOCK_ADJ_FACTOR.includes(assetKey) && <RevisionDetails report={detail.adj_factor_revision}
         layer={layers[detail.layer]} timestamp={timestamp} runStatus={runStatusLabels} />}
+      {assetKey === DC_MEMBER_SILVER && detail.dc_member_review &&
+        <MemberReviewDetails report={detail.dc_member_review} timestamp={timestamp} />}
       <dl className="dc-audit-detail">
         <dt>更新状态</dt><dd>{updateLabels[detail.update.status]} · {detail.update.reason.message}</dd>
         <dt>齐备状态</dt><dd>{displayLabels[displayStatus(detail.completeness)]} · {detail.completeness.reason.message}</dd>

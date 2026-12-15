@@ -582,3 +582,53 @@ def test_stock_revision_legacy_invalid_and_unknown_are_distinct(audit_versions, 
     assert section["pending"][0]["count"] == 1
     versions[RUN]["schema_version"] = 2
     assert client.get(path).json()["state"] == "unavailable" and client.get(detail).status_code == 503
+
+def test_dc_member_review_scopes_counts_and_pins_silver_detail(audit_versions):
+    # §24 and test_daily_data_audit_dc_member. Preserve a failed board and one added stock.
+    client, versions, requests = audit_versions
+    original = versions[RUN]
+    for key in ("silver_dc_member", "raw_tushare_dc_member"):
+        original["rows"].append({**original["rows"][0], "scope": {"asset_key": key}, "dc_member_review": "private"})
+    path = f"{AUDIT}/days/{DAY}"
+    assert "dc_member_review" not in client.get(path).json()
+    requests.clear()
+    board = {
+        "code": "BK0001.DC", "name": "测试行业", "category": "行业板块", "reasons": ["shrunk"],
+        "reported": 2, "local_count": 2, "source_count": 3, "status": "changed",
+        "added": 1, "removed": 0, "renamed": 0, "source_rows": "private",
+    }
+    original["dc_member_review"] = {
+        "status": "incomplete", "business_date": DAY, "previous_trade_date": "2026-11-19",
+        "observed_at": original["observed_at"], "checked_at": original["generated_at"],
+        "reason": "部分板块核查失败", "review_version": "private", "input_versions": {"members": "private"},
+        "review_run_id": "private",
+        "counts": {"suspected": 1, "planned": 2, "compared": 1, "failed": 1, "unstarted": 0, "changed": 1,
+                   "unresolved": 0, "excess": 0, "requests": 2, "retries": 0, "internal": "private"},
+        "control": {"available": True, "local": {"not_confirmed": 0, "absent": 0, "raw": "private"}},
+        "boards": [{"code": "BK1050.DC", "name": "昨日涨停_含一字", "category": "概念板块", "local_count": 1,
+                    "reported": 1, "reasons": [], "status": "failed", "reason": "源端分页未完整返回"}, board],
+        "samples": {"excess": [], "unstarted": [], "differences": [
+            {"code": "BK0001.DC", "stock": "000001.SZ", "change": "added", "local_name": None,
+             "source_name": "一", "path": "private"},
+        ]},
+    }
+    result = client.get(path).json()
+    assert result["summary"] == original["summary"]
+    assert all("dc_member_review" not in row for row in result["rows"])
+    section = result["dc_member_review"]
+    assert set(section) == {"business_date", "previous_trade_date", "observed_at", "checked_at", "status", "reason", "counts"}
+    assert section["counts"]["failed"] == 1
+    versions[str(uuid4())] = {**original, "dc_member_review": {
+        "status": "waiting", "business_date": DAY, "reason": "等待复查", "observed_at": original["observed_at"],
+    }}
+    pinned = client.get(f"{path}/assets/silver_dc_member?summary_run_id={RUN}").json()
+    assert len(requests) == 4
+    detail = pinned["dc_member_review"]
+    assert detail["difference_count"] == 1 and detail["boards"][0]["source_count"] is None
+    assert detail["boards"][1]["added"] == 1 and detail["samples"]["differences"][0]["source_name"] == "一"
+    assert "private" not in json.dumps([result, pinned])
+    assert client.get(path).json()["dc_member_review"]["counts"] is None
+    for key in ("raw_tushare_dc_member", "silver_etf_daily"):
+        assert "dc_member_review" not in client.get(f"{path}/assets/{key}?summary_run_id={RUN}").json()
+    original["dc_member_review"]["business_date"] = "2026-11-19"
+    assert client.get(f"{path}/assets/silver_dc_member?summary_run_id={RUN}").status_code == 503

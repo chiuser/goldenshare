@@ -6,6 +6,7 @@ from time import monotonic
 import httpx
 
 from src.biz.schemas.wealth.data_center.adj_factor_revision import public_revision
+from src.biz.schemas.wealth.data_center.dc_member_review import public_member_review
 from src.biz.services.wealth.data_center.errors import DataCenterError
 from src.foundation.config.announcement_archive import DataCenterPolicy
 
@@ -184,6 +185,8 @@ class DataAuditReader:
             }
             if "adj_factor_revision" in summary:
                 result["adj_factor_revision"] = public_revision(summary["adj_factor_revision"], day)
+            if "dc_member_review" in summary:
+                result["dc_member_review"] = public_member_review(summary["dc_member_review"], day)
             return result
         except _DG_READ_ERRORS:
             return day_response(day, "unavailable")

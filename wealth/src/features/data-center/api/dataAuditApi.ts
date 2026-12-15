@@ -6,6 +6,7 @@ const assetPath = (day: string, key: string) => `${ROOT}/days/${day}/assets/${en
 
 export const DC_CLASSIFICATION_RAW = "raw_tushare_dc_index";
 export const DC_CLASSIFICATION_SILVER = "silver_dc_index";
+export const DC_MEMBER_SILVER = "silver_dc_member";
 export const STOCK_ADJ_FACTOR = ["raw_tushare_adj_factor", "silver_adj_factor"];
 
 export const completenessLabels = {
@@ -98,7 +99,31 @@ export type RevisionReport = {
 
 export type AuditRevision = RevisionReport | { status: "unavailable"; version?: never };
 
+type MemberCounts = Record<"suspected" | "planned" | "compared" | "failed" | "unstarted" | "changed" |
+  "unresolved" | "excess" | "requests" | "retries", number>;
+type SealComparison = { not_confirmed: number; absent: number };
+export type MemberSummary = {
+  business_date: string; previous_trade_date: string | null; observed_at: string; checked_at: string | null;
+  status: "waiting" | "incomplete" | "review" | "checked"; reason: string; counts: MemberCounts | null;
+};
+export type MemberReview = MemberSummary & {
+  control?: { available: boolean; local?: SealComparison; source?: SealComparison };
+  boards?: {
+    code: string; name: string; category: string; reasons: ("empty" | "too_few" | "missing_leader" | "shrunk")[];
+    local_count: number; reported: number | null; source_count: number | null;
+    status: "changed" | "both_empty" | "unresolved" | "same" | "failed"; reason: string | null;
+    added: number | null; removed: number | null; renamed: number | null;
+  }[];
+  difference_count?: number;
+  samples?: {
+    excess: string[]; unstarted: string[];
+    differences: { code: string; stock: string; change: "added" | "removed" | "renamed";
+      local_name: string | null; source_name: string | null }[];
+  };
+};
+
 export type AuditDetail = AuditRow & {
+  dc_member_review?: MemberReview;
   adj_factor_revision?: AuditRevision;
   version: {
     target_version: string | null;
@@ -117,6 +142,7 @@ export type AuditDetail = AuditRow & {
 };
 
 export type AuditDay = {
+  dc_member_review?: MemberSummary;
   adj_factor_revision?: AuditRevision;
   state: "ready" | "not_generated" | "unavailable";
   business_date: string;

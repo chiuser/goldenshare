@@ -9,6 +9,7 @@ from dagster._core.storage.tags import RUN_KEY_TAG
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from orchestrator.defs.daily_data_audit import dc_member_refresh, dc_member_review
 from orchestrator.defs.daily_data_audit.adj_factor_revision import (
     READ_ERRORS,
     CalendarGap,
@@ -87,6 +88,12 @@ from orchestrator.defs.run_contracts.run_keys import (
     build_asset_update_run_key,
     build_batch_id,
 )
+from orchestrator.defs.run_contracts.sensor_tags import (
+    SensorDomain,
+    SensorRole,
+    SensorTargetLayer,
+    build_sensor_tags,
+)
 
 
 class SummaryConfig(dg.Config):
@@ -96,6 +103,7 @@ class SummaryConfig(dg.Config):
     board_recheck_run_id: str | None = None
     use_board_history: bool = False
     revision_run_id: str | None = None
+    dc_member_review_refresh: bool = False
 
 
 STOCK_SNAPSHOT_INPUTS = {
@@ -171,7 +179,23 @@ def generate_data_audit_summary(
     context.instance.add_run_tags(context.run_id, {BUSINESS_DATE_TAG: day.isoformat()})
     previous = read_summary(context.instance, day) if (
         config.changed_asset_keys or config.use_board_history or config.revision_run_id
+        or config.dc_member_review_refresh
     ) else None
+
+    def publish(report):
+        report = dc_member_refresh.merge(context.instance, day, calendar, observed_at, report)
+        context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(report)})
+
+    if config.dc_member_review_refresh:
+        if (
+            not previous or not dc_member_refresh.enabled(day)
+            or config.changed_asset_keys or config.use_board_history
+            or config.board_confirmation_run_id is not None or config.board_recheck_run_id is not None
+            or config.revision_run_id is not None
+        ):
+            raise dg.Failure("单独刷新东方财富板块成分复查栏需要已启用的已有日报，不能混用其他刷新参数")
+        publish({**previous, "generated_at": datetime.now(SHANGHAI).isoformat()})
+        return
 
     def emit(report):
         section = revision_report(
@@ -182,8 +206,7 @@ def generate_data_audit_summary(
             config.revision_run_id not in section["evidence"]["runs"] or section["status"] == "unavailable"
         ):
             raise dg.Failure("无法核实该日报对应的股票复权因子复查运行")
-        report = {**report, "adj_factor_revision": section}
-        context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(report)})
+        publish({**report, "adj_factor_revision": section})
 
     if config.revision_run_id is not None:
         if (not previous or not config.revision_run_id or config.changed_asset_keys or config.use_board_history
@@ -407,8 +430,10 @@ def _request(
     *, board_confirmation_run_id: str | None = None,
     board_recheck_run_id: str | None = None,
     revision_run_id: str | None = None,
+    dc_member_review_refresh: bool = False,
 ) -> dg.RunRequest:
     return dg.RunRequest(
+        job_name=SUMMARY_JOB,
         run_key=build_asset_update_run_key(subject=SUMMARY_JOB, unit_id=run_key),
         tags={BUSINESS_DATE_TAG: day.isoformat()},
         run_config=dg.RunConfig(
@@ -419,6 +444,7 @@ def _request(
                     board_confirmation_run_id=board_confirmation_run_id,
                     board_recheck_run_id=board_recheck_run_id,
                     revision_run_id=revision_run_id,
+                    dc_member_review_refresh=dc_member_review_refresh,
                 )
             },
         ),
@@ -625,8 +651,29 @@ def _report_refresh_request(context, day, observed_at, only_keys=None, *, summar
     return _request(day, unit, sorted(changed))
 
 
+def _member_refresh(instance, requests, day, calendar, observed_at, report):
+    action = dc_member_refresh.next_action(instance, day, calendar, observed_at, report)
+    if isinstance(action, dg.RunRequest):
+        requests.append(action)
+    elif action and not any(r.tags[BUSINESS_DATE_TAG] == day.isoformat() for r in requests):
+        request = _request(day, action, dc_member_review_refresh=True)
+        existing = instance.get_runs(
+            filters=dg.RunsFilter(job_name=SUMMARY_JOB, tags={RUN_KEY_TAG: request.run_key}), limit=1,
+        )
+        if not existing:
+            requests.append(request)
+        elif existing[0].is_finished:
+            return f"{day} 东方财富板块成分复查尚未纳入日报，请核对并续办汇总 {existing[0].run_id}"
+    return None
+
+
 @dg.sensor(
-    job=daily_data_audit_summary_job,
+    jobs=[daily_data_audit_summary_job, dc_member_review.silver_dc_member_review_job],
+    tags=build_sensor_tags(
+        sensor_domain=SensorDomain.PLATFORM_OBSERVABILITY,
+        target_layer=SensorTargetLayer.PLATFORM,
+        role=SensorRole.ASSET_UPDATE,
+    ),
     minimum_interval_seconds=600,
     default_status=dg.DefaultSensorStatus.STOPPED,
 )
@@ -705,4 +752,11 @@ def daily_data_audit_summary_refresh_sensor(context: dg.SensorEvaluationContext)
         reason = str(error)
     except READ_ERRORS as error:
         reason = f"股票复权因子复查运行暂不可核实（{type(error).__name__}）"
+    if previous and reports.get(previous) and dc_member_refresh.enabled(previous):
+        try:
+            reason = _member_refresh(
+                context.instance, requests, previous, calendar, observed_at, reports[previous]
+            ) or reason
+        except READ_ERRORS as error:
+            reason = f"东方财富板块成分复查暂不可核实（{type(error).__name__}）"
     return dg.SensorResult(run_requests=requests, cursor=cursor, skip_reason=None if requests else reason)

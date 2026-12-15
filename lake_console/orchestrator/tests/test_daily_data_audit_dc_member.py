@@ -13,8 +13,12 @@ import pytest
 from orchestrator.defs import paths
 from orchestrator.defs.bootstrap import dc_member_history_repair as repair
 from orchestrator.defs.checks import dc_board_silver_checks as checks
-from orchestrator.defs.daily_data_audit import board_jobs, jobs
+from orchestrator.defs.daily_data_audit import board_jobs, dc_index_review, jobs
+from orchestrator.defs.daily_data_audit import dc_member_refresh as refresh
 from orchestrator.defs.daily_data_audit import dc_member_review as review
+from orchestrator.defs.daily_data_audit.alert_candidates import (
+    select_daily_audit_alerts,
+)
 from orchestrator.defs.resources import LakeRootResource
 from orchestrator.tushare_download.download_errors import (
     DownloadError,
@@ -22,7 +26,7 @@ from orchestrator.tushare_download.download_errors import (
 )
 from orchestrator.tushare_download.download_models import AttemptFailure
 from tests.test_daily_data_audit_dc_index import _use_source
-from tests.test_daily_data_audit_evidence import _materialize
+from tests.test_daily_data_audit_evidence import _materialize, _summary_repo
 from tests.test_dc_board_checks import _MemoryDuckDB
 
 DAY = date(2026, 12, 14)
@@ -674,22 +678,251 @@ def test_merged_evidence_rejects_unbound_or_missing_check(published):
         review.review_inputs(instance, DAY, PREV, datetime.now(review.SHANGHAI))
 
 
-def test_independent_job_is_not_automated():
-    defs = dg.Definitions(
-        jobs=[review.silver_dc_member_review_job],
-        resources={
-            "lake_root": LakeRootResource(root_path="/unused"),
-            "duckdb": _MemoryDuckDB(),
-        },
-    )
-    dg.Definitions.validate_loadable(defs)
-    job = defs.resolve_job_def("silver_dc_member_review_job")
+def test_only_refresh_sensor_targets_both_jobs_and_cutover_is_disabled(monkeypatch):
+    from orchestrator.definitions import defs
+
+    monkeypatch.delenv("DAGSTER_HOME", raising=False)
+    monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
+    project = defs()
+    dg.Definitions.validate_loadable(project)
+    repo = project.get_repository_def()
+    job = project.resolve_job_def("silver_dc_member_review_job")
     assert job.graph.node_names() == ["review_dc_member"]
     assert (
         jobs.daily_data_audit_summary_schedule.job_name
         == "daily_data_audit_summary_job"
     )
-    assert (
-        jobs.daily_data_audit_summary_refresh_sensor.job_name
-        == "daily_data_audit_summary_job"
+    sensor = repo.get_sensor_def("daily_data_audit_summary_refresh_sensor")
+    assert {t.job_name for t in sensor.targets} == {"daily_data_audit_summary_job", "silver_dc_member_review_job"}
+    assert sensor.minimum_interval_seconds == 600
+    assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
+    assert sensor.tags == {
+        "goldenshare/sensor_domain": "platform_observability",
+        "goldenshare/sensor_target_layer": "platform",
+        "goldenshare/sensor_role": "asset_update",
+    }
+    assert not jobs.dc_member_refresh.enabled(DAY)
+    assert jobs._request(DAY, D).job_name == "daily_data_audit_summary_job"
+
+def _audit_calendar():
+    # Previous open day is Friday. The synthetic calendar is complete over the window.
+    return {DAY + timedelta(days=i): (DAY + timedelta(days=i)).weekday() < 5
+            for i in range(-50, 20)}
+
+
+def _summary(instance, **options):
+    config = jobs.SummaryConfig(business_date=D, **options)
+    result = jobs.daily_data_audit_summary_job.execute_in_process(
+        instance=instance,
+        run_config=dg.RunConfig(ops={"generate_data_audit_summary": config}),
     )
+    assert result.success
+    return jobs.read_summary(instance, DAY)
+
+
+def _later(instance, report, calendar):
+    return refresh.next_action(instance, DAY, calendar, datetime.now(review.SHANGHAI), report)
+
+
+def test_two_target_sensor_summary_and_previous_partition_only(
+    published, tmp_path, files, monkeypatch
+):
+    instance, version = published
+    calendar = _audit_calendar()
+    monkeypatch.setattr(refresh, "FIRST_DAY", DAY)
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    monkeypatch.setattr(dc_index_review, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    monkeypatch.setattr(jobs, "read_calendar", lambda root, day: calendar)
+    calls = _use_source(monkeypatch, lambda req, attempt: [_row(dict(req.params)["ts_code"])])
+    report = _summary(instance)
+    waiting = report["dc_member_review"]
+    assert waiting["status"] == "waiting" and waiting["review_version"] == version
+    assert not calls
+    repo = _summary_repo()
+
+    def tick():
+        with monkeypatch.context() as m:
+            # Select the fixture's business day independently of the test runner's date.
+            # Keep the actual event timestamps for changes after the first summary.
+            refresh_dates = jobs.audit_refresh_dates
+            def calendar_for_tick(root, today):
+                yesterday = today - timedelta(days=1)
+                return {yesterday: False, **calendar}
+
+            m.setattr(jobs, "read_calendar", calendar_for_tick)
+            m.setattr(jobs, "audit_refresh_dates", lambda today, cal: refresh_dates(DAY + timedelta(days=1), cal))
+            # Exercise real dispatch, suppress unrelated fixture asset lateness.
+            m.setattr(jobs, "_report_refresh_request", lambda *args, **kwargs: None)
+            m.setattr(jobs, "next_revision", lambda *args: None)
+            ctx = dg.build_sensor_context(instance=instance, repository_def=repo)
+            return jobs.daily_data_audit_summary_refresh_sensor.evaluate_tick(ctx)
+
+    request, = tick().run_requests
+    assert request.job_name == "silver_dc_member_review_job"
+    assert request.run_key == f"silver_dc_member_review_job:{D}:{version}"
+    assert request.tags["audit/business_date"] == D
+    assert request.tags["audit/review_version"] == version
+    result = review.silver_dc_member_review_job.execute_in_process(
+        instance=instance, run_config=request.run_config, tags=request.tags,
+        resources={"lake_root": LakeRootResource(root_path=str(tmp_path)), "duckdb": _MemoryDuckDB()},
+    )
+    assert result.success and len(calls) == 5
+    update, = tick().run_requests
+    assert update.job_name == "daily_data_audit_summary_job"
+    assert update.run_config["ops"]["generate_data_audit_summary"]["config"]["dc_member_review_refresh"]
+    assert result.run_id in update.run_key and update.run_key != request.run_key
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "revision_report", lambda *a, **kw: pytest.fail("unrelated revision"))
+        jobs.daily_data_audit_summary_job.execute_in_process(
+            instance=instance, run_config=update.run_config, tags=update.tags
+        )
+    merged = jobs.read_summary(instance, DAY)
+    section = merged["dc_member_review"]
+    assert section["review_run_id"] == result.run_id
+    assert section["status"] == "review" and section["counts"]["compared"] == 5
+    assert section["counts"]["suspected"] == 4
+    assert {k: v for k, v in report.items() if k not in ("dc_member_review", "generated_at")} == {
+        k: v for k, v in merged.items() if k not in ("dc_member_review", "generated_at")
+    }
+    assert select_daily_audit_alerts(merged, calendar) == select_daily_audit_alerts(report, calendar)
+    with monkeypatch.context() as m:
+        m.setattr(review, "review_inputs", lambda *a: pytest.fail("unexpected full input query"))
+        m.setattr(refresh, "_output", lambda *a: pytest.fail("unexpected output read"))
+        assert not tick().run_requests
+
+    # A concurrent older summary can obscure the result. Re-merge, never download again.
+    assert result.run_id in _later(instance, report, calendar)
+    other = _summary(instance, changed_asset_keys=["silver_stock_daily"])
+    assert other["dc_member_review"]["review_run_id"] == result.run_id
+    with monkeypatch.context() as m:
+        # Other refreshes deliver their own section. They still go through the
+        # common, real merge with the exact membership review run.
+        m.setattr(jobs, "revision_report", lambda *a, **kw: {
+            "status": "complete", "evidence": {"runs": ["revision"]},
+        })
+        revised = _summary(instance, revision_run_id="revision")
+        assert revised["dc_member_review"]["review_run_id"] == result.run_id
+        m.setattr(jobs, "_refresh_board_summary", lambda *a: {
+            **revised, "board_standard_version": "new-standard",
+        })
+        classified = _summary(instance, changed_asset_keys=["raw_tushare_dc_index"],
+                              board_confirmation_run_id="new-standard")
+        assert classified["dc_member_review"]["review_run_id"] == result.run_id
+        assert classified["board_standard_version"] == "new-standard"
+        minute = _summary(instance, changed_asset_keys=[min(jobs.INDEX_MINUTE_ASSETS)])
+        assert minute["dc_member_review"]["review_run_id"] == result.run_id
+
+    def publish_previous(identity):
+        _materialize(
+            instance, key="silver_dc_member", partition=P,
+            checks=[("silver_dc_member_core_check", True)],
+            check_metadata={"goldenshare/audit_file_version": identity},
+        )
+
+    publish_previous(_identity(files["previous_members"]))
+    assert result.run_id in _later(instance, minute, calendar)
+    same = _summary(instance, dc_member_review_refresh=True)
+    assert _later(instance, same, calendar) is None
+    publish_previous("previous-only-change")
+    assert isinstance(_later(instance, same, calendar), str)
+    replaced = _summary(instance, dc_member_review_refresh=True)
+    assert replaced["dc_member_review"]["status"] == "waiting"
+    assert "boards" not in replaced["dc_member_review"]
+    new = _later(instance, replaced, calendar)
+    assert new.job_name == request.job_name and new.run_key != request.run_key
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("status", ["FAILURE", "CANCELED", "SUCCESS", "STARTED"])
+def test_no_resubmission_or_reuse_after_failed_incomplete_or_running_review(monkeypatch, status):
+    def get_runs(*, filters, limit):
+        assert limit == 1 and filters.job_name == "silver_dc_member_review_job"
+        return [SimpleNamespace(run_id="later", is_finished=status != "STARTED",
+                                status=dg.DagsterRunStatus[status])]
+
+    def output(run_id, *, of_type, limit):
+        assert run_id == "later" and limit == 1 and of_type == dg.DagsterEventType.STEP_OUTPUT
+        return SimpleNamespace(records=[])
+
+    instance = SimpleNamespace(get_runs=get_runs, get_records_for_run=output)
+    monkeypatch.setattr(refresh, "FIRST_DAY", DAY)
+    monkeypatch.setattr(review, "review_inputs", lambda *args: ("v2", {}))
+    calendar = _audit_calendar()
+    seen = datetime.now(review.SHANGHAI)
+    prior = {"generated_at": "t", "dc_member_review": {"status": "waiting", "reason": "旧版"}}
+    action = _later(instance, prior, calendar)
+    assert isinstance(action, str) and "later" in action
+    data = refresh.merge(instance, DAY, calendar, seen, prior)
+    current = data["dc_member_review"]
+    assert current["status"] == ("waiting" if status == "STARTED" else "incomplete")
+    assert current["review_run_id"] == "later" and "counts" not in current
+    monkeypatch.setattr(refresh, "_inputs_changed", lambda *args: {})
+    assert _later(instance, data, calendar) is None
+
+
+def test_missing_input_waits_without_repeat_or_touching_unrelated_requests(monkeypatch):
+    def unavailable(*args):
+        raise ValueError("复查输入缺少文件版本 previous_members")
+
+    monkeypatch.setattr(review, "review_inputs", unavailable)
+    calendar = _audit_calendar()
+    now = datetime.now(review.SHANGHAI)
+    first = {"generated_at": "t"}
+    assert refresh.merge(None, DAY, calendar, now, first) is first
+    monkeypatch.setattr(refresh, "FIRST_DAY", DAY)
+    report = refresh.merge(None, DAY, calendar, now, first)
+    assert report["dc_member_review"]["status"] == "waiting"
+    assert _later(None, report, calendar) is None
+    existing = [jobs._request(DAY, "other", ["silver_stock_daily"])]
+    assert jobs._member_refresh(None, existing, DAY, calendar, now, first) is None
+    assert len(existing) == 1
+
+@pytest.mark.parametrize("field", ["business_date", "previous_trade_date", "review_version", "review_run_id"])
+def test_wrong_output_binding_cannot_be_reused(field):
+    section = {"business_date": D, "previous_trade_date": P, "review_version": "current",
+               "review_run_id": "current-run", "observed_at": "now"}
+    old = {**section, "status": "checked", field: "different", "counts": {"requests": 1},
+           "boards": [{"code": BOARD}]}
+    output = SimpleNamespace(metadata={"dc_member_review": dg.MetadataValue.json(old)})
+    event = SimpleNamespace(step_output_data=output)
+    record = SimpleNamespace(event_log_entry=SimpleNamespace(dagster_event=event))
+    instance = SimpleNamespace(get_records_for_run=lambda *a, **kw: SimpleNamespace(records=[record]))
+    merged = refresh._output(instance, "current-run", section)
+    assert merged["status"] == "incomplete" and "boards" not in merged
+
+
+def test_standalone_refresh_requires_a_report_and_no_other_intent(monkeypatch):
+    monkeypatch.setattr(refresh, "FIRST_DAY", DAY)
+    monkeypatch.setattr(jobs, "read_calendar", lambda *a: _audit_calendar())
+    context = SimpleNamespace(instance=SimpleNamespace(add_run_tags=lambda *a: None), run_id="isolated")
+    for previous, extra in [(None, {}), ({"rows": []}, {"changed_asset_keys": ["silver_stock_daily"]}),
+                            ({"rows": []}, {"revision_run_id": "revision"})]:
+        monkeypatch.setattr(jobs, "read_summary", lambda *a, saved=previous: saved)
+        config = jobs.SummaryConfig(business_date=D, dc_member_review_refresh=True, **extra)
+        with pytest.raises(dg.Failure, match="单独刷新东方财富板块成分"):
+            jobs.generate_data_audit_summary.compute_fn.decorated_fn(context, config)
+
+
+def test_completed_refresh_key_never_triggers_second_automatic_attempt(monkeypatch):
+    monkeypatch.setattr(refresh, "next_action", lambda *a: "same-unit")
+    requests = []
+    def get_runs(*, filters, limit):
+        assert limit == 1 and filters.job_name == "daily_data_audit_summary_job"
+        assert filters.tags == {"dagster/run_key": "daily_data_audit_summary_job:same-unit"}
+        return [SimpleNamespace(is_finished=True, run_id="failed-summary")]
+
+    reason = jobs._member_refresh(SimpleNamespace(get_runs=get_runs), requests, DAY, {}, None, {})
+    assert not requests and "failed-summary" in reason
+
+
+def test_transient_evidence_error_does_not_publish_old_success(monkeypatch):
+    def unreadable(*args):
+        raise OSError("private path")
+
+    monkeypatch.setattr(refresh, "FIRST_DAY", DAY)
+    monkeypatch.setattr(review, "review_inputs", unreadable)
+    report = {"rows": [], "dc_member_review": {"status": "checked", "boards": ["old"]}}
+    updated = refresh.merge(None, DAY, _audit_calendar(), datetime.now(review.SHANGHAI), report)
+    assert updated["rows"] == []
+    assert updated["dc_member_review"]["status"] == "waiting"
+    assert "old" not in str(updated) and "private" not in str(updated)
