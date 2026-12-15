@@ -118,8 +118,19 @@ def source_events(instance, day, versions, inputs=None):
     return {a: live[a, day].materialization.storage_id for a in versions}
 
 
-def prepare(lab, instance, day=DAY, *, stale=True, changed=True, covered_one=False):
+def prepare(
+    lab,
+    instance,
+    day=DAY,
+    *,
+    stale=True,
+    changed=True,
+    covered_one=False,
+    prior_freq=None,
+):
     target = seed(lab, day, stale=stale)
+    if prior_freq:
+        prior_rows = _minute_versions(lab, day, prior_freq)
     instance.add_dynamic_partitions(
         history.cn_a_stock_mins_silver_trade_days.name, [day]
     )
@@ -214,7 +225,7 @@ def prepare(lab, instance, day=DAY, *, stale=True, changed=True, covered_one=Fal
                 "daily_id": 123,
                 "layer": "silver",
                 "freq": freq,
-                "rows": 2,
+                "rows": prior_rows if freq == prior_freq else 2,
                 "coverage": {"actual_code_count": 1},
                 "checks": dict.fromkeys(checks, 0),
             },
@@ -947,3 +958,264 @@ def test_january_example_preserves_independent_day_rounding(lab):
         "11428087.55",
         "146157162.67",
     ]
+
+
+def _minute_versions(lab, day, freq, code=None):
+    # Projection used by v1. One complete session before, two stocks after.
+    from orchestrator.defs.bootstrap.stk_mins_gap_recovery_source import expected_clocks
+
+    clocks = sorted(expected_clocks(freq))
+    codes = ["600001.SH"] + ([code] if code else [])
+    values = ",".join(f"('{c}',TIMESTAMP '{day} {t}')" for c in codes for t in clocks)
+    fixtures.write(
+        lab.db,
+        paths.silver_stk_mins_path(lab.root, freq, day),
+        f"""
+        SELECT ts_code, {freq}::INTEGER freq, DATE '{day}' trade_date, trade_time,
+               100::DOUBLE vol, 1000::DOUBLE amount
+        FROM (VALUES {values}) b(ts_code,trade_time)""",
+    )
+    return len(codes) * len(clocks)
+
+
+def _corrected_input(lab, instance, monkeypatch, day, code, freq, added):
+    # Mirror correction.prepare and bind_silver, then use the real correction.register
+    # against local_temp. Only the four minute check calculations are stand-ins.
+    from orchestrator.defs.bootstrap import (
+        stock_daily_downstream_correction as correction,
+    )
+
+    sha, _ = prepare(lab, instance, day, stale=False, changed=False, prior_freq=freq)
+    parent, _, entries = history.open_month(
+        lab.root, lab.staging, "isolated", [day], sha
+    )
+    root = parent.directory / day
+    asset = f"silver_stk_mins_{freq}m"
+    old_folder = root / "minutes" / str(freq) / "seed" / "silver"
+    old = work.read_json(old_folder / "file.json")
+    previous = work.read_json(old_folder / "events.json")["current"]
+    prior = {
+        asset: {
+            "id": previous,
+            "target": old["target"],
+            "version": old["after"],
+            "receipt": work.digest(old),
+        }
+    }
+    request = {
+        "day": day,
+        "code": code,
+        "freq": freq,
+        "entry": work.digest(entries[day]),
+        "pages": [],
+    }
+    scope = work.digest([request, prior])
+    folder = root / "correction" / scope / str(freq) / "response" / "silver"
+    count = _minute_versions(lab, day, freq, code)
+    assert old["result"]["rows"] == added and count == 2 * added
+    path = paths.silver_stk_mins_path(lab.root, freq, day)
+    inputs = {events.ASSET: turnover.minutes.version_string(entries[day]["version"])}
+    for rf in {1, freq}:
+        raw = paths.raw_stk_mins_path(lab.root, rf, day)
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_bytes(b"identity only")
+        inputs[f"raw_stk_mins_{rf}m"] = turnover.minutes.version_string(
+            work.files.required_version(raw)
+        )
+    state = dict(
+        old,
+        before=old["after"],
+        after=work.files.required_version(path),
+        sha256=work.io._digest(path),
+        result=dict(
+            old["result"],
+            input=scope,
+            rows=count,
+            coverage={"actual_code_count": 2},
+            audit_input_versions=inputs,
+        ),
+    )
+    work.checkpoint(folder / "file.json", state)
+    plan = {
+        "folder": str(folder),
+        "sha": state["sha256"],
+        "rows": count,
+        "bytes": state["after"][2],
+    }
+    review = {
+        "request": request,
+        "prior": prior,
+        "scope": scope,
+        "delta": {"raw": added, "silver": added},
+        "assets": {asset: plan},
+        "source": None,
+    }
+    work.checkpoint(root / "correction" / "review.json", review)
+    partitions = history.cn_a_stock_mins_silver_trade_days
+
+    @dg.asset(name=asset, partitions_def=partitions)
+    def silver():
+        pytest.fail("only checks may run")
+
+    def check(name):
+        @dg.asset_check(
+            asset=silver, name=name, partitions_def=partitions, blocking=True
+        )
+        def attest():
+            return dg.AssetCheckResult(passed=True)
+
+        return attest
+
+    job = dg.define_asset_job(
+        "verify_corrected_source",
+        selection=dg.AssetSelection.checks_for_assets(silver),
+        partitions_def=partitions,
+        config=dg.PartitionedConfig(
+            partitions_def=partitions, run_config_for_partition_key_fn=lambda _: {}
+        ),
+    )
+    defs = dg.Definitions(
+        assets=[silver],
+        asset_checks=[check(n) for n in history.SILVER[asset]],
+        jobs=[job],
+    )
+    monkeypatch.setattr(
+        correction, "check_job", lambda a: defs.resolve_job_def(job.name)
+    )
+    proof = correction.register(
+        instance, parent, day, asset, folder, state, previous, noop
+    )
+    assert proof["current"] != previous and len(proof["check_ids"]) == 4
+    return sha, asset, folder, proof
+
+
+@pytest.mark.parametrize(
+    "day,code,freq,added",
+    [("2017-11-27", "300727.SZ", 60, 5), ("2021-08-23", "001212.SZ", 1, 241)],
+)
+def test_corrected_turnover_sources(lab, instance, monkeypatch, day, code, freq, added):
+    sha, asset, folder, proof = _corrected_input(
+        lab, instance, monkeypatch, day, code, freq, added
+    )
+
+    def job():
+        return repair(lab, instance, sha, day)
+
+    h = job()
+    old = (
+        h.parent.directory
+        / day
+        / "minutes"
+        / str(freq)
+        / "seed"
+        / "silver"
+        / "file.json"
+    )
+    before = old.read_bytes()
+    pre = h.execute("candidate")
+    assert not pre["preview"]["pending"]
+    src = pre["preview"]["items"][day]["source"]
+    assert src["ids"][asset] == proof["current"] and len(src["ids"]) == 5
+    assert src["counts"][str(freq)] == [2 * added, 2]
+    assert (
+        pre["budget"]["silver_files"] == 5
+        and pre["budget"]["silver_rows"] == 2 * added + 8
+    )
+    h.execute("candidate", pre["confirmation"])
+    assert job().execute("candidate")["budget"]["silver_files"] == 0
+    pub = job()
+    preview = pub.execute("publish")
+    change = preview["preview"]["items"][day]
+    assert change["changed"] == [freq]
+    assert change["summary"][str(freq)]["total_amount"] == ["2.01", str(2 * added)]
+    pub.execute("publish", preview["confirmation"])
+    reg = job()
+    assert reg.execute("register")["events"] == 2
+    apply_stage(reg, "register")
+    assert job().execute("register")["events"] == 0
+    assert history.summary(h.batch, sha)[day]["state"] == "verified"
+    mat = delivery.scoped_evidence(instance, {day: history.CHECKS})[
+        history.ASSET, day
+    ].materialization
+    assert (
+        events.metadata(mat.asset_materialization)["source_materializations"]
+        == src["ids"]
+    )
+    assert old.read_bytes() == before
+    assert work.read_json(folder / "events.json") == proof
+
+
+def test_correction_conflicts_do_not_start_calculation(lab, instance, monkeypatch):
+    day = "2017-11-27"
+    sha, asset, folder, proof = _corrected_input(
+        lab, instance, monkeypatch, day, "300727.SZ", 60, 5
+    )
+    h = repair(lab, instance, sha, day)
+    base = h.parent.directory / day
+    review = base / "correction" / "review.json"
+    event = folder / "events.json"
+    state = folder / "file.json"
+    old = base / "minutes" / "60" / "seed" / "silver" / "events.json"
+    before = paths.gold_wealth_market_turnover_path(lab.root, day).read_bytes()
+
+    def blocked():
+        out = repair(lab, instance, sha, day).execute("candidate")
+        assert day in out["preview"]["pending"] and not out["preview"]["items"]
+        assert out["budget"]["silver_files"] == 0 and not h.folder(day).exists()
+
+    def spoil(p, keys, bad):
+        original = work.read_json(p)
+        value = work.read_json(p)
+        target = value
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = bad
+        if p == review and keys[0] in ("request", "prior"):
+            value["scope"] = work.digest([value["request"], value["prior"]])
+        work.checkpoint(p, value)
+        blocked()
+        work.checkpoint(p, original)
+
+    for field, bad in [
+        ("code", "001212.SZ"),
+        ("freq", 1),
+        ("entry", "unrelated"),
+        ("day", "2017-11-28"),
+    ]:
+        spoil(review, ("request", field), bad)
+    spoil(review, ("scope",), "unapproved")
+    spoil(review, ("prior", asset, "id"), proof["current"])
+    spoil(review, ("assets", asset, "sha"), "changed")
+    spoil(review, ("assets", asset, "folder"), str(base))
+    spoil(review, ("delta", "silver"), 4)
+    spoil(state, ("before",), [])
+    spoil(state, ("result", "rows"), 5)
+    spoil(old, ("verified",), False)
+    for field, bad in [
+        ("previous", 0),
+        ("current", proof["previous"]),
+        ("receipt", "wrong"),
+        ("verified", False),
+        ("check_ids", {}),
+        ("run", "another-run"),
+    ]:
+        spoil(event, (field,), bad)
+    event.unlink()
+    blocked()
+    work.checkpoint(event, proof)
+    assert not repair(lab, instance, sha, day).execute("candidate")["preview"][
+        "pending"
+    ]
+    instance.report_runless_asset_event(
+        dg.AssetMaterialization(asset_key=dg.AssetKey(asset), partition=day)
+    )
+    blocked()
+    assert before == paths.gold_wealth_market_turnover_path(lab.root, day).read_bytes()
+
+
+def test_other_day_does_not_accept_correction(lab, instance, monkeypatch):
+    day = "2017-11-28"
+    sha, _, _, _ = _corrected_input(lab, instance, monkeypatch, day, "300727.SZ", 60, 5)
+    p = repair(lab, instance, sha, day).execute("candidate")
+    assert "版本" in p["preview"]["pending"][day]
+    assert not p["preview"]["items"] and not p["budget"]["silver_files"]

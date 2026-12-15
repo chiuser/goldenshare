@@ -53,6 +53,102 @@ def open_month(root, staging, storage, dates, plan):
     return parent, replace(parent, operation=f"early-turnover-{month}"), entries
 
 
+# Only these two corrections were delivered after the original monthly receipts.
+CORRECTED_SILVER = {
+    ("2017-11-27", 60): ("300727.SZ", 5),
+    ("2021-08-23", 1): ("001212.SZ", 241),
+}
+
+
+def _corrected_silver(parent, day, freq, entry, pointer, live):
+    """Bind the approved correction to its original receipt and current check run."""
+    code, added = CORRECTED_SILVER[day, freq]
+    asset = f"silver_stk_mins_{freq}m"
+    base = parent.directory / day
+    root = base / "correction"
+    review = work.read_json(root / "review.json")
+    request, prior = review["request"], review["prior"]
+    scope = work.digest([request, prior])
+    if (
+        (request["day"], request["code"], request["freq"]) != (day, code, freq)
+        or request["entry"] != work.digest(entry)
+        or review["scope"] != scope
+        or review["delta"]["silver"] != added
+        or asset not in prior
+        or asset not in review["assets"]
+    ):
+        raise ValueError(f"{day} 分钟更正清单与批准范围不符")
+
+    original = base / "minutes" / str(freq) / pointer["input"] / "silver"
+    old = work.read_json(original / "file.json")
+    previous = work.read_json(original / "events.json")
+    path = str(paths.silver_stk_mins_path(parent.lake, freq, day))
+    receipt = work.digest(old)
+    if (
+        old["target"] != path
+        or old["status"] != "promoted"
+        or old["result"]["input"] != pointer["digest"]
+        or not previous.get("verified")
+        or previous["missing"]
+        or previous["receipt"] != receipt
+        or prior[asset]
+        != {
+            "id": previous["current"],
+            "target": path,
+            "version": old["after"],
+            "receipt": receipt,
+        }
+    ):
+        raise ValueError(f"{day} 更正前的分钟发布依据不符")
+
+    plan = review["assets"][asset]
+    folder = Path(plan["folder"])
+    if folder.name != "silver" or folder.parent.parent != root / scope / str(freq):
+        raise ValueError(f"{day} 分钟更正回执目录不符")
+    state = work.read_json(folder / "file.json")
+    event = work.read_json(folder / "events.json")
+    data = state["result"]
+    names = SILVER[asset]
+    if (
+        state["status"] != "promoted"
+        or state["target"] != path
+        or state["before"] != old["after"]
+        or state["sha256"] != plan["sha"]
+        or data["input"] != scope
+        or data["daily_id"] != entry["daily_id"]
+        or data["layer"] != "silver"
+        or data["freq"] != freq
+        or data["checks"] != dict.fromkeys(names, 0)
+        or data["rows"] != old["result"]["rows"] + added
+        or data["rows"] != plan["rows"]
+        or not event.get("verified")
+        or event["previous"] != previous["current"]
+        or event["current"] == event["previous"]
+        or event["receipt"] != work.digest(state)
+    ):
+        raise ValueError(f"{day} 分钟更正文件与回执不符")
+
+    bundle = live[asset, day]
+    if (
+        not bundle.materialization
+        or events.materialization_id(bundle) != event["current"]
+        or events.metadata(bundle.materialization.asset_materialization).get(
+            "history_receipt"
+        )
+        != event["receipt"]
+        or not event.get("run")
+        or set(event.get("check_ids", {})) != set(names)
+        or any(
+            n not in bundle.checks
+            or bundle.checks[n].id != event["check_ids"].get(n)
+            or bundle.checks[n].run_id != event["run"]
+            for n in names
+        )
+    ):
+        raise ValueError(f"{day} 分钟更正物化或检查运行不符")
+    return state["after"], [data["rows"], data["coverage"]["actual_code_count"]]
+
+
 def _silver_source(parent, day, entry, live):
     pointers, same = {}, {}
     changed = False
@@ -68,7 +164,11 @@ def _silver_source(parent, day, entry, live):
             or result["status"] not in ("candidate", "covered")
         ):
             raise ValueError(f"{day} {f} 分钟未完成")
-        if "silver" not in result["candidates"]:
+        if (day, f) in CORRECTED_SILVER:
+            # Reuse _inputs' existing-file checks for the corrected Silver and its Raw inputs.
+            same[f] = _corrected_silver(parent, day, f, entry, pointer, live)
+            changed = True
+        elif "silver" not in result["candidates"]:
             path = str(paths.silver_stk_mins_path(parent.lake, f, day))
             same[f] = (result["versions"][path], result["unchanged_counts"])
         else:

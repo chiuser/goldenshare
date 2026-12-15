@@ -2,9 +2,9 @@
 
 <a id="early-turnover"></a>
 
-## 2026-12-15 P1 早期市场分时成交额修复方案（1,913 日已验收，2 日待处理）
+## 2026-12-15 P1 早期市场分时成交额修复方案（95 个月的 1,915 日全部通过）
 
-目标是让早期 DG 市场分时成交额与已发布的股票分钟行情一致。重载后按批准范围先验收 2014-01-02，再完成当月其余 20 日，详见[首月验收和耗时](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-january)。后续 94 个月的 1,894 日中，1,892 日已发布并登记。2017-11-27 与 2021-08-23 的分钟行情在原月交付后另有更正，旧回执与现文件不一致，未替换两日的成交额文件，详见[批次结果和剩余两日](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-remaining)。股票日线及其下游已完成部分以[原专项验收记录](dagster-stock-daily-migration-low-level-design.html#last-four-evidence)为准。
+目标是让早期 DG 市场分时成交额与已发布的股票分钟行情一致。[首月 21 日](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-january)和[后续 94 个月中的 1,892 日](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-remaining)先后通过。2017-11-27 与 2021-08-23 的股票分钟行情在原月交付后另有更正，原月回执与当前文件不一致。核实更正回执后，[这两日也已发布并登记](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-corrected)。P1 清单没有待处理日期。股票日线及其下游已完成部分以[原专项验收记录](dagster-stock-daily-migration-low-level-design.html#last-four-evidence)为准。
 
 ### 为什么单独处理
 
@@ -28,6 +28,8 @@
 5. 不取外源，不重跑股票日线、股票分钟行情、市场宽度、收益率分布、资金流或 ClickHouse。不改三股冻结、历史事件和调度。日更作业会选择生产同步资产，禁止用于本次修复。
 
 ### 验收与授权
+
+2026-12-15 管理员批准单独处理第 11.2 节两日。只对 2017-11-27 的 300727.SZ 60 分钟和 2021-08-23 的 001212.SZ 一分钟识别已交付的更正回执。先证明更正承接原月交付，且当前文件、物化和四项检查一致，再使用当日五频股票分钟行情修复市场分时成交额。按[实施设计第 12 节](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover-corrected)依次完成隔离验收、单日预览、候选、发布、事件登记及读回。其余 1,913 日直接复用第 10、11 节验收结果，不更改上游、不重新取源或启动生产同步。
 
 重载后先做只读预览，报告实际日期、文件大小、登记冲突及自动触发风险。读取整个历史范围、生成候选、正式发布和追加事件按各自范围明确批准。用已验收、等价、无影响、待处理四类日期核销原清单。存在未决日就列明日期和原因，不宣称全段修复完成。详见[早期成交额 LLD 和隔离验收记录](dagster-gold-wealth-market-turnover-dataset-low-level-design.md#early-turnover)。
 
