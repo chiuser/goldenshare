@@ -10,21 +10,21 @@ from sqlalchemy.exc import DBAPIError
 
 from src.foundation.dao.stock_period_adj_delivery_dao import StockPeriodAdjDeliveryDAO
 from src.foundation.datasets.stock_period_adj_contracts import (
-    SOURCE_FIELDS, ROW_BLOCK_SIZE, StockPeriodAdjContractError, check_size, digest, parse_day, period_start, select_serving,
+    SOURCE_FIELDS, ROW_BLOCK_SIZE, StockPeriodAdjContractError, canonical_json, digest, parse_day, period_start, select_serving,
 )
 from src.foundation.models.raw.raw_stk_period_bar_adj import RawStkPeriodBarAdj as Raw
 from src.foundation.models.core_serving.stk_period_bar_adj import StkPeriodBarAdj as Serving
 
 
 @contextmanager
-def bounded_transaction(session, policy, check):
+def bounded_transaction(session, policy, check, *, poll=None):
     check()
     connection = session.connection()
     deadline = time.monotonic() + policy.db_statement_timeout_seconds
     session.execute(text("SELECT set_config('lock_timeout', :value, true)"), {'value': f'{policy.lock_timeout_seconds}s'})
 
     def before_sql(conn, cursor, statement, parameters, context, executemany):
-        check()
+        (poll or check)()
         remaining = int((deadline - time.monotonic()) * 1000)
         if remaining <= 0:
             raise StockPeriodAdjContractError('当前单元业务事务超时', 'business_deadline_exceeded')
@@ -62,10 +62,15 @@ def acquire_writer(session, freq):
 
 
 def group_predicate(model, groups, freq):
-    return and_(model.freq == freq, or_(*(and_(model.ts_code == code, model.trade_date >= start,
-        model.trade_date < (start + timedelta(days=7) if freq == 'week' else
-            start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)))
-        for code, start in groups)))
+    codes_by_start = {}
+    for code, start in groups:
+        codes_by_start.setdefault(start, []).append(code)
+    periods = []
+    for start, codes in codes_by_start.items():
+        end = (start + timedelta(days=7) if freq == 'week' else
+               start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1))
+        periods.append(and_(model.ts_code.in_(codes), model.trade_date >= start, model.trade_date < end))
+    return and_(model.freq == freq, or_(*periods))
 
 
 def source_row(row):
@@ -74,18 +79,25 @@ def source_row(row):
 
 def select_groups(session, groups, freq, policy, check):
     selected = []
-    scanned = []
+    scanned_count = 0
+    payload_bytes = len(b'[]')
     for start in range(0, len(groups), ROW_BLOCK_SIZE):
         check()
         chunk = groups[start:start + ROW_BLOCK_SIZE]
         candidates = [source_row(row) for row in session.scalars(select(Raw).where(group_predicate(Raw, chunk, freq))
-            .limit(policy.max_rows_per_unit - len(scanned) + 1))]
-        scanned.extend(candidates)
-        if len(scanned) > policy.max_rows_per_unit:
+            .limit(policy.max_rows_per_unit - scanned_count + 1))]
+        if scanned_count + len(candidates) > policy.max_rows_per_unit:
             raise StockPeriodAdjContractError('受影响周期原候选行数超限', 'row_budget_exceeded')
-        check_size(scanned, policy.max_payload_bytes)
+        # Count a single JSON array, including the comma between non-empty chunks.
+        if candidates:
+            payload_bytes += len(canonical_json(candidates).encode()) - len(b'[]')
+            if scanned_count:
+                payload_bytes += len(b',')
+        if payload_bytes > policy.max_payload_bytes:
+            raise StockPeriodAdjContractError('载荷超过已声明字节限制', 'row_budget_exceeded')
+        scanned_count += len(candidates)
         selected.extend(select_serving(candidates, freq))
-    return selected, len(scanned)
+    return selected, scanned_count
 
 
 def republish_groups(session, groups, freq, policy, check):
@@ -108,10 +120,10 @@ def republish_groups(session, groups, freq, policy, check):
     return observed, scanned_count
 
 
-def publish_unit(session, *, context, unit, rows, counts, policy, check):
+def publish_unit(session, *, context, unit, rows, counts, policy, control):
     from src.foundation.ingestion.stock_period_adj_planning import record
     dao = StockPeriodAdjDeliveryDAO(session)
-    with bounded_transaction(session, policy, check):
+    with bounded_transaction(session, policy, control.check, poll=control.poll):
         acquire_writer(session, context['freq'])
         old = dao.get(context['batch_id'], 'unit', unit.unit_id)
         if old is not None:
@@ -127,12 +139,12 @@ def publish_unit(session, *, context, unit, rows, counts, policy, check):
         rows = merge_rows
         deleted = []
         for start in range(0, len(removals), ROW_BLOCK_SIZE):
-            check()
+            control.poll()
             deleted.extend(session.execute(delete(Raw).where(tuple_(Raw.ts_code, Raw.trade_date, Raw.freq)
                 .in_(removals[start:start + ROW_BLOCK_SIZE])).returning(Raw.ts_code, Raw.trade_date, Raw.freq)).all())
         written = 0
         for start in range(0, len(rows), ROW_BLOCK_SIZE):
-            check()
+            control.poll()
             block = rows[start:start + ROW_BLOCK_SIZE]
             stmt = insert(Raw).values([{**row, 'fetched_at': datetime.now(UTC), 'api_name': 'stk_week_month_adj'} for row in block])
             stmt = stmt.on_conflict_do_update(index_elements=['ts_code', 'trade_date', 'freq'],
@@ -142,7 +154,7 @@ def publish_unit(session, *, context, unit, rows, counts, policy, check):
             written += len(session.scalars(stmt).all())
         groups = sorted({(row['ts_code'], period_start(row['trade_date'], context['freq'])) for row in rows} |
                         {(code, period_start(stamp, freq)) for code, stamp, freq in removals})
-        serving, candidates = republish_groups(session, groups, context['freq'], policy, check)
+        serving, candidates = republish_groups(session, groups, context['freq'], policy, control.poll)
         raw_after = []
         for start in range(0, len(rows), ROW_BLOCK_SIZE):
             keys = [(row['ts_code'], row['trade_date'], row['freq']) for row in rows[start:start + ROW_BLOCK_SIZE]]
@@ -165,6 +177,5 @@ def publish_unit(session, *, context, unit, rows, counts, policy, check):
             'period_date': unit.trade_date.isoformat() if unit.trade_date else None, 'scope_digest': context['scope_digest']}
         dao.append(record(context, 'unit', unit.unit_id, payload, period=unit.trade_date,
                           code=unit.progress_context.get('ts_code') or unit.request_params.get('ts_code')), policy)
-        check()
         session.commit()
     return payload

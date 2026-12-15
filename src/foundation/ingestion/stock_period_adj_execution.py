@@ -167,7 +167,7 @@ def run_stock_period_adj(executor, *, request, definition, units, cancel_checker
             check(True)
             emit('提交Raw、Serving及业务完成记录')
             with Session(engine) as business:
-                result = publish_unit(business, context=context, unit=unit, rows=rows, counts=counts, policy=policy, check=lambda: check(True))
+                result = publish_unit(business, context=context, unit=unit, rows=rows, counts=counts, policy=policy, control=control)
             totals.update({key: value for key, value in result.items() if type(value) is int})
             done += 1
             emit('单元已提交')

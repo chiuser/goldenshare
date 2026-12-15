@@ -466,6 +466,107 @@ def test_plan_row_and_byte_budgets_fail_before_quote_write(pg):
         assert not session.scalars(select(Delivery)).all() and not session.scalars(select(Raw)).all()
 
 
+@pytest.mark.parametrize('freq,first,second', [
+    ('month', date(2026,12,1), date(2027,1,1)),
+    ('week', date(2026,12,28), date(2027,1,4)),
+])
+def test_publication_groups_combine_only_codes_in_the_same_period(pg, freq, first, second):
+    from src.foundation.ingestion.stock_period_adj_delivery import group_predicate, republish_groups, bounded_transaction
+    a, b, c = '000001.SZ', '000002.SZ', '000003.SZ'
+    other = 'week' if freq == 'month' else 'month'
+    last = second - timedelta(days=1)
+    groups = [(a, first), (b, second), (c, first)]
+    # The same stock in another period, or on the other frequency, must survive a replacement.
+    targets = {(a, last, freq), (c, last, freq), (b, second, freq)}
+    untouched = {(a, second, freq), (b, last, freq), (a, last, other)}
+    policy = get_dataset_definition('stk_period_bar_adj_' + freq).planning.stock_period_adj_policy
+    with Session(pg) as session:
+        for code, day, frequency in targets | untouched:
+            session.add(Raw(ts_code=code, trade_date=day, end_date=day, freq=frequency, close=11))
+            session.add(Serving(ts_code=code, trade_date=day, end_date=day, freq=frequency, close=10))
+        session.commit()
+        with bounded_transaction(session, policy, lambda: None):
+            _, count = republish_groups(session, groups, freq, policy, lambda: None)
+            session.commit()
+        assert count == 3
+        got = {(r.ts_code, r.trade_date, r.freq): r.close for r in session.scalars(select(Serving))}
+        assert got == {**dict.fromkeys(targets, 11), **dict.fromkeys(untouched, 10)}
+    for table in (Raw, Serving):
+        predicate = str(group_predicate(table, groups, freq))
+        assert predicate.count('trade_date >=') == predicate.count('trade_date <') == 2
+
+
+def test_publication_candidate_bytes_count_each_row_once_across_empty_chunk(pg, monkeypatch):
+    from src.foundation.datasets import stock_period_adj_contracts as contracts
+    from src.foundation.ingestion.stock_period_adj_delivery import select_groups
+    # Two non-empty chunks separated by 128 absent keys. Prices from the captured doc365 sample.
+    groups = [(f'{i:06d}.SZ', date(2020,2,1)) for i in range(1,258)]
+    rows = [dict(literal_rows()[0], ts_code=code) for code, _ in [*groups[:128], groups[-1]]]
+    def encode(value):
+        return value.isoformat() if isinstance(value, date) else format(value.normalize(), 'f')
+    size = len(json.dumps(rows, default=encode, sort_keys=True, separators=(',', ':')).encode())
+    policy = replace(contracts.StockPeriodAdjExecutionPolicy(), max_rows_per_unit=129, max_payload_bytes=size)
+    encoded = []
+    def track(value, **kwargs):
+        if isinstance(value, list):
+            encoded.append(len(value))
+        return json.dumps(value, **kwargs)
+    with Session(pg) as session:
+        session.add_all(Raw(**row) for row in rows)
+        session.commit()
+        monkeypatch.setattr(contracts, 'json', SimpleNamespace(dumps=track))
+        selected, count = select_groups(session, groups, 'month', policy, lambda: None)
+        assert count == len(selected) == 129
+        assert sum(encoded) == 129
+        for smaller in (replace(policy, max_payload_bytes=size-1), replace(policy, max_rows_per_unit=128)):
+            with pytest.raises(contracts.StockPeriodAdjContractError) as error:
+                select_groups(session, groups, 'month', smaller, lambda: None)
+            assert error.value.code == 'stock_period_adj.row_budget_exceeded'
+
+
+@pytest.mark.parametrize('cancel_at', ['interval', 'commit', None])
+def test_publication_cancel_poll_and_forced_commit_check(pg, monkeypatch, cancel_at):
+    from sqlalchemy import event
+    from src.foundation.ingestion import stock_period_adj_execution as execution
+    req = request(run_id=601)
+    planned = plan(pg, req)
+    # Simulate the polling clock only. Real PostgreSQL statements and transaction deadlines still run.
+    clock = 100.0
+    phase = None
+    checks = []
+    monkeypatch.setattr(execution, 'time', SimpleNamespace(monotonic=lambda: clock))
+    def after_sql(conn, cursor, statement, parameters, context, executemany):
+        nonlocal clock, phase
+        if statement.startswith('INSERT INTO raw_tushare.stk_period_bar_adj'):
+            phase = 'raw'
+            if cancel_at == 'interval':
+                clock += 2
+        elif statement.startswith('INSERT INTO core.stock_period_adj_delivery'):
+            phase = 'unit'
+    def cancel(run_id):
+        if phase:
+            checks.append(phase)
+            return cancel_at == 'interval' or cancel_at == 'commit' and phase == 'unit'
+        return False
+    event.listen(pg, 'after_cursor_execute', after_sql)
+    try:
+        if cancel_at:
+            with pytest.raises(IngestionCanceledError):
+                execute(pg, req, planned, cancel=cancel)
+        else:
+            assert execute(pg, req, planned, cancel=cancel).unit_done == 1
+    finally:
+        event.remove(pg, 'after_cursor_execute', after_sql)
+    assert checks[0] == ('raw' if cancel_at == 'interval' else 'unit')
+    with Session(pg) as session:
+        expected = 0 if cancel_at else 1
+        for table in (Raw, Serving):
+            assert len(session.scalars(select(table)).all()) == expected
+        assert len(session.scalars(select(Delivery).where(Delivery.record_kind == 'unit')).all()) == expected
+    if cancel_at:
+        assert execute(pg, req, planned).rows_committed == 1
+
+
 def test_period_synthetic_page_boundary_transaction_budget(pg,tmp_path):
     """6,000 synthetic stock identities test the declared page/SQL boundary, not real prices."""
     import time
