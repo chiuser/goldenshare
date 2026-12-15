@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import shlex
+import subprocess
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,11 +29,35 @@ def test_realtime_collector_cli_uses_generic_command_only() -> None:
     assert "realtime-stock-rt-daily-serve" not in handler_text
 
 
-def test_realtime_collector_systemd_unit_uses_generic_command() -> None:
+def _collector_command() -> list[str]:
     unit_text = Path("scripts/goldenshare-realtime-collector.service").read_text(encoding="utf-8")
+    (command,) = [line.removeprefix("ExecStart=") for line in unit_text.splitlines() if line.startswith("ExecStart=")]
+    return shlex.split(command)
 
-    assert "goldenshare realtime-collector-serve" in unit_text
-    assert "realtime-stock-rt-daily-serve" not in unit_text
+
+def test_realtime_collector_systemd_unit_uses_generic_command() -> None:
+    executable, *args = _collector_command()
+    assert executable == "/opt/goldenshare/goldenshare/.venv/bin/python"
+    assert args == ["-m", "src.cli_parts.realtime_entry", "realtime-collector-serve"]
+    result = subprocess.run(
+        [sys.executable, *args, "--help"], capture_output=True, text=True, check=True,
+        env={**os.environ, "NO_COLOR": "1"},
+    )
+    assert "realtime-collector-serve" in result.stdout
+    assert "--max-cycles" in result.stdout
+
+
+def test_collector_child_bootstrap_does_not_import_cli() -> None:
+    # Python spawn re-executes the parent's entry module as __mp_main__.
+    # Use a fresh interpreter: the test process already imported CLI handlers.
+    _, _, module, _ = _collector_command()
+    probe = (
+        "import runpy, sys\n"
+        "runpy.run_module(sys.argv[1], run_name='__mp_main__')\n"
+        "assert 'src.cli' not in sys.modules\n"
+        "assert 'src.cli_parts.ops_handlers' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", probe, module], check=True)
 
 
 def test_realtime_collector_cli_loads_runtime_config_from_database(mocker) -> None:

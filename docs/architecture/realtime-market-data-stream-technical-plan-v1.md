@@ -31,7 +31,7 @@
 | 采集时钟 | `src/foundation/realtime/market_clock.py` |
 | 业务 API/DTO | `src/biz/api/realtime.py`、`src/biz/schemas/realtime.py` |
 | Ops/页面合同 | [实时流监控](/Users/congming/github/goldenshare/docs/ops/ops-realtime-market-data-page-design-v1.md)、[配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md) |
-| 运行入口 | `goldenshare realtime-collector-serve`；`scripts/goldenshare-realtime-collector.service` |
+| 运行入口 | 统一命令 `goldenshare realtime-collector-serve`。生产 [unit](/Users/congming/github/goldenshare/scripts/goldenshare-realtime-collector.service) 通过 `python -m src.cli_parts.realtime_entry realtime-collector-serve` 调用相同的 CLI，避免每次取源的子进程重复导入全部命令。依据及验收见[指数实时日线低层设计 §8](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)。 |
 
 原草案的 CollectorPlan/RealtimeFeedDefinition 不作为现行类型。维护时以真实配置 dataclass、catalog 和上述调用链为准。
 

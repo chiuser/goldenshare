@@ -6,7 +6,7 @@ Wants=redis-server.service
 [Service]
 WorkingDirectory=/opt/goldenshare/goldenshare
 Environment=GOLDENSHARE_ENV_FILE=/etc/goldenshare/web.env
-ExecStart=/opt/goldenshare/goldenshare/.venv/bin/goldenshare realtime-collector-serve
+ExecStart=/opt/goldenshare/goldenshare/.venv/bin/python -m src.cli_parts.realtime_entry realtime-collector-serve
 Restart=always
 RestartSec=3
 User=goldenshare

@@ -260,6 +260,8 @@ stk_mins_raw_replace_from_prod_cli.py plan/apply（人工维护窗口）
 
 ### 生产后端
 
+2026-12-15 实时采集服务入口调整。CodeGraph explore、callers、impact 及 CLI 别名核对显示，[统一采集服务](/Users/congming/github/goldenshare/scripts/goldenshare-realtime-collector.service) 由 [realtime_entry](/Users/congming/github/goldenshare/src/cli_parts/realtime_entry.py) 在主进程加载原 `src.cli:app`，`realtime-collector-serve` 仍调用 `run_realtime_collector_serve`。请求子进程重载入口时不加载整套 CLI，ETF 循环、指数线程和 API 依赖方向不变。
+
 1. Web 入口：`src/app/web/run.py`、`src/app/web/app.py`
 2. API 聚合：`src/app/api/v1/router.py`
 3. Ops 聚合：`src/ops/api/router.py`
