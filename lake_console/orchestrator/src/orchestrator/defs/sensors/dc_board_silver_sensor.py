@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime
 
 import dagster as dg
@@ -158,6 +159,36 @@ def _cursor(
     )
 
 
+def _index_blocker(
+    context: dg.SensorEvaluationContext, connection, trade_date: str
+) -> tuple[str, str, str] | None:
+    """Check only the list used by the pending member or daily job."""
+    try:
+        if not context.instance.has_dynamic_partition(cn_a_dc_index_trade_days.name, trade_date):
+            return "missing_registered_partition", "东财板块列表分区尚未登记", "等待列表分区登记。"
+        batch = batch_silver_dc_index_lake_readiness(
+            connection=connection,
+            lake_root=context.resources.lake_root.root(),
+            expected_trade_dates=(trade_date,),
+            registered_trade_days=(trade_date,),
+        )
+    except Exception as exc:  # noqa: BLE001 - storage errors must not authorize a run or imply absence.
+        return (
+            "scan_error",
+            "东财板块列表读取失败",
+            f"请核实分区登记及文件读取情况（{type(exc).__name__}）。",
+        )
+
+    status = batch.status_for_trade_date(trade_date)
+    if status.ready:
+        return None
+    if "scan_error" in status.summary:
+        return "scan_error", "东财板块列表文件读取失败", "请核实文件是否可读。"
+    if not status.materialized:
+        return "upstream_index_not_ready", "东财板块列表尚未发布", "等待同日标准层列表生成。"
+    return "materialized_check_failed", "东财板块列表校验未通过", "请核实同日标准层列表。"
+
+
 def _evaluate_silver_sensor(
     context: dg.SensorEvaluationContext,
     *,
@@ -169,9 +200,10 @@ def _evaluate_silver_sensor(
     silver_reader,
     partition_set,
 ) -> dg.SensorResult:
-    duckdb_resource = context.resources.duckdb
-    try:
-        with duckdb_resource.connect() as connection:
+    # Keep one connection through the target check, without catching selection or request errors.
+    with ExitStack() as stack:
+        try:
+            connection = stack.enter_context(context.resources.duckdb.connect())
             expected_window, registered, gap_status = _load_window(
                 context,
                 connection=connection,
@@ -217,130 +249,149 @@ def _evaluate_silver_sensor(
                 expected_trade_dates=expected_window.expected_trade_dates,
                 registered_trade_days=registered,
             )
-    except Exception as exc:
-        return dg.SensorResult(
-            skip_reason=str(exc),
-            cursor=_cursor(
-                sensor_name=sensor_name,
-                job_name=job_name,
-                evaluated_at=evaluated_at,
-                expected_window=None,
-                gap_status=None,
-                raw_batch=None,
-                silver_batch=None,
-                raw_status=None,
-                silver_status=None,
-                selected_trade_date=None,
-                target_date=None,
-                reason_code="scan_error",
-                blocked_component="calendar_or_lake",
-                summary="bounded Silver readiness scan failed",
-                next_action="inspect the lake scan error and retry after correction",
-                partition_set=partition_set,
-            ),
-        )
-
-    raw_selection = select_first_not_ready_trade_date(
-        expected_trade_dates=expected_window.expected_trade_dates,
-        readiness=raw_batch,
-    )
-    silver_selection = select_first_not_ready_trade_date(
-        expected_trade_dates=expected_window.expected_trade_dates,
-        readiness=silver_batch,
-    )
-    silver_target = silver_selection.selected_trade_date
-    silver_status = silver_selection.selected_status
-    raw_first_not_ready = raw_selection.first_not_ready_trade_date
-    raw_status = raw_selection.selected_status
-
-    if silver_selection.blocked_reason == "materialized_check_failed":
-        return dg.SensorResult(
-            skip_reason="Silver partition exists but core checks failed; manual repair is required.",
-            cursor=_cursor(
-                sensor_name=sensor_name,
-                job_name=job_name,
-                evaluated_at=evaluated_at,
-                expected_window=expected_window,
-                gap_status=gap_status,
-                raw_batch=raw_batch,
-                silver_batch=silver_batch,
-                raw_status=raw_status,
-                silver_status=silver_status,
-                selected_trade_date=None,
-                target_date=silver_selection.first_not_ready_trade_date,
-                reason_code="silver_materialized_check_failed",
-                blocked_component=job_name.removesuffix("_update_job"),
-                summary="materialized Silver checks failed; no automatic overwrite",
-                next_action="repair the existing Silver partition manually",
-                partition_set=partition_set,
-            ),
-        )
-
-    if silver_target is None:
-        reason = "recent Silver partitions are ready"
-        return dg.SensorResult(
-            skip_reason="最近 10 个 expected 日期的 Silver 分区都已 ready。",
-            cursor=_cursor(
-                sensor_name=sensor_name,
-                job_name=job_name,
-                evaluated_at=evaluated_at,
-                expected_window=expected_window,
-                gap_status=gap_status,
-                raw_batch=raw_batch,
-                silver_batch=silver_batch,
-                raw_status=raw_status,
-                silver_status=None,
-                selected_trade_date=None,
-                target_date=None,
-                reason_code="all_ready",
-                blocked_component="none",
-                summary=reason,
-                next_action="wait for the next expected trade date",
-                partition_set=partition_set,
-            ),
-        )
-
-    if raw_first_not_ready is not None and raw_first_not_ready <= silver_target:
-        raw_reason = (
-            "raw_materialized_check_failed"
-            if raw_selection.blocked_reason == "materialized_check_failed"
-            else "raw_not_ready"
-        )
-        return dg.SensorResult(
-            skip_reason="对应 Raw frontier 未覆盖 Silver 目标日期，暂不触发 Silver。",
-            cursor=_cursor(
-                sensor_name=sensor_name,
-                job_name=job_name,
-                evaluated_at=evaluated_at,
-                expected_window=expected_window,
-                gap_status=gap_status,
-                raw_batch=raw_batch,
-                silver_batch=silver_batch,
-                raw_status=raw_status,
-                silver_status=silver_status,
-                selected_trade_date=None,
-                target_date=silver_target,
-                reason_code=raw_reason,
-                blocked_component=(
-                    "raw_"
-                    + job_name.removeprefix("silver_").removesuffix("_update_job")
+        except Exception as exc:  # noqa: BLE001 - preserve the existing calendar and lake scan error.
+            return dg.SensorResult(
+                skip_reason=str(exc),
+                cursor=_cursor(
+                    sensor_name=sensor_name,
+                    job_name=job_name,
+                    evaluated_at=evaluated_at,
+                    expected_window=None,
+                    gap_status=None,
+                    raw_batch=None,
+                    silver_batch=None,
+                    raw_status=None,
+                    silver_status=None,
+                    selected_trade_date=None,
+                    target_date=None,
+                    reason_code="scan_error",
+                    blocked_component="calendar_or_lake",
+                    summary="bounded Silver readiness scan failed",
+                    next_action="inspect the lake scan error and retry after correction",
+                    partition_set=partition_set,
                 ),
-                summary="Raw first-not-ready frontier blocks Silver",
-                next_action="repair or materialize the Raw target before retrying Silver",
-                partition_set=partition_set,
-            ),
-        )
+            )
 
-    recovery = dc_recovery_decision(context.instance, job_name=job_name,
-                                   trade_date=silver_target, now=evaluated_at, allow_recovery=False)
-    if not recovery.allowed:
-        return dg.SensorResult(skip_reason="Silver 自动提交已阻断：" + recovery.reason_code,
-            cursor=_cursor(sensor_name=sensor_name, job_name=job_name, evaluated_at=evaluated_at,
-                expected_window=expected_window, gap_status=gap_status, raw_batch=raw_batch,
-                silver_batch=silver_batch, raw_status=raw_status, silver_status=silver_status,
-                selected_trade_date=None, target_date=silver_target, reason_code=recovery.reason_code,
-                blocked_component="run_recovery", summary="Silver 运行证据要求等待或人工核验。",
-                next_action="先核验当前运行或历史失败。", partition_set=partition_set))
+        raw_selection = select_first_not_ready_trade_date(
+            expected_trade_dates=expected_window.expected_trade_dates,
+            readiness=raw_batch,
+        )
+        silver_selection = select_first_not_ready_trade_date(
+            expected_trade_dates=expected_window.expected_trade_dates,
+            readiness=silver_batch,
+        )
+        silver_target = silver_selection.selected_trade_date
+        silver_status = silver_selection.selected_status
+        raw_first_not_ready = raw_selection.first_not_ready_trade_date
+        raw_status = raw_selection.selected_status
+
+        if silver_selection.blocked_reason == "materialized_check_failed":
+            return dg.SensorResult(
+                skip_reason="Silver partition exists but core checks failed; manual repair is required.",
+                cursor=_cursor(
+                    sensor_name=sensor_name,
+                    job_name=job_name,
+                    evaluated_at=evaluated_at,
+                    expected_window=expected_window,
+                    gap_status=gap_status,
+                    raw_batch=raw_batch,
+                    silver_batch=silver_batch,
+                    raw_status=raw_status,
+                    silver_status=silver_status,
+                    selected_trade_date=None,
+                    target_date=silver_selection.first_not_ready_trade_date,
+                    reason_code="silver_materialized_check_failed",
+                    blocked_component=job_name.removesuffix("_update_job"),
+                    summary="materialized Silver checks failed; no automatic overwrite",
+                    next_action="repair the existing Silver partition manually",
+                    partition_set=partition_set,
+                ),
+            )
+
+        if silver_target is None:
+            reason = "recent Silver partitions are ready"
+            return dg.SensorResult(
+                skip_reason="最近 10 个 expected 日期的 Silver 分区都已 ready。",
+                cursor=_cursor(
+                    sensor_name=sensor_name,
+                    job_name=job_name,
+                    evaluated_at=evaluated_at,
+                    expected_window=expected_window,
+                    gap_status=gap_status,
+                    raw_batch=raw_batch,
+                    silver_batch=silver_batch,
+                    raw_status=raw_status,
+                    silver_status=None,
+                    selected_trade_date=None,
+                    target_date=None,
+                    reason_code="all_ready",
+                    blocked_component="none",
+                    summary=reason,
+                    next_action="wait for the next expected trade date",
+                    partition_set=partition_set,
+                ),
+            )
+
+        if raw_first_not_ready is not None and raw_first_not_ready <= silver_target:
+            raw_reason = (
+                "raw_materialized_check_failed"
+                if raw_selection.blocked_reason == "materialized_check_failed"
+                else "raw_not_ready"
+            )
+            return dg.SensorResult(
+                skip_reason="对应 Raw frontier 未覆盖 Silver 目标日期，暂不触发 Silver。",
+                cursor=_cursor(
+                    sensor_name=sensor_name,
+                    job_name=job_name,
+                    evaluated_at=evaluated_at,
+                    expected_window=expected_window,
+                    gap_status=gap_status,
+                    raw_batch=raw_batch,
+                    silver_batch=silver_batch,
+                    raw_status=raw_status,
+                    silver_status=silver_status,
+                    selected_trade_date=None,
+                    target_date=silver_target,
+                    reason_code=raw_reason,
+                    blocked_component=(
+                        "raw_"
+                        + job_name.removeprefix("silver_").removesuffix("_update_job")
+                    ),
+                    summary="Raw first-not-ready frontier blocks Silver",
+                    next_action="repair or materialize the Raw target before retrying Silver",
+                    partition_set=partition_set,
+                ),
+            )
+
+        recovery = dc_recovery_decision(
+            context.instance, job_name=job_name, trade_date=silver_target,
+            now=evaluated_at, allow_recovery=False,
+        )
+        if not recovery.allowed:
+            return dg.SensorResult(skip_reason="Silver 自动提交已阻断：" + recovery.reason_code,
+                cursor=_cursor(sensor_name=sensor_name, job_name=job_name, evaluated_at=evaluated_at,
+                    expected_window=expected_window, gap_status=gap_status, raw_batch=raw_batch,
+                    silver_batch=silver_batch, raw_status=raw_status, silver_status=silver_status,
+                    selected_trade_date=None, target_date=silver_target, reason_code=recovery.reason_code,
+                    blocked_component="run_recovery", summary="Silver 运行证据要求等待或人工核验。",
+                    next_action="先核验当前运行或历史失败。", partition_set=partition_set))
+
+        if partition_set in (cn_a_dc_member_trade_days.name, cn_a_dc_daily_trade_days.name):
+            blocker = _index_blocker(context, connection, silver_target)
+            if blocker:
+                reason_code, summary, next_action = blocker
+                return dg.SensorResult(
+                    skip_reason=f"{silver_target} {summary}。{next_action}",
+                    cursor=_cursor(
+                        sensor_name=sensor_name, job_name=job_name, evaluated_at=evaluated_at,
+                        expected_window=expected_window, gap_status=gap_status,
+                        raw_batch=raw_batch, silver_batch=silver_batch,
+                        raw_status=raw_status, silver_status=silver_status,
+                        selected_trade_date=None, target_date=silver_target,
+                        reason_code=reason_code, blocked_component="silver_dc_index",
+                        summary=summary, next_action=next_action, partition_set=partition_set,
+                    ),
+                )
 
     return dg.SensorResult(
         run_requests=[
