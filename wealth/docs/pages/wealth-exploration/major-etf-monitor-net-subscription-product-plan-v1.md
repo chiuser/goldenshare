@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-15，组合规模、单只 ETF 趋势、申赎表和指数汇总已开发并通过本机验证，待管理员验收。** 见 [§9](#etf-detail-plan) 和 [LLD 验证记录](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-detail-check)。
+**2026-12-16，管理员确认桌面版组合规模、单只 ETF 趋势、申赎表和指数汇总验收通过。** 本轮已收尾，交付范围见 [§9](#etf-detail-plan)，[本机验证](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-detail-check)和[验收结论](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-detail-acceptance)见配套 LLD。
 
 **2026-12-15，管理员确认桌面时间滑块验收通过，滑块需求收尾。** 交付范围见 [§8](#major-etf-time-slider-plan)，[本机验证](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-check)与[验收结论](./major-etf-monitor-net-subscription-low-level-design-v1.md#major-etf-time-slider-acceptance)见配套 LLD。下文保留各阶段原验收记录。
 
