@@ -5,18 +5,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { WealthRouter } from "../../app/routes/WealthRouter";
 import { AuthProvider } from "../../features/auth/model/AuthProvider";
 import type { EtfActivityResponse } from "../../features/wealth-exploration/etf-activity/api/etfActivityApi";
+import type { MajorEtfMonitorResponse } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfMonitorApi";
 import { EtfActivityPage } from "./EtfActivityPage";
 
 const API = "/api/v1/wealth/market/etf-activity";
 const HEADERS = ["今日排名", "ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "较前一交易日"];
 const MONITOR_API = "/api/v1/wealth/market/major-etf-monitor";
 const MINUTE_API = `${MONITOR_API}/minute-volume`;
-const EMPTY_MONITOR = {
+const EMPTY_MONITOR: MajorEtfMonitorResponse = {
   status: "empty", tradeDate: null, watchlistCount: 16,
   oneMonthStartDate: null, threeMonthStartDate: null, sixMonthStartDate: null, oneYearStartDate: null, trend: [], quotes: [],
   netSubscription: {
     status: "empty", shareTradeDate: null, oneMonthStartDate: null, threeMonthStartDate: null,
-    sixMonthStartDate: null, oneYearStartDate: null, trend: [], latest: null,
+    sixMonthStartDate: null, oneYearStartDate: null, trend: [], latest: null, indexGroups: [], concentration: {},
   },
 };
 

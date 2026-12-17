@@ -40,7 +40,7 @@ _CUMULATIVE_KEYS = (
     "oneMonthCumulativeNetSubscriptionAmountYuan", "threeMonthCumulativeNetSubscriptionAmountYuan",
     "sixMonthCumulativeNetSubscriptionAmountYuan", "oneYearCumulativeNetSubscriptionAmountYuan",
 )
-_EMPTY_NET = {"indexGroups": [], "status": "empty", "shareTradeDate": None, **_EMPTY_WINDOWS, "trend": [], "latest": None}
+_EMPTY_NET = {"indexGroups": [], "concentration": {}, "status": "empty", "shareTradeDate": None, **_EMPTY_WINDOWS, "trend": [], "latest": None}
 _NO_SHARE = {"shareDetail": None, "netSubscriptionAmountYuan": None, "netSubscriptionMissingReason": None}
 _EMPTY = {
     "status": "empty", "tradeDate": None, **_EMPTY_WINDOWS, "watchlistCount": 16, "trend": [], "quotes": [],
@@ -313,6 +313,18 @@ def test_empty_directory_and_absent_directory_have_distinct_responses(request_ap
     assert response.json() == _EMPTY and request_api.requests == [] and request_api.reads == []
 
 
+def test_index_history_remains_visible_with_no_complete_portfolio_day(request_api, lake, share_history):
+    _write_daily(lake.current, _TODAY, _rows([_OUTSIDER]))
+    for day in (_YEAR_START, _START, date(2026, 3, 2)):
+        _daily_path(lake.root, day).unlink()
+    data = request_api.client.get(_PATH).json()
+    assert data["tradeDate"] == "2026-03-31"
+    assert all(day["amountYuan"] is None for day in data["trend"])
+    groups = {g["indexName"]: g for g in data["netSubscription"]["indexGroups"]}
+    assert groups["沪深300"]["turnoverTrend"][0] == {"tradeDate": "2026-01-05", "amountYuan": 400_000}
+    assert groups["科创50"]["turnoverTrend"][0]["amountYuan"] is None
+
+
 @pytest.mark.parametrize("fault", ["duplicate", "date", "schema", "null_amount", "negative_amount", "inf_amount"])
 def test_malformed_history_is_a_source_error(request_api, lake, fault):
     path = _daily_path(lake.root, _START)
@@ -449,7 +461,7 @@ def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, sha
     assert net["trend"][-5] == {
         key: value for key, value in net["latest"].items()
         if not key.startswith(("fiveTradeDay", "twentyTradeDay")) and key not in {"totalShares", "fundSizeYuan"}
-    } | {"tradeDate": "2026-03-25", **dict.fromkeys(_CUMULATIVE_KEYS)}
+    } | {"tradeDate": "2026-03-25", "shareChange": 10_000, **dict.fromkeys(_CUMULATIVE_KEYS)}
     assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
     assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 14)]
     assert [row["netSubscriptionMissingReason"] for row in data["quotes"]] == [None] * 16
@@ -547,6 +559,9 @@ def test_quote_and_share_dates_are_independent(request_api, lake, share_history,
     data = result.json()
     assert data["tradeDate"] == ("2026-03-31" if later == "quote" else "2026-03-30")
     assert data["netSubscription"]["shareTradeDate"] == ("2026-03-30" if later == "quote" else "2026-03-31")
+    for group in data["netSubscription"]["indexGroups"]:
+        assert group["turnoverTrend"][-1]["tradeDate"] == data["tradeDate"]
+        assert group["trend"][-1]["tradeDate"] == data["netSubscription"]["shareTradeDate"]
     assert len(data["quotes"]) == 16
     assert data["oneYearStartDate"] == ("2025-03-31" if later == "quote" else "2025-03-30")
     assert data["netSubscription"]["oneYearStartDate"] == ("2025-03-30" if later == "quote" else "2025-03-31")
@@ -657,7 +672,7 @@ def test_first_open_date_reads_its_seed_and_small_nonzero_amount_keeps_direction
     ])
     net = request_api.client.get(_PATH).json()["netSubscription"]
     assert net["trend"][0] == {
-        "tradeDate": _YEAR_START.isoformat(), "netSubscriptionAmountYuan": 0.02,
+        "tradeDate": _YEAR_START.isoformat(), "netSubscriptionAmountYuan": 0.02, "shareChange": 0.01,
         "amountCoverageCount": 16, "shareChangeCoverageCount": 16, "subscriptionCount": 1,
         "redemptionCount": 0, "unchangedCount": 15,
         **dict.fromkeys(_CUMULATIVE_KEYS[:-1]), "oneYearCumulativeNetSubscriptionAmountYuan": 0.02,
@@ -694,6 +709,10 @@ def test_confirmed_event_affects_only_the_cross_unit_comparison(request_api, lak
     assert masked["netSubscriptionAmountYuan"] is None
     assert masked["amountCoverageCount"] == masked["shareChangeCoverageCount"] == 15
     assert masked["subscriptionCount"] == 0
+    assert masked["shareChange"] is None
+    assert data["quotes"][0]["shareDetail"]["trend"][-2]["shareChange"] is None
+    group = next(g for g in net["indexGroups"] if g["indexName"] == "沪深300")
+    assert group["trend"][-2]["shareChange"] is None and group["trend"][-1]["shareChange"] == 10_000
     assert net["latest"]["netSubscriptionAmountYuan"] == 0.0
     assert net["latest"]["fiveTradeDayCoverageCount"] == 4
     assert data["quotes"][0]["netSubscriptionAmountYuan"] == 20_000.0
@@ -766,7 +785,7 @@ def test_share_details_and_seven_index_groups_follow_daily_list(request_api, lak
     assert one["trend"][-6]["totalShares"] == 1_000_000
     assert one["trend"][-6]["netSubscriptionAmountYuan"] is None
     assert one["trend"][-1] == {
-        "tradeDate": "2026-03-31", "totalShares": 1_100_000, "netSubscriptionAmountYuan": 80_000,
+        "tradeDate": "2026-03-31", "totalShares": 1_100_000, "shareChange": 20_000, "netSubscriptionAmountYuan": 80_000,
     }
     assert one["shareChange"] == 20_000 and two["shareChange"] == -10_000
     assert one["fundSizeYuan"] == 3_000_000  # Published size differs from total shares times NAV.
@@ -781,6 +800,23 @@ def test_share_details_and_seven_index_groups_follow_daily_list(request_api, lak
     assert groups["沪深300"]["netSubscriptionAmountYuan"] == 60_000
     assert groups["沪深300"]["fiveTradeDayNetSubscriptionAmountYuan"] == 300_000
     assert groups["科创50"]["fiveTradeDayNetSubscriptionAmountYuan"] == 0
+    assert len(request_api.reads) == 2
+    csi = groups["沪深300"]
+    assert [point["amountYuan"] for point in csi["turnoverTrend"]] == [
+        600_000, 400_000, 400_000, None, 0, 434_500,
+    ]
+    assert [point["amountYuan"] for point in groups["科创50"]["turnoverTrend"]] == [
+        300_000, 200_000, None, None, 0, 200_000,
+    ]
+    assert csi["totalShares"] == 4_050_000 and csi["fundSizeYuan"] == 12_000_000
+    assert csi["fiveTradeDayCoverageCount"] == csi["twentyTradeDayCoverageCount"] == 5
+    assert csi["trend"][-1] == {
+        "tradeDate": "2026-03-31", "shareChange": 10_000, "netSubscriptionAmountYuan": 60_000,
+        "amountCoverageCount": 4, "shareChangeCoverageCount": 4, "subscriptionCount": 1,
+        "redemptionCount": 1, "unchangedCount": 2,
+    }
+    assert net["concentration"]["fiveTradeDayNetSubscriptionAmountYuan"]["positiveAmountYuan"] == 300_000
+    assert net["concentration"]["twentyTradeDayNetSubscriptionAmountYuan"] is None
 
 
 @pytest.mark.parametrize("fault", ["nav", "size", "missing"])
@@ -800,3 +836,29 @@ def test_incomplete_groups_preserve_independent_metrics(request_api, lake, share
     assert net["latest"]["fundSizeYuan"] == (48_000_000 if fault == "nav" else None)
     assert detail["shareChange"] == (None if fault == "missing" else 20_000)
     assert detail["fundSizeYuan"] == (3_000_000 if fault == "nav" else None)
+    csi = groups["沪深300"]
+    assert csi["trend"][-1]["shareChange"] == (None if fault == "missing" else 10_000)
+    assert csi["trend"][-1]["amountCoverageCount"] == (4 if fault == "size" else 3)
+    assert csi["fundSizeYuan"] == (12_000_000 if fault == "nav" else None)
+    assert (net["concentration"]["netSubscriptionAmountYuan"] is None) == (fault != "size")
+
+
+def test_index_concentration_uses_only_positive_group_totals(request_api, lake, share_history):
+    # 沪深300 +6 万元 (+8 and -2), 上证50 +2, 上证180 -5. Net +3, positive denominator +8.
+    rows = list(share_history.inputs[_TODAY])
+    rows[4] = (*rows[4][:2], 101, 2)
+    rows[5] = (*rows[5][:2], 95, 1)
+    _write_shares(_share_path(lake.root, _TODAY), rows)
+    day = request_api.client.get(_PATH).json()["netSubscription"]["concentration"]["netSubscriptionAmountYuan"]
+    assert day == {
+        "positiveCount": 2, "positiveAmountYuan": 80_000, "leadingIndexName": "沪深300",
+        "leadingAmountYuan": 60_000, "leadingSharePct": 75, "otherAmountYuan": -30_000,
+    }
+    rows[4] = (*rows[4][:2], 100, 2)
+    rows[0] = (*rows[0][:2], 108, 4)
+    _write_shares(_share_path(lake.root, _TODAY), rows)
+    day = request_api.client.get(_PATH).json()["netSubscription"]["concentration"]["netSubscriptionAmountYuan"]
+    assert day == {
+        "positiveCount": 0, "positiveAmountYuan": 0, "leadingIndexName": None,
+        "leadingAmountYuan": None, "leadingSharePct": None, "otherAmountYuan": None,
+    }

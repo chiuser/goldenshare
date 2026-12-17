@@ -1,9 +1,10 @@
-import type { FundDay, MajorEtfMonitorResponse, NetSubscriptionDay, ShareDetail } from "../api/majorEtfMonitorApi";
+import type { FundDay, GroupDay, IndexGroup, MajorEtfMonitorResponse, ShareDetail } from "../api/majorEtfMonitorApi";
 import { MAJOR_ETF_RANGES, type MajorEtfRange } from "./majorEtfRanges";
 
 export type DaySpan = { start: number; end: number };
 export type DragTarget = "start" | "end" | "move";
-export type SubscriptionPoint = { tradeDate: string; day?: NetSubscriptionDay | FundDay; cumulativeYuan: number | null };
+export type SubscriptionPoint = { tradeDate: string; day?: GroupDay | FundDay; cumulativeYuan: number | null };
+export type Selection = MajorEtfRange | DaySpan;
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -27,9 +28,10 @@ export function zoomSpan({ start, end }: DaySpan, cursor: number, direction: num
   return placeSpan(start + (length - size) * anchor, size, count);
 }
 
-export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetail | null) {
-  const quotes = new Map(data.trend.map(day => [day.tradeDate, day]));
-  const shares = new Map(data.netSubscription.trend.map(day => [day.tradeDate, day]));
+export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetail | null, group?: IndexGroup) {
+  const market = group?.turnoverTrend ?? data.trend;
+  const quotes = new Map(market.map(day => [day.tradeDate, day]));
+  const shares = new Map<string, GroupDay>((group?.trend ?? data.netSubscription.trend).map(day => [day.tradeDate, day]));
   const dates = [...new Set([...quotes.keys(), ...shares.keys()])].sort();
   const turnover = dates.map(tradeDate => ({ tradeDate, amountYuan: quotes.get(tradeDate)?.amountYuan ?? null }));
   const fund = detail && new Map(detail.trend.map(day => [day.tradeDate, day]));
@@ -39,7 +41,7 @@ export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetai
     const quoteStart = fund ? null : data[range.start];
     const shareStart = data.netSubscription[range.start];
     const firsts = [
-      quoteStart && data.trend.find(day => day.tradeDate >= quoteStart)?.tradeDate,
+      quoteStart && market.find(day => day.tradeDate >= quoteStart)?.tradeDate,
       shareStart && data.netSubscription.trend.find(day => day.tradeDate >= shareStart)?.tradeDate,
     ].filter((date): date is string => !!date);
     const start = dates.findIndex(date => firsts.includes(date));
@@ -50,12 +52,12 @@ export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetai
         && data.tradeDate === data.netSubscription.shareTradeDate);
     return { range, start, aligned };
   });
-  return { dates, turnover, shares, presets, fund, overview, end };
+  return { dates, turnover, shares, presets, fund, overview, end, market, group };
 }
 
 export type Timeline = ReturnType<typeof buildTimeline>;
 
-export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline, selection: MajorEtfRange | DaySpan) {
+export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline, selection: Selection) {
   const { dates, turnover, shares, presets, fund, end } = timeline;
   const preset = "value" in selection
     ? presets.find(item => item.range === selection)
@@ -71,9 +73,10 @@ export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline,
   if (range) {
     const quoteStart = data[range.start];
     const shareStart = data.netSubscription[range.start];
-    const points = data.trend.filter(day => quoteStart && day.tradeDate >= quoteStart);
-    const subscription = data.netSubscription.trend.filter(day => shareStart && day.tradeDate >= shareStart)
-      .map(day => ({ tradeDate: day.tradeDate, day, cumulativeYuan: day[range.cumulative] }));
+    const points = timeline.market.filter(day => quoteStart && day.tradeDate >= quoteStart);
+    const days = data.netSubscription.trend.filter(day => shareStart && day.tradeDate >= shareStart);
+    const subscription = timeline.group ? rebase(days.map(day => day.tradeDate), shares)
+      : days.map(day => ({ tradeDate: day.tradeDate, day, cumulativeYuan: day[range.cumulative] }));
     return { range, span, points, subscription, showYear: range.showYear };
   }
 
@@ -82,7 +85,7 @@ export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline,
   return { range, span, points, subscription: rebase(points.map(day => day.tradeDate), shares), showYear: points.length > 110 };
 }
 
-function rebase(dates: string[], shares: Map<string, NetSubscriptionDay | FundDay>): SubscriptionPoint[] {
+function rebase(dates: string[], shares: Map<string, GroupDay | FundDay>): SubscriptionPoint[] {
   let sum: number | null = 0;
   return dates.map(tradeDate => {
     const day = shares.get(tradeDate);

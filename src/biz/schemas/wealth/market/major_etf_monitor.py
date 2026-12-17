@@ -24,6 +24,7 @@ NetSubscriptionMissingReason = Literal["shareUnavailable", "navUnavailable", "sh
 class MajorEtfFundPointDto(BaseModel):
     tradeDate: date
     totalShares: FiniteFloat | None
+    shareChange: FiniteFloat | None
     netSubscriptionAmountYuan: FiniteFloat | None
 
 
@@ -38,12 +39,6 @@ class MajorEtfShareDetailDto(MajorEtfPeriodsDto):
     shareChange: FiniteFloat | None
     fundSizeYuan: FiniteFloat | None
     trend: list[MajorEtfFundPointDto]
-
-
-class MajorEtfIndexGroupDto(MajorEtfPeriodsDto):
-    indexName: str
-    fundCount: int
-    netSubscriptionAmountYuan: FiniteFloat | None
 
 
 class MajorEtfQuoteDto(BaseModel):
@@ -67,7 +62,32 @@ class NetSubscriptionDayDto(BaseModel):
     unchangedCount: int = Field(ge=0, le=MAJOR_ETF_DAILY_COUNT)
 
 
-class NetSubscriptionTrendPointDto(NetSubscriptionDayDto):
+class MajorEtfGroupDayDto(NetSubscriptionDayDto):
+    shareChange: FiniteFloat | None
+
+
+class MajorEtfIndexGroupDto(MajorEtfPeriodsDto):
+    indexName: str
+    fundCount: int
+    netSubscriptionAmountYuan: FiniteFloat | None
+    totalShares: FiniteFloat | None
+    fundSizeYuan: FiniteFloat | None
+    fiveTradeDayCoverageCount: int
+    twentyTradeDayCoverageCount: int
+    trend: list[MajorEtfGroupDayDto]
+    turnoverTrend: list[MajorEtfTrendPointDto]
+
+
+class MajorEtfConcentrationDto(BaseModel):
+    positiveCount: int
+    positiveAmountYuan: FiniteFloat
+    leadingIndexName: str | None
+    leadingAmountYuan: FiniteFloat | None
+    leadingSharePct: FiniteFloat | None
+    otherAmountYuan: FiniteFloat | None
+
+
+class NetSubscriptionTrendPointDto(MajorEtfGroupDayDto):
     oneMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None
     threeMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None
     sixMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None
@@ -89,6 +109,7 @@ class NetSubscriptionDto(MajorEtfWindowStartsDto):
     trend: list[NetSubscriptionTrendPointDto] = Field(default_factory=list)
     latest: NetSubscriptionLatestDto | None = None
     indexGroups: list[MajorEtfIndexGroupDto] = Field(default_factory=list)
+    concentration: dict[str, MajorEtfConcentrationDto | None] = Field(default_factory=dict)
 
 
 class MajorEtfMonitorResponseDto(MajorEtfWindowStartsDto):

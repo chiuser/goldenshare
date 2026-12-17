@@ -2,7 +2,7 @@
   background: var(--cs-color-bg-panel-soft);
   border-color: var(--cs-color-border-default);
   height: 32px;
-  width: 263px;
+  width: 360px;
 }
 
 .major-etf-quotes .range-switch button { flex: 1; }
@@ -49,16 +49,34 @@
 .major-etf-index-controls .range-switch { margin-left: auto; width: 234px; height: 28px; }
 .major-etf-index-controls .range-switch button { padding-block: 0; }
 
-.major-etf-indices {
+.major-etf-indices,
+.major-etf-window {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: var(--cs-space-8);
   flex: 1;
   min-height: 0;
-  overflow: auto;
 }
 
-.major-etf-group-table {
+.major-etf-indices { grid-template-rows: auto auto minmax(0, 1fr); }
+.major-etf-detail-scroll {
+  overflow: auto;
+  scroll-padding-block: 28px 34px;
+}
+
+.major-etf-detail-scroll thead,
+.major-etf-detail-scroll tfoot {
+  position: sticky;
+  z-index: 1;
+}
+.major-etf-detail-scroll thead { top: 0; }
+.major-etf-detail-scroll tfoot { bottom: 0; }
+.major-etf-detail-scroll td { height: 30px; }
+.major-etf-detail-scroll button[aria-pressed="true"] { color: var(--cs-color-brand); }
+.major-etf-detail-scroll tfoot tr { background: var(--cs-color-surface-card); }
+
+
+.major-etf-detail-scroll table {
   border-collapse: collapse;
   table-layout: fixed;
   height: 100%;
@@ -72,22 +90,22 @@
 .major-etf-group-table col:nth-child(1) { width: 17%; }
 .major-etf-group-table col:nth-child(2) { width: 8%; }
 .major-etf-group-table col:nth-child(3) { width: 35%; }
-.major-etf-group-table :is(td, th) { padding: 0 var(--cs-space-8); text-align: right; }
+.major-etf-detail-scroll :is(td, th) { padding: 0 var(--cs-space-8); text-align: right; }
 .major-etf-group-table :is(td, th):first-child { text-align: left; }
 .major-etf-group-table tr:not(.major-etf-member) :is(th, td):nth-child(2) { text-align: center; }
-.major-etf-group-table td { height: auto; border-color: var(--cs-color-border-subtle); }
-.major-etf-group-table th {
+.major-etf-detail-scroll td { border-color: var(--cs-color-border-subtle); }
+.major-etf-detail-scroll th {
   background: var(--cs-color-bg-panel-soft);
   color: var(--cs-color-text-secondary);
   font-weight: 500;
-  height: 30px;
+  height: 28px;
   font-size: 11px;
 }
 
-.major-etf-group-table th[aria-sort],
+.major-etf-detail-scroll th[aria-sort],
 .major-etf-group-table button[aria-expanded="true"] { color: var(--cs-color-brand); }
 .major-etf-group-table button[aria-expanded] span { display: inline-block; width: 22px; }
-.major-etf-group-table tbody tr {
+.major-etf-detail-scroll tbody tr {
   border-bottom: 1px solid var(--cs-color-border-subtle);
 }
 
@@ -123,4 +141,91 @@
   font-weight: 400;
 }
 
-.major-etf-group-table tfoot { height: 34px; font-weight: 600; background: var(--cs-color-surface-card); }
+.major-etf-detail-scroll tfoot { height: 34px; font-weight: 600; background: var(--cs-color-surface-card); }
+
+.major-etf-concentration {
+  position: relative;
+  display: grid;
+  grid-template-columns: 145fr 235fr 238fr 209fr;
+  gap: var(--cs-space-8);
+  white-space: nowrap;
+}
+
+.major-etf-concentration > :not([role="tooltip"]) {
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  height: 54px;
+  padding: 0 var(--cs-space-10);
+  border: 1px solid var(--cs-color-border-subtle);
+  border-radius: var(--cs-radius-card);
+  background: var(--cs-color-bg-panel-soft);
+  color: var(--cs-color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+}
+
+.major-etf-concentration button:enabled { cursor: pointer; }
+.major-etf-concentration button:enabled:hover { border-color: var(--cs-color-border-strong); }
+.major-etf-concentration button:focus-visible { outline: 2px solid var(--cs-color-brand); }
+.major-etf-concentration strong {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cs-space-8);
+  font-size: 15px;
+  line-height: 22px;
+}
+.major-etf-concentration strong:not(.down, .up, .flat) { color: var(--cs-color-text-primary); }
+.major-etf-concentration button[aria-expanded] strong,
+.major-etf-concentration button b { color: var(--cs-color-brand); }
+.major-etf-concentration button b { float: right; }
+.major-etf-share-track {
+  flex: 1;
+  background: var(--cs-color-border-default);
+  border-radius: var(--cs-radius-card);
+  height: 5px;
+}
+.major-etf-share-track i { display: block; height: 100%; background: var(--cs-color-brand); border-radius: inherit; }
+.major-etf-share-explanation {
+  position: absolute;
+  z-index: 2;
+  right: 14%;
+  top: 100%;
+  display: grid;
+  gap: var(--cs-space-8);
+  background: var(--cs-color-chart-tooltip-bg);
+  border: 1px solid var(--cs-color-chart-tooltip-border);
+  border-radius: var(--cs-radius-card);
+  padding: var(--cs-space-12);
+  font-size: 12px;
+}
+.major-etf-share-explanation span,
+.major-etf-window .major-etf-index-controls strong { color: var(--cs-color-brand); }
+.major-etf-window .range-switch { width: 176px; }
+.major-etf-window-summary { border-left: 1px solid var(--cs-color-border-default); padding-left: var(--cs-space-16); }
+.major-etf-window-summary b { font-size: 14px; margin-left: var(--cs-space-8); }
+.major-etf-window-table col:nth-child(1) { width: 6%; }
+.major-etf-window-table col:nth-child(2) { width: 12%; }
+.major-etf-window-table col:nth-child(3) { width: 13%; }
+.major-etf-window-table.by-fund col:nth-child(3) { width: 23%; }
+.major-etf-window-table col:nth-child(5),
+.major-etf-window-table col:nth-child(6) { width: 10%; }
+.major-etf-window-table col:nth-child(7) { width: 16%; }
+.major-etf-window-table :is(td,th):first-child { text-align: center; }
+.major-etf-window-table :is(thead,tbody) :is(td,th):nth-child(2),
+.major-etf-window-table.by-fund :is(thead,tbody) :is(td,th):nth-child(3) { text-align: left; }
+.major-etf-window-table tbody tr:nth-child(-n+3) td:first-child { color: var(--cs-color-brand); }
+.major-etf-window-table tbody td { height: 35px; }
+.major-etf-window-table .major-etf-name { text-overflow: ellipsis; overflow: hidden; }
+.major-etf-window-table tfoot td:first-child { text-align: left; }
+.major-etf-window-table tfoot td:first-child span {
+  margin-left: var(--cs-space-12);
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+  font-weight: 400;
+}
+.major-etf-window-amount { display: flex; align-items: center; justify-content: flex-end; }
+.major-etf-window-amount .major-etf-bar { flex: 1; height: 8px; }
+.major-etf-window-amount .num { min-width: 88px; font-weight: 600; }

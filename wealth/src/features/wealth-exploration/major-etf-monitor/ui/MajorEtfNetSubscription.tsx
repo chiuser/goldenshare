@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { yuanToYi } from "../../etf-activity/model/etfActivityFormatters";
-import type { MajorEtfMonitorResponse, MajorEtfQuote } from "../api/majorEtfMonitorApi";
+import type { IndexGroup, MajorEtfMonitorResponse, MajorEtfQuote } from "../api/majorEtfMonitorApi";
 import { formatHolding, formatNetSubscription, RECENT_TRADE_DAY_COUNT, RECENT_TWENTY_TRADE_DAY_COUNT } from "../model/formatNetSubscription";
 import type { visibleWindow } from "../model/majorEtfTimeline";
 import { MajorEtfNetSubscriptionPlot } from "./MajorEtfNetSubscriptionPlot";
@@ -9,6 +9,7 @@ import { MajorEtfNetSubscriptionPlot } from "./MajorEtfNetSubscriptionPlot";
 interface MajorEtfNetSubscriptionProps {
   data: MajorEtfMonitorResponse | null;
   selected?: MajorEtfQuote;
+  group?: IndexGroup;
   view: ReturnType<typeof visibleWindow> | null;
   windowKey: string;
   children: ReactNode;
@@ -17,18 +18,19 @@ interface MajorEtfNetSubscriptionProps {
   onRetry: () => void;
 }
 
-export function MajorEtfNetSubscription({ data, selected, view, windowKey, selectedDate, onSelectDate, onRetry, children }: MajorEtfNetSubscriptionProps) {
+export function MajorEtfNetSubscription({ data, selected, group, view, windowKey, selectedDate, onSelectDate, onRetry, children }: MajorEtfNetSubscriptionProps) {
   const subscription = data?.netSubscription;
-  const latest = subscription?.latest;
+  const latest = group ? group.trend.at(-1) : subscription?.latest;
+  const totals = group ?? subscription?.latest;
   const detail = selected?.shareDetail;
-  const summary = detail ?? latest;
+  const summary = detail ?? totals;
   const shareDate = subscription?.shareTradeDate;
   const points = view?.subscription ?? [];
   const threeMonthStart = subscription?.threeMonthStartDate;
   const dailyAxisAmounts = view?.range && !view.range.showYear && threeMonthStart
-    ? (detail?.trend ?? subscription.trend).filter(day => day.tradeDate >= threeMonthStart).map(day => yuanToYi(day.netSubscriptionAmountYuan ?? 0))
+    ? (detail?.trend ?? group?.trend ?? subscription.trend).filter(day => day.tradeDate >= threeMonthStart).map(day => yuanToYi(day.netSubscriptionAmountYuan ?? 0))
     : points.map(point => yuanToYi(point.day?.netSubscriptionAmountYuan ?? 0));
-  const watchlistCount = data?.watchlistCount;
+  const watchlistCount = group?.fundCount ?? data?.watchlistCount;
 
   return (
     <section className="major-etf-subscription" aria-label="净申购额（估算）">
@@ -71,18 +73,18 @@ export function MajorEtfNetSubscription({ data, selected, view, windowKey, selec
         </>
       )}
       {children}
-      {latest && watchlistCount !== undefined && (
+      {latest && totals && watchlistCount !== undefined && (
         <div className="major-etf-subscription-note">
           <span>按份额变化和当日单位净值估算{!detail && <> · 份额变化覆盖 <span className="num">{latest.shareChangeCoverageCount} / {watchlistCount}</span></>}</span>
-          {!detail && latest.fiveTradeDayCoverageCount < RECENT_TRADE_DAY_COUNT && (
-            <span>近 5 个交易日有效 <span className="num">{latest.fiveTradeDayCoverageCount} / {RECENT_TRADE_DAY_COUNT}</span> 天</span>
+          {!detail && totals.fiveTradeDayCoverageCount < RECENT_TRADE_DAY_COUNT && (
+            <span>近 5 个交易日有效 <span className="num">{totals.fiveTradeDayCoverageCount} / {RECENT_TRADE_DAY_COUNT}</span> 天</span>
           )}
-          {!detail && latest.twentyTradeDayCoverageCount < RECENT_TWENTY_TRADE_DAY_COUNT && (
-            <span>近 20 个交易日有效 <span className="num">{latest.twentyTradeDayCoverageCount} / {RECENT_TWENTY_TRADE_DAY_COUNT}</span> 天</span>
+          {!detail && totals.twentyTradeDayCoverageCount < RECENT_TWENTY_TRADE_DAY_COUNT && (
+            <span>近 20 个交易日有效 <span className="num">{totals.twentyTradeDayCoverageCount} / {RECENT_TWENTY_TRADE_DAY_COUNT}</span> 天</span>
           )}
           {selected
             ? <span>行情日 {selected.closePrice === null ? "—" : data?.tradeDate} · 成交额 {formatHolding(selected.amountYuan)} 亿元</span>
-            : <span>组合总份额 {formatHolding(latest.totalShares)} 亿份</span>}
+            : <span>组合总份额 {formatHolding(totals.totalShares)} 亿份</span>}
         </div>
       )}
     </section>

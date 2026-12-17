@@ -7,10 +7,13 @@ import type { MajorEtfQuote, NetSubscriptionMissingReason } from "../api/majorEt
 import { formatHolding, formatNetSubscription } from "../model/formatNetSubscription";
 import { sortQuotes, type SortField, type QuoteSort } from "../model/majorEtfSort";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
+import type { SubscriptionPoint } from "../model/majorEtfTimeline";
+import { MajorEtfWindowTable } from "./MajorEtfWindowTable";
 import { MajorEtfIndexGroups } from "./MajorEtfIndexGroups";
 
 const VIEWS = [
   { label: "行情", value: "quotes" }, { label: "申赎", value: "flows" }, { label: "指数汇总", value: "indices" },
+  { label: "选定区间", value: "window" },
 ];
 type Column = { label: string; field?: SortField };
 const IDENTITY = [{ label: "ETF 代码" }, { label: "ETF 名称" }];
@@ -58,11 +61,13 @@ function QuoteCells({ quote, flows }: { quote: MajorEtfQuote; flows: boolean }) 
 interface Props {
   state: MajorEtfMonitorState;
   onRetry: () => void;
-  selectedCode: string | null;
-  onSelect: (code: string) => void;
+  selectedTarget: string | null;
+  onSelect: (target: string | null) => void;
+  windowDays: SubscriptionPoint[];
 }
 
-export function MajorEtfQuotes({ state, onRetry, selectedCode, onSelect }: Props) {
+export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windowDays }: Props) {
+  const [ranking, setRanking] = useState("indices");
   const [tab, setTab] = useState("flows");
   const [sorts, setSorts] = useState<Record<string, QuoteSort | null>>({
     flows: { field: "netSubscriptionAmountYuan", direction: "descending" }, quotes: null,
@@ -93,7 +98,7 @@ export function MajorEtfQuotes({ state, onRetry, selectedCode, onSelect }: Props
     <Panel title="主要ETF（国家队）监测" className="etf-activity-panel major-etf-quotes"
       meta={canExplore && <RangeSwitch value={view} options={VIEWS} onChange={setTab} ariaLabel="主要ETF 监测视图" />}>
       <div className="etf-rank-dates" role={loading ? "status" : undefined}>
-        {loading ? "正在读取主要ETF行情…" : (
+        {view === "window" ? "跟随左侧时间滑块　·　点击行查看对应趋势" : loading ? "正在读取主要ETF行情…" : (
           <>
             {view === "quotes" && <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>}
             <span>份额数据日 <time className="num" dateTime={shareTradeDate ?? undefined}>{shareTradeDate ?? "—"}</time></span>
@@ -105,9 +110,13 @@ export function MajorEtfQuotes({ state, onRetry, selectedCode, onSelect }: Props
         )}
       </div>
       {canExplore && (
-        <MajorEtfIndexGroups active={view === "indices"} data={data} selectedCode={selectedCode} onSelect={onSelect} />
+        <MajorEtfIndexGroups active={view === "indices"} data={data} selectedTarget={selectedTarget} onSelect={onSelect} />
       )}
-      {view !== "indices" && (
+      {view === "window" && data && (
+        <MajorEtfWindowTable data={data} days={windowDays} ranking={ranking} onRanking={setRanking}
+          selectedTarget={selectedTarget} onSelect={onSelect} />
+      )}
+      {(view === "quotes" || flows) && (
         <div key={view} className={`major-etf-quotes-scroll${flows ? " major-etf-flows" : ""}`}
           role="region" aria-label={flows ? "主要ETF 申赎表体" : "主要ETF 行情表体"} tabIndex={hasQuotes ? 0 : undefined} aria-busy={loading}>
           <table aria-label={flows ? "主要ETF（国家队）申赎" : "主要ETF（国家队）行情"}>
@@ -126,10 +135,10 @@ export function MajorEtfQuotes({ state, onRetry, selectedCode, onSelect }: Props
             })}</tr></thead>
             <tbody>
               {sortQuotes(quotes, sort).map(quote => (
-                <tr key={quote.tsCode} className={canExplore ? "major-etf-pick" : undefined} data-selected={selectedCode === quote.tsCode}
+                <tr key={quote.tsCode} className={canExplore ? "major-etf-pick" : undefined} data-selected={selectedTarget === quote.tsCode}
                   onClick={canExplore ? () => onSelect(quote.tsCode) : undefined}>
                   <td className="num etf-code">{canExplore
-                    ? <button type="button" aria-pressed={selectedCode === quote.tsCode}>{quote.tsCode}</button> : quote.tsCode}</td>
+                    ? <button type="button" aria-pressed={selectedTarget === quote.tsCode}>{quote.tsCode}</button> : quote.tsCode}</td>
                   <td className="major-etf-name" title={quote.name ?? undefined}>{quote.name ?? "—"}</td>
                   <QuoteCells quote={quote} flows={flows} />
                 </tr>

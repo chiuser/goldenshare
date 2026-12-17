@@ -17,7 +17,7 @@ const CODES = [
 const EMPTY_DATES = { oneMonthStartDate: null, threeMonthStartDate: null, sixMonthStartDate: null, oneYearStartDate: null };
 const EMPTY: MajorEtfMonitorResponse = {
   status: "empty", tradeDate: null, watchlistCount: 16, ...EMPTY_DATES, trend: [], quotes: [],
-  netSubscription: { status: "empty", indexGroups: [], shareTradeDate: null, ...EMPTY_DATES, trend: [], latest: null },
+  netSubscription: { status: "empty", indexGroups: [], concentration: {}, shareTradeDate: null, ...EMPTY_DATES, trend: [], latest: null },
 };
 // Sparse display samples follow the four-window contract in LLD §14.2. The
 // historic daily values originate in §8. Coverage and added dates are synthetic.
@@ -36,7 +36,7 @@ const ZERO = {
 };
 function trendDay(day: NetSubscriptionDay, one: number | null, three: number | null, six: number | null, year: number | null) {
   return {
-    ...day, oneMonthCumulativeNetSubscriptionAmountYuan: one, threeMonthCumulativeNetSubscriptionAmountYuan: three,
+    ...day, shareChange: null, oneMonthCumulativeNetSubscriptionAmountYuan: one, threeMonthCumulativeNetSubscriptionAmountYuan: three,
     sixMonthCumulativeNetSubscriptionAmountYuan: six, oneYearCumulativeNetSubscriptionAmountYuan: year,
   };
 }
@@ -74,15 +74,24 @@ const READY: MajorEtfMonitorResponse = {
       fundSizeYuan: 6_000_000_000, fiveTradeDayNetSubscriptionAmountYuan: index === 3 ? null : 120_000_000,
       twentyTradeDayNetSubscriptionAmountYuan: -80_000_000,
       trend: [
-        { tradeDate: "2026-10-29", totalShares: null, netSubscriptionAmountYuan: null },
-        { tradeDate: "2026-11-27", totalShares: 3_100_000_000, netSubscriptionAmountYuan: 200_000_000 },
-        { tradeDate: "2026-11-30", totalShares: 3_000_000_000, netSubscriptionAmountYuan: -100_000_000 },
+        { tradeDate: "2026-10-29", totalShares: null, shareChange: null, netSubscriptionAmountYuan: null },
+        { tradeDate: "2026-11-27", totalShares: 3_100_000_000, shareChange: 200_000_000, netSubscriptionAmountYuan: 200_000_000 },
+        { tradeDate: "2026-11-30", totalShares: 3_000_000_000, shareChange: -100_000_000, netSubscriptionAmountYuan: -100_000_000 },
       ],
     },
   })),
   netSubscription: {
     status: "ready", shareTradeDate: "2026-11-30",
+    concentration: {
+      netSubscriptionAmountYuan: null, fiveTradeDayNetSubscriptionAmountYuan: null,
+      twentyTradeDayNetSubscriptionAmountYuan: {
+        positiveCount: 5, positiveAmountYuan: 37, leadingIndexName: "沪深300",
+        leadingAmountYuan: 17, leadingSharePct: 45.94594594594594, otherAmountYuan: 16,
+      },
+    },
     indexGroups: INDEX_NAMES.map((indexName, i) => ({
+      totalShares: null, fundSizeYuan: null, fiveTradeDayCoverageCount: i === 0 ? 4 : 5, twentyTradeDayCoverageCount: 20,
+      trend: [], turnoverTrend: [],
       indexName, fundCount: MEMBERS[i], netSubscriptionAmountYuan: [0, 2, -3, 4, null, 1, 8][i],
       fiveTradeDayNetSubscriptionAmountYuan: [null, -5, 2, 0, 8, 3, 1][i],
       twentyTradeDayNetSubscriptionAmountYuan: [17, 0, -4, 3, 2, 5, 10][i],
@@ -413,7 +422,7 @@ it("can browse an all-missing share series with no turnover dates and distinguis
         shareDetail: {
           indexName: quote.shareDetail!.indexName, totalShares: null, fundSizeYuan: null, shareChange: null,
           fiveTradeDayNetSubscriptionAmountYuan: null, twentyTradeDayNetSubscriptionAmountYuan: null,
-          trend: [{ tradeDate: gap.tradeDate, totalShares: null, netSubscriptionAmountYuan: null }],
+          trend: [{ tradeDate: gap.tradeDate, totalShares: null, shareChange: null, netSubscriptionAmountYuan: null }],
         },
       })),
       netSubscription: {
@@ -586,7 +595,7 @@ it("shows a missing share day at the newer quote cutoff without extending the la
     netSubscription: {
       ...SLIDER.netSubscription, shareTradeDate: "2026-11-27", oneMonthStartDate: "2026-10-27",
       latest: { ...SLIDER.netSubscription.latest!, tradeDate: "2026-11-27" },
-      trend: SLIDER.netSubscription.trend.slice(0, 5).map(day => ({ ...day, oneMonthCumulativeNetSubscriptionAmountYuan: null })),
+      trend: SLIDER.netSubscription.trend.slice(0, 5).map(day => ({ ...day, shareChange: null, oneMonthCumulativeNetSubscriptionAmountYuan: null })),
     },
   });
   fireEvent.keyDown(start, { key: "ArrowRight" });
@@ -701,11 +710,12 @@ it("sorts the subscription columns numerically, keeps missing values last and re
   expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
 });
 
+const windowLabel = () => screen.getByRole("group", { name: "主要ETF 时间范围" });
+const summary = () => screen.getByRole("group", { name: "最新份额数据摘要" });
+
 it("keeps the window through a fund, a gap, a quote pick and back, clearing only the old chart readouts", async () => {
   const { requests } = await renderSlider(READY);
   const right = panel(QUOTES);
-  const windowLabel = () => screen.getByRole("group", { name: "主要ETF 时间范围" });
-  const summary = () => screen.getByRole("group", { name: "最新份额数据摘要" });
   expect(summary()).toHaveTextContent("组合规模960.00");
   expect(panel(TREND).getByText(/组合总份额/)).toHaveTextContent("480.00 亿份");
   fireEvent.keyDown(netChart(), { key: "ArrowRight" });
@@ -746,7 +756,10 @@ it("compares all seven indices in the chosen period, expands one group and picks
   const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
   pick("指数汇总");
   const table = right.getByRole("table", { name: "指数汇总" });
-  const groups = () => Array.from(table.querySelectorAll("button[aria-expanded]"), b => b.textContent!.slice(1));
+  const cards = () => right.getByRole("group", { name: "资金集中程度" });
+  expect(cards().querySelectorAll("strong")).toHaveLength(4);
+  expect(Array.from(cards().querySelectorAll("strong"), item => item.textContent)).toEqual(["—", "—", "—", "—"]);
+  const groups = () => Array.from(table.querySelectorAll("button[aria-pressed]:not(.etf-code)"), b => b.textContent);
   expect(groups()).toEqual(["科创50", "中证500", "上证50", "创业板指", "沪深300", "上证180", "中证1000"]);
   expect(table.querySelectorAll(".major-etf-bar i")).toHaveLength(5);
   expect(table.querySelector(".positive")).toHaveStyle({ width: "50%" });
@@ -757,16 +770,22 @@ it("compares all seven indices in the chosen period, expands one group and picks
   expect(groups().at(-1)).toBe("沪深300");
   pick("近 20 日");
   expect(groups()[0]).toBe("沪深300");
-  pick("沪深300");
+  expect(cards()).toHaveTextContent("5 / 7");
+  expect(cards()).toHaveTextContent("45.9%");
+  pick("正向净申购额占比说明");
+  expect(right.getByRole("tooltip")).toHaveTextContent("只加总净申购额为正的指数");
+  fireEvent.keyDown(right.getByRole("button", { name: "正向净申购额占比说明" }), { key: "Escape" });
+  expect(right.queryByRole("tooltip")).toBeNull();
+  pick("展开沪深300成分");
   expect(table.querySelectorAll(".major-etf-member")).toHaveLength(4);
   pick("当日");
   expect(table.querySelector(".major-etf-member")).toHaveTextContent(CODES[1]);
-  pick("科创50");
+  pick("展开科创50成分");
   expect(table.querySelectorAll(".major-etf-member")).toHaveLength(2);
-  expect(right.getByRole("button", { name: "沪深300" })).toHaveAttribute("aria-expanded", "false");
-  pick("科创50");
+  expect(right.getByRole("button", { name: "展开沪深300成分" })).toHaveAttribute("aria-expanded", "false");
+  pick("收起科创50成分");
   expect(table.querySelectorAll(".major-etf-member")).toHaveLength(0);
-  pick("科创50");
+  pick("展开科创50成分");
   pick("近 20 日");
   pick(CODES[15]);
   expect(panel(CODES[15]).getByText(/科创50/)).toBeInTheDocument();
@@ -774,7 +793,155 @@ it("compares all seven indices in the chosen period, expands one group and picks
   expect(right.getByRole("button", { name: CODES[15] })).toHaveAttribute("aria-pressed", "true");
   pick("指数汇总");
   expect(right.getByRole("button", { name: "近 20 日" })).toHaveAttribute("aria-pressed", "true");
-  expect(right.getByRole("button", { name: "科创50" })).toHaveAttribute("aria-expanded", "true");
+  expect(right.getByRole("button", { name: "收起科创50成分" })).toHaveAttribute("aria-expanded", "true");
   expect(right.getByRole("button", { name: CODES[15] })).toHaveAttribute("aria-pressed", "true");
   expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+});
+
+// LLD §17.2, two trading days at NAV 1. In 100 million shares the two STAR 50
+// funds move by (+3, −1) and (−1, +2). CSI 300 moves by (−2, −3), others by zero.
+// Portfolio days therefore net to zero and −2. The first change uses a pre-window day.
+function twoDayMonitor() {
+  const data = structuredClone(READY);
+  const net = data.netSubscription;
+  const unit = 100_000_000;
+  const dates = ["2026-11-27", "2026-11-30"];
+  const pair = (i: number) => i === 0 ? [-2, -3] : i === 14 ? [3, -1] : i === 15 ? [-1, 2] : [0, 0];
+  data.tradeDate = dates[1];
+  data.trend = dates.map(tradeDate => ({ tradeDate, amountYuan: 16 * unit }));
+  data.quotes.forEach((row, i) => {
+    const detail = row.shareDetail!;
+    detail.trend = dates.map((tradeDate, j) => ({
+      tradeDate, totalShares: (30 + pair(i)[0] + (j ? pair(i)[1] : 0)) * unit,
+      shareChange: pair(i)[j] * unit, netSubscriptionAmountYuan: pair(i)[j] * unit,
+    }));
+    detail.totalShares = detail.fundSizeYuan = detail.trend[1].totalShares;
+    detail.shareChange = row.netSubscriptionAmountYuan = detail.trend[1].shareChange;
+  });
+  function day(j: number, i?: number) {
+    const count = i === undefined ? 16 : MEMBERS[i];
+    const delta = (i === undefined ? [0, -2] : i === 6 ? [2, 1] : pair(i))[j] * unit;
+    const subscriptionCount = Number(i === 6 || i === undefined);
+    const redemptionCount = Number(i === 0 || i === undefined) + subscriptionCount;
+    return {
+      tradeDate: dates[j], shareChange: delta, netSubscriptionAmountYuan: delta,
+      shareChangeCoverageCount: count, amountCoverageCount: count, subscriptionCount, redemptionCount,
+      unchangedCount: count - subscriptionCount - redemptionCount,
+    };
+  }
+  net.indexGroups.forEach((group, i) => {
+    group.trend = [day(0, i), day(1, i)];
+    group.turnoverTrend = dates.map(tradeDate => ({ tradeDate, amountYuan: MEMBERS[i] * unit }));
+    group.netSubscriptionAmountYuan = group.trend[1].netSubscriptionAmountYuan;
+    group.fundSizeYuan = group.totalShares = (MEMBERS[i] * 30 + (i === 0 ? -5 : i === 6 ? 3 : 0)) * unit;
+  });
+  net.trend = [0, 1].map(j => {
+    const n = j === 0 ? 0 : -2 * unit;
+    return { ...trendDay(day(j), n, n, n, n), shareChange: n };
+  });
+  Object.assign(net.latest!, day(1), { totalShares: 478 * unit, fundSizeYuan: 478 * unit });
+  net.concentration.netSubscriptionAmountYuan = {
+    positiveCount: 1, positiveAmountYuan: unit, leadingIndexName: "科创50", leadingAmountYuan: unit,
+    leadingSharePct: 100, otherAmountYuan: -3 * unit,
+  };
+  return data;
+}
+
+function cells(row: Element) {
+  return Array.from(row.querySelectorAll("td"), cell => cell.textContent);
+}
+
+it("drills into a leading index without expanding it and shares the selected days across both rankings", async () => {
+  const { requests } = await renderSlider(twoDayMonitor());
+  const right = panel(QUOTES);
+  const pick = (name: string | RegExp) => fireEvent.click(right.getByRole("button", { name }));
+  pick("指数汇总");
+  pick(/净申购额最大/);
+  const group = panel("科创50 · 成交额趋势");
+  expect(group.getByText(/合计成交额/)).toHaveTextContent("2.00 亿元");
+  expect(group.getByText(/区间合计/)).toHaveTextContent("+3.00 亿元");
+  expect(summary()).toHaveTextContent("覆盖2 / 2");
+  expect(group.getByText(/组合总份额/)).toHaveTextContent("63.00 亿份");
+  pick("展开沪深300成分");
+  expect(right.getByRole("button", { name: "科创50" })).toHaveAttribute("aria-pressed", "true");
+  pick("选定区间");
+  const table = () => right.getByRole("table");
+  expect(table()).toHaveAccessibleName("指数区间排行");
+  expect(cells(table().querySelector("tbody tr")!)).toEqual(["1", "科创50", "2", "+3.00", "2", "0", "+3.00"]);
+  expect(cells(table().querySelector("tfoot tr")!).slice(1)).toEqual(["−2.00", "0", "1", "−2.00"]);
+  pick("沪深300");
+  expect(panel("沪深300 · 成交额趋势").getByText(/区间合计/)).toHaveTextContent("−5.00 亿元");
+  pick("ETF");
+  expect(table().querySelectorAll("tbody tr")).toHaveLength(16);
+  expect(cells(table().querySelector("tbody tr")!)).toEqual(["1", CODES[14], "—", "+2.00", "1", "1", "+2.00"]);
+  fireEvent.keyDown(within(windowLabel()).getByRole("slider", { name: "开始日" }), { key: "End" });
+  expect(cells(table().querySelector("tbody tr")!)).toEqual(["1", CODES[15], "—", "+2.00", "1", "0", "+2.00"]);
+  pick(CODES[15]);
+  expect(panel(CODES[15]).getByText(/区间合计/)).toHaveTextContent("+2.00 亿元");
+  pick("指数");
+  expect(cells(table().querySelector("tbody tr")!).slice(3)).toEqual(["+1.00", "1", "0", "+1.00"]);
+  pick("组合合计");
+  expect(panel(TREND).getByText(/区间合计/)).toHaveTextContent("−2.00 亿元");
+  expect(windowLabel()).toHaveTextContent("1 个交易日");
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+});
+
+it("keeps known share changes when NAV is missing and leaves incomplete amounts unranked", async () => {
+  const data = twoDayMonitor();
+  const net = data.netSubscription;
+  data.quotes[14].shareDetail!.trend[0].netSubscriptionAmountYuan = null;
+  net.indexGroups[6].trend[0].netSubscriptionAmountYuan = null;
+  net.indexGroups[6].trend[0].amountCoverageCount = 1;
+  net.trend[0].netSubscriptionAmountYuan = null;
+  net.trend[0].amountCoverageCount = 15;
+  net.trend.forEach(day => { day.oneMonthCumulativeNetSubscriptionAmountYuan = null; });
+  await renderSlider(data);
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  pick("选定区间");
+  const last = () => cells(right.getByRole("table").querySelector("tbody tr:last-child")!);
+  expect(last()).toEqual(["—", "科创50", "2", "—", "—", "—", "+3.00"]);
+  expect(cells(right.getByRole("table").querySelector("tfoot tr")!).slice(1)).toEqual(["—", "—", "—", "−2.00"]);
+  pick("科创50");
+  expect(panel("科创50 · 成交额趋势").getByText("区间累计缺数")).toBeInTheDocument();
+  pick("ETF");
+  expect(last()).toEqual(["—", CODES[14], "—", "—", "—", "—", "+2.00"]);
+  fireEvent.keyDown(within(windowLabel()).getByRole("slider", { name: "开始日" }), { key: "End" });
+  expect(last().slice(3)).toEqual(["−3.00", "0", "1", "−3.00"]);
+});
+
+it("distinguishes no positive groups from missing data, and counts quote-only slots only on manual selection", async () => {
+  const data = twoDayMonitor();
+  const net = data.netSubscription;
+  // Independent fixed 5-day summary where every index nets to zero.
+  net.indexGroups.forEach(group => {
+    group.fiveTradeDayNetSubscriptionAmountYuan = 0;
+    group.fiveTradeDayCoverageCount = 5;
+  });
+  net.latest!.fiveTradeDayNetSubscriptionAmountYuan = 0;
+  net.concentration.fiveTradeDayNetSubscriptionAmountYuan = {
+    positiveCount: 0, positiveAmountYuan: 0, leadingIndexName: null,
+    leadingAmountYuan: null, leadingSharePct: null, otherAmountYuan: null,
+  };
+  data.tradeDate = "2026-12-01";
+  data.oneMonthStartDate = "2026-11-01";
+  data.trend.push({ tradeDate: data.tradeDate, amountYuan: 1_600_000_000 });
+  net.indexGroups.forEach(group => group.turnoverTrend.push({ tradeDate: "2026-12-01", amountYuan: group.fundCount * 100_000_000 }));
+  const { start } = await renderSlider(data);
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  pick("指数汇总");
+  pick("近 5 日");
+  const cards = right.getByRole("group", { name: "资金集中程度" });
+  expect(Array.from(cards.querySelectorAll("strong"), item => item.textContent)).toEqual(["0 / 7", "—", "—", "—"]);
+  expect(right.getByRole("button", { name: "正向净申购额占比说明" })).toBeDisabled();
+  pick("选定区间");
+  expect(right.getByText(/至/)).toHaveTextContent("2026-11-27 至 2026-11-30");
+  fireEvent.keyDown(start, { key: "ArrowRight" });
+  expect(right.getByText(/至/)).toHaveTextContent("2026-11-30 至 2026-12-01");
+  pick("科创50");
+  expect(cells(right.getByRole("table").querySelector("tfoot tr")!).slice(1)).toEqual(["—", "—", "—", "—"]);
+  pick("ETF");
+  expect(right.getByRole("table").querySelectorAll(".major-etf-bar i")).toHaveLength(0);
+  expect(cells(right.getByRole("table").querySelector("tbody tr")!).slice(3)).toEqual(["—", "—", "—", "—"]);
 });

@@ -8,6 +8,7 @@ from time import monotonic
 from src.biz.queries.wealth.market.major_etf_monitor import share_unit_events
 from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
 from src.biz.schemas.wealth.market.major_etf_monitor import (
+    MajorEtfConcentrationDto,
     MajorEtfIndexGroupDto,
     MajorEtfShareDetailDto,
     NetSubscriptionDto,
@@ -33,7 +34,7 @@ _SHARE_COLUMNS = {
 }
 LatestShareAmounts = dict[str, tuple[float | None, NetSubscriptionMissingReason | None, MajorEtfShareDetailDto]]
 # Only the static membership is shared. Daily monitoring does not follow intraday activation dates.
-_INDEX_BY_CODE = {code: name for name, members in load_realtime_etf_watchlist().index_groups for code in members}
+INDEX_BY_CODE = {code: name for name, members in load_realtime_etf_watchlist().index_groups for code in members}
 
 _SHARE_SQL = """
 WITH watchlist AS (
@@ -95,24 +96,39 @@ WITH watchlist AS (
                 THEN sum(amount_wan) FILTER (WHERE pos <= 5) END AS five_wan,
            CASE WHEN count(amount_wan) FILTER (WHERE pos <= 20) = 20
                 THEN sum(amount_wan) FILTER (WHERE pos <= 20) END AS twenty_wan,
-           list(struct_pack(tradeDate := trade_day, totalShares := current_share * 10000,
+           list(struct_pack(tradeDate := trade_day, totalShares := current_share * 10000, shareChange := share_delta * 10000,
                             netSubscriptionAmountYuan := amount_wan * 10000) ORDER BY trade_day) AS trend
     FROM (SELECT *, row_number() OVER (PARTITION BY ts_code ORDER BY trade_day DESC) AS pos FROM amounts)
     GROUP BY ts_code, index_name
 ), groups_by_index AS (
     SELECT index_name, count(*) AS members,
+           CASE WHEN count(shares) = count(*) THEN sum(shares) END AS shares,
+           CASE WHEN count(size_wan) = count(*) THEN sum(size_wan) END AS size_wan,
            CASE WHEN count(day_wan) = count(*) THEN sum(day_wan) END AS day_wan,
            CASE WHEN count(five_wan) = count(*) THEN sum(five_wan) END AS five_wan,
            CASE WHEN count(twenty_wan) = count(*) THEN sum(twenty_wan) END AS twenty_wan
     FROM funds GROUP BY index_name
 ), daily AS MATERIALIZED (
-    SELECT trade_day,
-           CASE WHEN count(amount_wan) = (SELECT count(*) FROM watchlist) THEN sum(amount_wan) END AS amount_wan,
+    SELECT trade_day, index_name,
+           CASE WHEN count(amount_wan) = count(*) THEN sum(amount_wan) END AS amount_wan,
+           CASE WHEN count(share_delta) = count(*) THEN sum(share_delta) * 10000 END AS change_shares,
            count(amount_wan) AS amount_coverage, count(share_delta) AS share_coverage,
            count(*) FILTER (WHERE share_delta > 0) AS subscriptions,
            count(*) FILTER (WHERE share_delta < 0) AS redemptions,
            count(*) FILTER (WHERE share_delta = 0) AS unchanged
-    FROM amounts GROUP BY trade_day
+    FROM amounts GROUP BY GROUPING SETS ((trade_day), (trade_day, index_name))
+), index_trends AS (
+    SELECT index_name,
+           count(amount_wan) FILTER (WHERE pos <= 5) AS five_count,
+           count(amount_wan) FILTER (WHERE pos <= 20) AS twenty_count,
+           list(struct_pack(
+               tradeDate := trade_day, netSubscriptionAmountYuan := amount_wan * 10000, shareChange := change_shares,
+               amountCoverageCount := amount_coverage, shareChangeCoverageCount := share_coverage,
+               subscriptionCount := subscriptions, redemptionCount := redemptions, unchangedCount := unchanged
+           ) ORDER BY trade_day) AS trend
+    FROM (SELECT *, row_number() OVER (PARTITION BY index_name ORDER BY trade_day DESC) AS pos
+          FROM daily WHERE index_name IS NOT NULL)
+    GROUP BY index_name
 ), cumulative AS (
     SELECT daily.*,
            CASE WHEN trade_day >= one_start AND count(amount_wan) OVER one_month = count(*) OVER one_month
@@ -124,6 +140,7 @@ WITH watchlist AS (
            CASE WHEN count(amount_wan) OVER one_year = count(*) OVER one_year
                 THEN sum(amount_wan) OVER one_year END AS cumulative_year
     FROM daily CROSS JOIN bounds
+    WHERE index_name IS NULL
     WINDOW
         one_month AS (PARTITION BY trade_day >= one_start ORDER BY trade_day ROWS UNBOUNDED PRECEDING),
         three_months AS (PARTITION BY trade_day >= three_start ORDER BY trade_day ROWS UNBOUNDED PRECEDING),
@@ -131,7 +148,7 @@ WITH watchlist AS (
         one_year AS (ORDER BY trade_day ROWS UNBOUNDED PRECEDING)
 ), recent AS (
     SELECT amount_wan, row_number() OVER (ORDER BY trade_day DESC) AS ordinal
-    FROM daily ORDER BY trade_day DESC LIMIT 20
+    FROM daily WHERE index_name IS NULL ORDER BY trade_day DESC LIMIT 20
 ), recent_totals AS (
     SELECT count(amount_wan) FILTER (WHERE ordinal <= 5) AS five_count,
            CASE WHEN five_count = 5 THEN sum(amount_wan) FILTER (WHERE ordinal <= 5) END AS five_amount,
@@ -141,7 +158,7 @@ WITH watchlist AS (
 )
 SELECT (
     SELECT list(struct_pack(
-        tradeDate := trade_day, amount_wan := amount_wan, amountCoverageCount := amount_coverage,
+        tradeDate := trade_day, amount_wan := amount_wan, shareChange := change_shares, amountCoverageCount := amount_coverage,
         shareChangeCoverageCount := share_coverage, subscriptionCount := subscriptions,
         redemptionCount := redemptions, unchangedCount := unchanged,
         cumulative_one := cumulative_one, cumulative_three := cumulative_three,
@@ -150,7 +167,9 @@ SELECT (
 ), (
     SELECT list(funds) FROM funds
 ), (
-    SELECT list(groups_by_index ORDER BY index_name) FROM groups_by_index
+    SELECT list(g ORDER BY index_name) FROM (
+        SELECT * FROM groups_by_index JOIN index_trends USING (index_name)
+    ) g
 ), (
     SELECT CASE WHEN count(shares) = count(*) THEN sum(shares) END FROM funds
 ), (
@@ -186,8 +205,25 @@ def _from_wan(value: Decimal | None) -> float | None:
     return float(Decimal((parts.sign, parts.digits, int(parts.exponent) + 4)))
 
 
+def _concentration(groups: list[dict], field: str) -> MajorEtfConcentrationDto | None:
+    # Each row is one complete index period in 万元, in the same stable order as the table.
+    if any(group[field] is None for group in groups):
+        return None
+    positive = [group for group in groups if group[field] > 0]
+    total = sum((group[field] for group in positive), Decimal(0))
+    leader = max(positive, key=lambda group: group[field], default=None)
+    return MajorEtfConcentrationDto(
+        positiveCount=len(positive), positiveAmountYuan=_from_wan(total),
+        leadingIndexName=leader["index_name"] if leader else None,
+        leadingAmountYuan=_from_wan(leader[field]) if leader else None,
+        leadingSharePct=float(leader[field] * 100 / total) if leader else None,
+        otherAmountYuan=_from_wan(sum(group[field] for group in groups if group is not leader)) if leader else None,
+    )
+
+
 def query_net_subscription(
     reader: EtfDailyLakeReader, *, codes: tuple[str, ...], today: date, deadline: float, request_id: str | None,
+    turnovers: dict[str, list[dict]],
 ) -> tuple[NetSubscriptionDto, LatestShareAmounts]:
     started_at = monotonic()
     stage = "ETF 份额分区枚举"
@@ -219,7 +255,7 @@ def query_net_subscription(
           duplicate_keys, wrong_date_keys)] = reader.query_parquet(
             _SHARE_SQL,
             [
-                list(codes), [_INDEX_BY_CODE[code] for code in codes], paths, input_days, actual_days, previous_days,
+                list(codes), [INDEX_BY_CODE[code] for code in codes], paths, input_days, actual_days, previous_days,
                 [code for code, _ in events], [day for _, day in events],
                 starts["oneMonthStartDate"], starts["threeMonthStartDate"], starts["sixMonthStartDate"], paths,
             ],
@@ -256,9 +292,17 @@ def query_net_subscription(
         )
         result = NetSubscriptionDto(
             status="ready", shareTradeDate=share_day, trend=trend, latest=latest, **starts,
+            concentration={
+                "netSubscriptionAmountYuan": _concentration(groups, "day_wan"),
+                "fiveTradeDayNetSubscriptionAmountYuan": _concentration(groups, "five_wan"),
+                "twentyTradeDayNetSubscriptionAmountYuan": _concentration(groups, "twenty_wan"),
+            },
             indexGroups=[
                 MajorEtfIndexGroupDto(
                     indexName=row["index_name"], fundCount=row["members"],
+                    totalShares=_from_wan(row["shares"]), fundSizeYuan=_from_wan(row["size_wan"]),
+                    fiveTradeDayCoverageCount=row["five_count"], twentyTradeDayCoverageCount=row["twenty_count"],
+                    trend=row["trend"], turnoverTrend=turnovers.get(row["index_name"], []),
                     netSubscriptionAmountYuan=_from_wan(row["day_wan"]),
                     fiveTradeDayNetSubscriptionAmountYuan=_from_wan(row["five_wan"]),
                     twentyTradeDayNetSubscriptionAmountYuan=_from_wan(row["twenty_wan"]),

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
+import { MAJOR_ETF_RANGES } from "../model/majorEtfRanges";
+import { buildTimeline, visibleWindow, type Selection } from "../model/majorEtfTimeline";
 import { useMajorEtfMonitor } from "../model/useMajorEtfMonitor";
 import { MajorEtfQuotes } from "./MajorEtfQuotes";
 import { MajorEtfTurnoverChart } from "./MajorEtfTurnoverChart";
@@ -8,18 +10,25 @@ import "./major-etf-tables.css";
 
 export function MajorEtfMonitor() {
   const { state, retry } = useMajorEtfMonitor();
-  const [code, setCode] = useState<string | null>(null);
-  const selected = state.data?.quotes.find(row => row.tsCode === code);
+  const [target, setTarget] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection>(MAJOR_ETF_RANGES[0]);
+  const { data } = state;
+  const selected = data?.quotes.find(row => row.tsCode === target);
+  const group = data?.netSubscription.indexGroups.find(row => row.indexName === target);
+  const timeline = useMemo(() => data && buildTimeline(data, selected?.shareDetail, group), [data, selected, group]);
+  const view = data && timeline && visibleWindow(data, timeline, selection);
 
   function reload() {
-    setCode(null);
+    setTarget(null);
+    setSelection(MAJOR_ETF_RANGES[0]);
     retry();
   }
 
   return (
     <div className="etf-activity-workspace major-etf-monitor">
-      <MajorEtfTurnoverChart state={state} onRetry={reload} selected={selected} onClear={() => setCode(null)} />
-      <MajorEtfQuotes state={state} onRetry={reload} selectedCode={code} onSelect={setCode} />
+      <MajorEtfTurnoverChart key={target} state={state} onRetry={reload} selected={selected} group={group}
+        onClear={() => setTarget(null)} timeline={timeline} view={view} selection={selection} setSelection={setSelection} />
+      <MajorEtfQuotes state={state} onRetry={reload} selectedTarget={target} onSelect={setTarget} windowDays={view?.subscription ?? []} />
     </div>
   );
 }

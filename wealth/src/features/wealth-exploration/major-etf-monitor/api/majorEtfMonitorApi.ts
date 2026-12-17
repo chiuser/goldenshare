@@ -10,6 +10,7 @@ export type NetSubscriptionMissingReason = "shareUnavailable" | "navUnavailable"
 export interface FundDay {
   tradeDate: string;
   totalShares: number | null;
+  shareChange: number | null;
   netSubscriptionAmountYuan: number | null;
 }
 
@@ -30,6 +31,21 @@ export interface IndexGroup extends Periods {
   indexName: string;
   fundCount: number;
   netSubscriptionAmountYuan: number | null;
+  totalShares: number | null;
+  fundSizeYuan: number | null;
+  fiveTradeDayCoverageCount: number;
+  twentyTradeDayCoverageCount: number;
+  turnoverTrend: MajorEtfTrendPoint[];
+  trend: GroupDay[];
+}
+
+export interface Concentration {
+  positiveCount: number;
+  positiveAmountYuan: number;
+  leadingIndexName: string | null;
+  leadingAmountYuan: number | null;
+  leadingSharePct: number | null;
+  otherAmountYuan: number | null;
 }
 
 export interface MajorEtfQuote {
@@ -53,7 +69,11 @@ export interface NetSubscriptionDay {
   unchangedCount: number;
 }
 
-export interface NetSubscriptionTrendPoint extends NetSubscriptionDay {
+export interface GroupDay extends NetSubscriptionDay {
+  shareChange: number | null;
+}
+
+export interface NetSubscriptionTrendPoint extends GroupDay {
   oneMonthCumulativeNetSubscriptionAmountYuan: number | null;
   threeMonthCumulativeNetSubscriptionAmountYuan: number | null;
   sixMonthCumulativeNetSubscriptionAmountYuan: number | null;
@@ -72,6 +92,7 @@ export interface NetSubscription extends MajorEtfWindowStarts {
   shareTradeDate: string | null;
   trend: NetSubscriptionTrendPoint[];
   indexGroups: IndexGroup[];
+  concentration: Partial<Record<keyof Periods | "netSubscriptionAmountYuan", Concentration | null>>;
   latest: (NetSubscriptionDay & {
     totalShares: number | null;
     fundSizeYuan: number | null;

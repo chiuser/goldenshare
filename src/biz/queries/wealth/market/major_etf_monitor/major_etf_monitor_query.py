@@ -6,6 +6,7 @@ from time import monotonic
 
 from src.biz.queries.wealth.market.date_windows import months_before
 from src.biz.queries.wealth.market.major_etf_monitor.major_etf_net_subscription_query import (
+    INDEX_BY_CODE,
     query_net_subscription,
 )
 from src.biz.queries.wealth.market.major_etf_monitor.window_starts import major_etf_window_starts
@@ -31,7 +32,7 @@ _WATCH_CODES = load_major_etf_daily_watchlist()
 
 _MONITOR_SQL = """
 WITH watchlist AS (
-    SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::INTEGER[]) AS ordinal
+    SELECT unnest(?::VARCHAR[]) AS ts_code, unnest(?::INTEGER[]) AS ordinal, unnest(?::VARCHAR[]) AS index_name
 ), files AS (
     SELECT unnest(?::VARCHAR[]) AS filename, unnest(?::DATE[]) AS file_day
 ), daily AS MATERIALIZED (
@@ -52,6 +53,13 @@ WITH watchlist AS (
            END AS amount_yuan
     FROM daily
     GROUP BY file_day
+), group_days AS (
+    SELECT file_day, index_name, CASE WHEN count(amount) = count(*) THEN fsum(amount) * 1000 END AS amount_yuan
+    FROM files CROSS JOIN watchlist LEFT JOIN daily USING (file_day, ts_code)
+    GROUP BY file_day, index_name
+), group_trends AS (
+    SELECT index_name, list(struct_pack(tradeDate := file_day, amountYuan := amount_yuan) ORDER BY file_day) AS trend
+    FROM group_days GROUP BY index_name
 ), names AS MATERIALIZED (
     SELECT ts_code, count(*) AS matched,
            min(coalesce(nullif(trim(csname), ''), nullif(trim(extname), ''), nullif(trim(cname), ''))) AS name
@@ -76,7 +84,7 @@ SELECT (
         LEFT JOIN latest USING (ts_code)
         LEFT JOIN names USING (ts_code)
     )
-END, EXISTS (SELECT 1 FROM latest)
+END, EXISTS (SELECT 1 FROM latest), (SELECT list(group_trends) FROM group_trends)
 """
 
 
@@ -85,12 +93,17 @@ def query_major_etf_monitor(
 ) -> MajorEtfMonitorResponseDto:
     started_at = monotonic()
     deadline = started_at + _REQUEST_SECONDS
-    trade_date, trend, quote_rows, has_quotes = _read_market(
+    trade_date, trend, quote_rows, has_quotes, turnovers = _read_market(
         reader, today=today, deadline=deadline, request_id=request_id,
     )
     subscription, amounts = query_net_subscription(
-        reader, codes=_WATCH_CODES, today=today, deadline=deadline, request_id=request_id,
+        reader, codes=_WATCH_CODES, today=today, deadline=deadline, request_id=request_id, turnovers=turnovers,
     )
+    # A partial group history is usable only when the index view is available.
+    if not has_quotes and not any(day.amountYuan is not None for day in trend) and not any(
+        day.amountYuan is not None for group in subscription.indexGroups for day in group.turnoverTrend
+    ):
+        trade_date, trend = None, []
     quotes = []
     if has_quotes or subscription.status == "ready":
         if not quote_rows:
@@ -120,7 +133,7 @@ def query_major_etf_monitor(
 
 def _read_market(
     reader: EtfDailyLakeReader, *, today: date, deadline: float, request_id: str | None,
-) -> tuple[date | None, list[MajorEtfTrendPointDto], list[dict], bool]:
+) -> tuple[date | None, list[MajorEtfTrendPointDto], list[dict], bool, dict[str, list[dict]]]:
     started_at = monotonic()
     stage = "ETF 日线分区枚举"
     trade_date = None
@@ -128,7 +141,7 @@ def _read_market(
         files = reader.daily_files(through=today, deadline=deadline, require_directory=True)
         remaining_etf_read_seconds(deadline)
         if not files:
-            return None, [], [], False
+            return None, [], [], False, {}
         trade_date = max(files)
         start = months_before(trade_date, 12)
         days = sorted(day for day in files if day >= start)
@@ -137,9 +150,10 @@ def _read_market(
         stage = "同日 ETF 基础信息引用"
         basic_file = reader.basic_file(day=trade_date, daily_file=files[trade_date], deadline=deadline)
         stage = "DG Parquet 核对与计算"
-        [(trend, quotes, has_quotes)] = reader.query_parquet(
+        [(trend, quotes, has_quotes, groups)] = reader.query_parquet(
             _MONITOR_SQL,
-            [list(_WATCH_CODES), list(range(len(_WATCH_CODES))), paths, days, paths, str(basic_file)],
+            [list(_WATCH_CODES), list(range(len(_WATCH_CODES))), [INDEX_BY_CODE[c] for c in _WATCH_CODES],
+             paths, days, paths, str(basic_file)],
             columns_by_file={**{files[day]: _DAILY_COLUMNS for day in days}, basic_file: _BASIC_COLUMNS},
             deadline=deadline,
         )
@@ -150,6 +164,5 @@ def _read_market(
         )
         raise
 
-    if not has_quotes and not any(point["amountYuan"] is not None for point in trend):
-        return None, [], quotes, False
-    return trade_date, [MajorEtfTrendPointDto(**point) for point in trend], quotes, has_quotes
+    turnovers = {group["index_name"]: group["trend"] for group in groups}
+    return trade_date, [MajorEtfTrendPointDto(**point) for point in trend], quotes, has_quotes, turnovers
