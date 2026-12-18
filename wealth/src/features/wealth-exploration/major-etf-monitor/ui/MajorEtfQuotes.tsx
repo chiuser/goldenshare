@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Panel } from "../../../../shared/ui/Panel";
 import { RangeSwitch } from "../../../../shared/ui/RangeSwitch";
@@ -13,7 +13,7 @@ import { MajorEtfIndexGroups } from "./MajorEtfIndexGroups";
 
 const VIEWS = [
   { label: "行情", value: "quotes" }, { label: "申赎", value: "flows" }, { label: "指数汇总", value: "indices" },
-  { label: "选定区间", value: "window" },
+  { label: "选定区间", value: "window" }, { label: "成本估算", value: "cost" },
 ];
 type Column = { label: string; field?: SortField };
 const IDENTITY = [{ label: "ETF 代码" }, { label: "ETF 名称" }];
@@ -64,11 +64,13 @@ interface Props {
   selectedTarget: string | null;
   onSelect: (target: string | null) => void;
   windowDays: SubscriptionPoint[];
+  tab: string;
+  onTab: (value: string) => void;
+  costTable: ReactNode;
 }
 
-export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windowDays }: Props) {
+export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windowDays, tab, onTab, costTable }: Props) {
   const [ranking, setRanking] = useState("indices");
-  const [tab, setTab] = useState("flows");
   const [sorts, setSorts] = useState<Record<string, QuoteSort | null>>({
     flows: { field: "netSubscriptionAmountYuan", direction: "descending" }, quotes: null,
   });
@@ -76,7 +78,11 @@ export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windo
   const quotes = data?.quotes ?? [];
   const hasQuotes = quotes.length > 0;
   const canExplore = data?.netSubscription.status === "ready";
-  const view = canExplore ? tab : "quotes";
+  const options = VIEWS.filter(({ value }) => {
+    if (value === "cost") return hasQuotes && !!data?.tradeDate;
+    return value === "quotes" || canExplore;
+  });
+  const view = options.some(item => item.value === tab) ? tab : "quotes";
   const flows = view === "flows";
   const columns = flows ? FLOW_COLUMNS : QUOTE_COLUMNS;
   const sort = sorts[view];
@@ -96,8 +102,8 @@ export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windo
 
   return (
     <Panel title="主要ETF（国家队）监测" className="etf-activity-panel major-etf-quotes"
-      meta={canExplore && <RangeSwitch value={view} options={VIEWS} onChange={setTab} ariaLabel="主要ETF 监测视图" />}>
-      <div className="etf-rank-dates" role={loading ? "status" : undefined}>
+      meta={options.length > 1 && <RangeSwitch value={view} options={options} onChange={onTab} ariaLabel="主要ETF 监测视图" />}>
+      {view === "cost" ? costTable : <div className="etf-rank-dates" role={loading ? "status" : undefined}>
         {view === "window" ? "跟随左侧时间滑块　·　点击行查看对应趋势" : loading ? "正在读取主要ETF行情…" : (
           <>
             {view === "quotes" && <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>}
@@ -108,7 +114,7 @@ export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windo
             {flows && <span className="major-etf-units">份额（亿份）　净申购额估算（亿元）</span>}
           </>
         )}
-      </div>
+      </div>}
       {canExplore && (
         <MajorEtfIndexGroups active={view === "indices"} data={data} selectedTarget={selectedTarget} onSelect={onSelect} />
       )}

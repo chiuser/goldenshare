@@ -4,7 +4,8 @@ import { moveSpan, placeSpan, zoomSpan, type DaySpan, type DragTarget, type Time
 import "./major-etf-time-slider.css";
 
 interface SliderProps {
-  timeline: Timeline;
+  timeline: Pick<Timeline, "dates" | "overview">;
+  fit: boolean;
   span: DaySpan;
   onChange: (span: DaySpan) => void;
   onCancel: () => void;
@@ -46,7 +47,7 @@ const TrendOverview = memo(function TrendOverview({ points, fit }: { points: Tim
   );
 });
 
-export function MajorEtfTimeSlider({ timeline, span, onChange, onCancel }: SliderProps) {
+export function MajorEtfTimeSlider({ timeline, fit, span, onChange, onCancel }: SliderProps) {
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const [active, setActive] = useState<DragTarget | null>(null);
@@ -123,7 +124,7 @@ export function MajorEtfTimeSlider({ timeline, span, onChange, onCancel }: Slide
       <div className="major-etf-slider-rail" ref={rail}
         onPointerDown={begin} onPointerMove={move} onPointerUp={finish}
         onPointerCancel={finish} onLostPointerCapture={finish}>
-        <TrendOverview points={overview} fit={!!timeline.fund} />
+        <TrendOverview points={overview} fit={fit} />
         <div className="major-etf-slider-selection" style={{ left: `${start * 100 / count}%`, width: `${length * 100 / count}%` }}>
           {handle("start")}
           <button type="button" className="major-etf-slider-move" data-drag="move"

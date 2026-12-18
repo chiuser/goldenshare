@@ -215,7 +215,7 @@ def _include_local_etf_activity(target_router: APIRouter, settings: Settings) ->
     if not etf_activity_enabled(settings):
         return
 
-    from src.biz.api.wealth.market import etf_activity, major_etf_minute_volume, major_etf_monitor
+    from src.biz.api.wealth.market import etf_activity, major_etf_cost, major_etf_minute_volume, major_etf_monitor
     from src.foundation.clients.local_lake.etf_daily_reader import EtfDailyLakeReader
     from src.foundation.clients.local_lake.etf_minute_volume_reader import EtfMinuteVolumeLakeReader
 
@@ -229,8 +229,12 @@ def _include_local_etf_activity(target_router: APIRouter, settings: Settings) ->
     target_router.include_router(major_etf_monitor.build_router(
         reader=reader, auth_dependency=require_quote_access, error_factory=WebAppError,
     ))
+    minutes = EtfMinuteVolumeLakeReader(local_root)
+    target_router.include_router(major_etf_cost.build_router(
+        daily=reader, minutes=minutes, auth_dependency=require_quote_access, error_factory=WebAppError,
+    ))
     target_router.include_router(major_etf_minute_volume.build_router(
-        reader=EtfMinuteVolumeLakeReader(local_root),
+        reader=minutes,
         auth_dependency=require_quote_access,
         error_factory=WebAppError,
     ))

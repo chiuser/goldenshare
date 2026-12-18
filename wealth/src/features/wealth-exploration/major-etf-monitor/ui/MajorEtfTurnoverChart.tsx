@@ -114,7 +114,7 @@ export function MajorEtfTurnoverChart({ state, onRetry, selected, group, onClear
       <MajorEtfNetSubscription data={data} selected={selected} group={group} view={view} windowKey={windowKey}
         selectedDate={selectedShareDate} onSelectDate={setSelectedShareDate} onRetry={retry}>
         {canBrowse && timeline && view && view.span.start >= 0 && (
-          <MajorEtfTimeSlider timeline={timeline} span={view.span} onChange={changeSpan} onCancel={restoreSelection} />
+          <MajorEtfTimeSlider timeline={timeline} fit={!!timeline.fund} span={view.span} onChange={changeSpan} onCancel={restoreSelection} />
         )}
       </MajorEtfNetSubscription>
     </Panel>

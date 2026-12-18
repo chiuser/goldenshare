@@ -1,0 +1,131 @@
+.etf-cost-chart .section-title,
+.etf-cost-chart .etf-trend-caption {
+  max-width: calc(100% - clamp(218px, 21.3vw, 338px) - 6px);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.etf-cost-metrics {
+  display: grid;
+  flex: 0 0 55px;
+  gap: 7px;
+  grid-template-columns: 136fr 190fr 131fr 176fr;
+  margin: 10px 0 7px;
+  position: relative;
+}
+
+.etf-cost-metrics dl {
+  background: var(--cs-color-bg-panel-soft);
+  border: 1px solid var(--cs-color-border-subtle);
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  margin: 0;
+  padding-inline: 9px;
+  white-space: nowrap;
+}
+
+.etf-cost-metrics dl:first-child {
+  background: var(--cs-color-brand-weak);
+  border-color: var(--cs-color-border-strong);
+  color: var(--cs-color-brand);
+}
+
+.etf-cost-metrics dt {
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.etf-cost-metrics dd { font-size: 18px; font-weight: 700; line-height: 23px; margin: 0; }
+.etf-cost-metrics dl:nth-child(2) dd { font-size: 16px; }
+.etf-cost-metrics dl:nth-child(4) dd { font-size: 15px; }
+
+.etf-cost-metrics [role="tooltip"] {
+  background: var(--cs-color-chart-tooltip-bg);
+  border: 1px solid var(--cs-color-chart-tooltip-border);
+  border-radius: 9px;
+  display: none;
+  font-size: 12px;
+  left: 0;
+  line-height: 21px;
+  padding: 12px 16px;
+  pointer-events: none;
+  position: absolute;
+  top: 60px;
+  z-index: 2;
+}
+
+.etf-cost-metrics strong,
+.etf-cost-controls strong { color: var(--cs-color-brand); }
+
+.etf-cost-metrics:focus-visible [role="tooltip"],
+.etf-cost-metrics:has(dl:nth-child(-n+3):hover) [role="tooltip"] { display: block; }
+
+.etf-cost-plot { flex: 0 0 250px; margin-bottom: 4px; position: relative; }
+.etf-cost-plot svg { display: block; height: 250px; overflow: visible; width: 100%; }
+.etf-cost-plot text { fill: var(--cs-color-chart-axis-label); font-size: 10px; font-variant-numeric: tabular-nums; }
+.etf-cost-plot line { stroke: var(--cs-color-chart-grid-primary); }
+.etf-cost-plot .etf-cost-zero { stroke: var(--cs-color-chart-zero-line); }
+.etf-cost-plot path { fill: none; stroke: var(--cs-color-info); stroke-width: 1.9; stroke-linejoin: round; }
+.etf-cost-plot circle { fill: var(--cs-color-info); stroke: var(--cs-color-bg-panel); }
+.etf-cost-plot rect { fill: var(--cs-color-info); opacity: 0.76; }
+.etf-cost-plot .etf-cost-dot { fill: var(--cs-color-brand); }
+.etf-cost-plot .etf-cost-band { fill: var(--cs-color-brand); opacity: 0.15; }
+.etf-cost-plot .etf-cost-mean { stroke: var(--cs-color-brand); stroke-dasharray: 5 4; stroke-width: 1.35; }
+
+.etf-cost-legend,
+.etf-cost-volume,
+.etf-cost-foot {
+  align-items: center;
+  color: var(--cs-color-text-secondary);
+  display: flex;
+  font-size: 11px;
+  justify-content: space-between;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.etf-cost-foot { flex: 0 0 17px; margin-top: auto; }
+.etf-cost-legend,
+.etf-cost-volume { inset: 0 0 auto; position: absolute; }
+.etf-cost-volume { top: 174px; }
+.etf-cost-legend { gap: 24px; justify-content: start; line-height: 20px; }
+.etf-cost-legend span { align-items: center; display: flex; gap: 6px; }
+.etf-cost-legend span:last-child { margin-left: auto; }
+.etf-cost-legend span:not(:last-child)::before { content: ""; width: 16px; }
+.etf-cost-legend span:nth-child(1)::before { border-top: 2px solid var(--cs-color-info); }
+.etf-cost-legend span:nth-child(2)::before {
+  background: var(--cs-color-brand);
+  border-radius: 50%;
+  height: 7px;
+  width: 7px;
+}
+.etf-cost-legend span:nth-child(3)::before {
+  background: var(--cs-color-brand);
+  border-radius: 2px;
+  height: 11px;
+  opacity: 0.2;
+}
+.etf-cost-legend span:nth-child(4) { color: var(--cs-color-brand); }
+.etf-cost-legend span:nth-child(4)::before { border-top: 1px dashed var(--cs-color-brand); }
+
+.etf-activity-workspace .major-etf-quotes:has(.etf-cost-scroll) { padding-bottom: 2px; }
+.major-etf-quotes .etf-cost-controls {
+  gap: 18px;
+  margin: 11px 0 8px;
+  min-height: 28px;
+  white-space: nowrap;
+}
+
+.etf-cost-controls strong { font-size: 12px; }
+.etf-cost-controls span + span { border-left: 1px solid var(--cs-color-border-default); padding-left: 10px; }
+.etf-cost-controls .range-switch { width: 220px; }
+.major-etf-quotes .etf-cost-scroll { flex: 1; scroll-padding-top: 30px; }
+.etf-cost-scroll th { height: 30px; }
+.etf-cost-scroll :is(td, th) { padding-inline: 8px; }
+.etf-cost-scroll .major-etf-name { font-size: 12px; }
+.etf-cost-scroll td:is(:nth-child(4), :nth-child(6)) { color: var(--cs-color-text-secondary); }
+.etf-cost-scroll td:nth-child(5) { color: var(--cs-color-brand); font-weight: 700; }
+.etf-cost-scroll small { color: var(--cs-color-text-secondary); font-size: 10px; }

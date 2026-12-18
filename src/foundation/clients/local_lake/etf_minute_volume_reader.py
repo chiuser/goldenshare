@@ -155,6 +155,18 @@ class EtfMinuteVolumeLakeReader:
             _check_columns(connection, paths, _MINUTE_COLUMNS)
             return connection.execute(sql, [*parameters, list(files), paths]).fetchall()
 
+    def query_minute_trades(
+        self, sql: str, parameters: list, *, files: Mapping[date, Path], deadline: float,
+    ) -> list[tuple]:
+        """Project volume as shares as well as turnover for a multi-month window."""
+        if not files:
+            return []
+        paths = [str(path) for path in files.values()]
+        with _connection(deadline) as connection:
+            connection.execute("SET threads = 2")
+            _check_columns(connection, paths, {**_MINUTE_COLUMNS, "vol": "BIGINT"})
+            return connection.execute(sql, [paths, list(files), *parameters]).fetchall()
+
     def names(
         self, *, day: date, minute_file: Path, codes: Sequence[str], deadline: float,
     ) -> dict[str, str | None]:

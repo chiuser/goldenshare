@@ -5,8 +5,10 @@
   width: 360px;
 }
 
-.major-etf-quotes .range-switch button { flex: 1; }
+.major-etf-quotes .range-switch button { flex: 1; white-space: nowrap; }
 .major-etf-quotes > .section-header .range-switch { position: absolute; right: 0; top: 0; }
+.major-etf-quotes > .section-header .range-switch:has(button:nth-child(5)) { width: 402px; }
+.major-etf-quotes > .section-header .range-switch button { flex: 1 1 auto; }
 .major-etf-units { margin-left: auto; position: relative; top: var(--cs-space-8); font-size: 11px; }
 
 .major-etf-flows col:nth-child(1) { width: calc(100% * 96 / 848); }

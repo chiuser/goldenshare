@@ -24,6 +24,7 @@ def _response_headers(request: Request) -> dict[str, str]:
         "/api/v1/wealth/market/etf-activity",
         "/api/v1/wealth/market/major-etf-monitor",
         "/api/v1/wealth/market/major-etf-monitor/minute-volume",
+        "/api/v1/wealth/market/major-etf-monitor/cost",
         "/api/v1/wealth/market/market-margin",
         "/api/v1/wealth/market/sector-margin",
         "/api/v1/wealth/market/weekly-review/major-index-trend",

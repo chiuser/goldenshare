@@ -462,6 +462,7 @@ HTTP异常仍复用已登记XXMF_*，没有新增HTTP异常码。200响应的rea
 | --- | --- | --- |
 | `MAJOR_ETF_MONITOR_SOURCE_UNAVAILABLE` | 503 | DG ETF 日线目录、同日基础信息引用、Parquet 内容或读取时限异常，可手动重试。可读空目录或无可用标的数据按成功空结果返回。 |
 | `MAJOR_ETF_MINUTE_VOLUME_SOURCE_UNAVAILABLE` | 503 | 本机 DG ETF 历史分钟行情、交易日历或读取时限异常。单日分钟分区待齐按成功响应保留该日。 |
+| `MAJOR_ETF_COST_SOURCE_UNAVAILABLE` | 503 | 本机 GET `/api/v1/wealth/market/major-etf-monitor/cost` 交易日历、分钟、日线读取失败或超时。仅成本视图重试，个别分钟缺失见[成本估算 LLD](../pages/wealth-exploration/major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-lld)。 |
 
 <a id="market-margin-local-api"></a>
 

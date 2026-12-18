@@ -14,11 +14,15 @@ export function useMajorEtfMonitor() {
   return useMajorEtfRequest(fetchMajorEtfMonitor);
 }
 
-export function useMajorEtfRequest<T>(fetchData: (signal: AbortSignal) => Promise<T>) {
+export function useMajorEtfRequest<T>(fetchData: (signal: AbortSignal) => Promise<T>, enabled = true) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<MajorEtfRequestState<T>>({ status: "loading", data: null });
 
   useEffect(() => {
+    if (!enabled) {
+      setState(previous => previous.status === "loading" ? previous : { status: "loading", data: null });
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     const deadline = performance.now() + REQUEST_TIMEOUT_MS;
@@ -56,7 +60,7 @@ export function useMajorEtfRequest<T>(fetchData: (signal: AbortSignal) => Promis
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [attempt, fetchData]);
+  }, [attempt, enabled, fetchData]);
 
   function retry() {
     setState({ status: "loading", data: null });
