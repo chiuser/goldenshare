@@ -114,7 +114,50 @@ V2 = replace(
         concepts_without_level_3=33,
     ),
 )
-APPROVED_VERSIONS = {version.version: version for version in (V1, V2)}
+V3 = ClassificationVersion(
+    version="eastmoney_dc_concept_classification.cn_a.v3",
+    csv_path=Path(__file__).with_name(
+        "eastmoney_dc_concept_classification.cn_a.v3.csv"
+    ),
+    previous_version=V2.version,
+    reference_date=date(2026, 12, 17),
+    type_counts=tuple(zip(BOARD_TYPES, (433, 125, 18), strict=True)),
+    reference_sha256="08b6ce19a1ec5dc49d89fcbbeb086b14528e3bddfbd6c3f5b8d40c34fdc6feeb",
+    content_sha256="563b323f48e107725b909d018a0c7e7aaae264ff93601df69813aab1f542b8f6",
+    industry_tags=IndustryTagVersion(
+        reference_date=date(2026, 12, 17),
+        hierarchy_version="eastmoney_dc_industry_hierarchy.cn_a.v2",
+        signed_table_sha256="60fd54d0a446302aa031f785717012286395c37e54b9dff3c98b7358120c22a0",
+        source_sha256s=(
+            (
+                "silver_dc_member",
+                "839dc0edb7635acd175414ea67047f8db6ca1188265308e88919151f969010d0",
+            ),
+            (
+                "silver_stock_lifecycle",
+                "4994332e95fff4a31050d407bc5b80692b05cc64bae3ae030857f9b4bed380fc",
+            ),
+            (
+                "silver_dc_industry_hierarchy",
+                "4407276f28ca0e4034678e8f4bdc281bc987f1cedee8411315366d82a0df1457",
+            ),
+        ),
+        member_counts_path=Path(__file__).with_name(
+            "eastmoney_dc_concept_classification.cn_a.v3.member-counts.csv"
+        ),
+        tags_path=Path(__file__).with_name(
+            "eastmoney_dc_concept_classification.cn_a.v3.industry-tags.csv"
+        ),
+        member_counts_sha256="e5760c8c554b7f48e9e3e20e74128f469911c73427b7d4e87892c20744646725",
+        tags_sha256="66473ec23f7efc777ce793ec254412f39c2e11a6e3cd318b4ab331f94b883953",
+        level_2_qualified=1575,
+        level_2_reference=35,
+        level_3_qualified=1390,
+        concepts_with_reference=8,
+        concepts_without_level_3=31,
+    ),
+)
+APPROVED_VERSIONS = {version.version: version for version in (V1, V2, V3)}
 
 
 def classification_version(version: str) -> ClassificationVersion:

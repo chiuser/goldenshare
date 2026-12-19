@@ -33,12 +33,15 @@ from orchestrator.defs.run_contracts.metadata import (
     build_check_metadata,
     build_materialization_metadata,
 )
+from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
+    V2,
+    load_classification_seed,
+)
 
 RAW = "raw_tushare_dc_member"
 SILVER = "silver_dc_member"
 CHECKS = {RAW: RAW_DC_MEMBER_CHECKS, SILVER: SILVER_DC_MEMBER_CHECKS}
 CONTRACT = board_jobs.DC_MEMBER_REVIEW_CONTRACT
-CLASSIFICATION = "eastmoney_dc_concept_classification.cn_a.v2"
 
 
 @dataclass(frozen=True)
@@ -479,6 +482,8 @@ def _impact(db, root, day, rule, new):
     ).fetchall()
     if len(metrics) != len(rule.boards):
         raise ValueError("缺少入选板块的统计")
+    # These three repairs were approved against v2, independent of later snapshots.
+    approved_types = {code: kind for code, _, kind in load_classification_seed(V2)}
     classes = {}
     lists = {}
     for version in ("old", "new"):
@@ -500,20 +505,8 @@ def _impact(db, root, day, rule, new):
                 chosen = []
                 for offset in range(0, len(ranked), 20):
                     batch = ranked[offset : offset + 20]
-                    unknown = [r[0] for r in batch if r[0] not in classes]
-                    if category == "概念板块" and unknown:
-                        rows = db.execute(
-                            f"""
-                            SELECT ts_code,board_type,baseline_version FROM
-                            {parquet(paths.silver_dc_concept_classification_path(root))}
-                            WHERE ts_code IN (SELECT unnest(?))
-                        """,
-                            [unknown],
-                        ).fetchall()
-                        if any(v != CLASSIFICATION for _, _, v in rows):
-                            raise ValueError("概念分类版本变化")
-                        classes.update(dict.fromkeys(unknown))
-                        classes.update({k: t for k, t, _ in rows})
+                    if category == "概念板块":
+                        classes.update((r[0], approved_types.get(r[0])) for r in batch)
                     chosen.extend(
                         x
                         for x in batch
@@ -530,7 +523,7 @@ def _impact(db, root, day, rule, new):
     return {
         "selected": metrics,
         "top20": changes,
-        "classification": CLASSIFICATION,
+        "classification": V2.version,
         "classification_sha256": digest(classes),
     }
 

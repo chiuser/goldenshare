@@ -2803,14 +2803,14 @@ LAKE_ASSET_CATALOG = (
             compute_engine=ComputeEngine.DUCKDB_SQL,
             source_request_policy="manual_seed_and_single_reference_file",
             notes=(
-                "One approved classification CSV, two concept industry-tag CSVs in v2, "
+                "One approved classification CSV, two concept industry-tag CSVs for tagged versions, "
                 "one fixed silver_dc_index reference file and a verified predecessor on upgrade. "
                 "No source request."
             ),
         ),
         notes=(
             "版本化东财板块映射 CSV 决定三类归属，指定参考日的 silver_dc_index 校验 BK 代码及名称。"
-            "v2 由批准的两份 CSV 补充概念二级、三级行业标签。"
+            "从 v2 起，由各版本批准的两份 CSV 补充概念二级、三级行业标签。"
         ),
     ),
     _entry(

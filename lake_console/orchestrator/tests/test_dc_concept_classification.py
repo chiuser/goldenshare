@@ -262,7 +262,9 @@ def test_failure_recovers_by_running_the_complete_job_with_same_version(
         assert (failed_stage / "publication.json").read_bytes() == failed_checkpoint
 
 
-@pytest.mark.parametrize("version", [V1.version, approved.V2.version])
+@pytest.mark.parametrize(
+    "version", [V1.version, approved.V2.version, approved.V3.version]
+)
 def test_another_job_and_a_check_only_run_cannot_publish_or_pass(lake, version):
     with dg.DagsterInstance.ephemeral() as instance:
         defs = _definitions(lake)
@@ -476,6 +478,20 @@ def test_verified_new_version_accepts_real_changes_and_does_not_roll_back(
 
 
 _V2 = approved.V2
+_V3 = approved.V3
+# LLD §10 and the nine approved additions, independent of the new CSV.
+_DEC17 = date(2026, 12, 17)
+_V3_ADDITIONS = [
+    ("BK1768.DC", "昨日龙虎榜", "风格板块"),
+    ("BK1769.DC", "昨日资金前十", "风格板块"),
+    ("BK1770.DC", "昨日成交前十", "风格板块"),
+    ("BK1771.DC", "历史新低", "风格板块"),
+    ("BK1683.DC", "近期解禁", "特殊板块"),
+    ("BK1691.DC", "近期复牌", "特殊板块"),
+    ("BK1738.DC", "疑似减持受限", "特殊板块"),
+    ("BK1740.DC", "久不分红", "特殊板块"),
+    ("BK1741.DC", "即将解禁", "特殊板块"),
+]
 _INDUSTRY_CONTENT_SHA = (
     "fd6c8ba09b569f50a4fa552d04462d3c5b318a52aeae406299cbaa9c5cb730b5"
 )
@@ -484,6 +500,36 @@ _TAG_TYPE = (
     "STRUCT(industry_ts_code VARCHAR, industry_name VARCHAR, member_stock_count INTEGER, "
     "member_share_percent DECIMAL(5,2), is_reference BOOLEAN)[]"
 )
+
+
+def _read_tag_values(rows, reference_date):
+    counts = []
+    tags = []
+    for code, _, kind, _, _, day, count, level_2, level_3 in rows:
+        if kind != "概念板块":
+            assert (day, count, level_2, level_3) == (None, None, None, None)
+            continue
+        assert day == reference_date and count > 0 and level_2 and level_3 is not None
+        counts.append((code, str(count)))
+        for level, entries in (("2", level_2), ("3", level_3)):
+            assert [
+                (-e["member_stock_count"], e["industry_ts_code"]) for e in entries
+            ] == sorted(
+                (-e["member_stock_count"], e["industry_ts_code"]) for e in entries
+            )
+            tags.extend(
+                (
+                    code,
+                    level,
+                    e["industry_ts_code"],
+                    e["industry_name"],
+                    str(e["member_stock_count"]),
+                    f"{e['member_share_percent']:.2f}",
+                    str(int(e["is_reference"])),
+                )
+                for e in entries
+            )
+    return counts, tags
 
 
 def test_real_approved_upgrade_preserves_classification_and_binds_v2_check(lake):
@@ -551,37 +597,7 @@ def test_real_approved_upgrade_preserves_classification_and_binds_v2_check(lake)
             "风格板块": 121,
             "特殊板块": 13,
         }
-        counts = []
-        tags = []
-        for code, _, kind, _, _, day, count, level_2, level_3 in rows:
-            if kind != "概念板块":
-                assert (day, count, level_2, level_3) == (None, None, None, None)
-                continue
-            assert (
-                day == date(2026, 12, 10)
-                and count > 0
-                and level_2
-                and level_3 is not None
-            )
-            counts.append((code, str(count)))
-            for level, entries in (("2", level_2), ("3", level_3)):
-                assert [
-                    (-e["member_stock_count"], e["industry_ts_code"]) for e in entries
-                ] == sorted(
-                    (-e["member_stock_count"], e["industry_ts_code"]) for e in entries
-                )
-                tags.extend(
-                    (
-                        code,
-                        level,
-                        e["industry_ts_code"],
-                        e["industry_name"],
-                        str(e["member_stock_count"]),
-                        f"{e['member_share_percent']:.2f}",
-                        str(int(e["is_reference"])),
-                    )
-                    for e in entries
-                )
+        counts, tags = _read_tag_values(rows, date(2026, 12, 10))
         assert len(counts) == 433 and _digest(counts) == _MEMBER_COUNTS_SHA
         assert len(tags) == 2977 and _digest(tags) == _INDUSTRY_CONTENT_SHA
         assert sum(row[-1] == [] for row in rows) == 33
@@ -608,14 +624,110 @@ def test_real_approved_upgrade_preserves_classification_and_binds_v2_check(lake)
         assert _target(lake).stat().st_ino == inode
 
 
+@pytest.fixture(params=[_V2, _V3], ids=["v2", "v3"])
+def upgrade(lake, seed, request):
+    if request.param == _V3:
+        _make_reference(lake, [row[:2] for row in seed + _V3_ADDITIONS], _DEC17)
+    return request.param
+
+
+def _publish_prior(lake, instance, version):
+    _assert_current_check(_run(lake, instance, V1.version))
+    if version == _V3:
+        _assert_current_check(_run(lake, instance, _V2.version))
+
+
+def test_v3_upgrade_matches_signed_december_17_classification_and_tags(lake, seed):
+    expected = sorted(seed + _V3_ADDITIONS)
+    _make_reference(lake, [row[:2] for row in expected], _DEC17)
+    with dg.DagsterInstance.ephemeral() as instance:
+        _assert_current_check(_run(lake, instance, V1.version))
+        first = _target(lake).read_bytes()
+        assert not _run(lake, instance, _V3.version).success
+        assert _target(lake).read_bytes() == first
+        _assert_current_check(_run(lake, instance, _V2.version))
+        prior = sha256(_target(lake).read_bytes()).hexdigest()
+        result = _run(lake, instance, "eastmoney_dc_concept_classification.cn_a.v3")
+        check = _assert_current_check(result)
+        state = _checkpoint(lake, result)
+        assert state["phase"] == "published"
+        assert state["prior_target_version"] == _V2.version
+        assert state["prior_target_sha256"] == prior
+        assert (
+            state["industry_hierarchy_version"]
+            == "eastmoney_dc_industry_hierarchy.cn_a.v2"
+        )
+        assert state["industry_tag_signed_table_sha256"] == (
+            "60fd54d0a446302aa031f785717012286395c37e54b9dff3c98b7358120c22a0"
+        )
+        assert state["industry_tag_source_sha256s"] == {
+            "silver_dc_member": "839dc0edb7635acd175414ea67047f8db6ca1188265308e88919151f969010d0",
+            "silver_stock_lifecycle": "4994332e95fff4a31050d407bc5b80692b05cc64bae3ae030857f9b4bed380fc",
+            "silver_dc_industry_hierarchy": "4407276f28ca0e4034678e8f4bdc281bc987f1cedee8411315366d82a0df1457",
+        }
+        target = _target(lake)
+        with _connect(lake.parent) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM {read_parquet(target)} ORDER BY ts_code"
+            ).fetchall()
+        assert len(rows) == 576 and [row[:3] for row in rows] == expected
+        assert all(row[3:5] == (_V3.version, _DEC17) for row in rows)
+        assert Counter(row[2] for row in rows) == {
+            "概念板块": 433,
+            "风格板块": 125,
+            "特殊板块": 18,
+        }
+        counts, tags = _read_tag_values(rows, _DEC17)
+        assert len(counts) == 433 and _digest(counts) == (
+            "e5760c8c554b7f48e9e3e20e74128f469911c73427b7d4e87892c20744646725"
+        )
+        assert len(tags) == 3000 and _digest(tags) == (
+            "66473ec23f7efc777ce793ec254412f39c2e11a6e3cd318b4ab331f94b883953"
+        )
+        assert check.metadata["goldenshare/industry_tags_sha256"].value == _digest(tags)
+        assert Counter((t[1], t[-1]) for t in tags) == {
+            ("2", "0"): 1575,
+            ("2", "1"): 35,
+            ("3", "0"): 1390,
+        }
+        assert len({t[0] for t in tags if t[-1] == "1"}) == 8
+        assert sum(row[-1] == [] for row in rows) == 31
+        assert ("BK1131.DC", "2", "BK1237.DC", "自动化设备", "3", "42.86", "0") in tags
+        assert ("BK1097.DC", "3", "BK1319.DC", "硅料硅片", "3", "7.50", "0") in tags
+        identity = target.stat().st_ino, target.read_bytes()
+        retry = _run(lake, instance, _V3.version)
+        _assert_current_check(retry)
+        assert _checkpoint(lake, retry)["phase"] == "verified_existing"
+        assert not _run(lake, instance, _V2.version).success
+        assert (target.stat().st_ino, target.read_bytes()) == identity
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"), [("code", "缺少 1 个.*多出 1 个"), ("day", "物理交易日")]
+)
+def test_v3_rejects_wrong_reference_even_at_same_size(lake, seed, fault, reason):
+    pairs = [row[:2] for row in seed + _V3_ADDITIONS]
+    if fault == "code":
+        pairs[-1] = ("BK9999.DC", pairs[-1][1])
+    with dg.DagsterInstance.ephemeral() as instance:
+        _publish_prior(lake, instance, _V3)
+    prior = _target(lake).read_bytes()
+    dest = _make_reference(lake, pairs, _DEC17)
+    if fault == "day":
+        _make_reference(lake, pairs, date(2026, 12, 16)).replace(dest)
+    with pytest.raises(ValueError, match=reason):
+        publication.publish_classification_snapshot(lake, fault, _V3)
+    assert _target(lake).read_bytes() == prior
+
+
 @pytest.mark.parametrize(
     "fault", ["predecessor_missing", "physical_schema", "mixed_version"]
 )
-def test_upgrade_refuses_unapproved_predecessor(lake, fault):
+def test_upgrade_refuses_unapproved_predecessor(lake, fault, upgrade):
     with dg.DagsterInstance.ephemeral() as instance:
         target = _target(lake)
         if fault != "predecessor_missing":
-            _assert_current_check(_run(lake, instance, V1.version))
+            _publish_prior(lake, instance, upgrade)
             altered = target.with_name("invalid-predecessor.parquet")
             relation = read_parquet(target)
             if fault == "physical_schema":
@@ -628,15 +740,23 @@ def test_upgrade_refuses_unapproved_predecessor(lake, fault):
                 connection.execute(copy_query_to_parquet(select, altered))
             altered.replace(target)
         old = target.read_bytes() if target.exists() else None
-        result = _run(lake, instance, _V2.version)
+        result = _run(lake, instance, upgrade.version)
         assert not result.success and not result.get_asset_check_evaluations()
+        reason = {
+            "predecessor_missing": "缺少批准的前序版本",
+            "physical_schema": "物理字段与合同不符",
+            "mixed_version": "版本或参考交易日不属于本次允许的版本",
+        }[fault]
+        assert reason in str(result.failure_data_for_node(ASSET).error)
         assert (target.read_bytes() if target.exists() else None) == old
 
 
 @pytest.mark.parametrize("fault", ["prepared", "published", "check"])
-def test_v2_interruption_restarts_full_job_with_same_version(lake, monkeypatch, fault):
+def test_interruption_restarts_full_upgrade_with_same_version(
+    lake, monkeypatch, fault, upgrade
+):
     with dg.DagsterInstance.ephemeral() as instance:
-        _assert_current_check(_run(lake, instance, V1.version))
+        _publish_prior(lake, instance, upgrade)
         before = _target(lake).read_bytes()
         marker = publication._write_checkpoint
 
@@ -646,14 +766,14 @@ def test_v2_interruption_restarts_full_job_with_same_version(lake, monkeypatch, 
             marker(path, state, phase)
 
         def fail_check(*_args):
-            raise ValueError("interruption during v2 check")
+            raise ValueError("interruption during upgrade check")
 
         with monkeypatch.context() as faults:
             if fault == "check":
                 faults.setattr(checks, "check_published_classification", fail_check)
             else:
                 faults.setattr(publication, "_write_checkpoint", interrupt)
-            failed = _run(lake, instance, _V2.version)
+            failed = _run(lake, instance, upgrade.version)
         assert not failed.success
         assert (_target(lake).read_bytes() == before) is (fault == "prepared")
         if fault == "check":
@@ -662,7 +782,7 @@ def test_v2_interruption_restarts_full_job_with_same_version(lake, monkeypatch, 
         else:
             assert not failed.get_asset_materialization_events()
         inode = _target(lake).stat().st_ino
-        fresh = _run(lake, instance, _V2.version)
+        fresh = _run(lake, instance, upgrade.version)
         _assert_current_check(fresh)
         expected_phase = "published" if fault == "prepared" else "verified_existing"
         assert _checkpoint(lake, fresh)["phase"] == expected_phase
@@ -671,11 +791,19 @@ def test_v2_interruption_restarts_full_job_with_same_version(lake, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "fault", ["reverse_order", "style_has_tags", "missing_concept_array"]
+    ("fault", "reason"),
+    [
+        ("reverse_order", "行业标签顺序不符"),
+        ("style_has_tags", "风格或特殊板块的行业标签字段必须为空"),
+        ("missing_concept_array", "概念标签参考交易日或列表无效"),
+        ("missing_tie", "概念行业标签计数与批准版本不符"),
+    ],
 )
-def test_v2_candidate_contract_rejects_invalid_tag_arrays(lake, monkeypatch, fault):
+def test_candidate_contract_rejects_invalid_tag_arrays(
+    lake, monkeypatch, fault, reason, upgrade
+):
     with dg.DagsterInstance.ephemeral() as instance:
-        _assert_current_check(_run(lake, instance, V1.version))
+        _publish_prior(lake, instance, upgrade)
         before = _target(lake).read_bytes()
         writer = publication._write_candidate
 
@@ -686,6 +814,7 @@ def test_v2_candidate_contract_rejects_invalid_tag_arrays(lake, monkeypatch, fau
                 "reverse_order": "CASE WHEN ts_code='BK0447.DC' THEN list_reverse(industry_level_2_tags) ELSE industry_level_2_tags END",
                 "style_has_tags": f"CASE WHEN board_type='风格板块' THEN []::{_TAG_TYPE} ELSE industry_level_2_tags END",
                 "missing_concept_array": "CASE WHEN ts_code='BK0447.DC' THEN NULL ELSE industry_level_2_tags END",
+                "missing_tie": "CASE WHEN ts_code='BK0699.DC' THEN industry_level_2_tags[1:2] ELSE industry_level_2_tags END",
             }[fault]
             connection.execute(
                 copy_query_to_parquet(
@@ -696,8 +825,9 @@ def test_v2_candidate_contract_rejects_invalid_tag_arrays(lake, monkeypatch, fau
             modified.replace(path)
 
         monkeypatch.setattr(publication, "_write_candidate", break_candidate)
-        result = _run(lake, instance, _V2.version)
+        result = _run(lake, instance, upgrade.version)
         assert not result.success and not result.get_asset_check_evaluations()
+        assert reason in str(result.failure_data_for_node(ASSET).error)
         assert _target(lake).read_bytes() == before
 
 
@@ -712,13 +842,14 @@ def test_v2_candidate_contract_rejects_invalid_tag_arrays(lake, monkeypatch, fau
         (1, 6, 100, "6.00", False, "等级"),
     ],
 )
-def test_invalid_v2_industry_tag_rule(
-    level, count, denominator, share, reference, reason
+@pytest.mark.parametrize("version", [_V2, _V3], ids=["v2", "v3"])
+def test_invalid_industry_tag_rule(
+    level, count, denominator, share, reference, reason, version
 ):
     with pytest.raises(ValueError, match=reason):
         approved.validate_industry_tags(
             {"BK0447.DC"},
-            _V2.industry_tags,
+            version.industry_tags,
             [("BK0447.DC", denominator)],
             [
                 (

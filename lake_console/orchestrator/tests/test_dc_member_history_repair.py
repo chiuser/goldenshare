@@ -86,11 +86,6 @@ def _inputs(db, root):
     )
     _write(
         db,
-        paths.silver_dc_concept_classification_path(root),
-        """SELECT 'BK1124.DC' ts_code, '概念板块' board_type,'eastmoney_dc_concept_classification.cn_a.v2' baseline_version""",
-    )
-    _write(
-        db,
         paths.silver_stock_daily_path(root, DAY),
         """SELECT DATE '2026-10-20' trade_date,ts_code,pct_chg::DOUBLE pct_chg FROM (VALUES ('000001.SZ',-1),('000002.SZ',10)) t(ts_code,pct_chg)""",
     )
@@ -175,8 +170,19 @@ def prepare(task, monkeypatch):
 
 
 def test_pair_replay_after_replace_and_partial_registration(task, monkeypatch):
+    # Project the three columns used by the original v2 ranking query.
+    current = paths.silver_dc_concept_classification_path(task.root)
+    projection = """SELECT 'BK1124.DC' ts_code, '概念板块' board_type,
+        'eastmoney_dc_concept_classification.cn_a.{}' baseline_version"""
+    _write(task.db, current, projection.format("v2"))
     plan = prepare(task, monkeypatch)
     assert plan["added"] == 1
+    assert (
+        plan["impact"]["classification"]
+        == "eastmoney_dc_concept_classification.cn_a.v2"
+    )
+    assert plan["impact"]["classification_sha256"] == repair.digest({BOARD: "概念板块"})
+    _write(task.db, current, projection.format("v3"))
     impact = plan["impact"]["top20"]
     assert impact["概念板块.count"] == {"before": [], "after": [[BOARD, 2, 1, 0, 1.0]]}
     assert impact["行业板块.excess"]["after"] == [[OTHER, 1, 1, 1, 1.0]]
@@ -227,6 +233,32 @@ def test_pair_replay_after_replace_and_partial_registration(task, monkeypatch):
     done = task.events("preview-events", None, noop, noop)
     task.events("register", done["confirmation"], noop, noop)
     assert len(sent) == 4
+
+
+def test_v2_ranking_excludes_codes_only_known_since_v3(sample):
+    # Deliberately inject a v3-only code into this synthetic historical directory.
+    # A v3 lookup would incorrectly include its style in the digest instead of null.
+    db, root = sample.db, sample.root
+    assert not paths.silver_dc_concept_classification_path(root).exists()
+    _write(
+        db,
+        paths.silver_dc_index_path(root, DAY),
+        """SELECT DATE '2026-10-20' trade_date,ts_code,name,'概念板块' idx_type,
+                  NULL::VARCHAR AS level FROM (VALUES
+                  ('BK1124.DC','毫米波概念'),('BK1771.DC','历史新低')) t(ts_code,name)""",
+    )
+    _members(db, root, False, DAY, [*NEW, ("20261020", "BK1771.DC", "000002.SZ", "乙")])
+    db.execute(
+        "CREATE TEMP TABLE additions AS SELECT 'BK1124.DC' ts_code,'000002.SZ' con_code"
+    )
+    impact = repair._impact(db, root, DAY, sample.rule, sample.targets[SILVER])
+    assert impact["classification_sha256"] == repair.digest(
+        {BOARD: "概念板块", "BK1771.DC": None}
+    )
+    assert impact["top20"]["概念板块.count"] == {
+        "before": [],
+        "after": [(BOARD, 2, 1, 0, 1.0)],
+    }
 
 
 def test_whitelist_inspect_and_no_side_effects(task):
@@ -437,6 +469,28 @@ def test_business_evidence_can_disprove_even_stable_response(sample, problem):
         repair._validate_source(db, sample.root, DAY, sample.rule, sample.targets[RAW])
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_v2_evidence_required_before_publishing(task, monkeypatch, tmp_path, missing):
+    plan = prepare(task, monkeypatch)
+    before = task.targets[RAW].read_bytes()
+    path = tmp_path / "classification.csv"
+    if not missing:
+        # Keep the type counts unchanged to exercise the frozen content fingerprint.
+        path.write_text(
+            repair.V2.csv_path.read_text(encoding="utf-8").replace(
+                "毫米波概念", "错误名称"
+            ),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(repair, "V2", replace(repair.V2, csv_path=path))
+    with pytest.raises(
+        FileNotFoundError if missing else ValueError,
+        match="classification.csv" if missing else "分类内容与批准版本不符",
+    ):
+        task.publish(plan["confirmation"], noop)
+    assert task.targets[RAW].read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "problem", ["prior", "second_file", "changed_input", "wrong_binding", "target"]
 )
@@ -453,8 +507,9 @@ def test_paired_checks_before_replacing_raw(task, monkeypatch, problem):
     elif problem == "changed_input":
         _write(
             task.db,
-            paths.silver_dc_concept_classification_path(task.root),
-            """SELECT 'BK1124.DC' ts_code,'风格板块' board_type,'eastmoney_dc_concept_classification.cn_a.v2' baseline_version""",
+            paths.silver_dc_daily_path(task.root, DAY),
+            f"""SELECT ts_code,trade_date,idx_type category,2.0::DOUBLE pct_change
+                FROM {repair.parquet(paths.silver_dc_index_path(task.root, DAY))}""",
         )
     elif problem == "wrong_binding":
         task.instance.report_runless_asset_event(
