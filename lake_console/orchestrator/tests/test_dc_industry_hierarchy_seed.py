@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,7 +41,7 @@ class EastmoneyDcIndustryHierarchySeedTests(unittest.TestCase):
     def tearDown(self) -> None:
         seed_module.load_eastmoney_dc_industry_hierarchy_seed.cache_clear()
 
-    def test_default_seed_is_the_approved_v1_baseline(self) -> None:
+    def test_default_seed_is_the_approved_v2_baseline(self) -> None:
         catalog = seed_module.load_eastmoney_dc_industry_hierarchy_seed()
 
         self.assertEqual(
@@ -52,14 +53,14 @@ class EastmoneyDcIndustryHierarchySeedTests(unittest.TestCase):
             catalog.source_image_sha256,
             seed_module.EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_IMAGE_SHA256,
         )
-        self.assertEqual(len(catalog.rows), 496)
+        self.assertEqual(len(catalog.rows), 495)
         self.assertEqual(
             {level: sum(row.industry_level == level for row in catalog.rows) for level in (1, 2, 3)},
-            {1: 31, 2: 128, 3: 337},
+            {1: 31, 2: 128, 3: 336},
         )
         self.assertEqual(
             [row.display_order for row in catalog.rows],
-            list(range(1, 497)),
+            list(range(1, 496)),
         )
 
     def test_known_paths_and_user_exclusions_are_frozen(self) -> None:
@@ -71,7 +72,26 @@ class EastmoneyDcIndustryHierarchySeedTests(unittest.TestCase):
         self.assertIn("电力设备/其他电源设备Ⅱ/其他电源设备Ⅲ", paths)
         self.assertIn("非银金融/证券Ⅱ/证券Ⅲ", paths)
         self.assertNotIn("储能", names)
-        self.assertNotIn("其他多元金融", names)
+        self.assertNotIn("房地产综合服务", names)
+        self.assertNotIn("光伏主材", names)
+        self.assertIn("非银金融/多元金融/其他多元金融", paths)
+
+    def test_v2_only_changes_the_three_approved_nodes_in_v1(self) -> None:
+        seed = seed_module.load_eastmoney_dc_industry_hierarchy_seed()
+        self.assertEqual(seed.version, "eastmoney_dc_industry_hierarchy.cn_a.v2")
+        prior = seed_module.EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_PATH.with_name(
+            "eastmoney_dc_industry_hierarchy.cn_a.v1.csv"
+        )
+        self.assertEqual(
+            hashlib.sha256(prior.read_bytes()).hexdigest(),
+            "36f603dc6a9e50e1194a24fb53b6e47c0cdf99ef0df241c4d5cf38446480210c",
+        )
+        with prior.open(encoding="utf-8", newline="") as stream:
+            paths = [row["node_path"] for row in csv.DictReader(stream)]
+        paths.remove("房地产/房地产服务/房地产综合服务")
+        paths.remove("电力设备/光伏设备/光伏主材")
+        paths.insert(paths.index("非银金融/多元金融/资产管理") + 1, "非银金融/多元金融/其他多元金融")
+        self.assertEqual([row.node_path for row in seed.rows], paths)
 
     def test_loader_rejects_bad_header(self) -> None:
         self._assert_seed_rejected(
@@ -114,7 +134,7 @@ class EastmoneyDcIndustryHierarchySeedTests(unittest.TestCase):
     def test_loader_rejects_wrong_node_count(self) -> None:
         rows = _current_seed_rows()
         rows.pop()
-        self._assert_seed_rejected(rows, expected_message="must contain exactly 496 rows")
+        self._assert_seed_rejected(rows, expected_message="must contain exactly 495 rows")
 
     def _assert_seed_rejected(
         self,
@@ -124,7 +144,7 @@ class EastmoneyDcIndustryHierarchySeedTests(unittest.TestCase):
         fieldnames: tuple[str, ...] | None = None,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            path = Path(temp_dir) / "eastmoney_dc_industry_hierarchy.cn_a.v1.csv"
+            path = Path(temp_dir) / "eastmoney_dc_industry_hierarchy.cn_a.v2.csv"
             _write_seed_file(path, rows, fieldnames=fieldnames)
             with self.assertRaisesRegex(ValueError, expected_message):
                 seed_module.load_eastmoney_dc_industry_hierarchy_seed(path)

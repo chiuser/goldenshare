@@ -6,6 +6,7 @@ from typing import Any
 import dagster as dg
 
 from orchestrator.defs.assets.dc_industry_hierarchy import (
+    _file_sha256,
     _reference_industry_level_sql,
     _reference_select_sql,
     _snapshot_validation_failures,
@@ -13,7 +14,6 @@ from orchestrator.defs.assets.dc_industry_hierarchy import (
     load_dc_industry_hierarchy_reference,
     silver_dc_industry_hierarchy,
 )
-from orchestrator.defs.duckdb_connection import connect_configured_duckdb
 from orchestrator.defs.duckdb_sql import read_parquet
 from orchestrator.defs.paths import (
     silver_dc_index_path,
@@ -24,7 +24,9 @@ from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA,
 )
 from orchestrator.defs.run_contracts.metadata import CheckScope, build_check_metadata
-
+from orchestrator.seeds.board.eastmoney_dc_industry_hierarchy import (
+    EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_VERSION,
+)
 
 _OUTPUT_COLUMN_PROJECTION = ", ".join(
     column.name for column in SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA
@@ -209,7 +211,13 @@ def silver_dc_industry_hierarchy_core_check(
     checked_row_count = 0
     if target_path.is_file() and reference is not None:
         try:
-            with connect_configured_duckdb() as connection:
+            if (
+                metadata.get("goldenshare/seed_version") != EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_VERSION
+                or metadata.get("goldenshare/file_sha256") != _file_sha256(target_path)
+            ):
+                failed_rule_names.append("materialization_reference_metadata")
+                failure_counts["materialization_reference_metadata"] = 1
+            with duckdb.connect() as connection:
                 failures = _snapshot_validation_failures(
                     connection=connection,
                     path=target_path,

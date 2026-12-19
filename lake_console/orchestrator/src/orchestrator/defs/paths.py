@@ -1719,6 +1719,13 @@ def silver_dc_industry_hierarchy_path(root: Path) -> Path:
     )
 
 
+def dc_industry_hierarchy_run_dir(root: Path, run_id: str) -> Path:
+    return (
+        root.parent / Path(DEFAULT_LAKE_STAGING_ROOT).name / "dc_industry_hierarchy"
+        / _safe_run_id_part(run_id, asset_family="dc_industry_hierarchy")
+    )
+
+
 def silver_dc_concept_classification_path(root: Path) -> Path:
     return lake_path(root, SILVER, "board", "dc_concept_classification", "full", "part-000.parquet")
 

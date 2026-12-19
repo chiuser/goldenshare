@@ -14,6 +14,7 @@ from orchestrator.seeds.board.eastmoney_dc_industry_hierarchy import (
     EASTMONEY_DC_INDUSTRY_HIERARCHY_LEVEL_COUNTS,
     EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_VERSION,
     EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_RECEIVED_DATE,
+    load_eastmoney_dc_industry_hierarchy_seed,
 )
 
 PROD_CORE_WEALTH_SECTOR_HIERARCHY_TABLE = (
@@ -98,7 +99,7 @@ class ProdCoreWealthSectorHierarchySyncAudit:
 def audit_wealth_sector_hierarchy_rows(
     rows: Sequence[Mapping[str, object]],
 ) -> WealthSectorHierarchyContentAudit:
-    """Normalize and validate the fixed 496-row hierarchy business contract."""
+    """Normalize and validate the approved industry hierarchy snapshot."""
 
     expected_row_count = sum(EASTMONEY_DC_INDUSTRY_HIERARCHY_LEVEL_COUNTS.values())
     if len(rows) != expected_row_count:
@@ -344,7 +345,7 @@ def _validate_hierarchy_contract(rows: tuple[dict[str, object], ...]) -> None:
     display_orders = [int(row["display_order"]) for row in rows]
     if display_orders != list(range(1, len(rows) + 1)):
         raise ValueError(
-            "wealth sector hierarchy display_order must be continuous from 1 to 496."
+            f"wealth sector hierarchy display_order must be continuous from 1 to {len(rows)}."
         )
 
     baseline_versions = {str(row["baseline_version"]) for row in rows}
@@ -373,7 +374,12 @@ def _validate_hierarchy_contract(rows: tuple[dict[str, object], ...]) -> None:
         for row in rows
         if row["parent_sector_code"] is not None
     }
-    for row in rows:
+    approved = load_eastmoney_dc_industry_hierarchy_seed()
+    for row, node in zip(rows, approved.rows, strict=True):
+        if row["hierarchy_path"] != node.node_path.replace("/", " > "):
+            raise ValueError(
+                f"wealth sector hierarchy path differs from approved order at {node.display_order}."
+            )
         level = int(row["industry_level"])
         code = str(row["sector_code"])
         name = str(row["sector_name"])

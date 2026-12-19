@@ -8,17 +8,16 @@ from datetime import date
 from functools import cache
 from pathlib import Path
 
-
-EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_VERSION = "eastmoney_dc_industry_hierarchy.cn_a.v1"
+EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_VERSION = "eastmoney_dc_industry_hierarchy.cn_a.v2"
 EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_RECEIVED_DATE = date(2026, 8, 2)
 EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_PATH = Path(__file__).with_name(
-    "eastmoney_dc_industry_hierarchy.cn_a.v1.csv"
+    "eastmoney_dc_industry_hierarchy.cn_a.v2.csv"
 )
 EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_IMAGE_PATH = Path(__file__).with_name(
     "eastmoney_dc_industry_hierarchy.cn_a.v1.source.png"
 )
 EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_SHA256 = (
-    "36f603dc6a9e50e1194a24fb53b6e47c0cdf99ef0df241c4d5cf38446480210c"
+    "24eb83b03aec3d252ed48142160eab50089c09e74f5e442b9ad1cbdca7e03b59"
 )
 EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_IMAGE_SHA256 = (
     "7b499617be0ddfa129bade02dc54922d4bb158a931423b6b85855382d7946299"
@@ -30,7 +29,7 @@ EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_COLUMNS = (
     "name",
     "display_order",
 )
-EASTMONEY_DC_INDUSTRY_HIERARCHY_LEVEL_COUNTS = {1: 31, 2: 128, 3: 337}
+EASTMONEY_DC_INDUSTRY_HIERARCHY_LEVEL_COUNTS = {1: 31, 2: 128, 3: 336}
 
 
 @dataclass(frozen=True)
@@ -203,7 +202,7 @@ def _validate_seed_rows(rows: tuple[EastmoneyDcIndustryHierarchySeedRow, ...]) -
 def _validate_default_seed_evidence(seed_sha256: str) -> None:
     if seed_sha256 != EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_SHA256:
         raise ValueError(
-            "Eastmoney industry hierarchy seed SHA-256 does not match the approved v1 baseline."
+            "Eastmoney industry hierarchy seed SHA-256 does not match the approved baseline."
         )
     if not EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_IMAGE_PATH.is_file():
         raise FileNotFoundError(
@@ -214,7 +213,7 @@ def _validate_default_seed_evidence(seed_sha256: str) -> None:
         EASTMONEY_DC_INDUSTRY_HIERARCHY_SOURCE_IMAGE_SHA256
     ):
         raise ValueError(
-            "Eastmoney industry hierarchy source image SHA-256 does not match the approved v1 baseline."
+            "Eastmoney industry hierarchy source image SHA-256 does not match the approved baseline."
         )
 
 

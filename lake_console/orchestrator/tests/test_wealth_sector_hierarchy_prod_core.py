@@ -7,6 +7,7 @@ from pathlib import Path
 
 import dagster as dg
 import duckdb
+import pytest
 
 from orchestrator.defs.assets.wealth_sector_hierarchy_prod_core import (
     PROD_CORE_WEALTH_SECTOR_HIERARCHY_PATH_TEMPLATE,
@@ -29,6 +30,7 @@ from orchestrator.seeds.board.eastmoney_dc_industry_hierarchy import (
 )
 
 
+@pytest.mark.usefixtures("isolated_hierarchy_duckdb")
 class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
     def test_asset_definition_is_the_single_manual_hierarchy_publisher(self) -> None:
         asset_key = prod_core_wealth_sector_hierarchy.key
@@ -56,7 +58,7 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
             "core_serving.wealth_sector_hierarchy",
         )
 
-    def test_loader_accepts_exact_496_row_silver_contract(self) -> None:
+    def test_loader_accepts_exact_495_row_silver_contract(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_dir:
             source_path = Path(temporary_dir) / "part-000.parquet"
             _write_silver_hierarchy_file(source_path, _silver_hierarchy_rows())
@@ -66,7 +68,7 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
                 source_path=source_path,
             )
 
-        self.assertEqual(snapshot.content.row_count, 496)
+        self.assertEqual(snapshot.content.row_count, 495)
         self.assertEqual(
             dict(snapshot.content.level_counts),
             EASTMONEY_DC_INDUSTRY_HIERARCHY_LEVEL_COUNTS,
@@ -74,7 +76,7 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
         self.assertEqual(len(snapshot.content.content_hash), 64)
         self.assertEqual(
             snapshot.content.baseline_version,
-            "eastmoney_dc_industry_hierarchy.cn_a.v1",
+            "eastmoney_dc_industry_hierarchy.cn_a.v2",
         )
 
     def test_loader_rejects_duplicate_code_before_prod_connection(self) -> None:
@@ -92,7 +94,7 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
 
     def test_replace_full_snapshot_deletes_inserts_and_reads_back(self) -> None:
         content_rows = _target_content_rows()
-        published_at = datetime(2026, 8, 13, 9, 30, tzinfo=timezone.utc)
+        published_at = datetime(2026, 12, 19, 9, 30, tzinfo=timezone.utc)
         read_back_rows = _read_back_rows(content_rows, published_at=published_at)
         cursor = _FakeCursor(read_back_rows=read_back_rows)
         connection = _FakeConnection(cursor)
@@ -103,11 +105,12 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
             published_at=published_at,
         )
 
-        self.assertEqual(audit.row_count, 496)
-        self.assertEqual(audit.read_back_row_count, 496)
-        self.assertEqual(audit.inserted_row_count, 496)
+        self.assertEqual(audit.row_count, 495)
+        self.assertEqual(audit.read_back_row_count, 495)
+        self.assertEqual(audit.deleted_row_count, 496)
+        self.assertEqual(audit.inserted_row_count, 495)
         self.assertEqual(audit.content_hash, audit.read_back_content_hash)
-        self.assertEqual(dict(audit.level_counts), {1: 31, 2: 128, 3: 337})
+        self.assertEqual(dict(audit.level_counts), {1: 31, 2: 128, 3: 336})
         self.assertEqual(connection.rollback_count, 0)
         self.assertEqual(cursor.execute_calls[0][0], PROD_CORE_WEALTH_SECTOR_HIERARCHY_DELETE_SQL)
         self.assertEqual(cursor.execute_calls[1][0], PROD_CORE_WEALTH_SECTOR_HIERARCHY_SELECT_SQL)
@@ -115,8 +118,25 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
             cursor.executemany_calls[0][0],
             PROD_CORE_WEALTH_SECTOR_HIERARCHY_INSERT_SQL,
         )
-        self.assertEqual(len(cursor.executemany_calls[0][1]), 496)
+        self.assertEqual(len(cursor.executemany_calls[0][1]), 495)
         self.assertEqual(cursor.close_count, 1)
+
+    def test_wrong_membership_or_mixed_version_stops_before_dml(self) -> None:
+        for changed, reason in (
+            ({"baseline_version": "eastmoney_dc_industry_hierarchy.cn_a.v1"}, "baseline_version"),
+            ({"sector_name": "旧名称", "hierarchy_path": "非银金融 > 多元金融 > 旧名称"}, "approved order"),
+        ):
+            with self.subTest(reason=reason):
+                rows = _target_content_rows()
+                node = next(row for row in rows if row["sector_name"] == "其他多元金融")
+                node.update(changed)
+                cursor = _FakeCursor()
+                with self.assertRaisesRegex(ValueError, reason):
+                    replace_prod_core_wealth_sector_hierarchy(
+                        connection=_FakeConnection(cursor), rows=rows,
+                    )
+                self.assertEqual(cursor.execute_calls, [])
+                self.assertEqual(cursor.executemany_calls, [])
 
     def test_invalid_parent_closure_fails_before_any_dml(self) -> None:
         content_rows = _target_content_rows()
@@ -139,7 +159,7 @@ class WealthSectorHierarchyProdCoreTests(unittest.TestCase):
 
     def test_read_back_content_mismatch_rolls_back(self) -> None:
         content_rows = _target_content_rows()
-        published_at = datetime(2026, 8, 13, 9, 30, tzinfo=timezone.utc)
+        published_at = datetime(2026, 12, 19, 9, 30, tzinfo=timezone.utc)
         read_back_rows = _read_back_rows(content_rows, published_at=published_at)
         changed = list(read_back_rows[-1])
         changed[1] = "被篡改的行业名"
@@ -237,7 +257,7 @@ class _FakeCursor:
     ) -> None:
         self.execute_calls.append((sql, params))
         if sql == PROD_CORE_WEALTH_SECTOR_HIERARCHY_DELETE_SQL:
-            self.rowcount = 496
+            self.rowcount = 496  # Existing v1 rows removed in the same transaction.
         elif sql == PROD_CORE_WEALTH_SECTOR_HIERARCHY_SELECT_SQL:
             self.rowcount = len(self.read_back_rows)
 
@@ -265,7 +285,7 @@ def _silver_hierarchy_rows() -> list[dict[str, object]]:
     }
     rows_by_path = {row.node_path: row for row in seed.rows}
     parent_paths = {row.parent_path for row in seed.rows if row.parent_path}
-    reference_date = date(2026, 7, 13)
+    reference_date = date(2026, 12, 17)
     rows = []
     for row in seed.rows:
         root_path = row.node_path.split("/", maxsplit=1)[0]

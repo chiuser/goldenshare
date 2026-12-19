@@ -35,3 +35,19 @@ def isolated_moneyflow_transport(monkeypatch):
 
     monkeypatch.setattr(moneyflow, "call_moneyflow_source", call)
     monkeypatch.setattr(moneyflow_daily, "call_moneyflow_source", call)
+
+
+@pytest.fixture
+def isolated_hierarchy_duckdb(monkeypatch, tmp_path):
+    """Keep hierarchy tests off the configured Lake DuckDB temporary directory."""
+    from orchestrator.defs import resources
+    from orchestrator.defs.duckdb_connection import (
+        DuckDBConnectionSettings,
+        connect_configured_duckdb,
+    )
+
+    settings = DuckDBConnectionSettings(temp_directory=tmp_path.resolve(), threads=1)
+    monkeypatch.setattr(
+        resources, "connect_configured_duckdb",
+        lambda: connect_configured_duckdb(settings, temp_policy="existing_no_spill"),
+    )

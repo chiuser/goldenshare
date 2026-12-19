@@ -1,18 +1,24 @@
 """Manual Silver snapshot for the versioned Eastmoney industry hierarchy."""
 
+import fcntl
 import hashlib
+import json
 import os
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
 from time import perf_counter
 from typing import Any
-from uuid import uuid4
 
 import dagster as dg
 
-from orchestrator.defs.duckdb_connection import connect_configured_duckdb
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
 from orchestrator.defs.duckdb_sql import (
     copy_query_to_parquet,
     count_parquet_query,
@@ -21,7 +27,10 @@ from orchestrator.defs.duckdb_sql import (
     read_parquet,
 )
 from orchestrator.defs.paths import (
+    DEFAULT_LAKE_ROOT,
+    DEFAULT_LAKE_STAGING_ROOT,
     PATH_TEMPLATE_LAKE_ROOT,
+    dc_industry_hierarchy_run_dir,
     lake_path_template,
     silver_dc_index_path,
     silver_dc_industry_hierarchy_path,
@@ -50,7 +59,6 @@ from orchestrator.seeds.board.eastmoney_dc_industry_hierarchy import (
     load_eastmoney_dc_industry_hierarchy_seed,
 )
 from orchestrator.utils.dg_log_helper import DgStdoutLogger
-
 
 _BOARD_CODE_RE = re.compile(r"^BK[0-9]{4}\.DC$")
 _INDUSTRY_LEVEL_NAME_BY_LEVEL = {
@@ -108,6 +116,8 @@ class DcIndustryHierarchyWriteResult:
     observed_columns: tuple[str, ...]
     level_counts: tuple[tuple[int, int], ...]
     reference: DcIndustryHierarchyReference
+    file_sha256: str
+    written: bool
     elapsed_ms: float
 
 
@@ -354,11 +364,13 @@ def _snapshot_validation_failures(
             "invalid_parent_count": 0,
             "invalid_root_reference_count": 0,
             "baseline_mismatch_count": 0,
+            "seed_path_mismatch_count": 0,
+            "reference_code_mismatch": 0,
         }
     relation = read_parquet(path, hive_partitioning=False)
     row_count = int(connection.execute(count_parquet_query(path)).fetchone()[0])
-    level_counts = dict(
-        (int(level), int(count))
+    level_counts = {
+        int(level): int(count)
         for level, count in connection.execute(
             f"""
             SELECT industry_level, count(*)
@@ -367,7 +379,7 @@ def _snapshot_validation_failures(
             ORDER BY industry_level
             """
         ).fetchall()
-    )
+    }
     key_row = connection.execute(
         f"""
         SELECT
@@ -377,21 +389,26 @@ def _snapshot_validation_failures(
                OR NOT regexp_matches(ts_code, '^BK[0-9]{{4}}\\.DC$')
           ) AS invalid_key_count,
           count(*) - count(DISTINCT ts_code) AS duplicate_ts_code_count,
-          count(*) - count(DISTINCT hierarchy_path) AS duplicate_hierarchy_path_count
+          count(*) - count(DISTINCT hierarchy_path) AS duplicate_hierarchy_path_count,
+          sha256(string_agg(
+            industry_level_name || chr(9) || name || chr(9) || ts_code,
+            chr(10) ORDER BY industry_level_name, name, ts_code
+          )) AS code_hash
         FROM {relation}
         """
     ).fetchone()
     closure_row = connection.execute(
         f"""
-        WITH output AS (SELECT {_OUTPUT_COLUMN_PROJECTION} FROM {relation})
+        WITH output AS (SELECT {_OUTPUT_COLUMN_PROJECTION} FROM {relation}),
+        seed AS ({_seed_select_sql()})
         SELECT
           count(*) FILTER (
             WHERE child.industry_level = 1
               AND (
                 child.parent_ts_code IS NOT NULL
                 OR child.parent_name IS NOT NULL
-                OR child.root_ts_code <> child.ts_code
-                OR child.root_name <> child.name
+                OR child.root_ts_code IS DISTINCT FROM child.ts_code
+                OR child.root_name IS DISTINCT FROM child.name
               )
           ) AS invalid_root_count,
           count(*) FILTER (
@@ -401,14 +418,27 @@ def _snapshot_validation_failures(
                 OR child.parent_name IS NULL
                 OR parent.ts_code IS NULL
                 OR parent.industry_level <> child.industry_level - 1
+                OR child.parent_name IS DISTINCT FROM parent.name
+                OR child.root_ts_code IS DISTINCT FROM parent.root_ts_code
+                OR parent.hierarchy_path IS DISTINCT FROM replace(seed.parent_path, '/', ' > ')
               )
           ) AS invalid_parent_count,
           count(*) FILTER (
             WHERE root.ts_code IS NULL
                OR root.industry_level <> 1
-               OR root.name <> child.root_name
-          ) AS invalid_root_reference_count
+               OR root.name IS DISTINCT FROM child.root_name
+          ) AS invalid_root_reference_count,
+          count(*) FILTER (
+            WHERE seed.node_path IS NULL
+               OR child.name IS DISTINCT FROM seed.name
+               OR child.industry_level IS DISTINCT FROM seed.industry_level
+               OR child.hierarchy_path IS DISTINCT FROM replace(seed.node_path, '/', ' > ')
+               OR child.is_leaf IS DISTINCT FROM (NOT EXISTS (
+                 SELECT 1 FROM seed sub WHERE sub.parent_path = seed.node_path
+               ))
+          ) AS seed_path_mismatch_count
         FROM output child
+        LEFT JOIN seed ON seed.display_order = child.display_order
         LEFT JOIN output parent ON parent.ts_code = child.parent_ts_code
         LEFT JOIN output root ON root.ts_code = child.root_ts_code
         """
@@ -418,9 +448,9 @@ def _snapshot_validation_failures(
         f"""
         SELECT count(*)
         FROM {relation}
-        WHERE baseline_version <> {duckdb_string(baseline.version)}
-           OR source_received_date <> CAST({duckdb_string(baseline.source_received_date.isoformat())} AS DATE)
-           OR code_reference_trade_date <> CAST({duckdb_string(reference.trade_date)} AS DATE)
+        WHERE baseline_version IS DISTINCT FROM {duckdb_string(baseline.version)}
+           OR source_received_date IS DISTINCT FROM CAST({duckdb_string(baseline.source_received_date.isoformat())} AS DATE)
+           OR code_reference_trade_date IS DISTINCT FROM CAST({duckdb_string(reference.trade_date)} AS DATE)
         """
     ).fetchone()
     return {
@@ -430,9 +460,11 @@ def _snapshot_validation_failures(
         "invalid_key_count": int(key_row[0]),
         "duplicate_ts_code_count": int(key_row[1]),
         "duplicate_hierarchy_path_count": int(key_row[2]),
+        "reference_code_mismatch": int(key_row[3] != reference.code_hash),
         "invalid_root_count": int(closure_row[0]),
         "invalid_parent_count": int(closure_row[1]),
         "invalid_root_reference_count": int(closure_row[2]),
+        "seed_path_mismatch_count": int(closure_row[3]),
         "baseline_mismatch_count": int(baseline_row[0]),
     }
 
@@ -470,54 +502,153 @@ def _assert_snapshot_valid(
     return row_count, _EXPECTED_COLUMNS, level_counts
 
 
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    if path.resolve() != path:
+        raise DcIndustryHierarchyValidationError(f"行业层级文件路径不允许符号链接或相对路径 {path}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not S_ISREG(info.st_mode):
+        raise DcIndustryHierarchyValidationError(f"行业层级需要普通文件 {path}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _require_same_device(source: Path, target: Path) -> None:
+    if source.stat().st_dev != target.stat().st_dev:
+        raise DcIndustryHierarchyValidationError("行业层级候选与目标必须在同一文件系统")
+
+
+@contextmanager
+def _exclusive_publication(root: Path, run_dir: Path):
+    staging = run_dir.parent.parent
+    if (
+        not root.is_dir() or not staging.is_dir() or root == staging
+        or root.resolve() != root or run_dir.resolve() != run_dir
+    ):
+        raise DcIndustryHierarchyValidationError("需要独立的行业层级 Lake 和暂存目录，路径不能含符号链接")
+    if Path("/Volumes") in root.parents and (
+        root != Path(DEFAULT_LAKE_ROOT) or staging != Path(DEFAULT_LAKE_STAGING_ROOT)
+        or not root.parent.is_mount()
+    ):
+        raise DcIndustryHierarchyValidationError("行业层级正式 Lake 或暂存目录挂载不符")
+    _require_same_device(staging, root)
+    run_dir.parent.mkdir(exist_ok=True)
+    descriptor = os.open(run_dir.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run_dir.mkdir()
+        os.fsync(descriptor)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _write_checkpoint(run_dir: Path, state: dict[str, Any], phase: str) -> None:
+    temporary = run_dir / "publication.json.tmp"
+    with temporary.open("x", encoding="utf-8") as stream:
+        json.dump({**state, "phase": phase}, stream, ensure_ascii=False, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, run_dir / "publication.json")
+    _sync_directory(run_dir)
+
+
 def write_silver_dc_industry_hierarchy_snapshot(
     *,
     lake_root_path: Path,
     duckdb_resource: DuckDBResource,
     reference_trade_date: str,
+    run_id: str,
 ) -> DcIndustryHierarchyWriteResult:
-    """Build, validate, and atomically promote the full hierarchy snapshot."""
+    """Validate one run-scoped candidate, then publish or verify identical bytes."""
 
     started_at = perf_counter()
-    reference = load_dc_industry_hierarchy_reference(
-        lake_root_path=lake_root_path,
-        duckdb_resource=duckdb_resource,
-        reference_trade_date=reference_trade_date,
-    )
-    audit = audit_dc_industry_hierarchy_reference(
-        duckdb_resource=duckdb_resource,
-        reference=reference,
-    )
-    audit.assert_closed()
-
-    target_path = silver_dc_industry_hierarchy_path(lake_root_path)
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    staging_path = target_path.with_name(f".{target_path.name}.{uuid4().hex}.tmp")
-    try:
-        with connect_configured_duckdb() as connection:
+    trade_date = normalize_iso_trade_date(reference_trade_date, field_name="reference_trade_date")
+    run_dir = dc_industry_hierarchy_run_dir(lake_root_path, run_id)
+    target = silver_dc_industry_hierarchy_path(lake_root_path)
+    reference_path = silver_dc_index_path(lake_root_path, trade_date)
+    candidate = run_dir / "candidate.parquet"
+    with _exclusive_publication(lake_root_path, run_dir):
+        seed = load_eastmoney_dc_industry_hierarchy_seed()
+        inputs = {
+            path: _file_identity(path)
+            for path in (reference_path, target, EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_PATH)
+        }
+        if _file_sha256(EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_PATH) != seed.seed_sha256:
+            raise DcIndustryHierarchyValidationError("行业层级 CSV 与批准版本不符")
+        reference = load_dc_industry_hierarchy_reference(
+            lake_root_path=lake_root_path,
+            duckdb_resource=duckdb_resource,
+            reference_trade_date=trade_date,
+        )
+        audit_dc_industry_hierarchy_reference(
+            duckdb_resource=duckdb_resource, reference=reference,
+        ).assert_closed()
+        with connect_configured_duckdb(
+            DuckDBConnectionSettings(temp_directory=run_dir, threads=1),
+            temp_policy="existing_no_spill",
+        ) as connection:
             connection.execute(
                 copy_query_to_parquet(
-                    build_dc_industry_hierarchy_select_sql(reference=reference),
-                    staging_path,
+                    build_dc_industry_hierarchy_select_sql(reference=reference), candidate,
                 )
             )
+            inputs[candidate] = _file_identity(candidate)
             row_count, observed_columns, level_counts = _assert_snapshot_valid(
-                connection=connection,
-                path=staging_path,
-                reference=reference,
+                connection=connection, path=candidate, reference=reference,
             )
-        os.replace(staging_path, target_path)
-    except Exception:
-        if staging_path.exists():
-            staging_path.unlink()
-        raise
+        with candidate.open("rb") as stream:
+            os.fsync(stream.fileno())
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        state = {
+            "run_id": run_id,
+            "baseline_version": seed.version,
+            "seed_sha256": seed.seed_sha256,
+            "reference_trade_date": reference.trade_date,
+            "reference_path": str(reference.path),
+            "reference_code_hash": reference.code_hash,
+            "prior_target_identity": inputs[target],
+            "target_path": str(target),
+            "candidate_sha256": digest,
+        }
+        _write_checkpoint(run_dir, state, "prepared")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _require_same_device(candidate, target.parent)
+        written = inputs[target] is None or _file_sha256(target) != digest
+        for path, identity in inputs.items():
+            if _file_identity(path) != identity:
+                raise DcIndustryHierarchyValidationError(f"行业层级构建期间文件发生变化 {path}")
+        if written:
+            os.replace(candidate, target)
+            _sync_directory(target.parent)
+        if _file_sha256(target) != digest:
+            raise DcIndustryHierarchyValidationError("行业层级目标读回摘要与已验证候选不符")
+        _write_checkpoint(run_dir, state, "published" if written else "verified_existing")
+        if not written:
+            candidate.unlink()
 
     return DcIndustryHierarchyWriteResult(
-        target_path=target_path,
+        target_path=target,
         row_count=row_count,
         observed_columns=observed_columns,
         level_counts=level_counts,
         reference=reference,
+        file_sha256=digest,
+        written=written,
         elapsed_ms=(perf_counter() - started_at) * 1000,
     )
 
@@ -546,10 +677,19 @@ def write_silver_dc_industry_hierarchy_snapshot(
     ),
 )
 def silver_dc_industry_hierarchy(
+    context: dg.AssetExecutionContext,
     config: DcIndustryHierarchyConfig,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
 ) -> dg.MaterializeResult:
+    check_step = "silver_dc_industry_hierarchy_silver_dc_industry_hierarchy_core_check"
+    selected_steps = context.run.step_keys_to_execute
+    if (
+        context.job_name != "silver_dc_industry_hierarchy_update_job"
+        or not context.job_def.has_node_named(check_step)
+        or (selected_steps is not None and check_step not in selected_steps)
+    ):
+        raise DcIndustryHierarchyValidationError("行业层级必须通过包含核心检查的完整手动作业更新")
     lake_root.ensure_available_for_run()
     reference_trade_date = normalize_iso_trade_date(
         config.reference_trade_date,
@@ -561,6 +701,7 @@ def silver_dc_industry_hierarchy(
     )
     try:
         result = write_silver_dc_industry_hierarchy_snapshot(
+            run_id=context.run.run_id,
             lake_root_path=lake_root.root(),
             duckdb_resource=duckdb,
             reference_trade_date=reference_trade_date,
@@ -591,7 +732,9 @@ def silver_dc_industry_hierarchy(
             extra_metadata={
                 "summary": "已生成东方财富三级行业层级快照，并补齐当前 BK 代码。",
                 "next_action": "等待唯一核心 check 通过后供板块层级分析和下游 join 使用。",
-                "result_status": "written",
+                "result_status": "written" if result.written else "verified_existing",
+                "file_sha256": result.file_sha256,
+                "seed_version": load_eastmoney_dc_industry_hierarchy_seed().version,
                 "diagnostic_ref": "完整诊断看核心 check、版本化 seed 和 run stdout。",
                 "seed_file_path": str(EASTMONEY_DC_INDUSTRY_HIERARCHY_SEED_PATH),
                 "seed_sha256": load_eastmoney_dc_industry_hierarchy_seed().seed_sha256,
@@ -608,11 +751,11 @@ def silver_dc_industry_hierarchy(
 
 
 __all__ = [
+    "SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA",
     "DcIndustryHierarchyReference",
     "DcIndustryHierarchyReferenceAudit",
     "DcIndustryHierarchyValidationError",
     "DcIndustryHierarchyWriteResult",
-    "SILVER_DC_INDUSTRY_HIERARCHY_SCHEMA",
     "audit_dc_industry_hierarchy_reference",
     "build_dc_industry_hierarchy_select_sql",
     "load_dc_industry_hierarchy_reference",

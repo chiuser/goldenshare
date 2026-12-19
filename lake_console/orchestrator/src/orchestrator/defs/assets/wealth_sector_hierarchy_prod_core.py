@@ -190,7 +190,7 @@ def prod_core_wealth_sector_hierarchy(
             observed_columns=PROD_CORE_WEALTH_SECTOR_HIERARCHY_COLUMNS,
             extra_metadata={
                 "summary": "已将东方财富三级行业层级发布到 prod PostgreSQL。",
-                "next_action": "核对 496 行、31/128/337 分布和 source/read-back hash。",
+                "next_action": "核对 495 行（一级 31、二级 128、三级 336）及来源与读回摘要。",
                 "result_status": "written",
                 "diagnostic_ref": (
                     "完整诊断看 prod_core_wealth_sector_hierarchy materialization "
