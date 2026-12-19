@@ -254,13 +254,17 @@ def test_full_day_suspension_expires_on_resumption_and_can_be_revoked(registry, 
     assert not recorded.applies_on(DAY_18)
 
 
+@pytest.mark.parametrize("fund_publication", [None], indirect=True)
 def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publication, tmp_path, monkeypatch, capsys):
     instance, lake, _, report_check, raw_id, silver_id = fund_publication
     monkeypatch.setattr(
         "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
     )
     output = tmp_path / "capture"
-    report = _audit(fund_publication, output, fetch=lambda request, timeout: _response(request))
+    # Like the 2026-12-18 cases, neither the frozen names nor the snapshot says LOF.
+    report = _audit(fund_publication, output, fetch=lambda request, timeout: _response(
+        request, snapshot_name="港股精选",
+    ))
     assert report["run_status"] == "complete"
     commands = ["record-fund-trade-observations", "--date", TRADE_PARTITION, "--report", str(output / "report.json")]
     writer = confirmed_business_facts_cli._write_trade_observation
@@ -281,6 +285,8 @@ def test_fund_trade_registry_check_only_and_audit_refresh(registry, fund_publica
     assert [entry["status"] for entry in json.loads(capsys.readouterr().out)] == ["reused", "reused"]
     with connect_confirmed_facts() as db:
         evidence = deepcopy(read_latest_fund_trade_facts(db, TRADE_DAY, [SZSE])[SZSE].evidence)
+    assert evidence[-1]["close_proof"]["snapshot_close_rule"] == "szse_code_range_202603"
+    assert evidence[-1]["close_proof"]["snapshot_session_ends_at"] == "15:00:00"
     evidence[-1]["close_proof"]["fund_basic_names"]["reference_fingerprint"] = "0" * 64
     with connect_confirmed_facts(writable=True) as db, pytest.raises(ConfirmedFactsError, match="版本已变化"):
         record_fund_trade_fact(db, day=TRADE_DAY, code=SZSE, evidence=evidence)

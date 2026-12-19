@@ -1,5 +1,7 @@
 # ETF 日线与复权因子 DG 数据湖接入 LLD v1
 
+> 2026-12-18 补充见[深市基金精确快照收市判定与留档复核](#fund-daily-sz-close-20261218)。以下原结案记录保留。
+
 > 状态：已结案（2026-09-04，管理员确认）；历史入湖、事件补录、四个 Sensor 启用及首个交易日日常验收已完成；不再等待剩余两个交易日观察；因子 coverage 阻断、日线 coverage 告警的规则不变
 > 更新日期：2026-10-23
 > 本次补充：本轮指定56代码/26日期补齐已完成并正式验收：26文件新增701行，原42,900行零改删，补后43,601行；26成功run、156项真实检查通过。最后29日/58文件验收通过，目标869条齐全。首次失败与一次获批人工恢复保留追溯，未重复新增首日物化；当前结案及实值见§11.9.18。页首原“已结案”指P1—P6建设，本补齐任务也已按本轮证据完成。
@@ -2717,3 +2719,41 @@ Check 限一个交易日的两份行情分区文件和一对冻结的 ETF 基础
 验证样本包括同日 `160515.SZ`（只有交易所简称省略 LOF）、`161216.SZ` 和 `164105.SZ`（基础信息中文全称省略 LOF）、有盘后成交的 `159919.SZ` 对照，以及缺少标记、提前快照、错日、快照版本变更、只缺一层和旧证据读取。正式运行限定登记 12 月 11 日的 `160515.SZ`，通过原资产选择预览确认只执行 ETF 日线覆盖 Check。读回事实版本和 Check 的两层计数，两层应有、实有均为 2,085 只，确认缺少和待核实均为 0。
 
 **正式登记和覆盖复验结果。** 使用原在线报告及原回执复核 `160515.SZ`，新增官网请求为 0。通过正式入口 `record-fund-trade-observations --date 2026-12-11 --report <原在线报告> --recheck-code 160515.SZ` 只登记这一只基金。独立只读连接读回事实编号 `e3f5f333-0e79-50ba-b61c-a6f2704cb7ff` 第 1 版，结论为零成交。覆盖 Check `1940798` 通过，采用 41 只零成交事实，两层各应有、实有 2,085 只，确认缺少和待核实均为 0。基金日线 Raw 物化 `8658708`、ETF 日线 Silver 物化 `8658963` 及四份正式输入文件身份与原取证一致。本次检查计划为空资产选择，原作业只执行覆盖 Check。 [正式覆盖检查](http://127.0.0.1:3000/runs/871305f0-140d-4833-bdf8-932120863949)
+
+<a id="fund-daily-sz-close-20261218"></a>
+### 2026-12-18 深市基金精确快照的收市判定与留档复核
+
+**目标与输入。** 依据[原方案的交易规则、代码表和基金公告](dagster-etf-daily-data-onboarding-plan-v1.md#fund-daily-sz-close-20261218)，消除三个名称没有 LOF 标记导致的误判。基金日线 Raw 物化 9095923、ETF 日线 Silver 物化 9095968、覆盖检查 2155695 绑定的同日候选为两层共同缺少 56 只，单层缺少各 0 只。原在线报告 SHA-256 为 `53d121f08811b2238a6c9351baf0fab0aeeca2ca98738a7472c0cdf96c8f1997`。深交所日报中三只目标的成交量、成交额均为 0.00，仍须核对精确快照。精确快照的成交量、现价为空，成交额、盘后成交量和盘后成交额均为零，旧判定在时间检查处提前返回。
+
+**实现和影响。**
+
+- `fund_daily_exchange_evidence.py` 的 `_matching_sz_snapshot` 先核对响应代码和目标日。共用的 `_snapshot_close` 对完整的 `16xxxx.SZ` 取 15:00，其他深市基金取 15:30。新证据在 `close_proof` 记录 `snapshot_close_rule=szse_code_range_202603`、快照适用收市时间、原名称及冻结引用。名称只供核验。原 `RULE_EFFECTIVE_DATE`、采集时点、日报后再核快照的顺序、精确原值及冲突判断不变，不增加请求或查询。沪市不写入深市规则。
+- `etf_daily_no_trade_audit.py` 的在线取证、续跑和离线重判沿用 `classify_response`。原在线报告由 `fund_daily_trade_report.py` 的 `_read_capture` 按留档规则重新计算并逐项核对原响应、回执和收市依据。未带规则的历史证据沿用原冻结名称判定，更早未带冻结名称的沿用原交易所简称判定。标有新规则的证据须绑定冻结基础信息，未知规则不接受。完整报告验证通过后，只有显式 `--recheck-code` 指定的原两层共同缺码、因 `snapshot_before_close` 待核实的深市证券可用新规则复核，且必须确认零成交。禁止改写原报告或把离线报告用于登记。
+- `_stored_finding` 和 `registered_trade_status` 依据同一规则复算收市时间，并核对冻结引用。覆盖检查继续从已确认业务事实读取。登记命令、事实编号和幂等规则、检查入口、日报、数据集定义和配置均不变。CodeGraph 的入口、调用方、被调用方和影响面分析与源码交叉核对，未发现前端或 API 自行解释该时间的路径。
+
+**范围、开销和中断。** 本步只改判定、原报告读取和回归测试。测试使用临时目录、独立数据库及隔离的 Dagster 实例。真实验收限原留档及当日绑定的四份正式文件，文件大小合计 72,190 + 69,378 + 157,098 + 152,779 = 451,445 字节，非实测读取量。一次完整报告校验核对 8 份沪市日线、48 份深市日报、48 份深市快照及各自回执，共 104 组。每次指定证券复核另核对其日报和快照两组。普通读回一次加三次复核共 104 + 3 × 106 = 422 组核对，每次调用前后检查四份文件身份，校验一次绑定的基础信息并按 48 个深市候选投影名称。另按新规则从 104 份原响应独立重判一次。复用原缺码清单核对两层覆盖结果，不扫其他日期，新增官网请求为 0。版本变化、摘要不符或结论不符即停，保留原件。中断后只重做未完成的调用，单次开销同上，完整重验按同一范围重做。
+
+**验收。** 先用原实现复现三只误判，再验证三只 15:00 零成交、16 开头的 ETF 联接基金、14:59 提前快照、158 和 159 开头的 ETF（含 159895.SZ）、未扩展区间、盘后正值、缺字段、错日、错码、取证过早及历史有无冻结名称的两种证据。既有测试把 ETF 名称放在 160322.SZ 上，只用于验证旧规则。新测试使用真实区间，覆盖证据被改、引用变化、旧结论读回及显式复核。用隔离环境验证登记、覆盖检查和日报，再读回原报告并分别复核 160143.SZ、160926.SZ、166027.SZ，核实原件不变。应得到 53 + 3 = 56 只零成交，有成交及待核实各 0 只。两层均应有、实有 2,078 只，确认缺少和待核实各 0 只。基金日线 Raw 的名单外 113 只不计入名单内实有数。
+
+**正式边界。** 正式操作需另获授权并确认 DG 已加载修复。执行前重新核对当日原物化、检查、文件及登记现状。沿用普通登记一次及三次单证券复核的上述校验范围，合计至多 56 条当日事实。中断后按原报告与固定事实编号读回并复用已提交版本，冲突停止。成功后只运行一次原覆盖检查、刷新当日日报并读回当日事实、检查结果、两层日报及输入版本。检查或日报失败只重做未完成的步骤。不得重做物化、补写空行情或修改历史记录。
+
+**修复与验收记录。** [收市判定和登记读回](../../orchestrator/src/orchestrator/defs/fund_daily_exchange_evidence.py)与[在线报告校验和指定证券复核](../../orchestrator/src/orchestrator/maintenance/fund_daily_trade_report.py)已采用上面的规则。修改前用三只基金的冻结名称和同形快照运行，3 项均因 `snapshot_before_close` 失败。修改后[取证与复核测试](../../orchestrator/tests/test_etf_daily_no_trade_audit.py)和[登记到日报的隔离测试](../../orchestrator/tests/test_confirmed_business_facts.py)共 42 项通过。临时 PostgreSQL 及隔离 Dagster 实例使用合成行情和模拟交易所响应，实际执行了提交中断、重提复用、单独覆盖检查与日报刷新，验证两层从待核实转为完整，撤销或改为有成交时分别恢复待核实或显示缺口。
+
+12 月 18 日真实只读复核使用上述原在线报告及其原回执。普通读回 53 只，显式复核三只都在 15:00 达到收市要求。共 56 只均通过登记证据读回函数。另按新规则独立重判 104 份响应，沪市 8 只、深市 47 只 15:00 和 1 只 15:30 均为零成交，改变的只有上述三只。`159895.SZ` 仍要求并实际达到 15:30。原报告摘要未变，新增官网请求 0。将核实的证据在内存中代入现有覆盖计算，基金日线 Raw 和 ETF 日线 Silver 各应有 2,078、实有 2,078、确认缺少 0、待核实 0。此处没有写入登记库。
+
+正式只读查回原物化、检查和四份文件身份均未变，源数据一致性检查 2155699 通过。目标日 56 个事实编号均无登记，覆盖检查 2155695 采用零成交事实 0 条，正式日报两层均为应有 2,134、实有 2,078、确认缺少 0、待核实 56。
+
+**正式执行清单（待授权）。** 工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。确认管理员已重载 DG 并核实代码位置、原物化及检查版本，使用[现有独立维护身份和只读身份](dagster-confirmed-business-facts-low-level-design-v1.md#42-第一阶段的正式执行清单)。先核验报告摘要和四份文件版本。下列四次调用按顺序执行，任何一步失败即停，逐次核对结果。
+
+```sh
+report=/private/tmp/dg_fund_20261218.CZYqC8oL/capture/report.json
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli record-fund-trade-observations --date 2026-12-18 --report "$report"
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli record-fund-trade-observations --date 2026-12-18 --report "$report" --recheck-code 160143.SZ
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli record-fund-trade-observations --date 2026-12-18 --report "$report" --recheck-code 160926.SZ
+.venv/bin/python3 -B -m orchestrator.defs.confirmed_business_facts_cli record-fund-trade-observations --date 2026-12-18 --report "$report" --recheck-code 166027.SZ
+```
+
+只读查回 56 个编号及证据版本，确认无冲突后，沿用本节之前的正式 GraphQL 操作。端点 `http://127.0.0.1:3000/graphql`，位置和仓库 `orchestrator / __repository__`。每项先用 `executionPlanOrError` 预览，再用同一选择及配置调用 `launchRun`。中断按意图标签查回在途或成功运行，不重复提交。
+
+1. `silver_etf_daily_update_job` 空配置，`assetSelection=[]`，`assetCheckSelection=[{"assetKey":{"path":["silver_etf_daily"]},"name":"silver_etf_daily_basic_coverage_check"}]`。预览仅含 `silver_etf_daily_silver_etf_daily_basic_coverage_check`。标签为 `dagster/partition=2026-12-18` 与 `goldenshare/operator_intent=fund_daily_exchange_trade_20261218`。要求无物化、登记引用一致、两层计数与试算相符。
+2. 优先复用已处理新检查的日报或等待在途刷新。确需刷新时运行一次 `daily_data_audit_summary_job`，配置 `{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["silver_etf_daily"]}}}}`，意图标签 `goldenshare/operator_intent=fund_daily_summary_20261218`。读回当日日报两层完整性，核对新检查引用、原物化和文件身份。

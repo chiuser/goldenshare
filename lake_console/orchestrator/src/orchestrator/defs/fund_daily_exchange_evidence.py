@@ -14,6 +14,7 @@ SZSE_SNAPSHOT = "szse_snapshot"
 BEIJING_CLOSE = time(15, 30)
 REGULAR_CLOSE = time(15)
 RULE_EFFECTIVE_DATE = date(2026, 7, 6)
+SZSE_CLOSE_RULE = "szse_code_range_202603"
 _LOF_MARKER = re.compile(r"(?<![A-Z0-9])LOF(?![A-Z0-9])", re.IGNORECASE)
 
 
@@ -32,10 +33,17 @@ class FundBasicNames:
         )
 
 
-def _snapshot_close(exchange_name: str, basic_names: FundBasicNames | None) -> time:
+def _snapshot_close(
+    ts_code: str, exchange_name: str, basic_names: FundBasicNames | None, rule: str | None,
+) -> time:
+    if rule == SZSE_CLOSE_RULE:
+        # SZSE code table (March 2026). 16xxxx funds do not trade after hours.
+        return REGULAR_CLOSE if re.fullmatch(r"16[0-9]{4}\.SZ", ts_code) else BEIJING_CLOSE
+    if rule is not None:
+        raise ValueError("unknown_snapshot_close_rule")
+    # Only unversioned archives used names to infer the session.
     if basic_names is not None:
         return basic_names.close()
-    # Read the original meaning of evidence captured before Basic names were stored.
     return REGULAR_CLOSE if "LOF" in exchange_name.upper() else BEIJING_CLOSE
 
 
@@ -189,18 +197,21 @@ def _sz_report_trade(volume, amount) -> Finding:
 
 
 def _matching_sz_snapshot(
-    data: dict, code: str, day: date, evidence: dict, basic_names: FundBasicNames | None
+    data: dict, ts_code: str, day: date, evidence: dict, basic_names: FundBasicNames | None,
+    snapshot_close_rule: str | None,
 ) -> Finding:
     if data["code"] != "0":
         return Finding("unverified", "snapshot_unavailable")
     row = data["data"]
-    if row["code"] != code:
+    if row["code"] != ts_code[:6]:
         return Finding("unverified", "wrong_security")
     market_time = datetime.fromisoformat(row["marketTime"]).replace(tzinfo=SHANGHAI)
     evidence["official_date_or_time"] = market_time.isoformat()
     if market_time.date() != day:
         return Finding("unverified", "target_day_missing")
-    market_close = _snapshot_close(row["name"], basic_names)
+    market_close = _snapshot_close(ts_code, row["name"], basic_names, snapshot_close_rule)
+    if snapshot_close_rule is not None:
+        evidence["close_proof"]["snapshot_close_rule"] = snapshot_close_rule
     if basic_names is not None:
         evidence["close_proof"]["fund_basic_names"] = asdict(basic_names)
     evidence["close_proof"]["snapshot_session_ends_at"] = market_close.isoformat()
@@ -290,7 +301,9 @@ def _stored_finding(
             basic_names = FundBasicNames(**proof["fund_basic_names"])
             if basic_reference_fingerprint is None or basic_names.reference_fingerprint != basic_reference_fingerprint:
                 raise ValueError("invalid_stored_basic_reference")
-        close = _snapshot_close(row["name"], basic_names)
+        if "snapshot_close_rule" in proof and (basic_names is None or proof["snapshot_close_rule"] is None):
+            raise ValueError("invalid_stored_close")
+        close = _snapshot_close(code, row["name"], basic_names, proof.get("snapshot_close_rule"))
         if (
             datetime.fromisoformat(official).utcoffset() is None
             or market_time.date() != day
@@ -339,6 +352,7 @@ def classify_response(
     evidence: dict,
     *,
     basic_names: FundBasicNames | None = None,
+    snapshot_close_rule: str | None = SZSE_CLOSE_RULE,
 ) -> Finding:
     day = request.trade_date
     captured = response.queried_at.astimezone(SHANGHAI)
@@ -359,7 +373,9 @@ def classify_response(
     try:
         data = json.loads(response.body, parse_float=Decimal)
         if request.source == SZSE_SNAPSHOT:
-            return _matching_sz_snapshot(data, request.ts_code[:6], day, evidence, basic_names)
+            return _matching_sz_snapshot(
+                data, request.ts_code, day, evidence, basic_names, snapshot_close_rule,
+            )
         return parsers[request.source](data, request.ts_code[:6], day, evidence)
     except (
         ArithmeticError,

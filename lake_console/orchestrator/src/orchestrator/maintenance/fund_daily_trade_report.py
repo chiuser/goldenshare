@@ -87,8 +87,15 @@ def _read_capture(
         "source_fields": {},
         "official_date_or_time": None,
     }
-    archived_names = basic_names if "fund_basic_names" in entry["close_proof"] else None
-    finding = classify_response(request, response, recalculated, basic_names=archived_names)
+    proof = entry["close_proof"]
+    archived_names = basic_names if "fund_basic_names" in proof else None
+    if "snapshot_close_rule" in proof and archived_names is None:
+        raise ValueError("深市快照缺少原冻结基础信息")
+    # Verify the original decision first. Only an explicit recheck uses today's rule.
+    finding = classify_response(
+        request, response, recalculated, basic_names=archived_names,
+        snapshot_close_rule=proof.get("snapshot_close_rule"),
+    )
     if any(
         recalculated[key] != entry[key]
         for key in (

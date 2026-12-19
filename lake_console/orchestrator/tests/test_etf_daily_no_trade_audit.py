@@ -2,6 +2,7 @@
 
 import json
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -84,7 +85,7 @@ def _raw_row(code):
 
 
 @pytest.fixture
-def publication(tmp_path, monkeypatch):
+def publication(tmp_path, monkeypatch, request):
     # Producer helpers must use isolated temporary space even when a formal Lake is mounted.
     monkeypatch.setattr(
         DuckDBResource, "connect", lambda self: AuditDuckDB(tmp_path).connect()
@@ -93,7 +94,11 @@ def publication(tmp_path, monkeypatch):
     ref = write_basic_reference(
         lake_root=lake,
         staging_root=staging,
-        rows=[basic_row(SSE), basic_row(SZSE) | {"extname": "港股精选(LOF)"}, basic_row("510300.SH")],
+        rows=[
+            basic_row(SSE),
+            basic_row(SZSE) | {"extname": getattr(request, "param", "港股精选(LOF)")},
+            basic_row("510300.SH"),
+        ],
         eligibility_as_of=DAY,
     )
     raw_path = write_raw_fixture(
@@ -334,12 +339,27 @@ def test_formal_report_replays_original_receipts_and_rejects_changes(publication
     assert all(entry["trade_status"] == "no_trade" for items in facts.values() for entry in items)
     assert facts[SZSE][1]["source_fields"]["name"]["value"] == "港股精选"
     assert facts[SZSE][1]["close_proof"]["fund_basic_names"]["extname"] == "港股精选(LOF)"
+    assert facts[SZSE][1]["close_proof"]["snapshot_close_rule"] == "szse_code_range_202603"
+    assert "snapshot_close_rule" not in facts[SSE][0]["close_proof"]
 
     _audit(publication, tmp_path / "replayed", replay=output)
     with pytest.raises(ConfirmedFactsError, match="在线报告"):
         read_fund_trade_report(tmp_path / "replayed" / "report.json", DAY)
 
     original = path.read_bytes()
+    for key, value in (("snapshot_close_rule", "unknown"), ("snapshot_session_ends_at", "15:30:00")):
+        modified = json.loads(original)
+        modified["candidates"][0]["evidence"][1]["close_proof"][key] = value
+        path.write_text(json.dumps(modified))
+        with pytest.raises(ConfirmedFactsError, match="收市依据"):
+            read_fund_trade_report(path, DAY, lake_root=publication[1])
+    # An unversioned archive with a frozen LOF name already qualified at 15:00.
+    legacy = json.loads(original)
+    del legacy["candidates"][0]["evidence"][1]["close_proof"]["snapshot_close_rule"]
+    path.write_text(json.dumps(legacy))
+    previous = read_fund_trade_report(path, DAY, lake_root=publication[1])
+    assert previous[SZSE][1]["trade_status"] == "no_trade"
+    assert "snapshot_close_rule" not in previous[SZSE][1]["close_proof"]
     for field, value in (
         ("queried_at", "2026-12-10T00:00:00+08:00"), ("response_sha256", "0" * 64),
         ("ts_code", "510300.SH"), ("trade_date", "2026-12-08"),
@@ -356,15 +376,24 @@ def test_formal_report_replays_original_receipts_and_rejects_changes(publication
         read_fund_trade_report(path, DAY, lake_root=publication[1])
 
 
-def test_recheck_one_retained_online_candidate(publication, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("publication", "had_names"), [
+    ("港股精选(LOF)", False), (None, True),
+], indirect=["publication"])
+def test_recheck_one_retained_online_candidate(publication, had_names, tmp_path, monkeypatch):
     monkeypatch.setattr(
         "orchestrator.maintenance.etf_daily_no_trade_audit._now", lambda: CAPTURED.isoformat()
     )
     with monkeypatch.context() as old_capture:
+        # Reproduce both pre-code-table archives, before and after names were retained.
         old_capture.setattr(
-            "orchestrator.maintenance.etf_daily_no_trade_inputs.read_fund_basic_names",
-            lambda *args: {},
+            "orchestrator.maintenance.etf_daily_no_trade_audit.classify_response",
+            partial(classify_response, snapshot_close_rule=None),
         )
+        if not had_names:
+            old_capture.setattr(
+                "orchestrator.maintenance.etf_daily_no_trade_inputs.read_fund_basic_names",
+                lambda *args: {},
+            )
         report = _audit(publication, tmp_path / "archive", fetch=lambda request, _: _response(
             request, snapshot_name="港股精选"
         ))
@@ -372,6 +401,12 @@ def test_recheck_one_retained_online_candidate(publication, tmp_path, monkeypatc
     original_bytes = original.read_bytes()
     root = publication[1]
     assert report["counts"]["unverified"] == 1
+    archived = report["candidates"][0]
+    assert archived["reason_code"] == "snapshot_before_close"
+    proof = archived["evidence"][1]["close_proof"]
+    assert ("fund_basic_names" in proof) == had_names
+    assert "snapshot_close_rule" not in proof
+    assert proof["snapshot_session_ends_at"] == "15:30:00"
     assert set(read_fund_trade_report(original, DAY, lake_root=root)) == {SSE}
 
     selected = read_fund_trade_report(original, DAY, lake_root=root, recheck_code=SZSE)
@@ -380,6 +415,20 @@ def test_recheck_one_retained_online_candidate(publication, tmp_path, monkeypatc
     assert registered_trade_status(selected[SZSE], DAY, SZSE, basic_reference_fingerprint=reference) == "no_trade"
     assert registered_trade_status(selected[SZSE], DAY, SZSE, basic_reference_fingerprint="0" * 64) is None
     assert selected[SZSE][-1]["source_fields"]["name"]["value"] == "港股精选"
+    primary, snapshot = selected[SZSE]
+    proof = snapshot["close_proof"]
+    assert proof["snapshot_close_rule"] == "szse_code_range_202603"
+    assert proof["snapshot_session_ends_at"] == "15:00:00"
+    for invalid in (
+        proof | {"snapshot_close_rule": "unknown"},
+        proof | {"snapshot_close_rule": None},
+        proof | {"snapshot_session_ends_at": "15:30:00"},
+        {key: value for key, value in proof.items() if key != "fund_basic_names"},
+    ):
+        assert registered_trade_status(
+            (primary, snapshot | {"close_proof": invalid}), DAY, SZSE,
+            basic_reference_fingerprint=reference,
+        ) is None
     assert original.read_bytes() == original_bytes
     with pytest.raises(ConfirmedFactsError, match="共同缺少"):
         read_fund_trade_report(original, DAY, lake_root=root, recheck_code="159915.SZ")
@@ -395,11 +444,80 @@ def test_recheck_one_retained_online_candidate(publication, tmp_path, monkeypatc
     ((None, None, None), "15:30:00", "no_trade"),
     (("定开债券型证券投资基金(LOF)-A", None, None), "14:59:00", "unverified"),
 ])
-def test_snapshot_close_uses_frozen_basic_names(names, market_time, status):
+def test_unversioned_snapshot_close_uses_frozen_basic_names(names, market_time, status):
     request = exchange_request(SZSE_SNAPSHOT, SZSE, DAY, 0)
     actual = classify_response(request, _response(request, market_time=market_time), {},
-                               basic_names=FundBasicNames("1" * 64, *names))
+                               basic_names=FundBasicNames("1" * 64, *names), snapshot_close_rule=None)
     assert actual.status == status
+
+
+# Frozen names and zero-amount snapshot shape from the 2026-12-18 exchange capture.
+@pytest.mark.parametrize(("code", "cname", "short_name", "exchange_name"), [
+    ("160143.SZ", "南方创业板2年定期开放混合型证券投资基金", "南方创业板2年定开混合", "创业板定开南方"),
+    ("160926.SZ", "大成创业板两年定期开放混合型证券投资基金-A", "大成创业板两年定开混合-A", "创业板定开"),
+    ("166027.SZ", "中欧创业板两年定期开放混合型证券投资基金-A", "中欧创业板两年定开混合-A", "中欧创业定开"),
+])
+def test_szse_regular_close_without_lof_in_names(code, cname, short_name, exchange_name):
+    request = exchange_request(SZSE_SNAPSHOT, code, DAY, 0)
+    evidence = {}
+    result = classify_response(
+        request, _response(request, snapshot_name=exchange_name, volume=None), evidence,
+        basic_names=FundBasicNames("1" * 64, cname, short_name, short_name),
+    )
+    assert (result.status, result.reason) == ("no_trade", "zero_exact_szse_snapshot")
+    assert evidence["close_proof"]["snapshot_session_ends_at"] == "15:00:00"
+    assert evidence["close_proof"]["session_ends_at"] == "2026-12-09T15:30:00+08:00"
+
+
+@pytest.mark.parametrize(("code", "name", "market_time", "close", "status"), [
+    ("160515.SZ", "安丰18定开", "14:59:59", "15:00:00", "unverified"),
+    ("160515.SZ", "安丰18定开", "15:00:00", "15:00:00", "no_trade"),
+    ("162412.SZ", "ETF联接", "15:00:00", "15:00:00", "no_trade"),
+    ("159895.SZ", "物联网ETF", "15:29:59", "15:30:00", "unverified"),
+    ("159895.SZ", "物联网ETF", "15:30:00", "15:30:00", "no_trade"),
+    # Deliberately misleading names must not shorten the session.
+    ("158001.SZ", "测试(LOF)", "15:00:00", "15:30:00", "unverified"),
+    ("159919.SZ", "测试(LOF)", "15:00:00", "15:30:00", "unverified"),
+    ("170001.SZ", "测试(LOF)", "15:00:00", "15:30:00", "unverified"),
+])
+def test_szse_close_by_code_range(code, name, market_time, close, status):
+    request = exchange_request(SZSE_SNAPSHOT, code, DAY, 0)
+    evidence = {}
+    result = classify_response(
+        request, _response(request, snapshot_name=name, market_time=market_time), evidence,
+        basic_names=FundBasicNames("1" * 64, name, name, name),
+    )
+    assert result.status == status
+    assert evidence["close_proof"]["snapshot_session_ends_at"] == close
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"code": "159895"}, "wrong_security"),
+    ({"marketTime": "2026-12-08 15:00:00"}, "target_day_missing"),
+    ({"amountAhT": 1}, "positive_exact_snapshot"),
+    ({"volumeAhT": 1}, "positive_exact_snapshot"),
+    ({"amountAhT": None}, "invalid_exchange_response"),
+])
+def test_regular_close_still_checks_exact_snapshot(changes, reason):
+    request = exchange_request(SZSE_SNAPSHOT, "160143.SZ", DAY, 0)
+    response = _response(request, snapshot_name="创业板定开南方", volume=None)
+    body = json.loads(response.body)
+    body["data"].update(changes)
+    changed = ReceivedResponse(json.dumps(body).encode(), CAPTURED, CAPTURED)
+    result = classify_response(request, changed, {})
+    assert result.reason == reason and result.status != "no_trade"
+
+
+def test_etf_after_hours_trade_and_missing_field_cannot_count_as_zero():
+    request = exchange_request(SZSE_SNAPSHOT, "159895.SZ", DAY, 0)
+    response = _response(request, snapshot_name="物联网ETF", market_time="15:30:00")
+    body = json.loads(response.body)
+    body["data"]["volumeAhT"] = 1
+    traded = ReceivedResponse(json.dumps(body).encode(), CAPTURED, CAPTURED)
+    assert classify_response(request, traded, {}).status == "traded"
+    del body["data"]["volumeAhT"]
+    missing = ReceivedResponse(json.dumps(body).encode(), CAPTURED, CAPTURED)
+    assert classify_response(request, missing, {}).reason == "invalid_exchange_response"
 
 
 def test_resume_reuses_saved_receipts_and_only_requests_the_interrupted_source(
@@ -530,6 +648,12 @@ def test_stage_three_baseline_requires_correct_before_count():
             "positive_daily_volume_or_amount",
         ),
         (SZSE_REPORT, {}, "unverified", "needs_exact_szse_snapshot"),
+        (
+            SZSE_SNAPSHOT,
+            {"queried_at": datetime.fromisoformat("2026-12-09T15:30:00+08:00")},
+            "unverified",
+            "request_before_close",
+        ),
         (
             SZSE_REPORT,
             {"report_volume": "10,748.92", "report_amount": "45,644.25"},
