@@ -1,6 +1,6 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
-> 2026-12-20 [第 17 节](#dc-board-dependent-plan)已完成东方财富板块下游齐备判断及标准集版本的[隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-board-dependent-acceptance)。12 月 18 日隔离复算有四项恢复齐备，正式日报尚未刷新。
+> 2026-12-20 [第 17 节](#dc-board-dependent-plan)已完成东方财富板块下游齐备判断及标准集版本的[正式日报验收](dagster-daily-data-audit-low-level-design-v1.md#dc-board-dependent-result)。12 月 18 日四项恢复齐备，其余 175 行不变。
 
 > 2026-12-20 [第 16 节](#dc-concept-map-plan)已完成东方财富概念、风格与特殊板块映射的[正式日报验收](dagster-daily-data-audit-low-level-design-v1.md#dc-concept-map-result)。12 月 18 日按 v2 显示无需更新、待人工确认，覆盖 567／576 个代码。其余 178 项未变。
 
