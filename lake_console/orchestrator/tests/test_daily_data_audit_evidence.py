@@ -15,7 +15,10 @@ from orchestrator.defs.catalog.lake_assets import (
 )
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.checks.stk_mins_checks import _silver_codes_exist_in_stock_daily
-from orchestrator.defs.daily_data_audit import jobs, registry
+from orchestrator.defs.daily_data_audit import board_summary, jobs, registry
+from orchestrator.defs.daily_data_audit.alert_candidates import (
+    select_daily_audit_alerts,
+)
 from orchestrator.defs.daily_data_audit.board_jobs import (
     daily_data_audit_board_confirm_job,
 )
@@ -121,6 +124,238 @@ def _materialize(
 def _targets(day=DAY):
     result = targets_for_day(day, CALENDAR)
     return {target.asset_key: target for target in result}
+
+
+MAPPING = "silver_dc_concept_classification"
+DIRECTORY = "silver_dc_index"
+MAPPING_DAY = date(2026, 12, 18)
+MAPPING_CALENDAR = {MAPPING_DAY: True}
+# Frozen from mapping publications 8663567 and 9101681 and their core checks.
+MAPPING_VERSIONS = {
+    "v2": (
+        567,
+        "f613bb578884ef2ea78647adeb2966a6591f289d5e4f96a42a2a62d12424c8d4",
+        "50cc8fa83db64e057b6be468a8d3eb6ddf3b9b276a965ca864a40a4ab087aa30",
+    ),
+    "v3": (
+        576,
+        "563b323f48e107725b909d018a0c7e7aaae264ff93601df69813aab1f542b8f6",
+        "64f480c0f51bc477a0386d5955888209652eaffb7da7d555fbd943376d051863",
+    ),
+}
+
+
+def _publish_mapping(instance, version, *, passed=True):
+    count, content, digest = MAPPING_VERSIONS[version]
+    fields = {
+        "goldenshare/baseline_version": f"eastmoney_dc_concept_classification.cn_a.{version}",
+        "goldenshare/content_sha256": content,
+        "goldenshare/target_file_sha256": digest,
+    }
+    return _materialize(
+        instance, key=MAPPING, partition=None, checks=[(f"{MAPPING}_core_check", passed)],
+        published={**fields, "dagster/row_count": count, "dagster/uri": "/isolated/map.parquet"},
+        check_metadata={
+            **fields, "goldenshare/checked_row_count": count,
+            "goldenshare/file_path": "/isolated/map.parquet",
+        },
+    )
+
+
+def _publish_directory(instance, concepts):
+    # Same shape as dc_board_silver_checks._board_parity and check 2155828.
+    boards = [{"category": "地域板块", "code": "BK0145.DC", "name": "上海板块"}]
+    boards.extend({"category": "概念板块", "code": code, "name": name} for code, name in concepts)
+    version = [1, 2, 3, 4, 5]
+    source = {"raw_run_id": "raw-run", "target_version": version}
+    return _materialize(
+        instance, key=DIRECTORY, partition=MAPPING_DAY.isoformat(),
+        checks=[("silver_dc_index_core_check", True)],
+        published={"goldenshare/board_classification_input": dg.MetadataValue.json({
+            **source, "expected_keys": [[b["category"], b["code"]] for b in boards],
+        })},
+        check_metadata={
+            "goldenshare/board_parity": dg.MetadataValue.json({
+                **source, "status": "complete", "missing_codes": [], "extra_codes": [],
+            }),
+            "goldenshare/audit_board_classification_file_version": dg.MetadataValue.json(version),
+            "goldenshare/board_classification_codes": dg.MetadataValue.json(boards),
+            "goldenshare/checked_row_count": len(boards),
+        },
+    )
+
+
+def _mapping_targets():
+    return tuple(
+        target for target in targets_for_day(MAPPING_DAY, MAPPING_CALENDAR)
+        if target.asset_key in {MAPPING, DIRECTORY}
+    )
+
+
+def test_concept_mapping_uses_the_snapshot_published_before_next_midnight(tmp_path):
+    observed = datetime(2026, 12, 18, 21, tzinfo=SHANGHAI)
+    midnight = datetime(2026, 12, 19, tzinfo=SHANGHAI)
+    later = midnight + timedelta(days=1)
+    targets = _mapping_targets()
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(observed - timedelta(hours=1)):
+            publication = _publish_mapping(instance, "v2")
+            _publish_directory(instance, [
+                ("BK0447.DC", "同代码改名"), ("BK1683.DC", "近期解禁"), ("BK1771.DC", "历史新低"),
+            ])
+        with freeze_time(midnight):
+            _publish_mapping(instance, "v3")
+        next_targets = tuple(
+            t for t in targets_for_day(midnight.date(), {}) if t.asset_key == MAPPING
+        )
+        next_release = load_evidence(instance, next_targets, midnight.date(), later)[MAPPING]
+        assert next_release.materialization.timestamp == midnight.timestamp()
+        evidence = load_evidence(instance, targets, MAPPING_DAY, later)
+        report = make_summary(MAPPING_DAY, later, targets, evidence)
+        rows = {row["scope"]["asset_key"]: row for row in report["rows"]}
+        row = rows[MAPPING]
+        assert row["scope"]["frequency"] == "快照"
+        assert row["update"]["status"] == "not_required"
+        assert row["update"]["expected_date"] is None
+        assert row["version"]["target_version"] == MAPPING_VERSIONS["v2"][2]
+        assert row["version"]["inputs"][0]["asset_key"] == DIRECTORY
+        result = row["completeness"]
+        assert result["evidence"][0]["run_id"] == publication.run_id
+        assert result["status"] == "pending" and result["reason"]["code"] == "manual_review"
+        assert (result["expected_count"], result["actual_count"], result["missing_count"]) == (3, 1, 2)
+        assert [(s["ts_code"], s["name"]) for s in result["samples"]] == [
+            ("BK1683.DC", "近期解禁"), ("BK1771.DC", "历史新低"),
+        ]
+        assert select_daily_audit_alerts(report, MAPPING_CALENDAR) == {MAPPING: "manual_review"}
+        for item in rows.values():
+            item["observed_at"] = observed.isoformat()
+        assert find_audit_changes(instance, targets, rows, MAPPING_DAY, later) == {}
+        row["observed_at"] = (observed - timedelta(hours=2)).isoformat()
+        assert set(find_audit_changes(instance, targets, rows, MAPPING_DAY, later)) == {MAPPING}
+
+
+def test_concept_mapping_requires_both_current_checks_and_the_approved_seed(tmp_path, monkeypatch):
+    observed = datetime(2026, 12, 18, 21, tzinfo=SHANGHAI)
+    targets = _mapping_targets()
+
+    def verify(reason):
+        report = make_summary(MAPPING_DAY, observed, targets, evidence)
+        result = next(row["completeness"] for row in report["rows"] if row["scope"]["asset_key"] == MAPPING)
+        assert result["status"] == "pending" and result["reason"]["code"] == reason
+        assert result["missing_count"] is result["actual_count"] is None
+        assert result["samples"] == []
+        assert select_daily_audit_alerts(report, MAPPING_CALENDAR) == {}
+
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(observed - timedelta(hours=2)):
+            _publish_directory(instance, [("BK1771.DC", "历史新低")])
+        evidence = load_evidence(instance, targets, MAPPING_DAY, observed)
+        verify("not_verified")
+        with freeze_time(observed - timedelta(hours=1)):
+            _publish_mapping(instance, "v2")
+        evidence = load_evidence(instance, targets, MAPPING_DAY, observed)
+        for key, reason in ((MAPPING, "not_verified"), (DIRECTORY, "upstream_pending")):
+            with monkeypatch.context() as invalid:
+                invalid.delitem(evidence[key].checks, f"{key}_core_check")
+                verify(reason)
+        # Deliberately contradict the selected publication or omit the checked directory.
+        for key, field, value, reason in (
+            (MAPPING, "target_file_sha256", dg.MetadataValue.text("a" * 64), "version_mismatch"),
+            (MAPPING, "content_sha256", dg.MetadataValue.text("b" * 64), "version_mismatch"),
+            (MAPPING, "checked_row_count", dg.MetadataValue.int(576), "version_mismatch"),
+            (MAPPING, "baseline_version", dg.MetadataValue.text("unknown"), "version_mismatch"),
+            (DIRECTORY, "board_parity", dg.MetadataValue.json({
+                "status": "gap", "target_version": [1, 2, 3, 4, 5],
+            }), "upstream_pending"),
+            (DIRECTORY, "audit_board_classification_file_version", dg.MetadataValue.json([1, 2, 3, 4, 6]), "upstream_pending"),
+            (DIRECTORY, "board_classification_codes", dg.MetadataValue.json([]), "upstream_pending"),
+        ):
+            with monkeypatch.context() as invalid:
+                checked = evidence[key].checks[f"{key}_core_check"].evaluation.metadata
+                invalid.setitem(checked, f"goldenshare/{field}", value)
+                verify(reason)
+        version = "eastmoney_dc_concept_classification.cn_a.v2"
+        with monkeypatch.context() as invalid:
+            approved = board_summary.APPROVED_VERSIONS[version]
+            invalid.setitem(board_summary.APPROVED_VERSIONS, version, replace(approved, csv_path=tmp_path / "absent"))
+            verify("not_verified")
+        with freeze_time(observed - timedelta(minutes=1)):
+            _publish_mapping(instance, "v3", passed=False)
+        evidence = load_evidence(instance, targets, MAPPING_DAY, observed)
+        verify("not_verified")  # A failed v3 must not fall back to the earlier successful v2.
+
+
+def test_concept_mapping_refreshes_on_directory_and_mapping_changes_only(tmp_path, monkeypatch):
+    other = "silver_dc_industry_hierarchy"
+    raw = "raw_tushare_dc_index"
+    targets = tuple(
+        target for target in targets_for_day(MAPPING_DAY, MAPPING_CALENDAR)
+        if target.asset_key in {MAPPING, DIRECTORY, raw, other}
+    )
+    monkeypatch.setattr(jobs, "targets_for_day", lambda *_: targets)
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path / "lake"))
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: MAPPING_CALENDAR)
+    reads = []
+
+    def capture(instance, selected, *args):
+        reads.append({t.asset_key for t in selected})
+        return load_evidence(instance, selected, *args)
+
+    monkeypatch.setattr(jobs, "load_evidence", capture)
+
+    def audit(hour, *keys, confirmation=None):
+        observed = datetime(2026, 12, 18, hour, 30, tzinfo=SHANGHAI)
+
+        class AuditClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return observed
+
+        monkeypatch.setattr(jobs, "datetime", AuditClock)
+        cfg = jobs.SummaryConfig(
+            business_date=MAPPING_DAY.isoformat(), changed_asset_keys=list(keys),
+            board_confirmation_run_id=confirmation,
+        )
+        with freeze_time(observed):
+            assert jobs.daily_data_audit_summary_job.execute_in_process(
+                instance=instance, run_config=dg.RunConfig(ops={"generate_data_audit_summary": cfg}),
+            ).success
+        report = read_summary(instance, MAPPING_DAY)
+        assert report["observed_at"] == observed.isoformat()
+        assert sum(report["summary"].values()) == len(targets)
+        return {row["scope"]["asset_key"]: row for row in report["rows"]}
+
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(datetime(2026, 12, 18, 16, tzinfo=SHANGHAI)):
+            _publish_mapping(instance, "v2")
+            _publish_directory(instance, [("BK0447.DC", "同代码改名")])
+        first = audit(16)
+        assert first[MAPPING]["completeness"]["status"] == "complete"
+        assert first[MAPPING]["completeness"]["extra_count"] == 0
+        with freeze_time(datetime(2026, 12, 18, 17, tzinfo=SHANGHAI)):
+            _publish_directory(instance, [("BK1771.DC", "历史新低")])
+        unchanged = audit(17, other)
+        assert reads[-1] == {other} and unchanged[MAPPING] == first[MAPPING]
+        changed = audit(18, DIRECTORY)
+        assert reads[-1] == {DIRECTORY, raw, MAPPING}
+        assert changed[MAPPING]["completeness"]["reason"]["code"] == "manual_review"
+        assert changed[other] == unchanged[other]
+        with freeze_time(datetime(2026, 12, 18, 19, tzinfo=SHANGHAI)):
+            _publish_mapping(instance, "v3")
+        covered = audit(19, MAPPING)
+        assert reads[-1] == {MAPPING, DIRECTORY}
+        assert covered[MAPPING]["completeness"]["status"] == "complete"
+        assert covered[DIRECTORY] == changed[DIRECTORY]
+        # Only the standard lookup is substituted. The refresh reads a new native directory check.
+        monkeypatch.setattr(jobs, "read_dc_index_standard", lambda *_: {
+            "version": "standard", "reference_version": None,
+        })
+        with freeze_time(datetime(2026, 12, 18, 20, tzinfo=SHANGHAI)):
+            _publish_directory(instance, [("BK9999.DC", "未分类样本")])
+        final = audit(20, DIRECTORY, confirmation="standard")
+        assert reads[-1] == {DIRECTORY, raw, MAPPING}
+        assert final[MAPPING]["completeness"]["samples"] == [{"ts_code": "BK9999.DC", "name": "未分类样本"}]
+        assert final[other] == covered[other]
 
 
 @pytest.mark.parametrize("different_input", [None, "raw_content_hash", "silver_content_hash"])
@@ -1676,6 +1911,7 @@ def test_index_weight_refresh_closes_after_in_flight_run_finishes(tmp_path, monk
 
 
 def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path / "lake"))
     day = date(2026, 11, 19)
     partition = day.isoformat()
     raw = "raw_tushare_dc_index"
@@ -1744,11 +1980,16 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
 
         load_evidence_original = jobs.load_evidence
 
-        def board_evidence_only(instance, targets, day, observed_at):
-            assert {target.asset_key for target in targets} <= BOARD_CHECKS.keys()
-            return load_evidence_original(instance, targets, day, observed_at)
-
         def audit_board_only(request):
+            config = request.run_config["ops"]["generate_data_audit_summary"]["config"]
+            expected = set(config["changed_asset_keys"]) | {raw}
+            if silver in expected:
+                expected.add(MAPPING)
+
+            def board_evidence_only(instance, targets, day, observed_at):
+                assert {target.asset_key for target in targets} == expected
+                return load_evidence_original(instance, targets, day, observed_at)
+
             with monkeypatch.context() as patch:
                 patch.setattr(jobs, "load_evidence", board_evidence_only)
                 return audit(instance, request.run_config)

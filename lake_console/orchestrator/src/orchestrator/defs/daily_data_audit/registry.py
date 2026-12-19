@@ -101,7 +101,9 @@ UPDATE_ONLY = {
     "raw_tushare_suspend_d",
     "silver_stock_suspend_daily",
 }
+DC_CONCEPT_CLASSIFICATION = "silver_dc_concept_classification"
 FIXED_SNAPSHOTS = {
+    DC_CONCEPT_CLASSIFICATION,
     "raw_tushare_trade_calendar",
     "silver_trade_calendar",
     "silver_dc_industry_hierarchy",

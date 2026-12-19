@@ -8,6 +8,11 @@ from orchestrator.defs.catalog.lake_assets import (
     SILVER_STOCK_DAILY_CHECKS,
 )
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.daily_data_audit.board_summary import (
+    BOARD_CHECKS,
+    SILVER_CLASSIFICATION,
+    apply_concept_mapping,
+)
 from orchestrator.defs.daily_data_audit.evidence import (
     SHANGHAI,
     DeliveryEvidence,
@@ -15,6 +20,7 @@ from orchestrator.defs.daily_data_audit.evidence import (
 )
 from orchestrator.defs.daily_data_audit.registry import (
     DAILY_SNAPSHOTS,
+    DC_CONCEPT_CLASSIFICATION,
     DELIVERY_DATE_FIELDS,
     ETF_COVERAGE_CHECK,
     NEW_DAILY_STARTS,
@@ -197,6 +203,8 @@ def _minute_file_version(details: dict) -> str | None:
 
 
 def _published_version(key: str, details: dict, reused_revision=None) -> str | None:
+    if key == DC_CONCEPT_CLASSIFICATION:
+        return details.get("target_file_sha256")
     if (key in STOCK_MINUTE_RAW_INPUTS or key in STOCK_MINUTE_SILVER_INPUTS) and (
         version := _minute_file_version(details)
     ):
@@ -1537,6 +1545,17 @@ def _limit_list_ths_versions(rows, evidence, recalculated):
                 result.update(status="pending", reason=_reason("manual_review", "同日 Raw 版本不匹配"))
 
 
+def concept_mapping_row(target, day, observed_at, evidence):
+    row = _row(target, day, observed_at, evidence.get(target.asset_key), {}, None, False)
+    if comparison := apply_concept_mapping(row, evidence):
+        check, version = comparison
+        row["version"]["inputs"] = [_versioned_input(SILVER_CLASSIFICATION, version)]
+        result = row["completeness"]
+        result["evidence"].append(_check_ref(BOARD_CHECKS[SILVER_CLASSIFICATION], check, version))
+        result["checked_at"] = max(result["checked_at"], _timestamp(check.event.timestamp))
+    return row
+
+
 def make_summary(
     day,
     observed_at,
@@ -1564,6 +1583,8 @@ def make_summary(
         key = target.asset_key
         if key in prior_rows and key not in changed:
             built[key] = prior_rows[key]
+        elif key == DC_CONCEPT_CLASSIFICATION:
+            built[key] = concept_mapping_row(target, day, observed_at, evidence)
         else:
             built[key] = _row(
                 target, day, observed_at, evidence.get(key), built, previous_stock_basic,

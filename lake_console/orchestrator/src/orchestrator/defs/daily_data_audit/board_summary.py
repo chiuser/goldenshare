@@ -4,7 +4,16 @@ import json
 from collections import Counter
 from datetime import datetime
 
+from orchestrator.defs.checks.daily_audit_coverage import (
+    BOARD_CLASSIFICATION_FILE_VERSION,
+    version_string,
+)
 from orchestrator.defs.daily_data_audit.evidence import SHANGHAI, metadata
+from orchestrator.defs.daily_data_audit.registry import DC_CONCEPT_CLASSIFICATION
+from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
+    APPROVED_VERSIONS,
+    load_classification_seed,
+)
 
 RAW_CLASSIFICATION = "raw_tushare_dc_index"
 SILVER_CLASSIFICATION = "silver_dc_index"
@@ -15,6 +24,89 @@ BOARD_CHECKS = {
     RAW_MONEYFLOW: "raw_tushare_moneyflow_ind_dc_file_contract_check",
 }
 BOARD_CATEGORIES = ("行业板块", "地域板块", "概念板块")
+
+
+def _checked_mapping_version(delivery, check):
+    published = metadata(delivery.materialization.asset_materialization)
+    checked = metadata(check.evaluation)
+    version = APPROVED_VERSIONS.get(published.get("baseline_version"))
+    if (
+        version
+        and checked.get("baseline_version") == version.version
+        and checked.get("content_sha256") == published.get("content_sha256") == version.content_sha256
+        and checked.get("checked_row_count") == published.get("dagster/row_count") == version.row_count
+        and published.get("target_file_sha256")
+        and checked.get("target_file_sha256") == published["target_file_sha256"]
+    ):
+        return version
+    return None
+
+
+def _checked_directory(delivery):
+    if not delivery or not delivery.materialization:
+        return None
+    check = delivery.checks.get(BOARD_CHECKS[SILVER_CLASSIFICATION])
+    if not check or not check.evaluation.passed or check.run_id != delivery.materialization.run_id:
+        return None
+    fields = metadata(check.evaluation)
+    published = metadata(delivery.materialization.asset_materialization)
+    target = (published.get("board_classification_input") or {}).get("target_version")
+    parity = fields.get("board_parity") or {}
+    boards = fields.get("board_classification_codes")
+    if (
+        target
+        and fields.get(BOARD_CLASSIFICATION_FILE_VERSION) == parity.get("target_version") == target
+        and parity.get("status") == "complete"
+        and boards
+    ):
+        current = {b["code"]: b["name"] for b in boards if b["category"] == "概念板块"}
+        return check, version_string(target), current
+    return None
+
+
+def apply_concept_mapping(row, evidence):
+    """Apply coverage and return the directory check and version used for the comparison."""
+    result = row["completeness"]
+    result["actual_count"] = None
+    delivery = evidence.get(DC_CONCEPT_CLASSIFICATION)
+    if not delivery or not delivery.materialization:
+        result["reason"] = {"code": "not_verified", "message": "未找到当日适用的板块映射发布记录"}
+        return
+    check = delivery.checks.get(f"{DC_CONCEPT_CLASSIFICATION}_core_check")
+    if not check or not check.evaluation.passed or check.run_id != delivery.materialization.run_id:
+        result["reason"] = {"code": "not_verified", "message": "当次板块映射的发布检查缺失或未通过"}
+        return
+    version = _checked_mapping_version(delivery, check)
+    if not version:
+        result["reason"] = {"code": "version_mismatch", "message": "板块映射发布与检查或批准版本不符"}
+        return
+    directory = _checked_directory(evidence.get(SILVER_CLASSIFICATION))
+    if directory is None:
+        result["reason"] = {"code": "upstream_pending", "message": "暂未确认当日板块目录与原始数据一致"}
+        return
+    directory_check, target, current = directory
+    try:
+        approved = {code for code, _, _ in load_classification_seed(version)}
+    except (OSError, ValueError):
+        result["reason"] = {"code": "not_verified", "message": "无法核实该版本批准的板块分类名单"}
+        return
+    missing = sorted(current.keys() - approved)
+    covered = len(current) - len(missing)
+    label = version.version.rsplit(".", 1)[-1]
+    message = f"截至 {row['scope']['business_date']}，{label} 映射覆盖 {covered}/{len(current)} 个板块"
+    result.update(
+        status="pending" if missing else "complete",
+        reason={
+            "code": "manual_review" if missing else "check_passed",
+            "message": message + (f"，{len(missing)} 个代码尚未分类" if missing else ""),
+        },
+        expected_count=len(current),
+        actual_count=covered,
+        missing_count=len(missing),
+        extra_count=0,
+        samples=[{"ts_code": code, "name": current[code]} for code in missing],
+    )
+    return directory_check, target
 
 
 def _category_codes(boards, category):

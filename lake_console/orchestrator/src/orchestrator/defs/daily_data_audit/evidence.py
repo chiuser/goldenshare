@@ -26,6 +26,7 @@ from orchestrator.defs.catalog.lake_assets import (
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.daily_data_audit.registry import (
     DAILY_SNAPSHOTS,
+    DC_CONCEPT_CLASSIFICATION,
     DELIVERY_DATE_FIELDS,
     FIXED_SNAPSHOTS,
     LATE_STOCK_DAILY_COVERAGE_CHECKS,
@@ -150,6 +151,13 @@ def _audit_day_bounds(day):
     return start, start + timedelta(days=1)
 
 
+def _publication_cutoff(asset, cutoff, snapshot_cutoff):
+    if asset == DC_CONCEPT_CLASSIFICATION:
+        # The event predicate is inclusive. Midnight belongs to the next release day.
+        return min(cutoff, snapshot_cutoff - timedelta.resolution)
+    return min(cutoff, snapshot_cutoff) if asset in FIXED_SNAPSHOTS else cutoff
+
+
 def load_evidence(
     instance: dg.DagsterInstance,
     targets: tuple[AuditTarget, ...],
@@ -201,9 +209,7 @@ def _load_publication_evidence(connection, keys, day, cutoff, *, new_runless_che
                 (
                     key,
                     target.partition,
-                    min(cutoff, snapshot_cutoff)
-                    if target.asset_key in FIXED_SNAPSHOTS
-                    else cutoff,
+                    _publication_cutoff(target.asset_key, cutoff, snapshot_cutoff),
                     target.expected_date.isoformat()
                     if target.exact_as_of and target.expected_date
                     else None,
@@ -436,7 +442,7 @@ def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_
                 continue
             day_scope.append((
                 native_key, partition,
-                min(cutoff, snapshot_cutoff) if asset in FIXED_SNAPSHOTS else cutoff,
+                _publication_cutoff(asset, cutoff, snapshot_cutoff),
                 expected if target.exact_as_of else None,
                 asset in DAILY_SNAPSHOTS, asset in SILVER_INDEX_PERIOD,
                 datetime.fromisoformat(row["observed_at"]).astimezone(UTC).replace(tzinfo=None),

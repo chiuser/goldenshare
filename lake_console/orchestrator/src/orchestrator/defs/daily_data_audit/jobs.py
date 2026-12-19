@@ -20,6 +20,7 @@ from orchestrator.defs.daily_data_audit.board_refresh import next_board_refresh
 from orchestrator.defs.daily_data_audit.board_summary import (
     BOARD_CHECKS,
     RAW_CLASSIFICATION,
+    SILVER_CLASSIFICATION,
     apply_board_summary,
 )
 from orchestrator.defs.daily_data_audit.dc_index_review import (
@@ -53,6 +54,7 @@ from orchestrator.defs.daily_data_audit.index_minute_audit import (
     matching_index_minute_result,
 )
 from orchestrator.defs.daily_data_audit.registry import (
+    DC_CONCEPT_CLASSIFICATION,
     ETF_SHARE_SIZE,
     MARGIN_DAILY_ASSETS,
     audit_refresh_dates,
@@ -71,6 +73,7 @@ from orchestrator.defs.daily_data_audit.summary import (
     STOCK_DAILY_SILVER,
     STOCK_MINUTE_QFQ_INPUTS,
     STOCK_MINUTE_SILVER_INPUTS,
+    concept_mapping_row,
     make_summary,
     materialization_fields,
     stock_daily_checks_passed,
@@ -152,8 +155,10 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         previous_date = date.fromisoformat(reference["business_date"]) if reference else None
     changed = set(config.changed_asset_keys).intersection(BOARD_CHECKS)
     read_keys = changed | {RAW_CLASSIFICATION}
+    if SILVER_CLASSIFICATION in changed:
+        read_keys.add(DC_CONCEPT_CLASSIFICATION)
     daily_targets = targets_for_day(day, {day: True})
-    active_keys = {target.asset_key for target in daily_targets}
+    active = {target.asset_key: target for target in daily_targets}
     targets = tuple(target for target in daily_targets if target.asset_key in read_keys)
     evidence = load_evidence(instance, targets, day, observed_at)
     review = _board_review(instance, day, previous_date, evidence, historical_candidate=previous_review)
@@ -161,9 +166,19 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         review["standard"] or (review["recheck"] or {}).get("run_id") != config.board_recheck_run_id
     ):
         raise dg.Failure("所用东方财富板块复核结果已变更")
+    rows = []
+    for row in previous["rows"]:
+        key = row["scope"]["asset_key"]
+        if key not in active:
+            continue
+        if key == DC_CONCEPT_CLASSIFICATION and key in read_keys:
+            refreshed = concept_mapping_row(active[key], day, observed_at, evidence)
+            if refreshed != {**row, "observed_at": refreshed["observed_at"]}:
+                row = refreshed
+        rows.append(row)
     report = {
         **previous,
-        "rows": [row for row in previous["rows"] if row["scope"]["asset_key"] in active_keys],
+        "rows": rows,
         "observed_at": observed_at.isoformat(),
         "generated_at": datetime.now(SHANGHAI).isoformat(),
     }
@@ -277,7 +292,11 @@ def generate_data_audit_summary(
     board_changes = changed.intersection(BOARD_CHECKS) if previous else active_keys.intersection(BOARD_CHECKS)
     if RAW_CLASSIFICATION in changed and previous.get("board_standard_version"):
         board_changes = set(BOARD_CHECKS)
+    if previous and SILVER_CLASSIFICATION in board_changes and DC_CONCEPT_CLASSIFICATION in active_keys:
+        changed.add(DC_CONCEPT_CLASSIFICATION)
     read_keys = changed | board_changes if changed else set()
+    if DC_CONCEPT_CLASSIFICATION in changed:
+        read_keys.add(SILVER_CLASSIFICATION)
     if changed:
         read_keys.update(dependent_read_keys(changed))
         if RAW_ADJ in changed:
