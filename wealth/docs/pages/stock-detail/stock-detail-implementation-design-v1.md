@@ -1,5 +1,7 @@
 # 股票详情页｜真实 API 接入技术实施方案 v1
 
+**2026-12-20 单日资金统计。** 右侧资金按[专项方案](stock-detail-money-flow-plan-v1.md)与[专项 LLD](stock-detail-money-flow-low-level-design-v1.md)独立接入。下文首期约束保留其原始适用范围。日 K 和初始化接口仍不读取资金表。
+
 **2026-11-30，股票首屏盘口对齐已发布。** 本地和 Prod 均从首批日 K 末根组装盘口，初始化只提供页面日期、股票身份和图表选项。接口合同见 §3.1 和 [§3.2](#stock-daily-kline-contract)，[正式 Prod 验收](stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md#prod-stock-daily-quote-prod-acceptance)已通过。
 
 **2026-11-27阶段1更新。** 后端各环境日线已在同次算子计算中返回必有 `nineTurnMarkers`，Python/TypeScript及OpenAPI已同步；后端106项、前端52项限定测试、类型检查及隔离生产构建通过。阶段2的页面切换和旧接口删除、阶段3的真实Prod来源与浏览器验收尚未开展，未部署。执行及另一次自审见[九转LLD §12.8](../../../../docs/architecture/technical-indicator-nine-turn-low-level-design-v1.md#prod-stock-nine-turn-stage1)。
@@ -110,7 +112,7 @@ wealth/src/
 1. 页面文件只做编排。
 2. API response 到 UI view model 必须经过 adapter。
 3. 组件内禁止散落真实字段映射。
-4. 未接真实的右侧板块/资金/用户动作继续走独立 mock，不与真实 K 线数据混在一个对象里。
+4. 资金统计单独请求。右侧板块和用户动作各自沿用现有来源，均不混入 K 线对象。
 5. 已加载详情的 `StockBreadcrumbActionBar` 右侧使用共享 `DetailReturnHomeButton`。按钮不自行判断浏览器历史；页面调用 `returnToWealthOverview()`，仅对 `navigateWealth()` 写入的站内来源标记执行 `history.back()`，其它情况 replace 到市场总览，避免直达详情时离开行情系统。
 6. 股票 loading/error 壳当前没有面包屑，保持既有 Figma 骨架，不在本轮新增返回按钮。
 
@@ -354,7 +356,7 @@ wealth/src/features/stock-detail/api/stockDetailViewModelAdapter.ts
 1. 把 API DTO 转为页面现有 `StockDetailViewModel`。
 2. 把源表已有 MA 档位转为图表显示项。
 3. 禁止补造 MA15/MA120。
-4. 未接真实的板块、资金、用户动作继续引用独立 mock fixture。
+4. 移除资金示例，其他未接真实的模块保留各自的独立示例。
 
 ### 6.3 页面状态
 

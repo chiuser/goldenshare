@@ -1,5 +1,5 @@
 import { wealthFetch } from "../../../shared/api/wealthApiClient";
-import type { StockDetailDailyKlineResponseDto, StockDetailKlineResponseDto, StockDetailPageInitResponseDto, StockDetailPeriodKlineResponseDto, StockKlinePeriod } from "./stockDetailApiTypes";
+import type { StockDetailDailyKlineResponseDto, StockDetailKlineResponseDto, StockDetailPageInitResponseDto, StockDetailPeriodKlineResponseDto, StockKlinePeriod, StockMoneyFlowDto } from "./stockDetailApiTypes";
 
 export interface StockDetailFetchOptions {
   signal?: AbortSignal;
@@ -47,6 +47,18 @@ export async function fetchStockDetailPageInit(
     signal: options.signal,
   });
   return parseResponse<StockDetailPageInitResponseDto>(response);
+}
+
+export async function fetchStockMoneyFlow(
+  params: { tsCode: string; tradeDate: string },
+  options: StockDetailFetchOptions = {},
+): Promise<StockMoneyFlowDto> {
+  const response = await wealthFetch(buildUrl("money-flow", params), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal: options.signal,
+  });
+  return parseResponse<StockMoneyFlowDto>(response);
 }
 
 type StockDetailKlineParams = {

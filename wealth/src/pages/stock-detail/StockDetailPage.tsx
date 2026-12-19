@@ -17,6 +17,7 @@ import { SingleCandlePriceTargetDialog } from "../../features/single-candle-pric
 import { StockMinuteChartWorkspace } from "../../features/stock-detail/chart/StockMinuteChartWorkspace";
 import { useStockDailyHistory, type StockDailyHistorySeed } from "../../features/stock-detail/controller/useStockDailyHistory";
 import { useStockPeriodKline } from "../../features/stock-detail/controller/useStockPeriodKline";
+import { useStockMoneyFlow } from "../../features/stock-detail/controller/useStockMoneyFlow";
 import { StockBreadcrumbActionBar } from "../../features/stock-detail/layout/StockBreadcrumbActionBar";
 import { StockChartToolbar } from "../../features/stock-detail/layout/StockChartToolbar";
 import { StockInfoRail } from "../../features/stock-detail/sidebar/StockInfoRail";
@@ -67,6 +68,7 @@ export function StockDetailPage({ tsCode, tradeDate, debug }: StockDetailPagePro
   const [load, setLoad] = useState<StockDetailLoad | null>(null);
   const currentLoad = load?.requestKey === requestKey ? load : null;
   const activePageInit = currentLoad?.pageInit ?? null;
+  const moneyFlow = useStockMoneyFlow(activePageInit);
   const readyLoad = currentLoad?.state === "ready" ? currentLoad : null;
   const viewModel = readyLoad?.viewModel ?? null;
   const loadState = currentLoad?.state ?? "loading";
@@ -323,6 +325,7 @@ export function StockDetailPage({ tsCode, tradeDate, debug }: StockDetailPagePro
           asset={{ kind: "stock", tsCode: viewModel.stock.tsCode, name: viewModel.stock.name }}
           trigger={priceTarget.trigger} onClose={() => setPriceTarget(null)} />}
         <StockInfoRail onAction={showToast} viewModel={viewModel} watchlist={watchlist}
+          moneyFlow={moneyFlow}
           tradeDate={activePageInit.pageContext.tradeDate}
           onCreatePlan={activePageInit?.capabilities.userActions.tradePlan ? () => setRuleEntry("PLAN") : undefined}
           onCreateAlert={activePageInit?.capabilities.userActions.alert ? () => setRuleEntry("ALERT") : undefined} />

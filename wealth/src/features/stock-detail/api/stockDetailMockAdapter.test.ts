@@ -22,6 +22,6 @@ describe("getStockDetailViewModel", () => {
     ]);
     expect(viewModel.chart.candles.length).toBeGreaterThan(100);
     expect(viewModel.rightRail.sectors).toHaveLength(4);
-    expect(viewModel.rightRail.moneyFlow).toHaveLength(4);
+    expect(viewModel.rightRail).not.toHaveProperty("moneyFlow");
   });
 });

@@ -97,13 +97,6 @@ export interface RelatedSectorRow {
   direction: MarketDirection;
 }
 
-export interface StockMoneyFlowRow {
-  label: string;
-  value: number;
-  direction: MarketDirection;
-  ratio: number;
-}
-
 export interface StockDetailViewModel {
   stock: StockIdentity;
   quote: StockQuoteSnapshot;
@@ -113,7 +106,6 @@ export interface StockDetailViewModel {
   indicatorTabs: StockIndicatorTab[];
   rightRail: {
     sectors: RelatedSectorRow[];
-    moneyFlow: StockMoneyFlowRow[];
     productBoundaryNotes: string[];
   };
 }

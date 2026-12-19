@@ -33,6 +33,7 @@ from src.biz.api.wealth.market import sector_overview as wealth_market_sector_ov
 from src.biz.api.wealth.market import sector_analysis as wealth_market_sector_analysis
 from src.biz.api.wealth.market import stock_detail as wealth_market_stock_detail
 from src.biz.api.wealth.market import stock_detail_news as wealth_market_stock_detail_news
+from src.biz.api.wealth.market.stock_money_flow import router as stock_money_flow
 from src.biz.api.wealth.market import stock_search as wealth_market_stock_search
 from src.biz.api.wealth.market import watchlist as wealth_market_watchlist
 from src.biz.api.wealth.market import streak_ladder as wealth_market_streak_ladder
@@ -47,6 +48,7 @@ from src.foundation.clients.local_lake.index_daily_reader import IndexDailyLakeR
 from src.foundation.clients.local_lake.index_weight_reader import IndexWeightLakeReader
 from src.foundation.clients.local_lake.reference_data_reader import LakeSecurityReferenceReader, LakeTradeCalendarReader
 from src.foundation.clients.local_lake.major_index_mins_contract import FORMAL_LAKE_ROOT
+from src.foundation.clients.local_lake.stock_money_flow_reader import StockMoneyFlowLakeReader
 from src.foundation.config.etf_activity import etf_activity_enabled
 from src.foundation.config.market_margin import market_margin_enabled
 from src.foundation.config.local_minute_capability import (
@@ -65,12 +67,22 @@ def _xxm_local_environment_enabled(settings: Settings) -> bool:
     )
 
 
+def _configured_lake_root(settings: Settings) -> Path | None:
+    configured_root = settings.goldenshare_lake_root.strip()
+    root = Path(configured_root).expanduser().resolve() if configured_root else None
+    return root if root == FORMAL_LAKE_ROOT.resolve() else None
+
+
 def _resolve_index_daily_lake(settings: Settings) -> IndexDailyLakeReader | None:
     if not _xxm_local_environment_enabled(settings):
         return None
-    configured_root = settings.goldenshare_lake_root.strip()
-    root = Path(configured_root).expanduser().resolve() if configured_root else None
-    return IndexDailyLakeReader(root if root == FORMAL_LAKE_ROOT.resolve() else None)
+    return IndexDailyLakeReader(_configured_lake_root(settings))
+
+
+def _resolve_stock_money_flow_lake(settings: Settings) -> StockMoneyFlowLakeReader | None:
+    if not _xxm_local_environment_enabled(settings):
+        return None
+    return StockMoneyFlowLakeReader(_configured_lake_root(settings))
 
 
 _settings = get_settings()
@@ -123,6 +135,7 @@ router.include_router(wealth_market_leaderboards.router)
 router.include_router(wealth_market_limit_up.router)
 router.include_router(wealth_market_streak_ladder.router)
 router.include_router(wealth_market_stock_detail.build_router(local=_xxm_local_environment_enabled(_settings)))
+router.include_router(stock_money_flow.build_router(reader=_resolve_stock_money_flow_lake(_settings)))
 router.include_router(wealth_market_stock_detail_news.router)
 router.include_router(wealth_market_stock_search.router)
 router.include_router(wealth_market_watchlist.router)

@@ -3,6 +3,8 @@ import { useState } from "react";
 import { directionClass } from "../../../shared/lib/marketDirection";
 import { formatPoint, formatSignedPercent } from "../../../shared/lib/formatters";
 import { StockDetailNewsPanel } from "../news/StockDetailNewsPanel";
+import type { StockMoneyFlowState } from "../controller/useStockMoneyFlow";
+import { StockMoneyFlowPanel } from "./StockMoneyFlowPanel";
 import type { StockDetailViewModel } from "../model/stockDetailTypes";
 import type { useStockWatchlistGroups } from "../../watchlist/model/useStockWatchlistGroups";
 import { StockWatchlistGroupPicker } from "../../watchlist/ui/StockWatchlistGroupPicker";
@@ -10,13 +12,14 @@ import { StockWatchlistGroupPicker } from "../../watchlist/ui/StockWatchlistGrou
 interface StockInfoRailProps {
   viewModel: StockDetailViewModel;
   tradeDate: string;
+  moneyFlow: StockMoneyFlowState;
   onAction: (message: string) => void;
   watchlist: ReturnType<typeof useStockWatchlistGroups>;
   onCreatePlan?: () => void;
   onCreateAlert?: () => void;
 }
 
-export function StockInfoRail({ viewModel, tradeDate, onAction, watchlist, onCreatePlan, onCreateAlert }: StockInfoRailProps) {
+export function StockInfoRail({ viewModel, tradeDate, moneyFlow, onAction, watchlist, onCreatePlan, onCreateAlert }: StockInfoRailProps) {
   const [activeTab, setActiveTab] = useState<"quote" | "profile" | "news">("quote");
   const quoteDirection = directionClass(viewModel.quote.direction);
 
@@ -88,7 +91,7 @@ export function StockInfoRail({ viewModel, tradeDate, onAction, watchlist, onCre
           <section className="tab-pane active" id="quotePane">
             <QuoteSummary viewModel={viewModel} />
             <RelatedSectorTable viewModel={viewModel} />
-            <StockMoneyFlowPanel viewModel={viewModel} />
+            <StockMoneyFlowPanel flow={moneyFlow} tradeDate={tradeDate} />
             <ProductBoundaryNotes notes={viewModel.rightRail.productBoundaryNotes} />
           </section>
         )}
@@ -171,33 +174,6 @@ function RelatedSectorTable({ viewModel }: { viewModel: StockDetailViewModel }) 
           ))}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-function StockMoneyFlowPanel({ viewModel }: { viewModel: StockDetailViewModel }) {
-  return (
-    <div className="side-section" aria-label="个股资金统计">
-      <div className="side-section-title">
-        个股资金统计 <small>单位：万元</small>
-      </div>
-      <div className="money-summary">
-        <div className="donut" aria-label="环形资金分布图" />
-        <div className="money-bars">
-          {viewModel.rightRail.moneyFlow.map((row) => (
-            <div className="money-row" key={row.label}>
-              <span>{row.label}</span>
-              <i className="bar-track">
-                <em className={`bar-fill ${directionClass(row.direction)}`} style={{ width: `${row.ratio}%` }} />
-              </i>
-              <b className={directionClass(row.direction)}>
-                {row.value > 0 ? "+" : ""}
-                {row.value}
-              </b>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

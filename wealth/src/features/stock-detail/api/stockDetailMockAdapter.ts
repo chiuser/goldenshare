@@ -139,14 +139,8 @@ export function getStockDetailViewModel(tsCode: string): StockDetailViewModel {
         { name: "浙江板块", pct: -0.42, count: 692, type: "地域", direction: "DOWN" },
         { name: "胶膜材料", pct: 3.12, count: 18, type: "题材", direction: "UP" },
       ],
-      moneyFlow: [
-        { label: "净特大", value: 1260, direction: "UP", ratio: 72 },
-        { label: "净大单", value: 980, direction: "UP", ratio: 56 },
-        { label: "净中单", value: -520, direction: "DOWN", ratio: 38 },
-        { label: "净小单", value: -1720, direction: "DOWN", ratio: 84 },
-      ],
       productBoundaryNotes: [
-        "首版仅展示 mock 行情与 UI 交互，不接真实交易能力。",
+        "关联板块为示例数据。",
         "诊股、交易计划、更多指标暂未开通，点击仅提示。",
       ],
     },

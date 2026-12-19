@@ -4,6 +4,23 @@ import type { NineTurnMarkerDto, NineTurnPeriod } from "../../nine-turn/api/nine
 export type StockMinuteFrequency = 1 | 5 | 15 | 30 | 60 | 90 | 120;
 export type StockKlinePeriod = "day" | "week" | "month";
 
+export interface StockMoneyFlowDto {
+  tsCode: string;
+  tradeDate: string;
+  status: "READY" | "PARTIAL" | "EMPTY";
+  netAmount: number | null;
+  direction: MarketDirection;
+  rows: {
+    size: "elg" | "lg" | "md" | "sm";
+    buyAmount: number | null;
+    sellAmount: number | null;
+    netAmount: number | null;
+    direction: MarketDirection;
+    barPercent: number | null;
+    sharePercent: number | null;
+  }[];
+}
+
 export interface StockDetailPageContextDto {
   market: "CN_A";
   tradeDate: string;

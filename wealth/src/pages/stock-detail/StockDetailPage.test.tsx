@@ -320,6 +320,10 @@ describe("StockDetailPage", () => {
           pageContext: { ...pageInit.pageContext, tradeDate: requestedDay },
         });
       }
+      if (url.includes("/stock-detail/money-flow")) {
+        return Response.json({ tsCode: requestedCode, tradeDate: requestedDay, status: "EMPTY",
+          netAmount: null, direction: "UNKNOWN", rows: [] });
+      }
       if (url.includes("/kline")) {
         const period = new URL(url).searchParams.get("period");
         if (period === "week" || period === "month") {
@@ -419,6 +423,9 @@ describe("StockDetailPage", () => {
     expect(matching("/kline")).toHaveLength(1);
     expect(matching("/kline")[0].searchParams.get("tradeDate")).toBe("2026-05-31");
     expect(matching("/kline")[0].searchParams.get("endDate")).toBe("2026-05-31");
+    expect(matching("/money-flow")[0].searchParams.get("tsCode")).toBe("603806.SH");
+    expect(matching("/money-flow")[0].searchParams.get("tradeDate")).toBe("2026-05-31");
+    expect(await screen.findByText("当日资金数据暂未更新")).toBeInTheDocument();
     expect(matching("/major-indices")[0].searchParams.get("tradeDate")).toBe("2026-05-31");
     expect(matching("/nine-turn")).toHaveLength(0);
     expect(screen.queryByText("当前窗口暂无九转标记")).not.toBeInTheDocument();
@@ -429,6 +436,40 @@ describe("StockDetailPage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "新闻" }));
     await screen.findByText("第三条新闻");
     expect(matching("/news")[0].searchParams.get("endAt")).toBe("2026-06-01T00:00:00+08:00");
+    expect(matching("/money-flow")).toHaveLength(1);
+  });
+
+  it("requests funds alongside the daily chart, ignores the old stock and isolates a failed request", async () => {
+    const detail = mockStockDetailFetch();
+    const daily = deferred<Response>();
+    const firstFlow = deferred<Response>();
+    const requests: { url: URL; signal?: AbortSignal | null }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/money-flow")) {
+        requests.push({ url, signal: options?.signal });
+        if (requests.length === 1) return firstFlow.promise;
+        if (requests.length === 2) return Promise.resolve(new Response("{}", { status: 500 }));
+      }
+      if (url.pathname.endsWith("/kline") && url.searchParams.get("tsCode") === "603806.SH") return daily.promise;
+      return detail(input, options);
+    });
+    const { rerender } = render(<StockDetailPage tsCode="603806.SH" />);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    daily.resolve(await detail(new URL("/api/v1/wealth/market/stock-detail/kline", window.location.origin)));
+    expect(await screen.findByText("资金数据加载中")).toBeInTheDocument();
+    expect(screen.getByLabelText("K线主图")).toBeInTheDocument();
+    rerender(<StockDetailPage tsCode="601878.SH" />);
+    expect(await screen.findByText("资金数据加载失败")).toBeInTheDocument();
+    expect(requests[0].signal?.aborted).toBe(true);
+    expect(requests[1].url.searchParams.get("tsCode")).toBe("601878.SH");
+    await act(async () => firstFlow.resolve(Response.json({ status: "EMPTY", rows: [] })));
+    expect(screen.getByText("资金数据加载失败")).toBeInTheDocument();
+    expect(screen.getByLabelText("K线主图")).toBeInTheDocument();
+    rerender(<StockDetailPage tsCode="601878.SH" tradeDate="2026-05-28" />);
+    expect(await screen.findByText("当日资金数据暂未更新")).toBeInTheDocument();
+    expect(requests).toHaveLength(3);
+    expect(requests[2].url.searchParams.get("tradeDate")).toBe("2026-05-28");
   });
 
   it.each(["success", "error"])("ignores a late daily %s after changing the same stock's explicit date", async (outcome) => {
@@ -754,6 +795,7 @@ describe("StockDetailPage", () => {
     expect(minuteRequests[0]).toContain("limit=500");
     expect(minuteRequests[0]).toContain("/stock-detail/minutes");
     expect(await screen.findByLabelText("分钟图表区")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/stock-detail/money-flow"))).toHaveLength(1);
     expect(screen.getByText("分钟K线")).toBeInTheDocument();
     expect(screen.queryByText("正在加载 5 分钟行情…")).not.toBeInTheDocument();
     const nineTurnMinuteRequests = fetchMock.mock.calls

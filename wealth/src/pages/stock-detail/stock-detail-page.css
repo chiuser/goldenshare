@@ -495,66 +495,100 @@
   text-align: left;
 }
 
-.money-summary {
-  align-items: center;
-  display: grid;
-  gap: 12px;
-  grid-template-columns: 86px minmax(0, 1fr);
-}
-
-.donut {
-  aspect-ratio: 1;
-  background:
-    radial-gradient(circle, rgba(12, 19, 33, 1) 38%, transparent 39%),
-    conic-gradient(var(--cs-color-market-up) 0 44%, var(--cs-color-market-down) 44% 70%, #5aa7ff 70% 86%, #b794f4 86% 100%);
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  width: 86px;
-}
-
-.money-bars {
-  display: grid;
-  gap: 8px;
-}
-
-.money-row {
-  align-items: center;
-  display: grid;
-  gap: 7px;
-  grid-template-columns: 42px minmax(0, 1fr) 52px;
-}
-
-.money-row span {
+.stock-flow {
   color: var(--cs-color-text-secondary);
+  min-width: 0;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.money-row b {
+.stock-flow .side-section-title {
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+.stock-flow-total,
+.stock-flow-detail {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  justify-content: space-between;
+}
+
+.stock-flow-total b,
+.stock-flow-row b {
   font-family: var(--cs-font-family-number);
-  font-size: 12px;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 
-.bar-track {
+.stock-flow-total b {
+  font-size: 15px;
+}
+
+.stock-flow-summary {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 27% minmax(0, 1fr);
+  margin: 8px 0;
+}
+
+.stock-flow-summary svg {
+  fill: currentColor;
+  font-size: 11px;
+  width: 100%;
+}
+
+.stock-flow-no-share {
+  text-align: center;
+}
+
+.stock-flow-rows {
+  display: grid;
+  gap: 2px;
+}
+
+.stock-flow-row {
+  align-items: center;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 48px minmax(0, 1fr) minmax(68px, 42%);
+  min-height: 21px;
+}
+
+.stock-flow-row:is(:focus, :hover) {
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 4px;
+}
+
+.stock-flow-row span i {
+  border-radius: 50%;
+  display: inline-block;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: 2px;
+  width: 6px;
+}
+
+.stock-flow-track {
   background: rgba(148, 163, 184, 0.12);
   border-radius: 999px;
-  display: block;
   height: 6px;
   overflow: hidden;
 }
 
-.bar-fill {
+.stock-flow-track i {
+  background: currentColor;
   border-radius: inherit;
   display: block;
   height: 100%;
 }
 
-.bar-fill.up {
-  background: var(--cs-color-market-up);
-}
-
-.bar-fill.down {
-  background: var(--cs-color-market-down);
+.stock-flow-detail {
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 .boundary-notes {

@@ -172,6 +172,7 @@ docs/
 - [股票详情首屏与本地 DG 取数迁移方案 v1（待评审）](./pages/stock-detail/stock-detail-first-screen-and-local-dg-read-plan-v1.md)
 - [股票详情首屏与本地 DG 取数迁移 LLD v1（待评审）](./pages/stock-detail/stock-detail-first-screen-and-local-dg-read-low-level-design-v1.md)
 - [股票详情页 M2 编码前门禁 v1](./pages/stock-detail/stock-detail-m2-coding-gate-v1.md)
+- 股票详情单日个股资金统计 · [实施方案](./pages/stock-detail/stock-detail-money-flow-plan-v1.md) · [详细设计与验收](./pages/stock-detail/stock-detail-money-flow-low-level-design-v1.md)
 - [股票详情分钟线与分钟技术指标 API 标杆需求 v1](./pages/stock-detail/stock-detail-minutes-api-benchmark-requirement-v1.md)
 - [股票详情分钟线与分钟技术指标 API 技术实施方案 v1](./pages/stock-detail/stock-detail-minutes-api-implementation-design-v1.md)
 - [股票详情分钟线与分钟技术指标 API LLD v1](./pages/stock-detail/stock-detail-minutes-api-low-level-design-v1.md)
