@@ -25,7 +25,7 @@ from .technical_indicator_index_period import (
 from .technical_indicator_stock_daily import (
     PROD_SSE_DAILY_WARMUP_ORIGIN, daily_adjustment_paths, daily_price_projection, full_day_suspension,
     prod_index_daily_origin,
-    scheduled_open_days, scheduled_stock_days,
+    scheduled_open_days, scheduled_stock_days, stock_lifecycle_dates,
 )
 from .technical_indicator_stock_period import (
     STOCK_PERIOD_DATASETS, StockPeriodStream, describe_stock_period, require_stock_period,
@@ -81,6 +81,7 @@ def _query(connection, control, sql, params):
 class _RecentPriceRead:
     rows: list
     period_dates: IndexPeriodDates | None = None
+    stock_lifecycle: list | None = None
 
 
 def _target_facts(row, *, position, basics=()):
@@ -155,12 +156,8 @@ class PostgresTechnicalIndicatorPriceSource:
         if index:
             yield from scheduled_open_days(calendar, start, end)
             return
-        lifecycle_target = self._config.resolve_dataset_location("stock_lifecycle")
+        lifecycle = read_context.source_state.stock_lifecycle
         suspension_target = self._config.resolve_dataset_location("stock_suspend_daily")
-        lifecycle = _query(
-            connection, control, f"SELECT list_date, delist_date FROM {_relation(lifecycle_target)} WHERE ts_code = %s",
-            (requirement.ts_code,),
-        )
         suspensions = _query(connection, control, f"""
             SELECT trade_date, suspend_type, suspend_timing FROM {_relation(suspension_target)}
             WHERE ts_code = %s AND trade_date BETWEEN %s AND %s ORDER BY trade_date
@@ -276,6 +273,7 @@ class _PostgresPriceLocator:
         target_columns = f"{price_columns}, pre_close, change_amount, pct_chg"
         previous_target = None
         warmup_origin = None
+        lifecycle = None
         basics = {}
         if index:
             origin = prod_index_daily_origin(requirement.ts_code)
@@ -302,10 +300,16 @@ class _PostgresPriceLocator:
                 if previous_day is not None and origin <= previous_day < dates[0]:
                     previous_target = previous_day
         else:
+            lifecycle_target = self._source._config.resolve_dataset_location("stock_lifecycle")
+            lifecycle = _query(connection, self._control, f"""
+                SELECT list_date, delist_date FROM {_relation(lifecycle_target)} WHERE ts_code = %s
+            """, identity)
+            warmup_origin, _ = stock_lifecycle_dates(lifecycle)
             targets = _query(connection, self._control, f"""
-                SELECT {target_columns} FROM {relation} WHERE {filters} AND b.trade_date <= %s
+                SELECT {target_columns} FROM {relation} WHERE {filters}
+                AND b.trade_date >= %s AND b.trade_date <= %s
                 ORDER BY b.trade_date DESC LIMIT %s
-            """, (*identity, requirement.end, requirement.latest_rows))
+            """, (*identity, warmup_origin, requirement.end, requirement.latest_rows))
             targets.reverse()
         selection = PriceReadSelection(None, None, None, None, 0, 0, False, ())
         facts = SourceReadFacts()
@@ -325,7 +329,9 @@ class _PostgresPriceLocator:
                     WHERE ts_code = %s AND trade_date = ANY(%s)
                 """, (*identity, [row.trade_date for row in targets]))
                 basics = {day: (turnover, ratio) for day, turnover, ratio in rows}
-            context.source_state = _RecentPriceRead(history + [row[:len(physical)] for row in targets])
+            context.source_state = _RecentPriceRead(
+                history + [row[:len(physical)] for row in targets], stock_lifecycle=lifecycle,
+            )
             if requirement.include_source_facts:
                 facts = SourceReadFacts(
                     target_bars=tuple(_target_facts(row, position=row.trade_date, basics=basics.get(row.trade_date, ()))

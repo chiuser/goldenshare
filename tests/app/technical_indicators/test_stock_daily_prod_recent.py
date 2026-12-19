@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from goldenshare_technical_indicators.calculation.indicators import create_builtin_registry
 from goldenshare_technical_indicators.contracts import CalculationRequest
+from goldenshare_technical_indicators.errors import SourceContractError
 from goldenshare_technical_indicators.service import TechnicalIndicatorService
 from src.app.auth.dependencies import require_quote_access
 from src.app.dependencies import get_db_session
@@ -229,6 +230,72 @@ def test_prod_stock_page_counts_and_xsii_share_adjusted_prices_across_suspension
                 "td4": tuple(pytest.approx(value*0.93) for value in closes),
             }
             assert engine.pool.checkedout() == 0
+
+
+@pytest.mark.parametrize(("cutoff", "limit", "expected", "warmup"), [
+    (DAYS[3], 2, (DAYS[1], DAYS[3]), 1),
+    (DAYS[3], 500, (DAYS[0], DAYS[1], DAYS[3]), 0),
+    (DAYS[0], 500, (DAYS[0],), 0),
+    (date(2026, 9, 4), 500, (), 0),
+])
+def test_prod_stock_excludes_prelisting_prices_from_page_and_warmup(tmp_path, cutoff, limit, expected, warmup):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        # Reproduce 920023.BJ with synthetic dates. Friday has a real price and factor
+        # in the source, but this fixture's security lists the following Monday.
+        friday = date(2026, 9, 4)
+        with engine.begin() as connection:
+            connection.execute(TradeCalendar.__table__.insert(), [
+                dict(exchange="SSE", trade_date=date(2026, 9, day), is_open=(day == 4))
+                for day in (4, 5, 6)
+            ])
+            connection.execute(EquityDailyBar.__table__.insert(), dict(
+                ts_code=CODE, trade_date=friday, open=80, high=81, low=79, close=80,
+                pre_close=80, change_amount=0, pct_chg=0, vol=100, amount=1000,
+            ))
+            connection.execute(EquityAdjFactor.__table__.insert(),
+                               dict(ts_code=CODE, trade_date=friday, adj_factor=1))
+
+        reads = []
+
+        @event.listens_for(engine, "after_cursor_execute")
+        def collect(conn, cursor, statement, parameters, context, executemany):
+            sql = " ".join(statement.lower().replace('"', '').split())
+            if sql.startswith("select list_date, delist_date") or "from core_serving.equity_daily_bar " in sql:
+                reads.append((sql, cursor.rowcount))
+
+        with TestClient(prod_stock_app(engine)) as client:
+            response = client.get(PATH, params=dict(tsCode=CODE, tradeDate=str(cutoff),
+                                                    endDate=str(cutoff), limit=limit))
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert [bar["tradeDate"] for bar in body["bars"]] == list(map(str, expected))
+            assert body["dataStatus"]["status"] == ("READY" if expected else "EMPTY")
+            if expected:
+                assert body["quote"]["tradeDate"] == str(cutoff)
+                assert body["bars"][0]["factors"]["ma"]["ma5"] is None
+            else:
+                assert body["quote"] is None
+            assert reads[0][0].startswith("select list_date, delist_date")
+            assert [count for _, count in reads] == ([1, len(expected), warmup] if expected else [1, 0])
+        assert engine.pool.checkedout() == 0
+
+
+def test_prod_stock_rejects_missing_listing_date_before_calculation(tmp_path):
+    with isolated_postgres(tmp_path) as engine:
+        seed_stock(engine)
+        with engine.begin() as connection:
+            connection.execute(Security.__table__.update().where(Security.ts_code == CODE).values(list_date=None))
+        config = build_runtime_config(Settings(_env_file=None, APP_ENV="prod"))
+        service = TechnicalIndicatorService(config=config, registry=create_builtin_registry(),
+            source=PostgresTechnicalIndicatorPriceSource(config, sessionmaker(engine)))
+        with pytest.raises(SourceContractError, match="Stock lifecycle"):
+            service.calculate(CalculationRequest(
+                security_type="stock", ts_code=CODE, period="day", adjustment="none", latest_rows=2,
+                end=datetime.combine(DAYS[3], time(18), ZoneInfo("Asia/Shanghai")),
+                calculations=({"calculation_id": "ma", "parameters": {"period": 2}},),
+            ))
+        assert engine.pool.checkedout() == 0
 
 
 def test_prod_stock_reads_one_snapshot_and_preserves_delay_empty_and_missing_day(tmp_path):

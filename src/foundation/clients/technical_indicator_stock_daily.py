@@ -74,11 +74,15 @@ def daily_price_projection(fields):
     )
 
 
-def scheduled_stock_days(calendar, lifecycle, start, end):
+def stock_lifecycle_dates(lifecycle):
     if (len(lifecycle) != 1 or type(lifecycle[0][0]) is not date
             or lifecycle[0][1] is not None and type(lifecycle[0][1]) is not date):
         raise SourceContractError("Stock lifecycle is missing or invalid")
-    listed, delisted = lifecycle[0]
+    return lifecycle[0]
+
+
+def scheduled_stock_days(calendar, lifecycle, start, end):
+    listed, delisted = stock_lifecycle_dates(lifecycle)
     start = max(start, listed)
     if delisted is not None:
         end = min(end, delisted - timedelta(days=1))

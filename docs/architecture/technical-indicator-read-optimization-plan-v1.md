@@ -1,5 +1,7 @@
 # 技术指标算子库读取优化方案 v1
 
+**Prod 股票日线的上市日边界。** 个股详情从上市当天开始展示日 K。所有使用 Prod 股票日线的指标也只用上市当天起的行情预热。历史不够就用实际根数，截止日在上市前返回空页。[实施与验收见 LLD §18](technical-indicator-read-optimization-low-level-design-v1.md#prod-stock-listing-date)。
+
 **2026-11-23｜原轮交付完成。** 阶段 1 至 4 已在 `dev-interface` 提交并通过复核，阶段 5 已完成 Prod 只读评估。评估结论和验收只代表当时范围。 [本地交付记录](technical-indicator-read-optimization-low-level-design-v1.md#local-read-optimization-closeout) · [Prod 评估结果](technical-indicator-read-optimization-low-level-design-v1.md#prod-read-optimization-evaluation)
 
 **2026-11-30｜后续七阶段已完成。** 本地普通分钟每页默认和最多 500 根。股票、指数详情 K 线按截止日和根数选页，旧 HTTP 输入 `startDate` 和算子库 `CalculationRequest.start` 已退场。主要指数日 K 在本地和 Prod 均由算子库同批计算，页面读取日 K 回包中的九转，旧独立指数日线九转接口已下线并通过正式验收。主要指数日线趋势通道扩围在独立专项上线并收尾。 [七阶段交付记录](#remove-calculation-request-start) · [九转正式收尾](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-stage-7-prod-acceptance) · [趋势通道扩围正式验收](technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)
@@ -155,3 +157,11 @@
 ### 9.2 算子库遗留回归清理
 
 恢复算子库测试目录的完整收集和运行。将仍依赖旧请求、旧结果类型和历史验收执行状态的测试迁到当前算子及数据源合同，保留有效的公式、分页、失败和资源释放覆盖。历史报告保留为原轮证据。范围限算子库回归与说明，验收使用隔离数据，先跑算子库目录，再核对仓库全量结果。 [测试修复 LLD](technical-indicator-read-optimization-low-level-design-v1.md#operator-legacy-test-repair)
+
+## 10. Prod 股票日 K 展示和指标预热从上市日开始
+
+田野（920023.BJ）于 2023-02-02 上市。查询截至 2026-12-17 的 500 根日 K 时，旧查询另外取了 500 根预热，其中 60 根早于上市日。日期检查正确拒绝了这些记录，个股详情日 K 请求因此返回 500。
+
+在 PostgreSQL 股票日线读取器中，把原有的股票生命周期查询提前到选页之前。按同一个上市日限制展示、预热和判断是否还有更早行情的查询。沿用原有指标公式、复权和上市后缺口检查。DG 在[生成股票日线](../../lake_console/orchestrator/src/orchestrator/defs/duckdb_sql.py#L316)时已按上市日过滤，沿用 §8。指数、其他周期、资金统计、配置和正式数据均不改。
+
+本步只做代码和隔离回归。按 [LLD §18](technical-indicator-read-optimization-low-level-design-v1.md#prod-stock-listing-date) 的查询预算和失败处理验证短页、预热不足、空页与真实缺口。田野应展示 500 根，另用 440 根预热。上线后单独复验页面。

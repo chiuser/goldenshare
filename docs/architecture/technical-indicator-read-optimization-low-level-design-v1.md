@@ -1,5 +1,7 @@
 # 技术指标算子库读取优化 LLD v1
 
+Prod 股票日线取数以[§18 的上市日边界](#prod-stock-listing-date)补充 §16。此前各阶段记录保留为当时的验收证据。
+
 **2026-11-23｜原轮交付完成。** 本文落实[读取优化方案](technical-indicator-read-optimization-plan-v1.md)。原设计使用 `dev-interface` 的 `52d0bc207`。阶段 1 至 4 的提交与复核证据见[本地交付记录](#local-read-optimization-closeout)，阶段 5 见 [Prod 只读评估](#prod-read-optimization-evaluation)。
 
 **2026-11-28｜后续修改设计。** §1–13 记录原轮设计及结果。本轮按[方案七阶段](technical-indicator-read-optimization-plan-v1.md#remove-calculation-request-start)推进，[普通分钟页大小 §14](#minute-page-limit-lld)和[本地起始日 §15](#local-start-cleanup-lld)已交付。[Prod 选页迁移 §16](#prod-recent-kline-lld)的候选实现已通过隔离验收和 Prod 只读独立审计，见 [§16.4](#prod-kline-stage3-audit)。后续顺序见[公共请求退场 §17](#remove-calculation-start-lld)及[九转随日 K 回包、页面切换和旧接口退场](technical-indicator-nine-turn-low-level-design-v1.md#index-daily-nine-turn-retirement-lld)。
@@ -752,3 +754,35 @@ LIMIT %s
 算子库目录完整执行通过 463 项，其中周月线使用隔离 PostgreSQL。另补回投影行组限制用例，最终复跑不使用 PostgreSQL 的 444 项均通过。按两次执行的用例清单合计覆盖算子库最终 464 项。工作区按 pytest 配置收集全仓 11,287 项，无收集错误。文档、差异和变更文件静态检查通过。正式 DG 和 Prod 新增读写均为零，生产代码、历史报告和数据库保持原状。
 
 全仓执行在隔离源码副本中进行，发现算子库之外的失败后中止。当时有 5,171 项通过、143 项跳过、80 项断言失败及 731 项执行错误。算子库的 18 项沙箱错误均出现在隔离 PostgreSQL 回环绑定，允许本机回环后已通过。单独用原自选集成用例复现同一沙箱错误。其余全仓失败未逐项归因，全仓执行未通过。
+
+<a id="prod-stock-listing-date"></a>
+## 18. Prod 股票日线只选上市日起的行情
+
+### 18.1 取数与影响
+
+[个股日 K](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_service.py)用截止日、根数和指标组合请求行情。[PostgreSQL 读取器](../../src/foundation/clients/technical_indicator_postgres.py)原先只在选定行情后才读股票生命周期。`_describe_recent_daily()` 的股票分支没有起点，`_previous()` 已有的起点参数对股票为空。田野的请求因此从 2022-03-04 开始计算，早于上市日，触发日期检查。
+
+1. 在原有可重复读的只读事务内，先按代码从 `stock_lifecycle` 对应的 `core_serving.security_serving` 取上市日和退市日。复用[股票生命周期校验](../../src/foundation/clients/technical_indicator_stock_daily.py)，缺失、重复或日期无效仍报错。查询结果随本次读取保留，`expected_positions()` 不再查库获取同一条记录。
+2. 在 `core_serving.equity_daily_bar` 中按证券代码和 `list_date <= trade_date <= end` 倒序取本页。把同一上市日作为 `_previous()` 的下界，预热和额外探查都限定为 `list_date <= trade_date < 本页第一天`。查到历史尽头时按实际根数计算。没有本页行情时沿用空页处理，跳过预热和复权。
+3. 保留交易日历、退市生效日、全日停牌和选中范围内缺数检查。按已选日期取复权因子，前复权基准仍按原规则选取。影响 Prod 股票日线不复权和前复权，不改变 HTTP 参数、响应、算子公式、指数、其他周期和 DG 读取，不引入配置或正式写入。
+
+### 18.2 预算、中断与验收
+
+个股详情[每页上限](../../src/biz/services/wealth/market/stock_detail/stock_daily_kline_calculations.py)为 500 根。现有指标组合要求预热 500 根，见[趋势通道](../../packages/technical_indicators/src/goldenshare_technical_indicators/calculation/indicators/trend_channel.py)。行情两次查询最多返回 500 和 501 根，后者包含一根探查，实际计算最多 1,000 根。以上为回传根数。非空页的生命周期查询仍为一次，空页比原来多一次按代码的查询。沿用 §16 的时限、取消、回滚和释放流程。中断不返回部分结果，同参重试从头执行。一次中断加一次重试至多两次正常请求的查询量。
+
+[隔离 PostgreSQL 回归](../../tests/app/technical_indicators/test_stock_daily_prod_recent.py)在上市前放入有行情的日期，分别验证截止日在上市前、包含上市当天的短页和预热不足的满页。检查实际计算日期和根数、生命周期查询次数、停牌、上市后缺口、异常生命周期、取消及重试。复跑指数和 DG 日线相关用例。最后按田野单股样本核对，2023-02-02 至 2026-12-17 的 940 根应拆为 440 根预热和 500 根展示，首根展示日为 2024-11-25。样本限该股票原请求涉及的 2022-03-04 至 2026-12-17 窗口，最多取原 1,000 根行情及对应交易日历、复权因子和每日指标用于隔离验证。上线后一次同参首屏验收按上述单次预算核对，另看资金统计能否展示。
+
+### 18.3 隔离验收结果
+
+修正前，预热不足、展示不足一页、上市当天和上市前截止四个反例都因读到上市前行情而触发日期错误。修正后四项均通过，上市日为空仍报错。股票和指数日线、股票周月线及相关服务和接口共 130 项通过，按 90 项、22 项和 32 项三次执行扣除重复的 14 项股票日线。覆盖上市后漏行情、全日停牌、取消重试和连接释放。
+
+用 `scripts/psql-remote.sh` 在同一只读事务按 §18.2 的代码与日期范围采样一次。取股票名称、类型和上市退市日期 1 条，交易日、开市标志及前交易日 1,750 条，停复牌类别和时段 4 条，日线开高低收、昨收、涨跌、量额 1,000 条，同日复权因子 1,000 条，展示区间换手率和量比 500 条。只在临时 PostgreSQL 重放行情接口，使用样本内最后一日的复权因子为基准。
+
+| 田野请求 | 实测 |
+| --- | --- |
+| 2026-12-17，前复权，500 根 | HTTP 200，`READY`。展示 2024-11-25 至 2026-12-17 共 500 根，预热从 2023-02-02 开始共 440 根。上市前 60 根没有参与。按样本收盘价乘当日复权因子再除以基准因子独立复算，首根 250 日均线 6.4123762446、末根 5 日均线 0.502 与回包一致。 |
+| 2026-12-17，前复权，400 根 | HTTP 200，展示 400 根，预热取满 500 根，从 2023-03-30 开始。 |
+| 截至 2023-02-01、02-02、02-03，前复权，各请求 500 根 | HTTP 200，依次返回空页、1 根、2 根，预热均为 0 根。 |
+| 截至 2023-02-03，不复权，算子请求 2 根 | 上市起两日收盘价 4.34、4.09 元，2 日均线首日为空，次日为 4.215 元。 |
+
+本次没有写入正式数据或发布代码。正式环境的日 K 和资金统计同页展示待部署后复验。
