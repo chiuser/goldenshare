@@ -1,5 +1,7 @@
 # 市场总览｜板块速览技术实施方案 v2（implementation-design）
 
+> **2026-12-19 行业层级更新决策**　按 12 月 17 日有效目录维护行业层级。相对初版移出房地产综合服务和光伏主材，恢复其他多元金融。层级 v2 为 495 行（一级 31、二级 128、三级 336）。本页 496 行均指初版。发布前校验和事务读回须匹配同一批准版本，不能只校验总行数。生产切换需同时核实板块分析历史批次，未授权直接切换。详见[行业层级方案及低层设计第 15 节](../../../../lake_console/docs/design/dagster-dc-industry-hierarchy-low-level-design.md)。
+
 > 状态：Slice 14 首次生产开放日验收发现上游日期证据契约错误并于 2026-08-15 完成本地修复；生产修复部署、8 月 13/14 日顺序恢复和下一开放日自动发布/read-back 尚未验收，因此 Slice 14 保持 OPEN。原像素、候选部署与最终对账仍后移到 Slice 15-17。
 > 对应需求：[sector-overview-benchmark-requirement-v2.md](./sector-overview-benchmark-requirement-v2.md)
 > 对应门禁：[sector-overview-m2-coding-gate-v2.md](./sector-overview-m2-coding-gate-v2.md)

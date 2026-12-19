@@ -1,5 +1,7 @@
 # 市场总览｜板块速览低层设计 v2（LLD）
 
+> **2026-12-19 行业层级 v2 的发布与验收范围**　原 496 行和 31/128/337 为初版记录。按[行业层级低层设计第 15 节](../../../../lake_console/docs/design/dagster-dc-industry-hierarchy-low-level-design.md)更新后，`prod_core_wealth_sector_hierarchy` 对 12 月 17 日参照的候选和事务读回都校验 `eastmoney_dc_industry_hierarchy.cn_a.v2`、495 行、31/128/336、连续展示顺序、唯一代码、完整父级和根级路径及内容摘要。来源验收失败时不执行数据库写入，读回不一致时整笔回滚。不同时接受两版。开发阶段只用隔离文件与假连接。实际生产发布及板块分析批次更新另行安排，不修改页面和接口。
+
 > 状态：Slice 14 已由 `2026-08-27` 真实开放日自然链完成自动发布、read-back/hash 与同日防重复验收，结论 PASS；下一步仅可在独立授权后进入 Slice 15。2026-08-15 用户另行批准板块速览聚焦纠偏：先修正式 Figma，再原子修正行业双榜、概念固定列和可见范围 `PARTIAL`；不扩展其它功能。
 > 日期：2026-08-28
 > 需求基线：[sector-overview-benchmark-requirement-v2.md](./sector-overview-benchmark-requirement-v2.md)

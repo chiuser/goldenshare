@@ -1,6 +1,6 @@
 # Dagster 东方财富行业层级基线低层设计（LLD）
 
-状态：**P0-P3 已完成；东方财富行业层级 Silver 全量快照已正式物化**
+**v1 已物化。2026-12-19 管理员选择方案 A，按 12 月 17 日有效行业更新到 v2。** 本页第 15 节为本轮方案和低层设计。下文首次发布的名单、数量、校验结果及执行记录属于 v1。正式切换另行验收。
 创建日期：2026-08-02
 适用范围：lake_console/orchestrator 的东方财富行业层级基线；不改现有板块日更链路。
 
@@ -94,7 +94,7 @@ def silver_dc_industry_hierarchy_path(root: Path) -> Path:
     )
 ~~~
 
-使用既有 WritePolicy.SINGLE_FILE_ATOMIC_REPLACE：同目录 staging 写入、回读验证、os.replace(...) 提升。失败时删除临时文件，既有正式快照不变。不得新增锁文件；运营一次只手动运行一个该 job。
+沿用 `WritePolicy.SINGLE_FILE_ATOMIC_REPLACE`。v2 候选只写独立暂存目录，按第 15 节核对后在同一文件系统用 `os.replace` 提升。不得新增锁文件，运营一次只手动运行一个该作业。
 
 ### 4.2 输出字段
 
@@ -445,3 +445,33 @@ dg check defs、正式 instance preflight、正式 Lake materialization 和 job 
 4. definitions.py 的 load_from_defs_folder(...) 自动装配行为。
 5. CodeGraph：load_stock_identity_mapping_seed 的消费者局限于其现有资产、检查和测试；本专项新增独立 seeds/board 模块，不修改这些消费者。LAKE_ASSET_CATALOG 的影响面由 catalog 与治理测试承接。
 6. Dagster 官方 asset/check 文档：稳定 schema 进入 definition metadata；check 可随 asset job 执行。项目的单核心 check 是为控制本地 Dagster DB 状态量而确认的治理口径。
+
+## 15. 2026 年 12 月 17 日有效行业更新方案与低层设计
+
+### 15.1 已确认的范围
+
+以 12 月 17 日东方财富板块分类标准层文件为本次 BK 代码参照，维护一份当前有效行业层级。保留 v1 原图和 CSV 供追溯。当前层级不保留已退出目录的行业，不改变之前各交易日的标准集。
+
+| 三级行业 | 处理 | 依据 |
+|---|---|---|
+| 房地产综合服务 BK1342.DC | 移出房地产／房地产服务 | 12 月 16 日起目录没有该项，珠江股份归入物业管理 |
+| 光伏主材 BK1318.DC | 移出电力设备／光伏设备 | 12 月 17 日起目录没有该项，通威股份和隆基绿能已分别归入硅料硅片、光伏电池组件 |
+| 其他多元金融 BK1362.DC | 恢复非银金融 BK1203.DC／多元金融 BK0738.DC／其他多元金融 | 12 月 17 日参照目录有该项。父子关系取自[原始行业表](../../orchestrator/src/orchestrator/seeds/board/eastmoney_dc_industry_hierarchy.cn_a.v1.source.png)，排在资产管理之后 |
+
+储能继续排除。计数为 31 个一级、128 个二级、337 − 2 + 1 = 336 个三级，共 495 个。来源接收日仍为 2026-08-02，代表收到同一张原图的日期。12 月 17 日是本次代码参照日，不据此认定东财永久取消某行业。股票归属只作核查依据，写入时不从成分反推父级。
+
+### 15.2 实施方案与边界
+
+1. 在 `seeds/board` 新增 `eastmoney_dc_industry_hierarchy.cn_a.v2.csv`，其余节点相对顺序保持不变，展示序号从 1 连续到 495。`eastmoney_dc_industry_hierarchy.py` 只加载当前批准版本，校验 CSV 和原图摘要、父子关系、节点唯一性和层级数量。保留 v1 文件，运行时不回退旧版。
+2. 复用 `silver_dc_industry_hierarchy_update_job` 作业和 `silver_dc_industry_hierarchy` 资产，保留 14 列输出和唯一阻塞检查。仍显式指定 `reference_trade_date`，不增加分区、传感器或配置字段。按等级和名称双向精确匹配一个参照日文件，检查 BK 唯一性。12 月 16 日虽有 495 个行业，却仍含光伏主材且无其他多元金融，必须拒绝。
+3. 修改 `defs/paths.py`、`defs/assets/dc_industry_hierarchy.py`。旧程序把临时文件放在正式目录，违反现行暂存要求。沿用板块分类作业的独立暂存路径规则，正式候选和单文件发布记录位于 `/Volumes/datasource/data_lake_staging/dc_industry_hierarchy/run_id=<运行编号>/`，隔离测试使用独立临时根。作业按运行编号隔离，拒绝跨文件系统提升。写前核对参照文件、目标及运行状态，一次只允许一个手动作业，沿用现有调度，不新增后台任务。
+4. 用列式查询生成一个候选文件，复用结构与引用校验，核对预期树路径、顺序、父级和版本。校验通过记录待提升状态、版本、参照日和候选文件摘要，原子替换后读回目标摘要并记录完成。候选失败不得覆盖目标。替换后中断先比对候选摘要与目标及原生物化、检查记录，保留现场，获准后按同一输入重跑，已一致的文件不重复替换。不得用手工改文件或补事件处理冲突。
+5. `defs/prod_db/wealth_sector_hierarchy.py` 与 `defs/assets/wealth_sector_hierarchy_prod_core.py` 同步新版合同和提示。沿用原有单事务和读回对账，不改变生产表结构。按[板块速览方案](../../../wealth/docs/pages/market-overview/sector-overview-implementation-design-v2.md)和[板块速览低层设计](../../../wealth/docs/pages/market-overview/sector-overview-low-level-design-v2.md)验收。生产库切换须另行授权。旧批次与新层级版本不同会被[板块分析历史查询](../../../src/biz/queries/wealth/market/sector_analysis/sector_analysis_fact_reader.py#L1625)拒绝，切换前须按[已有重算要求](../../../wealth/docs/pages/wealth-exploration/sector-analysis-implementation-design-v1.md#L3036)核实批次范围、安排输入审计和顺序发布，不能单独换生产表。
+6. 当前步骤不改行业日更、概念标签历史版本、首页两融榜 377 个代码、Wealth 查询或前端。概念分类的 4 个风格、5 个特殊已获业务确认，另行处理。无正式作业、重载、湖写入、生产库读写、全历史读取或源端下载授权。
+
+### 15.3 读取、恢复与验收
+
+- 12 月 19 日只读复核使用 3 个指定日期，每天取一份分类文件的行业代码、名称和等级。12 月 15、16、17 日分别为 496、495、495 行，按代码及按等级和名称均无重复。一次单线程内存查询的实测分别为 261.02、1.27、1.06 毫秒，包含取回结果与本地集合对照，不能作为生产耗时保证。17 日文件 55,415 字节，SHA-256 为 `2974f5ee280c89c976bc5bda03c2b6a0a9de17bba2fb02d25371171f833146c0`。
+- 每次手工构建仅一个参照日、一份 495 行 CSV、原图一份、参照文件一份（当日 1,102 行中只选 495 个行业）。结构核对、两个方向的差异查询、生成各读取参照一次。核心检查复用同日参照，做结构检查、两次目录差异、两次输出差异计数及至多两次样本查询。覆盖相同文件的多次查询不增加业务记录数。无外部请求、分页、传感器扫描和事件深扫。
+- 每次至多一个 495 行候选、一次正式文件替换、一份分阶段更新的发布记录、一次物化和一次核心检查。按本次参照核验时，每次读回最多 495 个目标节点。恢复时重核该单文件与同一参照，获批重跑至多再用一轮相同工作量，最终独立验收再读一份目标、一份参照和对应物化与检查，不按历史天数扩大。旧目标 23,544 字节，新文件空间和耗时按隔离实测记录，正式运行前检查挂载、空间、运行冲突和已批准的读取范围。
+- 隔离回归使用 `tests/test_dc_industry_hierarchy_{seed,asset,checks}.py` 与 `tests/test_wealth_sector_hierarchy_prod_core.py`。独立核对 v1 到 v2 仅三处增减、储能未恢复、关键路径与真实 BK、495 行和 31/128/336 分布。反例覆盖同数错名单、父级断裂、版本混用、失败不覆盖、重复运行、读回不符回滚。测试仅用临时目录、隔离实例及假连接。检查原有手动作业选择及静态约束。首版 §12 执行记录不作为 v2 正式验收。
