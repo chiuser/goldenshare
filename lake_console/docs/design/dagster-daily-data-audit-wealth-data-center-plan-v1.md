@@ -1,6 +1,6 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
-> 2026-12-20 [第 16 节](#dc-concept-map-plan)已完成东方财富概念、风格与特殊板块映射的日报修正及[隔离复算](dagster-daily-data-audit-low-level-design-v1.md#dc-concept-map-acceptance)。12 月 18 日 v2 覆盖 567／576 个代码。正式日报尚未刷新。
+> 2026-12-20 [第 16 节](#dc-concept-map-plan)已完成东方财富概念、风格与特殊板块映射的[正式日报验收](dagster-daily-data-audit-low-level-design-v1.md#dc-concept-map-result)。12 月 18 日按 v2 显示无需更新、待人工确认，覆盖 567／576 个代码。其余 178 项未变。
 
 > 2026-12-19 [第 15 节](#major-index-reuse-plan)修正主要指数原始分钟线复用后日报显示待确认的问题。12 月 18 日正式日报的 1、5、15 分钟已恢复齐备，其余 176 项未变。[正式验收见 LLD 第 25.5 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-result)。
 
