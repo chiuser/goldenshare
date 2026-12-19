@@ -6,7 +6,9 @@ expected counts below are literal CN session examples, independent of writers.
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import dagster as dg
@@ -22,6 +24,10 @@ from orchestrator.defs.checks.major_index_mins_checks import (
     RAW_MAJOR_INDEX_MINS_CHECKS,
     SILVER_MAJOR_INDEX_MINS_CHECKS,
 )
+from orchestrator.defs.duckdb_connection import (
+    DuckDBConnectionSettings,
+    connect_configured_duckdb,
+)
 from orchestrator.defs.io import major_index_mins_raw_writer as raw
 from orchestrator.defs.io import major_index_mins_silver_writer as silver
 from orchestrator.defs.io import minute_partition_writer as publisher
@@ -35,6 +41,7 @@ from orchestrator.defs.resources import (
     TushareResource,
     TushareResult,
 )
+from orchestrator.defs.sensors import major_index_mins_sensor as sensors
 from orchestrator.defs.tushare_request_policy import TushareRequestPolicy
 
 DAY = "2026-11-03"
@@ -63,6 +70,15 @@ FIELDS = (
     "exchange",
     "vwap",
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_minute_duckdb(tmp_path, monkeypatch):
+    settings = DuckDBConnectionSettings(temp_directory=tmp_path.resolve())
+    monkeypatch.setattr(
+        "orchestrator.defs.resources.connect_configured_duckdb",
+        lambda: connect_configured_duckdb(settings, temp_policy="existing_no_spill"),
+    )
 
 
 class Source:
@@ -295,6 +311,95 @@ def test_silver_fallback_is_bound_to_real_file_and_scope(tmp_path):
         silver.write_major_index_mins_silver_partition_with_historical_fallback(
             **kwargs
         )
+
+
+def test_failed_raw_recovers_four_frequencies_and_releases_silver(tmp_path, monkeypatch):
+    # 2026-11-03 (LLD §34): 1min succeeded, 5min had a wrong session,
+    # 15/30/60min were empty. The omitted intraday row is a synthetic fault.
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 3, 20, 30, tzinfo=tz)
+
+    monkeypatch.setattr(sensors, "datetime", Clock)
+    lake = tmp_path / "lake"
+    for layer in ("raw", "silver", "gold"):
+        (lake / layer).mkdir(parents=True)
+    calendar = paths.silver_trade_calendar_path(lake)
+    calendar.parent.mkdir(parents=True)
+    with duckdb.connect() as db:
+        db.execute(f"""COPY (SELECT 'SSE' AS exchange, DATE '{DAY}' AS trade_date,
+            TRUE AS is_open, DATE '2026-11-02' AS pretrade_date)
+            TO '{calendar.as_posix()}' (FORMAT PARQUET)""")
+    source = Source()
+    incomplete = True
+
+    def fetch(self, api_name, params, fields):
+        result = source.call(api_name, params, fields)
+        if incomplete and params["freq"] != "1min":
+            rows = result.rows[:1] + result.rows[2:] if params["freq"] == "5min" else []
+            return TushareResult(rows=rows, columns=FIELDS, metadata={})
+        return result
+
+    monkeypatch.setattr(TushareResource, "call", fetch)
+    resources = {
+        "lake_root": LakeRootResource(root_path=str(lake)),
+        "duckdb": DuckDBResource(),
+        "tushare": TushareResource(token="isolated-fake"),
+    }
+    definitions = dg.Definitions(
+        assets=RAW_MAJOR_INDEX_MINS_ASSETS,
+        asset_checks=RAW_MAJOR_INDEX_MINS_CHECKS,
+        jobs=[raw_major_index_mins_update_job],
+        resources=resources,
+    )
+    job = definitions.resolve_job_def("raw_major_index_mins_update_job")
+    with dg.DagsterInstance.ephemeral(tempdir=str(tmp_path)) as instance:
+        instance.add_dynamic_partitions("cn_major_index_mins_trade_days", [DAY])
+        ctx = SimpleNamespace(instance=instance, resources=SimpleNamespace(**resources), cursor=None)
+        failed = job.execute_in_process(
+            instance=instance, partition_key=DAY, raise_on_error=False,
+            tags={"dagster/run_key": f"raw_major_index_mins_update:{DAY}"},
+        )
+        assert not failed.success
+        assert len(failed.get_asset_materialization_events()) == 1
+        existing = paths.raw_major_index_mins_path(lake, "1min", DAY)
+        before = (existing.stat().st_ino, existing.stat().st_mtime_ns, existing.read_bytes())
+        waiting = sensors._evaluate_silver_sensor(ctx)
+        assert not waiting.run_requests
+        assert json.loads(waiting.cursor)["details"]["reason_code"] == "raw_not_ready"
+        for freq in ["5min", "5min", "15min", "30min", "60min"]:
+            source.calls.clear()
+            tick = sensors._evaluate_raw_sensor(ctx)
+            assert [p["freq"] for _, p, _ in source.calls] == [freq] * 10
+            if incomplete:
+                assert json.loads(tick.cursor)["details"]["reason_code"] == "source_probe_incomplete"
+            if freq != "60min":
+                assert not tick.run_requests
+            ctx.cursor = tick.cursor
+            incomplete = False
+        request, = tick.run_requests
+        assert request.run_key == f"raw_major_index_mins_update:{DAY}:retry:1"
+        source.calls.clear()
+        result = job.execute_in_process(
+            instance=instance, partition_key=request.partition_key,
+            tags={"dagster/run_key": request.run_key},
+        )
+        assert result.success
+        checks = result.get_asset_check_evaluations()
+        assert len(checks) == 5 and all(c.passed for c in checks)
+        assert len(source.calls) == 40 and all(p["freq"] != "1min" for _, p, _ in source.calls)
+        assert before == (existing.stat().st_ino, existing.stat().st_mtime_ns, existing.read_bytes())
+        source.calls.clear()
+        done = sensors._evaluate_raw_sensor(ctx)
+        assert not done.run_requests and json.loads(done.cursor)["details"]["reason_code"] == "all_ready"
+        silver_request, = sensors._evaluate_silver_sensor(ctx).run_requests
+        assert silver_request.partition_key == DAY
+        assert not source.calls
+        with duckdb.connect() as db:
+            for freq, count in [("1min", 2410), ("5min", 490), ("15min", 170), ("30min", 90), ("60min", 50)]:
+                path = paths.raw_major_index_mins_path(lake, freq, DAY)
+                assert db.execute("SELECT count(*) FROM read_parquet(?)", [str(path)]).fetchone() == (count,)
 
 
 def test_original_raw_then_silver_jobs_and_checks(tmp_path, monkeypatch):

@@ -5731,7 +5731,11 @@ def use_nested_resource(context):
         ):
             self.assertIn(fragment, sensor_source)
         self.assertIn('source_freq: str = "1min"', source_probe)
-        self.assertIn("len(missing_source_freqs) != 1", sensor_source)
+        self.assertNotIn("raw_retry_scope_not_single_frequency", sensor_source)
+        self.assertIn("major_index_mins_session_times", source_probe)
+        self.assertIn("full_session=bool(run_attempt.attempt)", sensor_source)
+        self.assertIn("next_source_freq", sensor_source)
+        self.assertEqual(sensor_source.count("probe_major_index_mins_source("), 1)
         self.assertIn("limit=len(candidate_keys)", sensor_source)
         self.assertNotIn("get_event_records", readiness_source)
         self.assertNotIn("get_event_records", sensor_source)

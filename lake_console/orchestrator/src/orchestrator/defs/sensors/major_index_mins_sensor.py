@@ -32,10 +32,13 @@ from orchestrator.defs.run_contracts.cursor_payloads import (
     compact_batch_frontier,
     compact_continuity_frontier,
     compact_date_readiness,
+    cursor_runtime_state,
 )
 from orchestrator.defs.run_contracts.cursors import (
     SensorCursorDecision,
     build_sensor_cursor,
+    load_sensor_cursor,
+    sensor_cursor_details,
 )
 from orchestrator.defs.run_contracts.major_index_mins import (
     MAJOR_INDEX_MINS_DAILY_PROBE_WINDOW_LIMIT,
@@ -165,6 +168,23 @@ def _missing_raw_source_freqs(*, lake_root, trade_date: str) -> tuple[str, ...]:
     )
 
 
+def _retry_probe_index(
+    cursor: str | None, trade_date: str, attempt: int, missing: tuple[str, ...],
+) -> int:
+    """Resume only within the same partition, run attempt and ordered gap."""
+    previous = load_sensor_cursor(cursor)
+    progress = cursor_runtime_state(sensor_cursor_details(previous))
+    next_freq = progress.get("next_source_freq")
+    if (
+        previous.get("target_date") == trade_date
+        and progress.get("run_attempt") == attempt
+        and progress.get("missing_source_freqs") == list(missing)
+        and next_freq in missing
+    ):
+        return missing.index(next_freq)
+    return 0
+
+
 def _load_window(
     context: dg.SensorEvaluationContext,
     *,
@@ -234,6 +254,7 @@ def _cursor(
     source: MajorIndexMinsSourceProbeResult | None = None,
     run_attempt: int | None = None,
     missing_source_freqs: tuple[str, ...] = (),
+    next_source_freq: str | None = None,
 ) -> str:
     return build_sensor_cursor(
         evaluated_at=evaluated_at,
@@ -289,6 +310,11 @@ def _cursor(
                 ),
                 "source_probe": _source_summary(source),
             },
+            runtime_state={
+                "run_attempt": run_attempt,
+                "missing_source_freqs": missing_source_freqs,
+                "next_source_freq": next_source_freq,
+            } if next_source_freq else None,
             performance_ms={
                 "lake_batch": lake_batch.elapsed_ms if lake_batch else None,
                 "raw_batch": raw_batch.elapsed_ms if raw_batch else None,
@@ -434,12 +460,11 @@ def _evaluate_raw_sensor(context: dg.SensorEvaluationContext) -> dg.SensorResult
             trade_date=target_date,
         )
         source_freq = "1min"
+        probe_index = 0
         if run_attempt.attempt:
-            if len(missing_source_freqs) != 1:
+            if not missing_source_freqs:
                 return dg.SensorResult(
-                    skip_reason=(
-                        "主要指数分钟线 Raw 自动重试只允许一个缺失频率，当前需要人工处理。"
-                    ),
+                    skip_reason="主要指数分钟线原始文件已出现，等待下一轮重新校验。",
                     cursor=_cursor(
                         sensor_name=sensor_name,
                         job_name=MAJOR_INDEX_MINS_RAW_JOB_NAME,
@@ -450,24 +475,39 @@ def _evaluate_raw_sensor(context: dg.SensorEvaluationContext) -> dg.SensorResult
                         selected_status=selection.selected_status,
                         target_date=target_date,
                         selected_trade_date=None,
-                        reason_code="raw_retry_scope_not_single_frequency",
+                        reason_code="raw_retry_no_missing_files",
                         blocked_component="raw_lake",
-                        summary="Raw retry scope is not one missing source frequency",
-                        next_action="repair the multi-frequency gap manually",
+                        summary="未发现仍需重试的频率",
+                        next_action="等待下一轮文件检查",
                         run_attempt=run_attempt.attempt,
                         missing_source_freqs=missing_source_freqs,
                     ),
                 )
-            source_freq = missing_source_freqs[0]
+            probe_index = _retry_probe_index(
+                context.cursor, target_date, run_attempt.attempt, missing_source_freqs,
+            )
+            source_freq = missing_source_freqs[probe_index]
         source = probe_major_index_mins_source(
             tushare=context.resources.tushare,
             trade_date=target_date,
             request_policy=_SOURCE_PROBE_POLICY,
             source_freq=source_freq,
+            full_session=bool(run_attempt.attempt),
         )
-        if not source.ready:
+        checked = probe_index + int(source.ready)
+        if not source.ready or (run_attempt.attempt and checked < len(missing_source_freqs)):
+            next_freq = missing_source_freqs[checked] if run_attempt.attempt else None
+            if source.ready:
+                message = f"{target_date} 主要指数 {source_freq} 全天时点已齐，下一轮检查 {next_freq}。"
+            elif run_attempt.attempt:
+                message = (
+                    f"{target_date} 主要指数 {source_freq} 全天时点检查未通过，"
+                    f"{source.returned_code_count}/{source.expected_code_count} 个指数通过，等待重新检查。"
+                )
+            else:
+                message = "Tushare 主要指数分钟线收盘探针尚未完整返回。"
             return dg.SensorResult(
-                skip_reason="Tushare 主要指数分钟线收盘探针尚未完整返回。",
+                skip_reason=message,
                 cursor=_cursor(
                     sensor_name=sensor_name,
                     job_name=MAJOR_INDEX_MINS_RAW_JOB_NAME,
@@ -478,13 +518,14 @@ def _evaluate_raw_sensor(context: dg.SensorEvaluationContext) -> dg.SensorResult
                     selected_status=selection.selected_status,
                     target_date=target_date,
                     selected_trade_date=None,
-                    reason_code=source.reason_code,
+                    reason_code="retry_probe_pending" if source.ready else source.reason_code,
                     blocked_component="tushare_idx_mins_source",
-                    summary=f"{source_freq} 收盘探针尚未覆盖全部日常指数",
-                    next_action=f"等待 {source_freq} 源数据完整后再评估",
+                    summary=message,
+                    next_action=f"下一轮检查 {next_freq or source_freq} 源数据",
                     source=source,
                     run_attempt=run_attempt.attempt,
                     missing_source_freqs=missing_source_freqs,
+                    next_source_freq=next_freq,
                 ),
             )
         if run_attempt.attempt == 0:
@@ -525,14 +566,14 @@ def _evaluate_raw_sensor(context: dg.SensorEvaluationContext) -> dg.SensorResult
                     "1min 收盘探针已齐，提交首个 Raw run"
                     if run_attempt.attempt == 0
                     else (
-                        f"{source_freq} 源数据已齐，提交 Raw 第 "
+                        f"{'、'.join(missing_source_freqs)} 源数据已齐，提交 Raw 第 "
                         f"{run_attempt.attempt} 次自动重试"
                     )
                 ),
                 next_action=(
                     "等待单分区 Raw job 完成"
                     if run_attempt.attempt == 0
-                    else f"等待 {source_freq} 缺口由本次 Raw 重试补齐"
+                    else "等待本次 Raw 重试补齐缺失频率"
                 ),
                 source=source,
                 run_attempt=run_attempt.attempt,
@@ -723,7 +764,7 @@ def _evaluate_silver_sensor(context: dg.SensorEvaluationContext) -> dg.SensorRes
         target_layer=SensorTargetLayer.RAW,
         role=SensorRole.ASSET_UPDATE,
     ),
-    description="最近 10 个专属日期内，Tushare 收盘探针 ready 后提交一个 Raw 分区。",
+    description="主要指数分钟线首次检查 1 分钟收盘记录，重试时逐轮检查缺失频率的全天交易时点。",
 )
 def raw_major_index_mins_update_job_sensor(
     context: dg.SensorEvaluationContext,

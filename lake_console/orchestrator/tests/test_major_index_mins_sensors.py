@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import dagster as dg
+import pytest
 
 from orchestrator.defs.asset_guards.bounded_continuity import (
     ContinuityBatchReadiness,
@@ -27,6 +28,7 @@ from orchestrator.defs.sensors import (
     major_index_mins_partition_sensor,
     major_index_mins_sensor,
 )
+from tests.test_major_index_mins_source_probe import _policy, _SessionSource
 
 TRADE_DATE = "2026-08-04"
 
@@ -68,6 +70,7 @@ def _context(*, run_records: tuple[object, ...] = ()) -> SimpleNamespace:
     root = Path(TemporaryDirectory().name)
     root.mkdir(parents=True, exist_ok=True)
     return SimpleNamespace(
+        cursor=None,
         resources=SimpleNamespace(
             lake_root=LakeRootResource(root_path=str(root)),
             duckdb=_CountingDuckDB(),
@@ -169,11 +172,14 @@ def test_raw_sensor_requests_one_run_after_bounded_probe() -> None:
             major_index_mins_sensor,
             "probe_major_index_mins_source",
             return_value=_probe(),
-        ),
+        ) as probe,
     ):
         result = major_index_mins_sensor._evaluate_raw_sensor(context)
 
     assert len(result.run_requests) == 1
+    probe.assert_called_once()
+    assert probe.call_args.kwargs["source_freq"] == "1min"
+    assert probe.call_args.kwargs["full_session"] is False
     assert result.run_requests[0].partition_key == TRADE_DATE
     assert result.run_requests[0].run_key == (
         f"raw_major_index_mins_update:{TRADE_DATE}"
@@ -246,6 +252,7 @@ def test_raw_sensor_retries_one_missing_frequency_with_attempt_key() -> None:
         f"raw_major_index_mins_update:{TRADE_DATE}:retry:1"
     )
     assert probe.call_args.kwargs["source_freq"] == "5min"
+    assert probe.call_args.kwargs["full_session"] is True
     cursor = json.loads(result.cursor)
     assert cursor["details"]["reason_code"] == "request_retry_run"
     assert cursor["details"]["summary"] == "5min 源数据已齐，提交 Raw 第 1 次自动重试"
@@ -253,39 +260,114 @@ def test_raw_sensor_retries_one_missing_frequency_with_attempt_key() -> None:
     assert cursor["details"]["evidence"]["missing_source_freq"] == "5min"
 
 
-def test_raw_sensor_rejects_retry_when_multiple_frequencies_are_missing() -> None:
+@pytest.fixture
+def retry_ticks(monkeypatch):
     initial_key = f"raw_major_index_mins_update:{TRADE_DATE}"
     context = _context(
         run_records=(_run_record(initial_key, dg.DagsterRunStatus.FAILURE),)
     )
-    _create_existing_raw_frequencies(
-        context,
-        missing_freqs=("5min", "15min"),
+    _create_existing_raw_frequencies(context, missing_freqs=("30min", "60min"))
+    monkeypatch.setattr(major_index_mins_sensor, "_load_window", lambda *a, **kw: _window_and_gap())
+    monkeypatch.setattr(
+        major_index_mins_sensor, "batch_raw_major_index_mins_lake_readiness",
+        lambda **kw: _batch(materialized=False, checks_passed=False),
     )
-    window, registered, gap = _window_and_gap()
-    with (
-        patch.object(
-            major_index_mins_sensor,
-            "_load_window",
-            return_value=(window, registered, gap),
-        ),
-        patch.object(
-            major_index_mins_sensor,
-            "batch_raw_major_index_mins_lake_readiness",
-            return_value=_batch(materialized=False, checks_passed=False),
-        ),
-        patch.object(
-            major_index_mins_sensor,
-            "probe_major_index_mins_source",
-        ) as probe,
-    ):
-        result = major_index_mins_sensor._evaluate_raw_sensor(context)
 
-    assert result.run_requests == []
-    assert probe.call_count == 0
-    assert json.loads(result.cursor)["details"]["reason_code"] == (
-        "raw_retry_scope_not_single_frequency"
+    def tick(expected, *, ready=True):
+        # Recreate the context each round, as a restarted code server would.
+        with patch.object(
+            major_index_mins_sensor, "probe_major_index_mins_source",
+            return_value=_probe(source_freq=expected, ready=ready),
+        ) as probe:
+            result = major_index_mins_sensor._evaluate_raw_sensor(SimpleNamespace(**vars(context)))
+        probe.assert_called_once()
+        assert probe.call_args.kwargs["source_freq"] == expected
+        assert probe.call_args.kwargs["full_session"] is True
+        assert len(result.cursor.encode()) < 8192
+        context.cursor = result.cursor
+        return result
+
+    return context, tick
+
+
+def test_retry_waits_for_every_missing_frequency_without_spending_attempts(retry_ticks):
+    context, tick = retry_ticks
+    for freq, ready in [("30min", False), ("30min", True), ("60min", False)]:
+        result = tick(freq, ready=ready)
+        assert not result.run_requests
+        assert freq in result.skip_reason.skip_message
+    request, = tick("60min").run_requests
+    assert request.run_key == f"raw_major_index_mins_update:{TRADE_DATE}:retry:1"
+    assert context.instance.run_record_calls == 4
+    assert context.instance.event_history_calls == 0
+    assert "runtime_state" not in json.loads(context.cursor)["details"]
+
+
+def test_retry_stops_probing_if_gap_has_closed(retry_ticks):
+    context, tick = retry_ticks
+    assert not tick("30min").run_requests
+    _create_existing_raw_frequencies(context, missing_freqs=())
+    with patch.object(major_index_mins_sensor, "probe_major_index_mins_source") as probe:
+        result = major_index_mins_sensor._evaluate_raw_sensor(context)
+    assert not result.run_requests
+    assert json.loads(result.cursor)["details"]["reason_code"] == "raw_retry_no_missing_files"
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["date", "missing", "attempt", "reset"])
+def test_retry_rechecks_from_first_gap_on_change(retry_ticks, change):
+    context, tick = retry_ticks
+    assert not tick("30min").run_requests
+    payload = json.loads(context.cursor)
+    if change == "date":
+        payload["target_date"] = "2026-08-03"
+    elif change == "missing":
+        # Same number of gaps, but a different first frequency.
+        payload["details"]["runtime_state"]["missing_source_freqs"] = ["5min", "60min"]
+    elif change == "attempt":
+        context.instance.run_records += (_run_record(
+            f"raw_major_index_mins_update:{TRADE_DATE}:retry:1", dg.DagsterRunStatus.CANCELED,
+        ),)
+    context.cursor = None if change == "reset" else json.dumps(payload)
+    assert not tick("30min").run_requests
+    request, = tick("60min").run_requests
+    assert request.run_key.endswith(":retry:2" if change == "attempt" else ":retry:1")
+
+
+@pytest.mark.parametrize(("day", "missing", "fault"), [
+    ("2026-08-12", ("5min",), "empty"),
+    ("2026-08-12", ("5min",), "missing"),
+    ("2026-12-18", ("30min", "60min"), "empty"),
+])
+def test_retry_checks_real_session_before_request(monkeypatch, day, missing, fault):
+    # LLD §§33/35. Empty response and a missing intraday bar both need to wait.
+    monkeypatch.setitem(globals(), "TRADE_DATE", day)
+    context = _context(run_records=(
+        _run_record(f"raw_major_index_mins_update:{day}", dg.DagsterRunStatus.FAILURE),
+    ))
+    _create_existing_raw_frequencies(context, missing_freqs=missing)
+    monkeypatch.setattr(major_index_mins_sensor, "_load_window", lambda *a, **kw: _window_and_gap())
+    monkeypatch.setattr(major_index_mins_sensor, "_SOURCE_PROBE_POLICY", _policy())
+    monkeypatch.setattr(
+        major_index_mins_sensor, "batch_raw_major_index_mins_lake_readiness",
+        lambda **kw: _batch(materialized=False, checks_passed=False),
     )
+    source = context.resources.tushare = _SessionSource(fault)
+    wait = major_index_mins_sensor._evaluate_raw_sensor(context)
+    assert not wait.run_requests
+    assert len(source.calls) == 10
+    context.cursor = wait.cursor
+    source.fault = None
+    for freq in missing:
+        source.calls.clear()
+        result = major_index_mins_sensor._evaluate_raw_sensor(context)
+        assert [p["freq"] for _, p, _ in source.calls] == [freq] * 10
+        context.cursor = result.cursor
+        if freq != missing[-1]:
+            assert not result.run_requests
+    request, = result.run_requests
+    assert request.partition_key == day
+    assert request.run_key == f"raw_major_index_mins_update:{day}:retry:1"
 
 
 def test_raw_sensor_stops_after_retry_attempt_budget_is_exhausted() -> None:

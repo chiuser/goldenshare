@@ -1,12 +1,15 @@
 """Bounded same-day source probe for major-index minute Raw automation."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from orchestrator.defs.resources import TushareResource, TushareResult
 from orchestrator.defs.run_contracts.major_index_mins import (
     MAJOR_INDEX_MINS_DAILY_CODES,
     MAJOR_INDEX_MINS_PAGE_LIMIT,
     MAJOR_INDEX_MINS_SOURCE_COLUMNS,
+    major_index_mins_exchange_for_code,
+    major_index_mins_session_times,
     normalize_major_index_mins_source_freq,
     normalize_major_index_mins_trade_date,
 )
@@ -43,8 +46,9 @@ def probe_major_index_mins_source(
     trade_date: str,
     request_policy: TushareRequestPolicy,
     source_freq: str = "1min",
+    full_session: bool = False,
 ) -> MajorIndexMinsSourceProbeResult:
-    """Probe one closing bar at one source frequency for every online index."""
+    """Check one frequency, using the full daily session only during recovery."""
 
     normalized_date = normalize_major_index_mins_trade_date(trade_date)
     normalized_freq = normalize_major_index_mins_source_freq(source_freq)
@@ -56,8 +60,8 @@ def probe_major_index_mins_source(
             {
                 "ts_code": code,
                 "freq": normalized_freq,
-                "start_date": probe_time,
-                "end_date": probe_time,
+                "start_date": f"{normalized_date} 00:00:00" if full_session else probe_time,
+                "end_date": f"{normalized_date} 23:59:59" if full_session else probe_time,
                 "limit": MAJOR_INDEX_MINS_PAGE_LIMIT,
                 "offset": offset,
             },
@@ -71,6 +75,7 @@ def probe_major_index_mins_source(
     returned_codes: set[str] = set()
     contract_failed = False
     for requested_code, rows in result.rows_by_code.items():
+        observed = set()
         for row in rows:
             code = str(row.get("ts_code", "")).strip().upper()
             frequency = str(row.get("freq", "")).strip()
@@ -79,11 +84,26 @@ def probe_major_index_mins_source(
                 code != requested_code
                 or frequency != normalized_freq
                 or not trade_time.startswith(normalized_date)
-                or not trade_time.endswith("15:00:00")
+                or (not full_session and not trade_time.endswith("15:00:00"))
             ):
                 contract_failed = True
-                continue
-            returned_codes.add(code)
+                break
+            if full_session:
+                try:
+                    observed.add(str(datetime.fromisoformat(trade_time)))
+                except ValueError:
+                    contract_failed = True
+                    break
+        else:
+            if full_session:
+                times = major_index_mins_session_times(
+                    exchange=major_index_mins_exchange_for_code(requested_code),
+                    source_freq=normalized_freq,
+                )
+                expected = {f"{normalized_date} {time}" for time in times}
+                if observed != expected or len(rows) != len(expected):
+                    continue
+            returned_codes.add(requested_code)
 
     expected_codes = set(MAJOR_INDEX_MINS_DAILY_CODES)
     ready = (
