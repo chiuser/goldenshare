@@ -21,10 +21,20 @@ from orchestrator.defs.asset_guards.bounded_continuity import (
     load_expected_trade_date_window,
     select_first_not_ready_trade_date,
 )
+from orchestrator.defs.io.adj_factor_completion import missing_factor_codes
+from orchestrator.defs.io.adj_factor_silver_publication import _sha256
 from orchestrator.defs.partitions import cn_a_stock_current_trade_days
-from orchestrator.defs.paths import silver_trade_calendar_path
+from orchestrator.defs.paths import (
+    raw_adj_factor_path,
+    silver_adj_factor_path,
+    silver_stock_lifecycle_path,
+    silver_trade_calendar_path,
+)
 from orchestrator.defs.run_contracts.adj_factor import (
     ADJ_FACTOR_RETIRED_RETENTION_START_DATE,
+    build_adj_factor_completion_config,
+    completion_for_run,
+    latest_factor_run,
 )
 from orchestrator.defs.run_contracts.cursor_payloads import (
     build_cursor_details,
@@ -36,7 +46,10 @@ from orchestrator.defs.run_contracts.cursors import (
     build_sensor_cursor,
 )
 from orchestrator.defs.run_contracts.requests import build_run_request
-from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.run_contracts.run_keys import (
+    build_asset_update_run_key,
+    build_repair_attempt_run_key,
+)
 from orchestrator.defs.run_contracts.sensor_tags import (
     SensorDomain,
     SensorRole,
@@ -185,7 +198,7 @@ def _raw_sensor_cursor(
     reason_code: str | None = None,
     blocked_component: str | None = None,
 ) -> str:
-    if selected_trade_date:
+    if selected_trade_date and not reason_code:
         reason_code = "request_run"
         blocked_component = "none"
     if reason_code is None and continuity_details is not None:
@@ -216,6 +229,9 @@ def _raw_sensor_cursor(
         selected_trade_date=selected_trade_date,
         target_trade_date=target_trade_date,
     )
+    if reason_code in {"request_completion", "completion_wait"}:
+        summary = reason
+        next_action = "等待原始文件补齐并通过检查。失败或取消时核对原运行及发布回执。"
     return build_sensor_cursor(
         evaluated_at=evaluated_at,
         decision=(
@@ -378,6 +394,9 @@ def _silver_sensor_cursor(
         selected_trade_date=selected_trade_date,
         target_trade_date=target_trade_date,
     )
+    if reason_code == "completion_wait":
+        summary = reason
+        next_action = "等待原始文件补齐，检查失败时核对补数运行。"
     return build_sensor_cursor(
         evaluated_at=evaluated_at,
         decision=(
@@ -463,11 +482,11 @@ def _raw_run_request_for_trade_date(trade_date: str):
     )
 
 
-def _silver_run_request_for_trade_date(trade_date: str):
+def _silver_run_request_for_trade_date(trade_date: str, *, raw_digest: str | None = None):
     return build_run_request(
         run_key=build_asset_update_run_key(
             subject="silver_adj_factor_update",
-            unit_id=trade_date,
+            unit_id=f"{trade_date}:{raw_digest}" if raw_digest else trade_date,
         ),
         partition_key=trade_date,
     )
@@ -485,6 +504,62 @@ def _silver_lifecycle_rebuild_run_request_for_trade_date(
         ),
         partition_key=trade_date,
     )
+
+
+def _missing_factors(context, day: str) -> tuple[str, ...]:
+    root = context.resources.lake_root.root()
+    with context.resources.duckdb.connect() as connection:
+        return missing_factor_codes(
+            connection, raw_adj_factor_path(root, day), silver_stock_lifecycle_path(root), day,
+        )
+
+
+def _completion_status(context, day: str):
+    raw = latest_factor_run(context.instance, day, layer="raw")
+    completion = completion_for_run(raw)
+    if raw and not raw.is_finished:
+        return completion, f"{day} 原始股票复权因子作业尚在排队或执行。"
+    if completion and raw.status != dg.DagsterRunStatus.SUCCESS:
+        return completion, f"{day} 股票复权因子补数未成功，请核对运行 {raw.run_id}。"
+    silver = latest_factor_run(context.instance, day, layer="silver")
+    if silver and not silver.is_finished:
+        return completion, f"{day} 标准股票复权因子作业尚在排队或执行。"
+    return completion, None
+
+
+def _request_missing_factors(context, dates, evaluated_at, registered_count, details):
+    root = context.resources.lake_root.root()
+    day = next((d for d in dates if not silver_adj_factor_path(root, d).exists()), None)
+    if not day or day < ADJ_FACTOR_RETIRED_RETENTION_START_DATE:
+        return None
+    if not silver_stock_lifecycle_path(root).is_file():
+        return None
+    codes = _missing_factors(context, day)
+    if not codes:
+        return None
+    if not stock_basic_ready_without_freshness(context.instance).ready:
+        return None
+    if not silver_stock_lifecycle_ready_for_trade_date(context.instance, day).ready:
+        return None
+    previous, blocked = _completion_status(context, day)
+    attempt = previous.attempt + 1 if previous else 1
+    reason = blocked or f"{day} 股票复权因子缺 {len(codes)} 只，提交第 {attempt} 次补数，样本 {', '.join(codes[:5])}。"
+    cursor = _raw_sensor_cursor(
+        evaluated_at=evaluated_at, registered_trade_day_count=registered_count,
+        target_trade_date=day, selected_trade_date=None if blocked else day,
+        reason=reason, source_window_started=True, continuity_details=details,
+        reason_code="completion_wait" if blocked else "request_completion",
+        blocked_component="raw_adj_factor" if blocked else "none",
+    )
+    if blocked:
+        return dg.SensorResult(skip_reason=reason, cursor=cursor)
+    request = build_run_request(
+        run_key=build_repair_attempt_run_key(
+            subject="raw_adj_factor_completion", repair_scope_id=day, attempt=attempt,
+        ),
+        partition_key=day, run_config=build_adj_factor_completion_config(attempt, codes),
+    )
+    return dg.SensorResult(run_requests=[request], cursor=cursor)
 
 
 def _registered_gap_skip_reason(
@@ -509,7 +584,7 @@ def _registered_gap_skip_reason(
         role=SensorRole.ASSET_UPDATE,
     ),
     required_resource_keys={"lake_root", "duckdb"},
-    description="复权因子 raw 分区缺失时，触发复权因子 raw 更新任务。",
+    description="下载缺失交易日的股票复权因子，在标准文件生成前单独补齐缺失股票。",
 )
 def raw_adj_factor_update_job_sensor(
     context: dg.SensorEvaluationContext,
@@ -602,6 +677,12 @@ def raw_adj_factor_update_job_sensor(
                 "暂不自动重跑，请人工检查后修复。"
             )
         else:
+            completion = _request_missing_factors(
+                context, expected_window.expected_trade_dates, evaluated_at,
+                len(registered_trade_days), continuity_details,
+            )
+            if completion is not None:
+                return completion
             reason = "最近 10 个股票当前交易日的复权因子 raw 分区已经 ready。"
         cursor = _raw_sensor_cursor(
             evaluated_at=evaluated_at,
@@ -979,6 +1060,24 @@ def silver_adj_factor_update_job_sensor(
             cursor=cursor,
         )
 
+    codes = _missing_factors(context, selected_trade_date)
+    completion, blocked = _completion_status(context, selected_trade_date)
+    if blocked or codes:
+        reason = blocked or (
+            f"{selected_trade_date} 原始股票复权因子缺 {len(codes)} 只，等待补齐，样本 {', '.join(codes[:5])}。"
+        )
+        return dg.SensorResult(
+            skip_reason=reason,
+            cursor=_silver_sensor_cursor(
+                evaluated_at=evaluated_at, registered_trade_day_count=len(registered_trade_days),
+                target_trade_date=selected_trade_date, selected_trade_date=None, reason=reason,
+                source_window_started=True, raw_status=raw_status, silver_status=silver_status,
+                stock_basic_status=stock_basic_status, stock_lifecycle_status=stock_lifecycle_status,
+                continuity_details=continuity_details, raw_continuity_details=raw_continuity_details,
+                reason_code="completion_wait", blocked_component="raw_adj_factor",
+            ),
+        )
+    digest = _sha256(raw_adj_factor_path(lake_root.root(), selected_trade_date)) if completion else None
     reason = "复权因子 silver 门禁已满足，提交最早未就绪股票当前交易日 silver 更新。"
     cursor = _silver_sensor_cursor(
         evaluated_at=evaluated_at,
@@ -995,6 +1094,6 @@ def silver_adj_factor_update_job_sensor(
         raw_continuity_details=raw_continuity_details,
     )
     return dg.SensorResult(
-        run_requests=[_silver_run_request_for_trade_date(selected_trade_date)],
+        run_requests=[_silver_run_request_for_trade_date(selected_trade_date, raw_digest=digest)],
         cursor=cursor,
     )

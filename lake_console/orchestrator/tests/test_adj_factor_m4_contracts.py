@@ -22,7 +22,11 @@ from orchestrator.defs.asset_guards.bounded_continuity import (
 from orchestrator.defs.checks import adj_factor_checks
 from orchestrator.defs.duckdb_sql import duckdb_string
 from orchestrator.defs.jobs import stock_adj_factor_update as adj_factor_jobs
-from orchestrator.defs.paths import silver_trade_calendar_path
+from orchestrator.defs.paths import (
+    raw_adj_factor_path,
+    silver_stock_lifecycle_path,
+    silver_trade_calendar_path,
+)
 from orchestrator.defs.run_contracts.cursors import load_sensor_cursor
 from orchestrator.defs.run_contracts.sensor_tags import (
     SENSOR_DOMAIN_TAG,
@@ -65,6 +69,9 @@ class _FakeInstance:
 
     def get_dynamic_partitions(self, _name: str) -> list[str]:
         return list(self._partitions)
+
+    def get_run_records(self, *, filters, limit):
+        return []
 
 
 class _FakeContext:
@@ -789,6 +796,18 @@ class AdjFactorM4ContractTests(unittest.TestCase):
         self,
     ) -> None:
         context = _FakeContext(partitions=ADJ_FACTOR_REGISTERED_DAYS)
+        # First delivery now verifies coverage directly using the producer schemas.
+        root = context.resources.lake_root.root()
+        raw = raw_adj_factor_path(root, "2026-10-28")
+        lifecycle = silver_stock_lifecycle_path(root)
+        raw.parent.mkdir(parents=True)
+        lifecycle.parent.mkdir(parents=True)
+        with context.resources.duckdb.connect() as db:
+            db.execute(f"""COPY (SELECT '000001.SZ' ts_code,'20261028' trade_date,
+                1.5::DOUBLE adj_factor) TO '{raw}' (FORMAT PARQUET)""")
+            db.execute(f"""COPY (SELECT '000001.SZ' ts_code,'000001' symbol,'平安' AS name,
+                'SZSE' exchange,'主板' market,'CNY' curr_type,true is_cny_stock,'L' list_status,
+                DATE '1991-04-03' list_date,NULL::DATE delist_date) TO '{lifecycle}' (FORMAT PARQUET)""")
         with patch(
             "orchestrator.defs.sensors.stock_adj_factor_sensor.datetime",
             _FixedDateTime,

@@ -1000,3 +1000,7 @@ subject 固定为 `raw_tushare_dc_index_update`、`raw_tushare_dc_member_update`
 ## 东方财富板块成分日更复查（2026-12-14，设计已确认）
 
 按[板块 LLD 第 16.3 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-daily-review-lld)由 `daily_data_audit_summary_refresh_sensor` 使用 `build_asset_update_run_key`。`silver_dc_member_review_job` 的执行单位为业务日和输入版本，显式配置业务日、前一开市日及复查版本。单独合并时用原 `daily_data_audit_summary_job` 的 `_request`，按刷新原因、日期、目标结果或等待原因及所刷新报告的生成时间判重。检查重新评价、任务运行号和事件编号不参与取数判重。验证同版成功、在途、失败均不多投，前一日文件换版产生新版本，单独合并或人工恢复不改变原任务的去重规则。不增加专用运行键函数，不改变公共构造函数。
+
+## 股票复权因子日更补齐（2026-12-19）
+
+按[详细设计第 32 节](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-daily-completion-lld)使用 `build_repair_attempt_run_key` 生成 `raw_adj_factor_completion:<交易日>:<尝试次数>`。次数来自同日补数配置，在途不重复，空源后继续。补齐后的 `build_asset_update_run_key` 使用 `silver_adj_factor_update:<交易日>:<Raw 文件 SHA-256>`，普通首次交付仍为原日期键。不得用运行编号或事件编号判重，测试覆盖相同输入、旧失败和重试。

@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from orchestrator.defs.duckdb_sql import (
     describe_parquet_query,
     silver_cny_stock_lifecycle_select,
 )
+from orchestrator.defs.io.adj_factor_completion import complete_raw_adj_factor
 from orchestrator.defs.io.adj_factor_silver_candidate import (
     build_silver_adj_factor_candidate,
     normalize_restore_keys,
@@ -36,6 +37,7 @@ from orchestrator.defs.resources import (
     LakeRootResource,
     TushareResource,
 )
+from orchestrator.defs.run_contracts.adj_factor import RawAdjFactorConfig
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     RAW_TUSHARE_ADJ_FACTOR_SCHEMA,
     SILVER_ADJ_FACTOR_SCHEMA,
@@ -226,6 +228,7 @@ def write_silver_adj_factor_partition(
 
 @dg.asset(
     name="raw_tushare_adj_factor",
+    output_required=False,
     partitions_def=cn_a_stock_current_trade_days,
     group_name="quote",
     tags=build_asset_tags(layer=AssetLayer.RAW, data_domain=DataDomain.QUOTE_DATA),
@@ -254,13 +257,36 @@ def write_silver_adj_factor_partition(
 )
 def raw_tushare_adj_factor(
     context: dg.AssetExecutionContext,
+    config: RawAdjFactorConfig,
     lake_root: LakeRootResource,
     duckdb: DuckDBResource,
     tushare: TushareResource,
-) -> dg.MaterializeResult:
+) -> Iterator[dg.MaterializeResult]:
     lake_root.ensure_available_for_run()
     partition_key = context.partition_key
     target_path = raw_adj_factor_path(lake_root.root(), partition_key)
+    if config.completion is not None:
+        with duckdb.connect() as connection:
+            result = complete_raw_adj_factor(
+                connection, lake=lake_root.root(), staging=Path(DEFAULT_LAKE_STAGING_ROOT),
+                day=partition_key, publication_id=context.dagster_run.root_run_id or context.run_id,
+                tushare=tushare,
+            )
+        if result["unchanged"]:
+            context.log.info(f"{partition_key} 股票复权因子原始文件未改变，{result['reason']}")
+            return
+        metadata = build_materialization_metadata(
+            uri=target_path, row_count=result["rows"], observed_columns=ADJ_FACTOR_RAW_REQUIRED_COLUMNS,
+            extra_metadata={"partition_key": partition_key, "page_count": result["requests"],
+                            "added_row_count": result["added"], "completion_attempt": config.completion.attempt},
+        )
+        metadata.update(_human_materialization_metadata(
+            summary=f"已补齐 {result['added']} 只股票的当日复权因子，原有值不变。",
+            next_action="等待原始文件检查通过后生成标准文件。", result_status="written",
+            diagnostic_ref="查看本次运行的补齐次数、请求数和原始文件检查。",
+        ))
+        yield dg.MaterializeResult(metadata=metadata)
+        return
     log = DgStdoutLogger("adj_factor")
     log.stdout(
         "raw_adj_factor_started",
@@ -299,7 +325,7 @@ def raw_tushare_adj_factor(
         page_count=metadata.get("goldenshare/page_count"),
     )
 
-    return dg.MaterializeResult(metadata=metadata)
+    yield dg.MaterializeResult(metadata=metadata)
 
 
 @dg.asset(

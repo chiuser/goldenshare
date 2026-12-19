@@ -84,6 +84,10 @@ from orchestrator.defs.paths import (
 )
 from orchestrator.defs.run_contracts import limit_list_ths
 from orchestrator.defs.run_contracts import stock_limit_streak as streak
+from orchestrator.defs.run_contracts.adj_factor import (
+    completion_for_run,
+    latest_factor_run,
+)
 from orchestrator.defs.run_contracts.run_keys import (
     build_asset_update_run_key,
     build_batch_id,
@@ -417,7 +421,23 @@ def generate_data_audit_summary(
         result = apply_dependent_evidence(
             result, evidence, targets, changed, previous_streak=previous_streak
         )
+    if not previous or SILVER_ADJ in changed:
+        _explain_missing_factors(context.instance, result, day)
     emit(result)
+
+
+def _explain_missing_factors(instance, report, day):
+    row = next((r for r in report["rows"] if r["scope"]["asset_key"] == SILVER_ADJ), None)
+    if not row or row["update"]["status"] != "overdue":
+        return
+    run = latest_factor_run(instance, day.isoformat(), layer="raw")
+    completion = completion_for_run(run)
+    if completion:
+        row["update"]["reason"]["message"] = (
+            f"标准股票复权因子逾期。第 {completion.attempt} 次补数提交时，"
+            f"原始文件缺少 {completion.missing_count} 只应有股票，样本 {', '.join(completion.sample)}。"
+            f"补数运行 {run.run_id} 状态为 {run.status.value}，请核对原始文件和标准文件的检查结果。"
+        )
 
 
 @dg.job(name=SUMMARY_JOB)
