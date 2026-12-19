@@ -1,5 +1,7 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
+> 2026-12-19 [第 25 节](#major-index-reuse-lld)记录主要指数原始分钟线复用的核验规则。[隔离和只读验收](#major-index-reuse-acceptance)已通过，正式重载和 12 月 18 日的三项刷新待完成。
+
 > 2026-12-14 [东方财富板块成分日更复查的日报字段及验收见第 24 节](#dc-member-review-audit-lld)，已完成[日报与数据中心隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。切换日未配置，尚未正式启用。
 
 > 2026-12-14 已完成开发和隔离验证，待正式切换。在快照取证和汇总时按交易日选择盘后股票基础信息及同来源的股票生命周期，检查必须绑定对应物化。原始股票基础信息的全状态行数仍按上一开市日比较，绝对变化不超过 20 条的现行标准不变。未切换日期沿用原规则。覆盖切换首日、只有早盘成功、同日多轮同内容、错绑检查、跨日取证及价格先失败后交付。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
@@ -1333,3 +1335,41 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 - 单独运行的 `test_sensor_definitions_use_registered_definition_tags` 要求登记[连板天梯传感器](../../orchestrator/src/orchestrator/defs/sensors/stock_limit_streak.py)，却只遍历文件名以 `_sensor.py` 结尾的文件，漏扫 `stock_limit_streak.py`。该检查同样不扫描本次日报的 jobs.py，本次以完整定义加载和实际双目标断言另行核对。两项保留至治理阶段处理。
 
 **尚未验收。** 未设正式切换日期，未写正式湖、操作正式实例、重载或部署 Web。次日真实发布的版本绑定、首次派发与正式日报展示仍待正式验收。三个交易日的真实回源结论来自[板块低层设计 §16.11](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-review-live-result)，未再使用凭据。
+
+<a id="major-index-reuse-lld"></a>
+
+## 25. 主要指数原始分钟线复用后的日报（2026-12-19）
+
+### 25.1 证据与改动
+
+12 月 18 日首版核对样本 `6e0e735a-cbce-47db-b60a-29efb06e9a9d` 的 1、5、15 分钟原始行情均齐备。补数后日报 `359d3323-8f8c-4fb4-83bc-c0acdfeed8c1` 中三项为 `updated / pending`，原因 `version_mismatch`。本次物化 9099812、9099820、9099808 及其检查指向同一批合格文件，原物化 9094752、9094759、9094748 的回执摘要与正式文件一致。30、60 分钟新下载，两份均齐备。不能从 `updated` 或作业成功推导齐备。
+
+- `evidence.py` 已按分区找出最近适用物化及绑定检查，沿用其范围。汇总 `jobs.py` 仅为此次选中且复用的主要指数原始行情调用[分钟线 LLD 第 37 节](dagster-major-index-mins-data-onboarding-low-level-design.md#raw-mins-reuse-lld)的验证。相同规则也适用于原物化未记录源版本的 12 月 18 日三份文件。核实结果仅交给本次汇总，不修改旧事件。保持传感器、正常新发布和其他频率的数据读取不变。
+- `summary.py` 的 `_published_version` 与 `_reuse` 过去只接纳直接发布。复用只用上述核实的原数据源版本，继续要求本次检查属于本次物化和运行，文件路径、范围指纹及三处行数一致，原检查通过。缺少证明、检查失败或错绑继续待确认。更新列仍取本次交付。保留日报 v1、数据中心按成功汇总编号读回、提醒订阅及下游规则，不回退旧版齐备结论。
+- 热路径及页面不增加查询。汇总按第 37.2 节对 F 份复用文件各核一次摘要，仅限单日这五项，不查询其他日期或读取行情行。F 为零时新增查询、读取均为零。无新配置、版本表或写湖动作。失败后重做同一范围，旧日报保留。仅证据不可确认时对应条目待确认。
+
+### 25.2 验收与执行顺序
+
+1. 先证明旧实现丢失版本、日报退回待确认，再在临时实例运行真实 Raw 作业及其检查，验证复用前后源版本、当前检查与物化一致，覆盖缺证据、错绑、同样行数但内容不同和正常下载。隔离验证首次汇总及按资产刷新，未选中行不变。用 12 月 18 日的已有正式记录、发布回执及文件只读核对，区别于新日报正式发布。
+2. 管理员重载后核对正式代码，按正式执行授权从 `lake_console/orchestrator`、`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home` 提交已有 `daily_data_audit_summary_job`，业务日 `2026-12-18`，`changed_asset_keys` 只列 `raw_major_index_mins_1m`、`raw_major_index_mins_5m`、`raw_major_index_mins_15m`。执行前核实当时最新日报、所涉输入和有无在途，避免重复提交。只追加日报运行与输出，沿用原入口对复查栏目和汇总数的处理，不触发行情作业、重跑检查、启停自动化或改写旧结果。
+3. 成功后比对五档均已更新且齐备，三档源版本等于首次交付，检查仍指向最新物化，另外两档及无关主行没有改变。读回同日新增一份成功报告及原报告，不扫历史。失败先核实运行与输出，再决定是否按上述范围续办。
+
+<a id="major-index-reuse-acceptance"></a>
+
+### 25.3 隔离与只读验收（2026-12-19）
+
+修复前两种复用用例均复现三行退回待确认。修复后在临时 DG 运行真实发布、质量检查、第一次汇总和增量汇总。外部行情请求用固定样本替代，交易日历和汇总目标限定为测试范围。新旧两种复用记录均能正确识别原版本。缺回执、回执损坏、日期、频率、名单范围或版本不一致、文件同行数换内容，均无法继承。检查失败、错运行、错文件、错范围、行数不符也均不能判齐备。检查反例最初漏传检查事件时间，现保留实际事件并只替换错误字段。其他频率未选中时保留原行。
+
+- 主要指数分钟线发布、传感器、源探测与日报选定回归合计 71 项通过，耗时 83.20 秒，314 条警告。专用启动器资产治理 12 项及 615 个子测试通过。全目录 Ruff 致命错误规则及本次 5 个 Python 文件默认规则通过。
+- 运行合同静态检查按专用启动器执行，第七批仍在 `bootstrap/stk_limit_history_cli.py:70` 因直接连接 DuckDB 停止。与[此前记录](dagster-major-index-mins-data-onboarding-low-level-design.md#major-mins-retry-results)一致，未改涨跌停模块，未绕过启动器。未执行的后续批次不计通过。
+- 只读取第 25.1 节对应的 8 条正式物化及关联检查，用已读记录在内存复算。三份文件与回执及原版本一致。按 1、5、15、30、60 分钟的顺序，实际行数为 2,410、490、170、90、50。三条复用记录由待确认变为齐备，另两条仍齐备。该次 1、5、15 分钟核对分别耗时 0.565、0.379、6.753 毫秒，含读取回执和文件，不含数据库查询及任务调度。只读结果不改变正式日报。
+
+### 25.4 正式刷新范围和操作
+
+正式 DG 上次重载为北京时间 2026-12-19 17:37:54，早于本次改动。执行前确认管理员已重载且工作区 `orchestrator` 已加载，校对最新成功日报与在途运行。只读预查的 12 月 18 日日报共 179 项，与当天有效清单完全一致。三项均待确认，按当前配置展开依赖后仍为三项。若已恢复则无需重复提交。
+
+在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 通过已运行的本机 DG 提交一份增量日报。服务目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。只读当天已有报告、交易日历、所选三项对应的物化、运行、检查、回执和正式文件，沿用原日报对股票复权因子和东方财富板块成分复查栏的取证。只追加日报运行、业务日期标签与输出事件。数据中心将读取最新的成功日报，汇总数、生成时间和复查栏随原入口更新。失败或响应丢失时先按业务日期核对在途和成功记录，保留原报告。确认无成功或在途运行后再按同范围处理。不得直接更新历史事件。
+
+```bash
+curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshMajorIndexReport($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["raw_major_index_mins_1m","raw_major_index_mins_5m","raw_major_index_mins_15m"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
+```

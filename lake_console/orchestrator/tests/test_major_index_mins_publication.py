@@ -4,9 +4,10 @@ Fields/types follow the current idx_mins producer contract. Session clocks and
 expected counts below are literal CN session examples, independent of writers.
 """
 
+import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,6 +17,7 @@ import duckdb
 import pytest
 
 from orchestrator.defs import paths
+from orchestrator.defs.assets import major_index_mins_raw as raw_assets
 from orchestrator.defs.assets.major_index_mins_raw import RAW_MAJOR_INDEX_MINS_ASSETS
 from orchestrator.defs.assets.major_index_mins_silver import (
     SILVER_MAJOR_INDEX_MINS_ASSETS,
@@ -24,6 +26,8 @@ from orchestrator.defs.checks.major_index_mins_checks import (
     RAW_MAJOR_INDEX_MINS_CHECKS,
     SILVER_MAJOR_INDEX_MINS_CHECKS,
 )
+from orchestrator.defs.daily_data_audit import jobs as audit
+from orchestrator.defs.daily_data_audit.evidence import read_summary
 from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
     connect_configured_duckdb,
@@ -31,6 +35,7 @@ from orchestrator.defs.duckdb_connection import (
 from orchestrator.defs.io import major_index_mins_raw_writer as raw
 from orchestrator.defs.io import major_index_mins_silver_writer as silver
 from orchestrator.defs.io import minute_partition_writer as publisher
+from orchestrator.defs.io.major_index_mins_reuse import verified_major_index_reuse
 from orchestrator.defs.jobs.major_index_mins import (
     raw_major_index_mins_update_job,
     silver_major_index_mins_update_job,
@@ -74,7 +79,14 @@ FIELDS = (
 
 @pytest.fixture(autouse=True)
 def isolated_minute_duckdb(tmp_path, monkeypatch):
+    # Keep deliberately damaged receipts out of other cases and later test runs.
+    monkeypatch.setattr(publisher, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("orchestrator.defs.io.major_index_mins_reuse.gettempdir", lambda: str(tmp_path))
     settings = DuckDBConnectionSettings(temp_directory=tmp_path.resolve())
+    monkeypatch.setattr(
+        publisher, "connect_configured_duckdb",
+        lambda: connect_configured_duckdb(settings, temp_policy="existing_no_spill"),
+    )
     monkeypatch.setattr(
         "orchestrator.defs.resources.connect_configured_duckdb",
         lambda: connect_configured_duckdb(settings, temp_policy="existing_no_spill"),
@@ -200,6 +212,15 @@ def test_real_builders_resume_without_source_or_recalculation(
             0,
             0,
         )
+        # A resumed publication keeps its own root receipt, even when the
+        # execution id changed. There is no previous materialization to query.
+        proof = verified_major_index_reuse(
+            SimpleNamespace(get_run_by_id=lambda _: SimpleNamespace(root_run_id="raw")),
+            tmp_path, "raw_major_index_mins_60m", DAY,
+            {**result.to_details(), "dagster/uri": str(target)}, "child",
+        )
+        assert proof["source_revision"] == result.source_revision
+        assert proof["source_publication_id"] == "raw"
     with duckdb.connect() as connection:
         values = connection.execute(
             "SELECT count(*), min(open), max(close), min(vol), min(amount) "
@@ -400,6 +421,217 @@ def test_failed_raw_recovers_four_frequencies_and_releases_silver(tmp_path, monk
             for freq, count in [("1min", 2410), ("5min", 490), ("15min", 170), ("30min", 90), ("60min", 50)]:
                 path = paths.raw_major_index_mins_path(lake, freq, DAY)
                 assert db.execute("SELECT count(*) FROM read_parquet(?)", [str(path)]).fetchone() == (count,)
+
+
+@pytest.mark.parametrize("previous_format", [False, True])
+def test_reused_raw_keeps_verified_version_in_daily_summary(tmp_path, monkeypatch, previous_format):
+    # Reproduce the Dec 18 failure pattern with this module's independent session
+    # fixture. The first run publishes 1/5/15, then a different run fills 30/60.
+    lake = tmp_path / "lake"
+    for layer in ("raw", "silver", "gold"):
+        (lake / layer).mkdir(parents=True)
+    source = Source()
+    incomplete = True
+
+    def fetch(self, api_name, params, fields):
+        page = source.call(api_name, params, fields)
+        if incomplete and params["freq"] in ("30min", "60min"):
+            return TushareResult(rows=[], columns=FIELDS, metadata={})
+        return page
+
+    monkeypatch.setattr(TushareResource, "call", fetch)
+    monkeypatch.setattr("orchestrator.defs.tushare_request_policy.sleep", lambda _: None)
+    monkeypatch.setattr(audit, "DEFAULT_LAKE_ROOT", str(lake))
+    day = date.fromisoformat(DAY)
+    calendar = {date(2026, 11, 2): True, day: True}
+    monkeypatch.setattr(audit, "read_calendar", lambda *_: calendar)
+    targets = tuple(t for t in audit.targets_for_day(day, calendar)
+                    if t.asset_key.startswith("raw_major_index_mins_"))
+    assert len(targets) == 5
+    monkeypatch.setattr(audit, "targets_for_day", lambda *_: targets)
+    job = dg.Definitions(
+        assets=RAW_MAJOR_INDEX_MINS_ASSETS,
+        asset_checks=RAW_MAJOR_INDEX_MINS_CHECKS,
+        jobs=[raw_major_index_mins_update_job],
+        resources={"lake_root": LakeRootResource(root_path=str(lake)),
+                   "duckdb": DuckDBResource(), "tushare": TushareResource(token="isolated-fake")},
+    ).resolve_job_def("raw_major_index_mins_update_job")
+
+    def summary(changed):
+        result = audit.daily_data_audit_summary_job.execute_in_process(
+            instance=instance, run_config=dg.RunConfig(ops={
+                "generate_data_audit_summary": audit.SummaryConfig(
+                    business_date=DAY, changed_asset_keys=changed,
+                )
+            }),
+        )
+        assert result.success
+        return {r["scope"]["asset_key"]: r for r in read_summary(instance, day)["rows"]}
+
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        instance.add_dynamic_partitions("cn_major_index_mins_trade_days", [DAY])
+        original = job.execute_in_process(instance=instance, partition_key=DAY, raise_on_error=False)
+        assert not original.success
+        before = summary([])
+        reused = [f"raw_major_index_mins_{f}m" for f in (1, 5, 15)]
+        assert all(before[k]["completeness"]["status"] == "complete" for k in reused)
+        incomplete = False
+        source.calls.clear()
+        if previous_format:
+            # Only the event is shaped like the Dec 18 reuse events. Keep the
+            # real initial publication, receipt, writer, checks and daily job.
+            build = raw_assets.build_materialization_metadata
+
+            def previous_metadata(**kwargs):
+                fields = kwargs["extra_metadata"]
+                if fields["write_mode"] == "reuse_existing":
+                    fields["source_revision"] = None
+                    fields.pop("source_publication_id", None)
+                    fields.pop("file_sha256", None)
+                return build(**kwargs)
+
+            monkeypatch.setattr(raw_assets, "build_materialization_metadata", previous_metadata)
+        # Dagster also looks up targets when emitting checks. Measure only
+        # calls issued while the reuse proof is being resolved.
+        lookups = []
+
+        def measured(*args, **kwargs):
+            with patch.object(instance, "fetch_materializations", wraps=instance.fetch_materializations) as reads:
+                result = verified_major_index_reuse(*args, **kwargs)
+                lookups.extend(reads.call_args_list)
+                return result
+
+        monkeypatch.setattr(raw_assets, "verified_major_index_reuse", measured)
+        retry = job.execute_in_process(instance=instance, partition_key=DAY)
+        assert len(lookups) == 3
+        assert {c.args[0].asset_key.to_user_string() for c in lookups} == set(reused)
+        assert all(c.kwargs["limit"] == 1 and c.args[0].asset_partitions == [DAY] for c in lookups)
+        assert retry.success
+        assert sorted(p["freq"] for _, p, _ in source.calls) == ["30min"] * 10 + ["60min"] * 10
+        after = summary([t.asset_key for t in targets])
+        assert {k: r["completeness"]["status"] for k, r in after.items()} == {
+            t.asset_key: "complete" for t in targets
+        }
+        for key in reused:
+            row = after[key]
+            assert row["update"]["status"] == "updated"
+            assert row["version"] == before[key]["version"]
+            assert {e["run_id"] for e in row["completeness"]["evidence"]} == {retry.run_id}
+        if not previous_format:
+            _assert_reuse_check_binding(instance, day, targets, after)
+            for event in retry.get_asset_materialization_events():
+                m = event.event_specific_data.materialization
+                key = m.asset_key.to_user_string()
+                if key in reused:
+                    md = {k: v.value for k, v in m.metadata.items()}
+                    assert md["goldenshare/source_revision"] == before[key]["version"]["target_version"]
+                    assert md["goldenshare/source_publication_id"] == original.run_id
+                    assert md["goldenshare/file_sha256"] == hashlib.sha256(
+                        Path(md["dagster/uri"]).read_bytes()
+                    ).hexdigest()
+        refresh = summary(reused)
+        assert refresh["raw_major_index_mins_30m"] == after["raw_major_index_mins_30m"]
+        assert all(refresh[k]["completeness"]["status"] == "complete" for k in reused)
+        prior = refresh
+        if not previous_format:
+            source.calls.clear()
+            again = job.execute_in_process(instance=instance, partition_key=DAY)
+            assert again.success and not source.calls
+            prior = summary([t.asset_key for t in targets])
+            assert all(
+                row["completeness"]["status"] == "complete" and row["version"] == after[k]["version"]
+                for k, row in prior.items()
+            )
+
+        # The current checks still pass. None of these three files may
+        # inherit the earlier proof after its binding has been broken.
+        one = paths.raw_major_index_mins_path(lake, "1min", DAY)
+        changed = tmp_path / "different.parquet"
+        with duckdb.connect() as db:
+            db.execute(f"""COPY (SELECT * REPLACE (amount + 1 AS amount)
+                FROM read_parquet('{one}', hive_partitioning=false)) TO '{changed}' (FORMAT PARQUET)""")
+        os.replace(changed, one)
+        _raw_receipt(lake, "5min", original.run_id).rename(tmp_path / "missing.json")
+        wrong = _raw_receipt(lake, "15min", original.run_id)
+        receipt = json.loads(wrong.read_text())
+        receipt["result"]["source_revision"] = "b" * 64
+        wrong.write_text(json.dumps(receipt))
+        invalid = summary(reused)
+        for key in reused:
+            assert invalid[key]["update"]["status"] == "updated"
+            assert invalid[key]["completeness"]["status"] == "pending"
+            assert invalid[key]["version"]["target_version"] is None
+        assert invalid["raw_major_index_mins_60m"] == prior["raw_major_index_mins_60m"]
+
+
+def _assert_reuse_check_binding(instance, day, targets, rows):
+    key = "raw_major_index_mins_1m"
+    selected = tuple(t for t in targets if t.asset_key == key)
+    now = datetime.now(audit.SHANGHAI)
+    evidence = audit.load_evidence(instance, selected, day, now)
+    versions = {key: rows[key]["version"]["target_version"]}
+
+    def status(proof):
+        report = audit.make_summary(day, now, selected, evidence, major_index_reuse_versions=proof)
+        return report["rows"][0]["completeness"]["status"]
+
+    # A materialization carrying the hash alone cannot replace receipt verification.
+    assert status({}) == "pending"
+    assert status(versions) == "complete"
+    name = f"{key}_core_check"
+    check = evidence[key].checks[name]
+    # Change just one aspect of the real check at a time.
+    for passed, run, changes in (
+        (False, check.run_id, {}),
+        (True, "different-run", {}),
+        (True, check.run_id, {"goldenshare/file_path": dg.MetadataValue.text("other.parquet")}),
+        (True, check.run_id, {"goldenshare/scope_hash": dg.MetadataValue.text("wrong-scope")}),
+        (True, check.run_id, {"goldenshare/checked_row_count": dg.MetadataValue.int(2409)}),
+    ):
+        evaluation = SimpleNamespace(
+            passed=passed, description=check.evaluation.description,
+            metadata={**check.evaluation.metadata, **changes},
+        )
+        evidence[key].checks[name] = SimpleNamespace(
+            id=check.id, run_id=run, event=check.event, evaluation=evaluation,
+        )
+        assert status(versions) == "pending"
+
+
+def _raw_receipt(root, frequency, run_id):
+    # MinutePartitionPublication layout, LLD §34.2. Match only this test run.
+    target = paths.raw_major_index_mins_path(root, frequency, DAY)
+    return (
+        Path(publisher.gettempdir()) / "goldenshare_minute_staging"
+        / "minute_partitions" / "raw_major_index_mins"
+        / f"target={hashlib.sha256(str(target).encode()).hexdigest()}"
+        / f"run_id={hashlib.sha256(run_id.encode()).hexdigest()}" / "receipt.json"
+    )
+
+
+@pytest.mark.parametrize("fault", ["day", "frequency", "source_scope", "scope", "target", "status", "unreadable"])
+def test_reuse_requires_an_exact_promoted_receipt(tmp_path, fault):
+    result = write_raw(tmp_path)
+    path = _raw_receipt(tmp_path, "60min", "raw")
+    proof = json.loads(path.read_text())
+    if fault == "day":
+        proof["inputs"]["date"] = "2026-11-02"
+    elif fault == "frequency":
+        proof["inputs"]["freq"] = 30
+    elif fault == "source_scope":
+        proof["inputs"]["source_identity"]["scope_hash"] = "d" * 64
+    elif fault == "scope":
+        proof["result"]["scope_hash"] = "d" * 64
+    elif fault == "target":
+        proof["target"] = "different.parquet"
+    elif fault == "status":
+        proof["status"] = "validated"
+    path.write_text("{" if fault == "unreadable" else json.dumps(proof))
+    fields = {**result.to_details(), "dagster/uri": str(result.target_path),
+              "write_mode": "reuse_existing", "source_publication_id": "raw"}
+    assert verified_major_index_reuse(None, tmp_path, "raw_major_index_mins_60m", DAY, fields, "retry") == {}
 
 
 def test_original_raw_then_silver_jobs_and_checks(tmp_path, monkeypatch):

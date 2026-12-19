@@ -37,6 +37,7 @@ from orchestrator.defs.run_contracts.etf_daily import (
 from orchestrator.defs.run_contracts.index_period import INDEX_PERIOD_COVERAGE_RULE
 from orchestrator.defs.run_contracts.major_index_mins import (
     MAJOR_INDEX_MINS_GOLD_ASSET_KEYS,
+    MAJOR_INDEX_MINS_RAW_ASSET_KEYS,
     MAJOR_INDEX_MINS_SILVER_ASSET_KEYS,
 )
 from orchestrator.defs.run_contracts.major_index_mins_technical import (
@@ -195,7 +196,7 @@ def _minute_file_version(details: dict) -> str | None:
     return json.dumps(version, separators=(",", ":")) if version else None
 
 
-def _published_version(key: str, details: dict) -> str | None:
+def _published_version(key: str, details: dict, reused_revision=None) -> str | None:
     if (key in STOCK_MINUTE_RAW_INPUTS or key in STOCK_MINUTE_SILVER_INPUTS) and (
         version := _minute_file_version(details)
     ):
@@ -205,11 +206,11 @@ def _published_version(key: str, details: dict) -> str | None:
     if key == CONFIRMED_SUSPEND:
         return details.get("confirmed_fact_logical_sha256")
     # The writer mirrors and atomically publishes the normalized source rows.
-    if (
-        key.startswith("raw_major_index_mins_")
-        and details.get("write_mode") == "staged_atomic_replace"
-    ):
-        return details.get("source_revision")
+    if key in MAJOR_INDEX_MINS_RAW_ASSET_KEYS:
+        if details.get("write_mode") == "reuse_existing":
+            return reused_revision
+        if details.get("write_mode") == "staged_atomic_replace":
+            return details.get("source_revision")
     return _target_version(details)
 
 
@@ -448,8 +449,8 @@ def _reuse(target, day, actual, details, bundle, rows):
                 _versioned_input(CALENDAR_SILVER, details[reference_fields[1]]),
             ]
     if (
-        key.startswith("raw_major_index_mins_")
-        and details.get("write_mode") == "staged_atomic_replace"
+        key in MAJOR_INDEX_MINS_RAW_ASSET_KEYS
+        and details.get("write_mode") in ("staged_atomic_replace", "reuse_existing")
     ):
         check = proofs[f"{key}_core_check"]
         fields = metadata(check.evaluation)
@@ -463,9 +464,12 @@ def _reuse(target, day, actual, details, bundle, rows):
             == details.get("output_row_count")
             == fields.get("checked_row_count")
         ):
-            return _reason(
-                "check_passed", "按本次正式源交付核对主要指数名单和必备时点"
-            ), [
+            message = (
+                "已核对复用文件与原发布版本，本次检查通过主要指数名单和必备时点核验"
+                if details["write_mode"] == "reuse_existing"
+                else "按本次正式源交付核对主要指数名单和必备时点"
+            )
+            return _reason("check_passed", message), [
                 _versioned_input("主要指数分钟行情应有范围", scope_hash),
             ]
     if key == RAW_DAILY_BASIC:
@@ -959,7 +963,8 @@ def _etf_daily(key, evidence, rows, recalculated):
         )
 
 
-def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_basic_runs_succeeded):
+def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_basic_runs_succeeded,
+         reused_revision=None):
     key = target.asset_key
     details = materialization_fields(evidence) if evidence else {}
     record = evidence.materialization if evidence else None
@@ -979,7 +984,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             else "dataset"
         ),
     }
-    target_version = _published_version(key, details)
+    target_version = _published_version(key, details, reused_revision)
     local_coverage = (
         _local_technical_proof(evidence, details)
         if record and key == LOCAL_TECHNICAL
@@ -1545,6 +1550,7 @@ def make_summary(
     previous_stock_basic=None,
     stock_basic_runs_succeeded=False,
     index_minute_results=None,
+    major_index_reuse_versions=None,
     index_weight_evidence=None,
     index_weight_in_flight=(),
 ):
@@ -1562,6 +1568,7 @@ def make_summary(
             built[key] = _row(
                 target, day, observed_at, evidence.get(key), built, previous_stock_basic,
                 stock_basic_runs_succeeded,
+                (major_index_reuse_versions or {}).get(key),
             )
             if key == INDEX_WEIGHT_ASSET:
                 _index_weight_row(

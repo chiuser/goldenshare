@@ -1,5 +1,7 @@
 # Dagster 主要指数历史分钟线接入方案
 
+> 2026-12-19 [第 27 节](#raw-mins-reuse)说明复用正式文件时如何保留原数据源版本。[开发与隔离验收见 LLD 第 37.3 节](dagster-major-index-mins-data-onboarding-low-level-design.md#raw-mins-reuse-lld)。
+
 > 2026-12-19 [第 26 节](#major-mins-retry)的主要指数分钟线自动恢复已在正式 DG 重载。数据齐备时未重复提交，真实缺口下的自动恢复待验证。重载记录见 [LLD 第 36.6 节](dagster-major-index-mins-data-onboarding-low-level-design.md#major-mins-reload)，全局静态检查遗留问题见[第 36.5 节](dagster-major-index-mins-data-onboarding-low-level-design.md#major-mins-retry-results)。第 23 至 25 节保留当时处理记录。
 
 > 2026-11-03写入安全修正及当日恢复：管理员已批准Raw/Silver候选移出正式Lake、失败留存和原job补齐。当前实施依据为本文第24节及[原LLD第34节](dagster-major-index-mins-data-onboarding-low-level-design.md#34-2026-11-03-rawsilver写入安全修正与当日恢复)。保留原源请求、计算和检查，不将1m探针或单频自动重试优化混入本轮。开发和正式恢复结果在对应章节实际追加，不预填成功。
@@ -729,3 +731,11 @@ Lake 文件或数据库状态实体。
 **专项验收结果。** 三种缺口均已通过隔离回放。四档缺失时原作业重试只下载四档，1 分钟原始文件未变，五项检查全部通过，标准行情传感器随即可以提交。真实 60 分钟样本通过新探测逻辑。
 
 **正式重载结果。** 12 月 19 日 17:37:54（上海时间）管理员重载后，六个相关传感器均在运行。原始行情和标准行情首次自然评估确认 12 月 7 日至 18 日的 10 个交易日均已齐备。截至 17:44:00，六个作业均未重复提交。12 月 18 日的 40 份正式文件及原 97 项检查与产出的关联已核对。该日缺口已于上午补齐，正式环境尚未触发多频率缺失后的自动重试，详见 [LLD 第 36.6 节](dagster-major-index-mins-data-onboarding-low-level-design.md#major-mins-reload)。
+
+<a id="raw-mins-reuse"></a>
+
+## 27. 复用主要指数原始分钟线时保留已核对的源版本（2026-12-19）
+
+第 26 节允许失败后只下载缺失频率。12 月 18 日的 1、5、15 分钟文件原先均已齐备，补数后因为复用记录缺少原数据源版本，日报反而显示待确认。目标是让同一份行情经过复用后仍可确认齐备，同时识别文件被替换、回执丢失或绑定错误的情况。
+
+只处理五个原始频率。用该频率原发布记录定位回执，核对正式文件内容、适用日期、指数名单和频率，再把原版本写到本次复用的运行记录。整批作业可能因别的频率失败，逐份确认实际发布。未取得证据不冒认新版本，不改变原始文件质量检查和复用行为。无新增下载、行情写入、作业或传感器。中断、开销、测试及验收见 [LLD 第 37 节](dagster-major-index-mins-data-onboarding-low-level-design.md#raw-mins-reuse-lld)和[日报方案第 15 节](dagster-daily-data-audit-wealth-data-center-plan-v1.md#major-index-reuse-plan)。

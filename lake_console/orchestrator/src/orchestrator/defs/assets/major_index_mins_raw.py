@@ -5,6 +5,7 @@ import dagster as dg
 from orchestrator.defs.io.major_index_mins_raw_writer import (
     write_major_index_mins_raw_partition,
 )
+from orchestrator.defs.io.major_index_mins_reuse import verified_major_index_reuse
 from orchestrator.defs.partitions import cn_major_index_mins_trade_days
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
@@ -87,12 +88,18 @@ def _build_raw_asset(*, asset_name: str, source_freq: str) -> dg.AssetsDefinitio
             run_id=context.run.root_run_id or context.run.run_id,
             request_policy=TushareRequestPolicy(),
         )
+        details = result.to_details()
+        if result.write_mode == "reuse_existing":
+            details.update(verified_major_index_reuse(
+                context.instance, lake_root.root(), asset_name, context.partition_key,
+                {**details, "dagster/uri": str(result.target_path)}, context.run_id,
+            ))
         return dg.MaterializeResult(
             metadata=build_materialization_metadata(
                 uri=result.target_path,
                 row_count=result.output_row_count,
                 observed_columns=MAJOR_INDEX_MINS_SOURCE_COLUMNS,
-                extra_metadata=result.to_details(),
+                extra_metadata=details,
             )
         )
 

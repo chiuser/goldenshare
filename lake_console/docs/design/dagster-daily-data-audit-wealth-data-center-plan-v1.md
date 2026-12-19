@@ -1,5 +1,7 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
+> 2026-12-19 [第 15 节](#major-index-reuse-plan)修正主要指数原始分钟线复用后日报显示待确认的问题。[隔离测试和 12 月 18 日只读复算见 LLD 第 25.3 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-acceptance)。
+
 > 2026-12-14 [东方财富板块成分日更复查的日报展示见第 14 节](#dc-member-review-audit-plan)，已完成[日报与数据中心隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。切换日未配置，尚未正式启用。
 
 > 2026-12-14 已完成开发和隔离验证，待正式切换。切换日起，股票基础信息和股票生命周期的每日审计要求盘后那一轮完成。只完成早盘或缺项复查时，仍要报告盘后缺失。每日涨跌停价格按实际交付和检查判断。切换前的历史结果保持不变。 详见[股票基础信息方案 §13](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)和[每日涨跌停价格低层设计 §16](dagster-stk-limit-onboarding-low-level-design-v1.md#stk-limit-early-design)。
@@ -317,3 +319,11 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 已接入原刷新传感器、汇总作业和数据中心。没有设置首个适用交易日。板块成分复查与交付状态分开展示，无此栏的既有报告保持原样。单独刷新只改复查栏和生成时间。板块分类确认、指数分钟行情、股票复权因子复查等栏目更新时保留同版结果。复查不触发生产补采、修改成分、发通知或要求人工确认概念分类。
 
 [隔离验收见低层设计 §24.5](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。正式切换仍按板块方案 §16.4 分步确认。先让日常成分检查记录可核实的文件版本，再选择前后两天交付都可核对的交易日。正式重载、切换配置和本机页面更新不属于本轮验收。
+
+<a id="major-index-reuse-plan"></a>
+
+## 15. 主要指数原始分钟线复用后的齐备判断（2026-12-19）
+
+目标是让已交付的合格原始分钟线在其他频率补齐时维持可验证的齐备结论。2026-12-18 原日报中 1、5、15 分钟已齐备，补数后这三项均已更新却待确认，新下载的 30、60 分钟均已齐备。最新物化记录没有保留复用文件的源版本。
+
+按[分钟线方案第 27 节](dagster-major-index-mins-data-onboarding-plan.md#raw-mins-reuse)核对文件和原发布回执，用原数据源版本绑定本次复用及其检查。证据缺失、换版或检查不匹配仍待确认。只处理主要指数原始分钟线，保持更新时间、日报字段、前端和其他数据集规则不变。开发后先隔离验收并只读核对真实样本。正式重载后使用已有日报按资产刷新，保留旧报告。验收及执行边界见 [LLD 第 25 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-lld)。

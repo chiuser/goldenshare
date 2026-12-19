@@ -77,6 +77,7 @@ from orchestrator.defs.daily_data_audit.summary import (
 )
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.io.index_weight_raw import index_weight_runs_in_flight
+from orchestrator.defs.io.major_index_mins_reuse import verified_major_index_reuse
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -87,6 +88,9 @@ from orchestrator.defs.run_contracts import stock_limit_streak as streak
 from orchestrator.defs.run_contracts.adj_factor import (
     completion_for_run,
     latest_factor_run,
+)
+from orchestrator.defs.run_contracts.major_index_mins import (
+    MAJOR_INDEX_MINS_RAW_ASSET_KEYS,
 )
 from orchestrator.defs.run_contracts.run_keys import (
     build_asset_update_run_key,
@@ -390,6 +394,20 @@ def generate_data_audit_summary(
                 weight_in_flight = index_weight_runs_in_flight(context.instance, missing)
         except SQLAlchemyError as error:
             context.log.warning(f"指数成分权重发布记录暂不可读取: {error}")
+    reuse_versions = {}
+    for key in MAJOR_INDEX_MINS_RAW_ASSET_KEYS:
+        bundle = evidence.get(key)
+        if not bundle or (changed and key not in changed):
+            continue
+        fields = materialization_fields(bundle)
+        if fields.get("write_mode") == "reuse_existing":
+            record = bundle.materialization
+            proof = verified_major_index_reuse(
+                context.instance, Path(DEFAULT_LAKE_ROOT), key, day.isoformat(), fields,
+                record.run_id, before_id=record.storage_id,
+            )
+            if proof:
+                reuse_versions[key] = proof["source_revision"]
     result = make_summary(
         day,
         observed_at,
@@ -402,6 +420,7 @@ def generate_data_audit_summary(
         previous_stock_basic=previous_stock_basic,
         stock_basic_runs_succeeded=stock_basic_runs_succeeded,
         index_minute_results=minute_results,
+        major_index_reuse_versions=reuse_versions,
         index_weight_evidence=weight_evidence,
         index_weight_in_flight=weight_in_flight,
     )
