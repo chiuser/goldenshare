@@ -1,6 +1,6 @@
 # DG 东财概念、风格与特殊板块映射方案 v1
 
-**2026-12-19，v3 定向隔离验收通过，正式版本仍为 v2。** [v3 分类和标签复算](#concept-v3)中的 9 个新增板块和 3,000 条标签已获管理员确认。隔离输出与签认表逐项一致。[验收记录](./dagster-dc-concept-classification-low-level-design-v1.md#concept-v3-isolated)列出范围及一项已复现的既有检查失败。正式发布另行批准。
+**2026-12-19，概念分类 v3 已正式发布并通过全量验收。** [12 月 17 日的分类和行业标签](#concept-v3)包含 576 个板块。433 个概念的成分股数及 3,000 条标签与签认表逐项一致。[正式验收记录](./dagster-dc-concept-classification-low-level-design-v1.md#concept-v3-accepted) · [正式运行](http://127.0.0.1:3000/runs/401eda0d-9242-42c9-8f8a-b6a401214118)
 
 **2026-12-12，概念行业标签 v2 已正式发布，读回和核心检查通过。** 正式文件保留 12 月 9 日参考目录的 567 个 BK 代码和 433／121／13 分类，为 433 个概念增加了 12 月 10 日成分口径的二级、三级行业标签。 [v1 发布记录](./dagster-dc-concept-classification-low-level-design-v1.md#8-首次正式发布) · [v2 发布记录](./dagster-dc-concept-classification-low-level-design-v1.md#98-正式-v2-切换)
 
@@ -87,3 +87,5 @@
 84 个概念的成分名单有变，另 241 个概念名单未变，但保留的股票改归其他行业，导致标签或数值变化。两日均有行业记录的股票中，228 只二级或三级归属有变化。不能把全部变动归因于本次行业目录的两项移出、一项恢复。
 
 **下游影响。** [首页两融榜查询](../../../src/biz/queries/wealth/market/sector_margin/sector_margin_query.py#L38)仍使用固定的 377 个代码、当日二级行业和两融数据。对应的 131 个概念标签变化不改变入榜条件。本次不改首页名单或排名。按[历史成分修复方案](./dagster-dc-board-data-onboarding-plan.md#dc-member-v2-review)，三个旧批次始终按当时批准的 v2 分类复核。
+
+**正式更新范围。** 使用已重载的 DG 和提交 `beca0bc7b`，按[第 10.7 节](./dagster-dc-concept-classification-low-level-design-v1.md#concept-v3-release)只提交了一次完整更新作业。原 v2、发布记录、物化、阻塞检查和全部 v3 内容均已核对。仅替换东方财富板块映射单文件，未更新行业层级、板块成分、股票生命周期或两融榜。

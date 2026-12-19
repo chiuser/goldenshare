@@ -1,6 +1,6 @@
 # DG 东财概念、风格与特殊板块映射低层设计 v1
 
-**2026-12-19，v3 定向隔离验收通过，正式分类仍为 v2。** [第 10 节](#concept-v3-design)的新增分类、3,000 条标签、生命周期文件摘要读取、v3 开发和隔离回归均已获确认。[第 10.6 节](#concept-v3-isolated)记录结果及验收范围。
+**2026-12-19，v3 已正式发布并通过全量验收。** 正式文件中 576 个板块的分类、433 个概念的成分股数和 3,000 条行业标签均与确认结果相符。[隔离验收及既有检查缺项](#concept-v3-isolated) · [正式验收](#concept-v3-accepted) · [正式运行](http://127.0.0.1:3000/runs/401eda0d-9242-42c9-8f8a-b6a401214118)
 
 **2026-12-12，概念行业标签 v2 已正式发布，读回和核心检查通过。** 本设计落实 [映射方案](./dagster-dc-concept-classification-plan-v1.md)。正式文件保留首版 567 个 BK 代码及分类，并为 433 个概念增加两级行业标签。并发与恢复沿用现有 Dagster 串行队列和同版完整作业重跑。 [v1 发布验收](#8-首次正式发布) · [管理员隔离验收](#97-本轮验收与收尾) · [v2 正式发布](#98-正式-v2-切换)
 
@@ -311,7 +311,7 @@ curl --fail-with-body -sS --connect-timeout 3 --max-time 30 http://127.0.0.1:300
 
 ### 10.1 目标与当前证据
 
-执行[第 6 节确认的分类](./dagster-dc-concept-classification-plan-v1.md#concept-v3)。候选版本 `eastmoney_dc_concept_classification.cn_a.v3` 以前序 v2 为依据，板块目录参考日和标签成分日均为 2026-12-17。行业层级为 `eastmoney_dc_industry_hierarchy.cn_a.v2`。正式 DG 目前的分类物化仍为第 9.8 节的 v2，分类、分母和标签三项内容摘要与代码仓库中的版本输入相符。没有发布 v3。
+执行[第 6 节确认的分类](./dagster-dc-concept-classification-plan-v1.md#concept-v3)。版本 `eastmoney_dc_concept_classification.cn_a.v3` 以前序 v2 为依据，板块目录参考日和标签成分日均为 2026-12-17。行业层级为 `eastmoney_dc_industry_hierarchy.cn_a.v2`。升级前 DG 的分类物化为第 9.8 节的 v2，分类、分母和标签三项内容摘要与代码仓库中的版本输入相符。升级结果见第 10.8 节。
 
 本次只读复核取 12 月 17 日单日目录（55,415 字节、1,102 行）和板块成分（476,169 字节、111,289 行）。用[行业层级正式验收](./dagster-dc-industry-hierarchy-low-level-design.md#industry-v2-accepted)的 495 项代码与名称摘要对照同日目录，等级和名称也与 v2 行业名单逐项相符。取 433 个概念、128 个二级和 336 个三级行业，合计 897 个板块，56,401 对板块和股票，日期正确，无重复或缺板块。
 
@@ -382,3 +382,37 @@ CodeGraph 的 `codegraph_explore` 追到发布、校验、标签读取和两融�
 以上时间为本机本次隔离测量。两个定向测试文件通过 104 项，其中分类 63 项、历史修复 41 项。另验资产目录、字段和阻塞检查注册 3 项通过。全项目 Ruff 致命错误检查及本轮 5 个 Python 文件的默认规则检查均通过。
 
 扩大检查时，`tests/test_asset_check_incremental_governance.py` 有 5 项通过、1 项失败。对比 `ae28275c5` 的目录与本次目录，登记阻塞检查的 212 个资产及检查名完全一致。测试中的治理规则仅覆盖其中 197 个，改动前目录复现同样 15 个缺项。概念分类的唯一阻塞检查在两边均已登记。此处仅确认定向验收通过，没有修改其他资产的规则。
+
+<a id="concept-v3-release"></a>
+
+### 10.7 v3 正式更新与全量验收方案（2026-12-19）
+
+使用提交 `beca0bc7b` 的三份版本文件和第 10.3 节的输入摘要，将当前东方财富板块映射从 v2 切至 v3。管理员已重载。本机 3000 端口对应 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。只读预检显示 DG 1.13.26，代码位置 `orchestrator` 于北京时间 17:21:51 加载，晚于版本文件和代码的修改时间。配置校验通过，执行计划仅含映射及其核心检查。配置中的版本是字符串，是否匹配批准版本还由作业运行时的版本登记校验。7 项必需后台服务均健康，队列同时最多运行一个作业，预检时无活动或排队作业。最近同名作业和物化均为第 9.8 节的 v2，当前正式文件的设备、文件编号、字节数、修改时间与原回执一致。17 日目录摘要与第 10.3 节相同，正式与暂存目录可读写且在同一设备。
+
+**正式命令。** 获批后再次核实队列、最新物化、目标属性、参考目录摘要和版本输入。已有同版作业或依据变化则先核对，避免重复替换。沿用已运行的正式服务，不再重载，不更改调度。仅发起一次以下请求。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: application/json' --data-binary '{"query":"mutation ConceptV3($p:ExecutionParams!){launchRun(executionParams:$p){__typename ... on LaunchRunSuccess{run{runId status jobName}} ... on RunConfigValidationInvalid{errors{message}} ... on PythonError{message}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","pipelineName":"silver_dc_concept_classification_update_job"},"mode":"default","runConfigData":{"ops":{"silver_dc_concept_classification":{"config":{"baseline_version":"eastmoney_dc_concept_classification.cn_a.v3"}}}}}}}'
+```
+
+**读取与写入。** 单文件整体替换需要校验完整前序，跨版本标签也需逐项对签认表，抽样无法排除少录或错分。除三份版本 CSV 和 17 日单日板块目录外，作业只对东方财富板块映射读取完整 v2（567 行、54,787 字节），校验内容并计算文件摘要。在 `/Volumes/datasource/data_lake_staging/dc_concept_classification/run_id=<本次运行编号>/` 生成候选和 `publication.json`，核验完整候选后仅原子替换 `/Volumes/datasource/data_lake/silver/board/dc_concept_classification/full/part-000.parquet`。使用现有 DG 运行、日志、物化和检查记录。没有额外数据源请求、历史重放或其他数据集写入。
+
+**复核与恢复。** 按第 10.5 节预算，v3 候选 576 行、隔离实测 48,536 字节。替换后计算目标摘要，核心检查读回全文件并核对摘要，另做一次独立全量比对及摘要核对。按第 10.6 节逐项核验九列、两日期、576 个代码与名称及分类、433 个分母、3,000 条标签、143 项空值和 31 个空列表。核对运行成功、唯一物化、指向该物化的阻塞检查通过、前序和当前文件摘要与回执一致。提交结果不明、失败或验收差异时停止，先查运行、回执与现有文件。替换前保留 v2，替换后不倒退。获准再执行时按第 10.5 节复核并运行完整同版作业，已为 v3 时不重复替换。
+
+<a id="concept-v3-accepted"></a>
+
+### 10.8 v3 正式验收（2026-12-19）
+
+管理员批准一次正式更新、前序核验和全量读回。提交前复查通过，按第 10.7 节只发起一次 `silver_dc_concept_classification_update_job`。[正式运行](http://127.0.0.1:3000/runs/401eda0d-9242-42c9-8f8a-b6a401214118)于北京时间 17:28:08 开始，17:28:14 结束，执行耗时 6.36 秒，状态为 `SUCCESS`。没有再次重载或重试。
+
+| 验收项 | 正式读回结果 |
+| --- | --- |
+| 发布及前序 | 回执 `published`。前序 v2 的文件属性和 SHA-256 与第 9.8 节一致。替换后目标与候选的文件编号相同，候选路径已无待发布文件。 |
+| 文件及事件 | 48,536 字节，SHA-256 为 `64f480c0f51bc477a0386d5955888209652eaffb7da7d555fbd943376d051863`。候选、发布回执、物化、阻塞检查和独立读回摘要一致。 |
+| 检查绑定 | 本次只有一条物化，记录号 `9101681`。唯一核心检查 `silver_dc_concept_classification_core_check` 通过，指向本次运行中该物化的编号和时间，检查行数 576。最新物化来自本次运行，前一条同名作业仍是 v2。 |
+| 九列及分类 | 字段名、顺序及类型符合合同。576 个唯一代码及名称与 12 月 17 日目录一致，分类逐项匹配批准的 CSV。概念 433、风格 125、特殊 18。目录参考日和概念标签参考日均为 2026-12-17。 |
+| 成分股数和标签 | 按正式文件的标签顺序还原签认表，433 个概念逐行一致。另按代码和行业逐项比对全部 433 个分母和 3,000 条标签，差异均为 0。二级达标 1,575 条，8 个概念有二级参考 35 条，三级达标 1,390 条。 |
+| 空值和顺序 | 143 个风格及特殊板块的四个标签相关字段均为空值。31 个概念的三级列表为空列表。标签按股数降序，同股数按行业代码升序，顺序全符。 |
+
+本次只发布板块映射。沿用第 10.3 节的已签认版本输入，没有重新读取股票生命周期全表或重算其他数据集。第 10.6 节另列的其他资产治理登记缺项仍单独保留。
