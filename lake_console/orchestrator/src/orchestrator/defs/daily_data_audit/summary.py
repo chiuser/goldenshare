@@ -10,7 +10,9 @@ from orchestrator.defs.catalog.lake_assets import (
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.daily_data_audit.board_summary import (
     BOARD_CHECKS,
+    RAW_CLASSIFICATION,
     SILVER_CLASSIFICATION,
+    apply_board_rows,
     apply_concept_mapping,
 )
 from orchestrator.defs.daily_data_audit.evidence import (
@@ -1556,6 +1558,13 @@ def concept_mapping_row(target, day, observed_at, evidence):
     return row
 
 
+def refresh_board_dependents(rows, targets, day, observed_at, evidence, dependents):
+    """Rebuild proofs against the reviewed inputs, keeping the original delivery observations."""
+    for key in dependents:
+        fresh = _row(targets[key], day, observed_at, evidence.get(key), rows, None, False)
+        rows[key] = {**rows[key], "version": fresh["version"], "completeness": fresh["completeness"]}
+
+
 def make_summary(
     day,
     observed_at,
@@ -1564,6 +1573,8 @@ def make_summary(
     previous=None,
     changed=(),
     *,
+    board_review=None,
+    board_changes=(),
     stock_daily_qfq_file_exists=None,
     qfq_successful_deliveries=(),
     previous_stock_basic=None,
@@ -1579,8 +1590,25 @@ def make_summary(
         else {}
     )
     built = {}
+    board_fields = {}
+    if previous and "board_standard_version" in previous:
+        board_fields["board_standard_version"] = previous["board_standard_version"]
+    # Silver money flow needs the final Raw coverage, even on the first report.
     for target in targets:
         key = target.asset_key
+        if key in BOARD_CHECKS:
+            built[key] = (
+                prior_rows[key] if key in prior_rows and key not in changed
+                else _row(target, day, observed_at, evidence.get(key), built, None, False)
+            )
+    if board_review is not None:
+        version = apply_board_rows(built, evidence, board_review, board_changes)
+        if RAW_CLASSIFICATION in board_changes:
+            board_fields["board_standard_version"] = version
+    for target in targets:
+        key = target.asset_key
+        if key in BOARD_CHECKS:
+            continue
         if key in prior_rows and key not in changed:
             built[key] = prior_rows[key]
         elif key == DC_CONCEPT_CLASSIFICATION:
@@ -1671,12 +1699,13 @@ def make_summary(
                 "message": result["completeness"]["reason"]["message"],
             }],
         )
-    rows = list(built.values())
+    rows = [built[target.asset_key] for target in targets]
     counts = dict.fromkeys(STATUSES, 0)
     for row in rows:
         counts[row["completeness"]["status"]] += 1
     return {
         "schema_version": 1,
+        **board_fields,
         "business_date": day.isoformat(),
         "observed_at": observed_at.isoformat(),
         "generated_at": datetime.now(SHANGHAI).isoformat(),

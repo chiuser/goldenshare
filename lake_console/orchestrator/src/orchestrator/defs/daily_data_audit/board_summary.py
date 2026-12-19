@@ -1,7 +1,6 @@
 """Apply versioned Eastmoney board evidence to the existing daily report."""
 
 import json
-from collections import Counter
 from datetime import datetime
 
 from orchestrator.defs.checks.daily_audit_coverage import (
@@ -276,30 +275,25 @@ def _moneyflow(row, fields, delivery, publication_fields, standard):
     row["version"]["target_version"] = version
 
 
-def apply_board_summary(report, evidence, review, standard, changed):
+def apply_board_rows(rows, evidence, review, changed):
     """Refresh only the selected audit fields, preserving published update states."""
+    standard = review["standard"]
     raw = evidence.get(RAW_CLASSIFICATION)
     raw_run_id = raw.materialization.run_id if raw and raw.materialization else None
     if not standard or standard.get("raw_run_id") != raw_run_id:
         standard = None
     if review and review.get("raw_run_id") != raw_run_id:
         review = None
-    rows = []
-    for original in report["rows"]:
-        key = original["scope"]["asset_key"]
-        if (
-            key not in changed
-            or key not in BOARD_CHECKS
-            or original["completeness"]["status"] == "not_applicable"
-        ):
-            rows.append(original)
+    for key in changed:
+        original = rows.get(key)
+        if not original or original["completeness"]["status"] == "not_applicable":
             continue
         row = {
             **original,
             "version": dict(original["version"]),
             "completeness": dict(original["completeness"]),
         }
-        rows.append(row)
+        rows[key] = row
         row["version"].update(
             target_version=None, inputs=[], rule_version="dc_board_standard_v1"
         )
@@ -378,12 +372,4 @@ def apply_board_summary(report, evidence, review, standard, changed):
                 ],
                 rule_version="dc_board_standard_v1",
             )
-    counts = Counter(row["completeness"]["status"] for row in rows)
-    output = {
-        **report,
-        "rows": rows,
-        "summary": dict.fromkeys(report["summary"], 0) | dict(counts),
-    }
-    if RAW_CLASSIFICATION in changed:
-        output["board_standard_version"] = standard["version"] if standard else None
-    return output
+    return standard["version"] if standard else None

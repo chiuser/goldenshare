@@ -21,7 +21,7 @@ from orchestrator.defs.daily_data_audit.board_summary import (
     BOARD_CHECKS,
     RAW_CLASSIFICATION,
     SILVER_CLASSIFICATION,
-    apply_board_summary,
+    apply_board_rows,
 )
 from orchestrator.defs.daily_data_audit.dc_index_review import (
     BASELINE_DAY,
@@ -76,6 +76,7 @@ from orchestrator.defs.daily_data_audit.summary import (
     concept_mapping_row,
     make_summary,
     materialization_fields,
+    refresh_board_dependents,
     stock_daily_checks_passed,
 )
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
@@ -135,6 +136,21 @@ def _board_review(instance, day, previous_trade_date, evidence, *, use_history=F
     )
 
 
+def _published_keys(previous):
+    return {
+        row["scope"]["asset_key"] for row in previous["rows"] if row["update"]["status"] == "updated"
+    }
+
+
+def _published_dependents(changed, published):
+    expanded = set(changed)
+    expand_dependent_changes(expanded, published)
+    expanded.update(
+        silver for silver, raw in MONEYFLOW_SILVER_INPUTS.items() if raw in changed and silver in published
+    )
+    return expanded - changed
+
+
 def _refresh_board_summary(instance, day, observed_at, previous, config):
     previous_review = None
     if config.board_confirmation_run_id:
@@ -154,11 +170,12 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         reference = previous_review["reference"]
         previous_date = date.fromisoformat(reference["business_date"]) if reference else None
     changed = set(config.changed_asset_keys).intersection(BOARD_CHECKS)
-    read_keys = changed | {RAW_CLASSIFICATION}
-    if SILVER_CLASSIFICATION in changed:
-        read_keys.add(DC_CONCEPT_CLASSIFICATION)
     daily_targets = targets_for_day(day, {day: True})
     active = {target.asset_key: target for target in daily_targets}
+    dependents = _published_dependents(changed, _published_keys(previous).intersection(active))
+    read_keys = changed | {RAW_CLASSIFICATION} | dependents | dependent_read_keys(dependents)
+    if SILVER_CLASSIFICATION in changed:
+        read_keys.add(DC_CONCEPT_CLASSIFICATION)
     targets = tuple(target for target in daily_targets if target.asset_key in read_keys)
     evidence = load_evidence(instance, targets, day, observed_at)
     review = _board_review(instance, day, previous_date, evidence, historical_candidate=previous_review)
@@ -166,23 +183,26 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
         review["standard"] or (review["recheck"] or {}).get("run_id") != config.board_recheck_run_id
     ):
         raise dg.Failure("所用东方财富板块复核结果已变更")
-    rows = []
-    for row in previous["rows"]:
-        key = row["scope"]["asset_key"]
-        if key not in active:
-            continue
-        if key == DC_CONCEPT_CLASSIFICATION and key in read_keys:
-            refreshed = concept_mapping_row(active[key], day, observed_at, evidence)
-            if refreshed != {**row, "observed_at": refreshed["observed_at"]}:
-                row = refreshed
-        rows.append(row)
+    rows = {
+        row["scope"]["asset_key"]: row for row in previous["rows"] if row["scope"]["asset_key"] in active
+    }
+    version = apply_board_rows(rows, evidence, review, changed)
+    refresh_board_dependents(rows, active, day, observed_at, evidence, dependents)
+    if DC_CONCEPT_CLASSIFICATION in read_keys and DC_CONCEPT_CLASSIFICATION in rows:
+        refreshed = concept_mapping_row(active[DC_CONCEPT_CLASSIFICATION], day, observed_at, evidence)
+        if refreshed != {**rows[DC_CONCEPT_CLASSIFICATION], "observed_at": refreshed["observed_at"]}:
+            rows[DC_CONCEPT_CLASSIFICATION] = refreshed
     report = {
         **previous,
-        "rows": rows,
+        "rows": list(rows.values()),
         "observed_at": observed_at.isoformat(),
         "generated_at": datetime.now(SHANGHAI).isoformat(),
     }
-    return apply_board_summary(report, evidence, review, review["standard"], changed)
+    if RAW_CLASSIFICATION in changed:
+        report["board_standard_version"] = version
+    if changed:
+        apply_dependent_evidence(report, evidence, daily_targets, changed | dependents)
+    return report
 
 
 @dg.op(out=dg.Out(dg.Nothing))
@@ -284,14 +304,15 @@ def generate_data_audit_summary(
         inputs = minute_input_by_asset.get(silver) or {source}
         if changed.intersection(inputs):
             changed.add(silver)
-    if previous and changed:
-        expand_dependent_changes(changed, {
-            row["scope"]["asset_key"] for row in previous["rows"] if row["update"]["status"] == "updated"
-        })
-    changed.intersection_update(active_keys)
     board_changes = changed.intersection(BOARD_CHECKS) if previous else active_keys.intersection(BOARD_CHECKS)
-    if RAW_CLASSIFICATION in changed and previous.get("board_standard_version"):
-        board_changes = set(BOARD_CHECKS)
+    if previous and changed:
+        published = _published_keys(previous).intersection(active_keys)
+        if RAW_CLASSIFICATION in changed:
+            # A failed check clears the version. Its recovery may first arrive here.
+            affected = active_keys if previous.get("board_standard_version") else published
+            board_changes.update(affected.intersection(BOARD_CHECKS))
+        changed.update(_published_dependents(changed | board_changes, published))
+    changed.intersection_update(active_keys)
     if previous and SILVER_CLASSIFICATION in board_changes and DC_CONCEPT_CLASSIFICATION in active_keys:
         changed.add(DC_CONCEPT_CLASSIFICATION)
     read_keys = changed | board_changes if changed else set()
@@ -427,22 +448,7 @@ def generate_data_audit_summary(
             )
             if proof:
                 reuse_versions[key] = proof["source_revision"]
-    result = make_summary(
-        day,
-        observed_at,
-        targets,
-        evidence,
-        previous,
-        changed,
-        stock_daily_qfq_file_exists=file_exists,
-        qfq_successful_deliveries=successful_deliveries,
-        previous_stock_basic=previous_stock_basic,
-        stock_basic_runs_succeeded=stock_basic_runs_succeeded,
-        index_minute_results=minute_results,
-        major_index_reuse_versions=reuse_versions,
-        index_weight_evidence=weight_evidence,
-        index_weight_in_flight=weight_in_flight,
-    )
+    review = None
     if board_changes and any(
         target.asset_key in board_changes and not target.excluded_reason for target in selected
     ):
@@ -454,7 +460,24 @@ def generate_data_audit_summary(
             context.instance, day, previous_trade_date, evidence,
             use_history=config.use_board_history,
         )
-        result = apply_board_summary(result, evidence, review, review["standard"], board_changes)
+    result = make_summary(
+        day,
+        observed_at,
+        targets,
+        evidence,
+        previous,
+        changed,
+        board_review=review,
+        board_changes=board_changes,
+        stock_daily_qfq_file_exists=file_exists,
+        qfq_successful_deliveries=successful_deliveries,
+        previous_stock_basic=previous_stock_basic,
+        stock_basic_runs_succeeded=stock_basic_runs_succeeded,
+        index_minute_results=minute_results,
+        major_index_reuse_versions=reuse_versions,
+        index_weight_evidence=weight_evidence,
+        index_weight_in_flight=weight_in_flight,
+    )
     if not previous or changed:
         result = apply_dependent_evidence(
             result, evidence, targets, changed, previous_streak=previous_streak

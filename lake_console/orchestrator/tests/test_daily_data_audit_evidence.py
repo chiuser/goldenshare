@@ -86,6 +86,7 @@ def _materialize(
     check_metadata=None,
     legacy_checks=False,
     fail_run=False,
+    tags=None,
 ):
     partitions = dg.StaticPartitionsDefinition([partition]) if partition else None
 
@@ -94,7 +95,7 @@ def _materialize(
         metadata = dict(published or {})
         if digest is not None:
             metadata["goldenshare/file_sha256"] = digest
-        return dg.MaterializeResult(metadata=metadata)
+        return dg.MaterializeResult(metadata=metadata, tags=tags)
 
     definitions = []
     for check_name, passed in checks:
@@ -2119,6 +2120,7 @@ def test_board_confirmation_and_late_check_refresh_only_the_selected_day(tmp_pat
 
 
 def test_board_baseline_reports_manual_confirmation(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path / "lake"))
     raw = "raw_tushare_dc_index"
     baseline = date(2026, 11, 19)
     monkeypatch.setattr(jobs, "read_calendar", lambda _root, _day: CALENDAR)
@@ -2146,6 +2148,7 @@ def test_board_baseline_reports_manual_confirmation(tmp_path, monkeypatch):
 
 
 def test_board_source_gap_and_repaired_historical_publication_refresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path / "lake"))
     raw = "raw_tushare_dc_index"
     baseline = "2026-11-19"
     boards = [
