@@ -2743,7 +2743,7 @@ Check 限一个交易日的两份行情分区文件和一对冻结的 ETF 基础
 
 正式只读查回原物化、检查和四份文件身份均未变，源数据一致性检查 2155699 通过。目标日 56 个事实编号均无登记，覆盖检查 2155695 采用零成交事实 0 条，正式日报两层均为应有 2,134、实有 2,078、确认缺少 0、待核实 56。
 
-**正式执行清单（待授权）。** 工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。确认管理员已重载 DG 并核实代码位置、原物化及检查版本，使用[现有独立维护身份和只读身份](dagster-confirmed-business-facts-low-level-design-v1.md#42-第一阶段的正式执行清单)。先核验报告摘要和四份文件版本。下列四次调用按顺序执行，任何一步失败即停，逐次核对结果。
+**正式执行清单（已授权并执行）。** 工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，`DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。确认管理员已重载 DG 并核实代码位置、原物化及检查版本，使用[现有独立维护身份和只读身份](dagster-confirmed-business-facts-low-level-design-v1.md#42-第一阶段的正式执行清单)。先核验报告摘要和四份文件版本。下列四次调用按顺序执行，任何一步失败即停，逐次核对结果。
 
 ```sh
 report=/private/tmp/dg_fund_20261218.CZYqC8oL/capture/report.json
@@ -2757,3 +2757,18 @@ report=/private/tmp/dg_fund_20261218.CZYqC8oL/capture/report.json
 
 1. `silver_etf_daily_update_job` 空配置，`assetSelection=[]`，`assetCheckSelection=[{"assetKey":{"path":["silver_etf_daily"]},"name":"silver_etf_daily_basic_coverage_check"}]`。预览仅含 `silver_etf_daily_silver_etf_daily_basic_coverage_check`。标签为 `dagster/partition=2026-12-18` 与 `goldenshare/operator_intent=fund_daily_exchange_trade_20261218`。要求无物化、登记引用一致、两层计数与试算相符。
 2. 优先复用已处理新检查的日报或等待在途刷新。确需刷新时运行一次 `daily_data_audit_summary_job`，配置 `{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["silver_etf_daily"]}}}}`，意图标签 `goldenshare/operator_intent=fund_daily_summary_20261218`。读回当日日报两层完整性，核对新检查引用、原物化和文件身份。
+
+<a id="fund-daily-sz-close-accepted-20261218"></a>
+#### 12 月 18 日正式验收结果
+
+2026 年 12 月 20 日，管理员完成 DG 重载并授权执行。核对 `orchestrator` 于北京时间 07:01:04 加载，晚于本轮修复。原报告摘要、四份文件、两层物化、覆盖检查 2155695 及源数据一致性检查 2155699 与取证时一致。原报告确认的 53 条和三次单证券复核各 1 条均为新增登记。独立只读查回全部 56 个编号，均为第 1 版零成交，原报告摘要与冻结引用通过校验。三条复核对应的事实编号如下。
+
+| 基金代码 | 事实编号 |
+| --- | --- |
+| 160143.SZ | `02401075-5d4c-5c0c-ae8c-d212cad28053` |
+| 160926.SZ | `4dd92fdd-0b5b-5098-9b8e-508231563451` |
+| 166027.SZ | `8bcd4439-3e90-5f6f-8c56-217c23e0daa0` |
+
+首次执行计划预览漏传 `mode`，查询被拒绝，未发起运行。补齐 `mode=default` 后预览仅含指定检查。[覆盖检查运行](http://127.0.0.1:3000/runs/bb1dcc93-de8c-478e-977d-20c109f5eb6c) 成功，1 步、0 次物化。新检查 2156167 通过，引用的 56 个编号、版本和结论逐一与登记一致。2,134 只扣除 56 只零成交后，基金日线 Raw 和 ETF 日线 Silver 各应有、实有 2,078 只，确认缺少、待核实均为 0。名单外分别为 113 和 0 只。原物化 9095923、9095968、源数据一致性检查 2155699 及四份文件身份均未改变。
+
+刷新前两行仍引用 2155695，未见在途刷新。按清单提交[单日日报增量刷新](http://127.0.0.1:3000/runs/b1ac0600-8215-45ec-a90c-17922f7cfbf9)，北京时间 07:03:59 生成新日报。与[刷新前日报](http://127.0.0.1:3000/runs/d1c12ec5-96db-4084-bdeb-249d4759219c)逐行对照，179 行中只有基金日线 Raw 和 ETF 日线 Silver 两行发生变化，均已引用 2156167 和 56 条零成交证据，齐备状态从待核实转为完整。全部更新状态保持原值。齐备 150 项增至 152 项，待核实 14 项减至 12 项，确认缺口仍为 0 项，不适用仍为 15 项。
