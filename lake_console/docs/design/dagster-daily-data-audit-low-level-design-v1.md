@@ -1,6 +1,6 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
-> 2026-12-19 [第 25 节](#major-index-reuse-lld)记录主要指数原始分钟线复用的核验规则。[隔离和只读验收](#major-index-reuse-acceptance)已通过，正式重载和 12 月 18 日的三项刷新待完成。
+> 2026-12-19 [第 25 节](#major-index-reuse-lld)记录主要指数原始分钟线复用的核验规则。已完成[隔离和只读验收](#major-index-reuse-acceptance)及[正式日报刷新](#major-index-reuse-result)。12 月 18 日五档原始分钟线均已更新、齐备。
 
 > 2026-12-14 [东方财富板块成分日更复查的日报字段及验收见第 24 节](#dc-member-review-audit-lld)，已完成[日报与数据中心隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。切换日未配置，尚未正式启用。
 
@@ -1366,10 +1366,28 @@ DG 汇总以一天和目录生成的明确键范围批读已有记录，最多�
 
 ### 25.4 正式刷新范围和操作
 
-正式 DG 上次重载为北京时间 2026-12-19 17:37:54，早于本次改动。执行前确认管理员已重载且工作区 `orchestrator` 已加载，校对最新成功日报与在途运行。只读预查的 12 月 18 日日报共 179 项，与当天有效清单完全一致。三项均待确认，按当前配置展开依赖后仍为三项。若已恢复则无需重复提交。
+开发前正式 DG 的重载时间为北京时间 2026-12-19 17:37:54，早于本次改动。执行前确认管理员已重载且工作区 `orchestrator` 已加载，校对最新成功日报与在途运行。只读预查的 12 月 18 日日报共 179 项，与当天有效清单完全一致。三项均待确认，按当前配置展开依赖后仍为三项。若已恢复则无需重复提交。
 
 在 `/Users/congming/github/goldenshare/lake_console/orchestrator` 通过已运行的本机 DG 提交一份增量日报。服务目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。只读当天已有报告、交易日历、所选三项对应的物化、运行、检查、回执和正式文件，沿用原日报对股票复权因子和东方财富板块成分复查栏的取证。只追加日报运行、业务日期标签与输出事件。数据中心将读取最新的成功日报，汇总数、生成时间和复查栏随原入口更新。失败或响应丢失时先按业务日期核对在途和成功记录，保留原报告。确认无成功或在途运行后再按同范围处理。不得直接更新历史事件。
 
 ```bash
 curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshMajorIndexReport($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["raw_major_index_mins_1m","raw_major_index_mins_5m","raw_major_index_mins_15m"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
 ```
+
+<a id="major-index-reuse-result"></a>
+
+### 25.5 正式日报刷新与验收（2026-12-19）
+
+北京时间 21:24:31，正式 DG 已加载本次修复（代码提交 `890b04d04`）。确认第 25.1 节的三份正式文件、回执及最新检查仍然匹配，没有相关在途任务。按第 25.4 节仅提交一次，[新日报](http://127.0.0.1:3000/runs/11c98df4-2582-4338-bc40-71437fb584e3)于 21:26:45 成功。[原日报](http://127.0.0.1:3000/runs/359d3323-8f8c-4fb4-83bc-c0acdfeed8c1)仍可读，内容未变。该命令已执行，无需重放。
+
+| 主要指数原始分钟线 | 行数 | 本次物化编号 | 对应检查编号 | 刷新前 → 刷新后 |
+| --- | ---: | ---: | ---: | --- |
+| 1 分钟 | 2,410 | 9099812 | 2155932 | 待确认 → 齐备 |
+| 5 分钟 | 490 | 9099820 | 2155934 | 待确认 → 齐备 |
+| 15 分钟 | 170 | 9099808 | 2155931 | 待确认 → 齐备 |
+| 30 分钟 | 90 | 9099816 | 2155933 | 齐备 → 齐备 |
+| 60 分钟 | 50 | 9099824 | 2155935 | 齐备 → 齐备 |
+
+三项恢复的版本与首次交付日报中的完整版本记录相同，检查指向复用时的物化。按资产键比对 179 项，只有这三行变化，其余 176 行逐字段一致，所有行的更新状态及检查时间保持原值。两份复查栏仅观察时间变化。三份行情文件的 SHA-256、大小和修改时间均未变，本次日报运行没有物化或检查执行事件。
+
+按数据中心 `DataAuditReader.read` 的查询条件及事件读取范围从 DG 读回同一份日报。齐备从 142 项增至 145 项，待确认从 22 项降至 19 项，有缺口仍为 0 项，不适用仍为 15 项。此次验证覆盖历史复用记录的正式日报读取。新运行写入复用元数据已在隔离环境验证，留待下次实际复用时观察。

@@ -1,6 +1,6 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
-> 2026-12-19 [第 15 节](#major-index-reuse-plan)修正主要指数原始分钟线复用后日报显示待确认的问题。[隔离测试和 12 月 18 日只读复算见 LLD 第 25.3 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-acceptance)。
+> 2026-12-19 [第 15 节](#major-index-reuse-plan)修正主要指数原始分钟线复用后日报显示待确认的问题。12 月 18 日正式日报的 1、5、15 分钟已恢复齐备，其余 176 项未变。[正式验收见 LLD 第 25.5 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-result)。
 
 > 2026-12-14 [东方财富板块成分日更复查的日报展示见第 14 节](#dc-member-review-audit-plan)，已完成[日报与数据中心隔离验收](dagster-daily-data-audit-low-level-design-v1.md#dc-member-audit-acceptance)。切换日未配置，尚未正式启用。
 

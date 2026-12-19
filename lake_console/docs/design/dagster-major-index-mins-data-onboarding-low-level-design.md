@@ -1,6 +1,6 @@
 # Dagster 主要指数历史分钟线接入 LLD
 
-> 2026-12-19 [第 37 节](#raw-mins-reuse-lld)新增复用时核对原发布回执和正式文件的规则，已完成隔离验证。[日报复算与刷新边界见日报 LLD 第 25 节](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-lld)。
+> 2026-12-19 [第 37 节](#raw-mins-reuse-lld)新增复用时核对原发布回执和正式文件的规则。正式 DG 已重载，[12 月 18 日日报已验证五档齐备](dagster-daily-data-audit-low-level-design-v1.md#major-index-reuse-result)。新运行记录中新增的复用元数据仍待实际复用时观察。
 
 > 2026-12-19 [第 36 节](#major-mins-retry-lld)的日更恢复已在正式 DG 重载，[第 36.6 节](#major-mins-reload)确认数据齐备时没有重复提交，真实缺口下的自动恢复待验证。第 36 节取代第 33 节中仅准单频率重试、重试只查收盘记录的限制。原始行情写入仍按第 34 节处理。隔离验收范围及全局检查遗留问题见[第 36.5 节](#major-mins-retry-results)。
 
