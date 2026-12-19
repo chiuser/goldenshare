@@ -1,5 +1,7 @@
 # 股票详情单日个股资金统计详细设计 v1
 
+**2026-12-20 生产验收通过。** 管理员已确认田野详情页的日 K 和右栏个股资金统计均正常显示。[生产验收记录](#stock-flow-prod-acceptance)
+
 2026-12-20。对应[已确认方案](stock-detail-money-flow-plan-v1.md)及[股票详情需求](stock-detail-benchmark-requirement-v1.md)。交付范围为右栏四档、圆环、净流入和独立查询。历史 M2 的初始化与日 K 查询范围不变。
 
 ## 1. 入口和影响面
@@ -71,7 +73,7 @@ CodeGraph 的 explore、callers、callees、impact 及全文检查定位到 Stoc
 
 ## 7. 开发后验收记录
 
-2026-12-20，单日个股资金统计通过开发环境验收。未部署。未修改 DG、生产数据库或其他资金数据集。未增加工程规则。新增独立 GET，未改变股票初始化、日 K、分钟线或自选股的接口。
+2026-12-20，单日个股资金统计通过开发环境验收。该阶段尚未部署，未修改 DG、生产数据库或其他资金数据集。未增加工程规则。新增独立 GET，未改变股票初始化、日 K、分钟线或自选股的接口。
 
 ### 7.1 业务决定与实测
 
@@ -103,9 +105,24 @@ CodeGraph 的 explore、callers、callees、impact 及全文检查定位到 Stoc
 
 ## 8. 生产发布和验收设计
 
-发布前只读审计。生产 dev-interface 当前为 `c6b684b8c`，工作区干净，GitHub 与 Gitee 为 `4d120156c`，本次功能提交的父版本为 `564b292d4`。生产到父版本共 21 个提交，其中 12 个尚未推送。除本次功能，快进会带入主要 ETF 历史趋势、资金集中程度、区间排行、放量成本估算、份额净增加日筛选及 DG 等已提交改动。未变更部署脚本、unit、技术指标包或数据库迁移。发布前已核对九项服务及启动入口，均为 active、enabled，Web 两个健康接口返回 200，未登录的初始化请求返回 401。
+首次发布前只读审计。生产 dev-interface 当时为 `c6b684b8c`，工作区干净，GitHub 与 Gitee 为 `4d120156c`，本次功能提交的父版本为 `564b292d4`。生产到父版本共 21 个提交，其中 12 个尚未推送。除本次功能，快进会带入主要 ETF 历史趋势、资金集中程度、区间排行、放量成本估算、份额净增加日筛选及 DG 等已提交改动。未变更部署脚本、unit、技术指标包或数据库迁移。发布前已核对九项服务及启动入口，均为 active、enabled，Web 两个健康接口返回 200，未登录的初始化请求返回 401。
 
 1. 对本次提交执行 `bash scripts/release-preflight.sh`，复用第 7 节业务回归，检查既有 ETF 改动。仅在合并发布范围获准、远端工作区干净且能快进时推送 dev-interface，核实 GitHub 和 Gitee 均指向本次提交。部署前再次检查生产 SHA、分支、工作区与镜像目标，任何漂移都先核对。
 2. 由 goldenshare 用户在生产仓库执行 `RUN_FRONTEND_BUILD=0 RUN_WEALTH_BUILD=1 bash scripts/deploy-systemd.sh dev-interface --platform-only --skip-migration --skip-seed-default-source --skip-seed-moneyflow-multi-source --skip-sync-units --skip-realtime`。依据[入口](../../../../scripts/deploy-systemd.sh)及[分层脚本](../../../../scripts/deploy-layered-systemd.sh)，按已提交源码核验和按需安装技术指标包、安装主工程、在 wealth 执行 npm ci 和构建，执行 daemon-reload，仅重启 Web。跳过运营前端、迁移、两类初始化、unit 同步和其他服务重启。脚本的任务状态协调未传 `--apply`，按 [CLI](../../../../src/cli.py#L817)只预览。禁止改远程受管文件或重载 DG。
 3. 正常执行一次发布。核对实际 SHA、服务进程、日志和双健康、登录保护、页面资源及资金显示。以第 7 节的 2026-12-17 样本逐股点查，一次完整对照最多四个单股单日查询，页面自身初始化及主图仍按原请求执行。记录实际使用的登录方式和覆盖范围，未登录 401 不作为正常金额验收。核对无权访问时不泄露金额。线上操作不进行同步、补录或全量读取。
 4. 安装、构建和健康检查耗时以实际执行为准。失败或中断立即核对实际提交、已完成步骤、产物和进程，保留现场。继续或回退遵守[发布流程第 6 节](../../../../docs/release/release-process-v1.md)，不自动重复发布、不重置仓库。需要重跑时按完整安装检查、构建、Web 重启及上述验收重新计入开销，现有脚本不提供固定旧版本的原子回滚。
+
+<a id="stock-flow-prod-acceptance"></a>
+## 9. 生产验收记录（2026-12-20）
+
+管理员首次部署资金统计版本 `77762a64a` 后，田野的资金接口返回 200，但日 K 预热读到了上市前行情，日 K 接口返回 500，详情页无法正常展示。生产随后发布[日 K 上市日修复 `24043b14e`](../../../../docs/architecture/technical-indicator-read-optimization-low-level-design-v1.md#prod-stock-listing-acceptance)，沿用已部署的财富前端。
+
+管理员在已登录的浏览器中打开[田野（920023.BJ）2026-12-17 详情页](https://wealthworld.com.cn/wealth/market/stock/920023.BJ?tradeDate=2026-12-17)，确认日 K 和右栏资金统计均正常显示。下表为此次访问的 Web 服务日志，耗时只计服务端处理时间。
+
+| 北京时间 | 请求 | HTTP 状态 | 耗时（毫秒） |
+| --- | --- | ---: | ---: |
+| 07:08:05 | 页面初始化 `page-init` | 200 | 42.18 |
+| 07:08:05 | 单日个股资金统计 `money-flow` | 200 | 51.48 |
+| 07:08:06 | 前复权日 K `kline`，请求 500 根 | 200 | 1,067.97 |
+
+只读核对生产库普通个股资金流向 `core_serving.equity_moneyflow` 的同股同日记录，源净流入为 0.00 万元，特大单、大单、中单、小单净额依次为 0.00、+195.14、−299.56、+41.84 万元，与 §7.1 一致。净流入直接取源值，四档分别按买入减卖出计算。未登录访问资金统计和日 K 接口均返回 401。
