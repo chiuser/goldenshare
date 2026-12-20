@@ -1,5 +1,7 @@
 # 财势探查｜主要ETF成交额异动监测低层设计 v1
 
+**2026-12-20，盘后 16 只与历史日期联动方案已确认。** 新设计见[§14](#etf-minute-review-lld)，旧版实施与验收记录保留。
+
 2026-12-06。[产品设计](./major-etf-minute-volume-product-design-v1.md)和[桌面画稿](https://www.figma.com/design/pt8AQb62GbwTLFouymqC5n?node-id=2-1103)定义用户可见行为。本机 DG 盘后接口经管理员验收后，已接入 ETF 动态页。真实数据对账和实页验证分别见第 12、13 节。
 
 ## 1. 目标、代码现状与落点
@@ -232,3 +234,29 @@
 - 12 月 2 日 14:53 的提示框显示合计 6.46 亿元和 1.54 倍。明细依次为 `510310.SH` 易方达沪深300ETF 2.91 亿元、`159915.SZ` 易方达创业板ETF 1.63 亿元、`512100.SH` 南方中证1000ETF 0.24 亿元。后两行带「近 3 分钟放量」，金额均来自该点的单分钟金额。
 - 单次页面打开中，ETF 动态、主要 ETF 日线监测、主要 ETF 分钟成交额分别发一次 GET，三次均为 200。切图例及移动点位未见新增业务请求，浏览器控制台无错误或警告。
 - TypeScript 类型检查、`local-dg` 构建通过。分钟图、ETF 动态、主要 ETF 日线监测和公共请求客户端共 55 项测试通过。空态、待齐、无基准、503 重试、响应体超时、退出取消和跨 20:00 保持当前画面由隔离测试覆盖。
+
+<a id="etf-minute-review-lld"></a>
+
+## 14. 按复盘日读取 16 只 ETF 的分钟异动
+
+2026-12-20。[分钟产品设计 §8](./major-etf-minute-volume-product-design-v1.md#etf-minute-review-plan)和[复盘 LLD §19](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)共同定义本轮交付，含阶段、编码门禁矩阵和实测样本。原 §1–13 中的 14 只、6 组和旧耗时只用于说明已验收版本。时间格、金额单位、阈值与缺数处理沿用 §2–4。
+
+### 14.1 日期、来源和接口
+
+- `src/biz/api/wealth/market/major_etf_minute_volume.py` 的 `GET /api/v1/wealth/market/major-etf-monitor/minute-volume` 增加可选 `tradeDate=YYYY-MM-DD`。保留 `_include_local_etf_activity` 的本地注册条件、鉴权、no-store、现有分钟响应结构和错误处理。所有调用都使用 16 只。仅改变名单、基准成分和按日查询能力。
+- 省略日期时，`query_major_etf_minute_volume` 沿用 `MarketPageContextQuery.resolve_local_context` 的北京时间 20:00 规则。显式 D 时，直接按本地 SSE 开市日历 `recent_open_rows(bound=D, limit=25, include_bound=True)` 升序取日期。复用上方选中的日期，按复盘 LLD §19.1 校验，不对历史 D 再执行一次 20:00 切日。有效 D 的 `targetTradeDate` 必须等于 D，`days` 取最后五个开市日。缺任一天不从更早日期补位。
+- 保留 `EtfMinuteVolumeLakeReader.minute_files`、`query_minutes`、`names`。只读正式 DG 交易日历、ETF 一分钟行情与现有 ETF 基础信息快照引用。按本窗口最后有点位的交易日读取对应基础信息。名称不可读沿用原代码展示和日志规则。读源失败或超时沿用 503 和 `MAJOR_ETF_MINUTE_VOLUME_SOURCE_UNAVAILABLE`。缺分钟时保留 `partial/missing`，全空时仍说明目标日期和缺数，不回退最新。
+
+### 14.2 名单与计算
+
+- 用 `load_major_etf_daily_watchlist()` 取固定 16 只。与日线申赎共用从 `load_realtime_etf_watchlist().index_groups` 读取的静态七组映射，保证每只恰属一组且并集与日线名单一致。移除盘后查询自己的六组常量。全窗口含基准日统一包括 510180.SH 和 588080.SH，不按实时启用日期切换。保留实时历史版本需要的旧名单文件和加载行为。无新增配置、采集、任务、物化、写湖或生产读取。
+- 现有 `major_etf_minute_volume_sql.py` 用对象序号区分单只、指数组和组合。改用名单数量 N 和组数 G 派生编号，单只 1 至 N，分组 N+1 至 N+G，总量 N+G+1。本轮为 1–16、17–23、24。逐项覆盖 `minute_sums`、`limits`、`signals`、`point_inputs`、`point_summary`、`classified`、`points` 中的归类、合计、阈值、组命中数、单只排除计数与贡献列表。原编号 15、16 已是单只，20 是组号或历史天数，不能全局替换。按 SQL 参数传值，保留既有文件日期与文件名绑定。
+- 每个展示日独立取其前 20 个开市日，不含当日。先在每个交易日的同一分钟合计 16 只金额（元），再对 20 个合计数取中位数。缺成员不出合计，分母不齐或为零不出倍数，仍可展示独立可算的单只明细。只有 16 只都能确定未单独放量，且组合满足异动条件时，才展示成交额贡献明细。原 §3.2 倍数、分位、滚动三分钟、午休和收盘处理均不变，按新成分重算基准及分位值。
+- `majorEtfMinuteVolumeApi.ts`、`useMajorEtfMinuteVolume`、`MajorEtfMinuteVolumePanel` 接收 D 或空，`MajorEtfMinuteVolumePlot` 和 `MajorEtfMinuteVolumeTooltip` 复用原分钟读数与高亮。标题、名单、提示框及基准说明统一按返回的 `instruments` 名单显示。七组数量复用日线指数汇总，日线不可用时不影响分钟图及 16 只名单。峰值仅在可计算倍数中选取，同值取最早分钟，无有效值不标峰。回最新或换 D 清理旧图例和悬停，日期未变的图内操作不触发取数。保留原有任意分钟读数，新增标签不遮挡首尾点，使用项目颜色 token。
+
+### 14.3 预算和验收
+
+- 单次只读最近 5 日与最早展示日之前 20 日的并集，至多 25 个分钟分区，完整时 25 × 16 × 241 = 96,400 条目标 ETF 分钟记录。输出最多 5 × 241 = 1,205 个组合点和所需明细。不传全年分钟数据。切换复盘日只请求这一条接口，不请求日线、份额、成本或独立复盘接口。沿用前后端各 5 秒请求时限，覆盖名称读取和返回处理，分别记录实测值。中断、手动重试和最终对账见[复盘 LLD §19.4](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)。
+- 预检的三个 25 日窗口分别核到 96,400 条按代码和分钟去重的记录。逐日每分钟均有 16 个代码，频率为 1min，金额非负且有限。样本重叠不代表不同的独立数据量。预检只证明选定窗口的原始覆盖和指定点复算，尚未验证现有路由的日期参数、历史名称引用和页面。
+- 在 `tests/web/test_wealth_market_major_etf_minute_volume_api.py` 验证无参 19:59 与 20:00、显式复盘日、节假日和跨年、五个展示日各自前 20 日、前后日期隔离、某只缺一分钟、基准为零、单只和贡献分支、某组缺值、两个新增标的独立命中、滚动标记。反例必须能识别漏掉新增 ETF、按启用日回退 14 只、将组号当单只、用最新一日基准套五天。
+- `MajorEtfMinuteVolume.test.tsx` 和跨面板测试断言请求参数、日期切换、局部重试、取消、迟到响应、峰值、名单和缺口。用真实本地路由和桌面浏览器复核三个样本的日期、曲线和金额，核对 2026-12-18 13:50 的 16 只合计约 10.04 亿元、约 7.34 倍及两只新增标的明细。重新核对 2025-12-18 的五天均早于实时扩围日期，仍为 16 只。
