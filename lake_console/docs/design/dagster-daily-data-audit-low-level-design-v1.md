@@ -1,6 +1,6 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
-> 2026-12-20 [第 28 节](#news-daily-coverage)已完成三份新闻的修复和[隔离、只读验收](#news-daily-acceptance)。12 月 18 日的三条旧检查仍待另行授权补证。
+> 2026-12-20 [第 28 节](#news-daily-coverage)已完成三份新闻的[隔离、只读验收](#news-daily-acceptance)和[12 月 18 日正式补登、刷新与验收](#news-daily-result)。
 
 > 2026-12-20 [第 27 节](#dc-board-dependent-lld)已完成东方财富板块下游齐备判断与标准集版本的[隔离验收](#dc-board-dependent-acceptance)和[12 月 18 日正式日报验收](#dc-board-dependent-result)。
 
@@ -1570,3 +1570,41 @@ curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/js
 - 隔离实例对原发布追加检查后，变更查询检出三项，增量核算三项齐备，原发布编号均不变。另发相同内容而无新检查的新闻快讯后，只有该项恢复待确认。另有 12 项日报、提醒与静态回归通过。资产治理套件误用普通 pytest 和随后临时设置导入路径的两次启动均作废，按仓库专用隔离启动器重跑 8 + 4 = 12 项通过。合计 60 + 12 + 12 = 84 项，未重复计算子用例。Ruff 全项目致命错误及改动文件默认规则通过。
 - 正式记录只读核对了三次成功运行和原文件摘要，三个同名无任务编号检查位置均空闲。新闻联播原检查事件 9098071 通过且路径正确，缺少发布编号。两份滚动新闻所有来源回执均在，无拒绝记录。新闻通讯的 57 份交付记录中有 56 份涉及当天，44 次提交、12 次复用。新闻快讯的 49 份均提交当天文件。两条摘要链均连续，末次摘要和行数与上表一致。对应原运行分别止于次日 04:30 和 00:30。
 - 用原检查直接核算可识别三个文件版本，但均待确认。仅在内存中加入核对过的当日证据，三项均为已更新、齐备。若其余 176 行不变，齐备由 152 增至 155，待确认由 12 降至 9，确认缺口 0，不适用 15。此为推演。尚未重载本轮代码、写入正式检查或刷新日报，未验收正式页面或通知。
+
+### 28.4 12 月 18 日正式补登与刷新范围（已执行，勿重放）
+
+管理员已授权补登三条检查、刷新并验收。2026-12-20 18:55:45 本机 DG 的 `orchestrator` 位置已加载，晚于提交 `c479e7eab` 对应 Python 文件的最后修改时间。以[08:07 的成功日报](http://127.0.0.1:3000/runs/70926cb2-c58b-465b-85a5-1fc6321b49de)为当前对照。若有后续成功版本，先核对差异，以刷新前的最新成功日报为准。
+
+工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，目标 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，只使用本机原实例、现有三个检查名称和同一业务日。沿用第 28.2 节和本项目历史事件登记使用的 `AssetCheckEvaluation` 及 `report_runless_asset_event`。原历史入口要求整日历史发布，不能为已有检查只补采集证据，本次按已演练的方式直接追加检查。临时程序只服务这次授权，不注册入口，完成后删除。
+
+- 只读预演批量取 3 份原发布和对应检查（两次索引查询），另查三个位置、原检查及历史失败统计。每次写前、读回均按同日三个目标批量重查，不翻查其他分区历史。复核三个生产运行、原文件摘要、日期、行键和第 28.1 节数量，新闻联播核对一次交付回执，滚动新闻核实 954 份来源和 106 份交付回执。按可证实的当日零点至各自回看结束时间登记。新闻通讯首窗失败要核实该窗全部来源是否已返回和是否含当天稿件。若采集或交付不全就停下。
+- 正式写入上限为一次一条、再一次两条。按第 28.2 节复用预演结果，并重查原发布、原检查、文件摘要和占用情况。中断后先只读核对，已登记且完全匹配的项目跳过。正式文件写入 0 份。补登后原有刷新传感器可能识别到新检查。先查最新成功日报和在途运行，若已完成则复用，未完成且无在途时仅提交一次以下增量请求。正式汇总读取原报告、日历、三项发布和检查及原有的股票复权因子、东方财富板块成分复查信息。只新增日报运行及输出，现有通知程序仍可处理候选。未获响应先查运行，不盲重发。
+- 正式验收核对三条新检查、原发布编号、三份摘要、实际行数和日报两列，对比其他 176 行、两处复查、板块标准集、汇总数和数据中心读取结果。仅在输入发生变化时重新核验受影响范围。禁止采集、写文件、补发物化、重跑资产、修改调度或删除原记录。
+
+以下命令仅供追溯本轮执行，按阶段核准结果后依次执行，临时程序撤除后不可重放。
+
+```bash
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_1218_news.bbT1S5e8 .venv/bin/python3 -B /private/tmp/dg_1218_news.bbT1S5e8/preview.py
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_1218_news.bbT1S5e8 .venv/bin/python3 -B /private/tmp/dg_1218_news.bbT1S5e8/register.py cctv
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_1218_news.bbT1S5e8 .venv/bin/python3 -B /private/tmp/dg_1218_news.bbT1S5e8/verify.py cctv
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_1218_news.bbT1S5e8 .venv/bin/python3 -B /private/tmp/dg_1218_news.bbT1S5e8/register.py rolling
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_1218_news.bbT1S5e8 .venv/bin/python3 -B /private/tmp/dg_1218_news.bbT1S5e8/verify.py all
+curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshNews($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["silver_cctv_news","silver_major_news","silver_news"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
+```
+
+<a id="news-daily-result"></a>
+### 28.5 12 月 18 日正式补登和日报验收（2026-12-20）
+
+只读预演确认三份正式文件的日期、键、行数和摘要符合第 28.1 节，三次原运行均成功。目标原检查均通过，三个追加位置原本空闲，缺发布 0 份，需补检查 3 条。新闻通讯在 12 月 18 日 00:30 的[首次运行](http://127.0.0.1:3000/runs/0a700342-a527-4dcf-b088-98e0d1cf5f46)中，九个来源都已响应，仅观察到 12 月 17 日稿件。检查 2155435 因尚无 18 日文件失败，原记录保留。其后 56 个窗口中 44 次提交、12 次复用。新闻快讯 49 个窗口均完成提交。两项逐窗核对了来源回执、日期和交付摘要，末次均与正式发布一致。
+
+首次登记尝试遇到在途作业，在任何写入前退出。只读确认三处仍为空且 19 点例行新闻调度均已结束，随后先登记新闻联播文字稿并独立读回，再登记两项滚动新闻。再次以只读连接核对全部三条检查的分区、运行目标、原发布时间、原发布编号和采集证据。当天未新增物化，未重采或修改新闻文件。
+
+| 数据集 | 原发布 | 追加检查 | 事件编号 | 实有行数 | 齐备依据 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 新闻联播文字稿 | 9098070 | 2156246 | 9104934 | 16 | 16 条有效稿件已提交，检查通过并绑定 |
+| 新闻通讯 | 9099121 | 2156247 | 9104935 | 1,814 | 9 个来源，513 份回执，至次日 04:30 |
+| 新闻快讯 | 9098468 | 2156248 | 9104936 | 5,827 | 9 个来源，441 份回执，至次日 00:30 |
+
+北京时间 19:01:44 生成[正式日报](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)，本次只提交一次，运行成功且仅有一份汇总输出，无资产物化或检查事件。对照[刷新前日报](http://127.0.0.1:3000/runs/70926cb2-c58b-465b-85a5-1fc6321b49de)，三行仅版本、齐备结论及观察时间变化，其他 176 行逐字段不变。全部 179 行顺序和更新列不变，已更新 162、无需更新 15、未到期 2。板块标准集版本不变。股票复权因子与东方财富板块成分复查栏仅观察时间变化。
+
+通过数据中心 `DataAuditReader.read` 读回的最新成功版本为本次运行，状态 `ready`，179 行及汇总与正式输出一致。按 `DataAuditPage.tsx` 的分类，齐备 155 项、待系统核验 8 项、待人工确认 1 项、确认缺口 0 项、不适用 15 项。未核验浏览器登录页面或通知投递。

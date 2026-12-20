@@ -1,6 +1,6 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
-> 2026-12-20 [第 18 节](#news-daily-coverage)已完成三份新闻的修复和[隔离、只读验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-acceptance)。12 月 18 日正式日报尚未补充检查和刷新。
+> 2026-12-20 [第 18 节](#news-daily-coverage)已完成三份新闻的[正式补登和日报验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-result)。12 月 18 日三项已更新、齐备，其余 176 行不变。
 
 > 2026-12-20 [第 17 节](#dc-board-dependent-plan)已完成东方财富板块下游齐备判断及标准集版本的[正式日报验收](dagster-daily-data-audit-low-level-design-v1.md#dc-board-dependent-result)。12 月 18 日四项恢复齐备，其余 175 行不变。
 
@@ -369,3 +369,5 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 - 不改下载、清洗、去重、分区、调度、正式文件或检查的阻断口径。验收覆盖日内未完成、跨日完成、来源零行、重试、错版及旧报告。实施、成本与正式操作边界见[日报 LLD](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。
 
 **旧日报复核。** 对 12 月 18 日先做只读核验，在隔离实例演练按原发布补充检查和增量刷新。正式执行前须单独授权。只补可核实的三项检查，不重采、不重发日文件，不替换原发布。
+
+**执行结果。** 管理员重载并授权后，原发布分别补充检查 2156246、2156247、2156248。按三项增量刷新一次，[正式日报](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)和数据中心均已读回，齐备从 152 增至 155，待确认从 12 降至 9，确认缺口 0，不适用 15。详见 [LLD 第 28.5 节](dagster-daily-data-audit-low-level-design-v1.md#news-daily-result)。
