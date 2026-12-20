@@ -395,7 +395,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 | `silver_moneyflow_ind_dc` | **相对交付**：以当日 Raw 为输入按业务键和全部投影字段双向对账。 | 只能证明标准化没有丢失 Raw 的内容；要另有 Raw 同版覆盖证据。 | [依据](../../orchestrator/src/orchestrator/defs/checks/moneyflow_daily.py#L80) |
 | `silver_moneyflow_ind_ths` | **相对交付**：以当日 Raw 为输入按业务键和全部投影字段双向对账。 | 只能证明标准化没有丢失 Raw 的内容；要另有 Raw 同版覆盖证据。 | [依据](../../orchestrator/src/orchestrator/defs/checks/moneyflow_daily.py#L80) |
 | `silver_moneyflow_mkt_dc` | **相对交付**：以当日 Raw 为输入按业务键和全部投影字段双向对账。 | 只能证明标准化没有丢失 Raw 的内容；要另有 Raw 同版覆盖证据。 | [依据](../../orchestrator/src/orchestrator/defs/checks/moneyflow_daily.py#L80) |
-| `silver_moneyflow_ths` | **相对交付**：以当日 Raw 为输入按业务键和全部投影字段双向对账。 | 只能证明标准化没有丢失 Raw 的内容；要另有 Raw 同版覆盖证据。 | [依据](../../orchestrator/src/orchestrator/defs/checks/moneyflow_daily.py#L80) |
+| `silver_moneyflow_ths` | 核对同日 Raw 正式摘要，要求当次标准化按业务键和全部字段双向对账通过。 | 复用同版 Raw 的股票覆盖、八个资金流向字段结论及另外三列的源端空值提示。缺证据待确认。 | [依据](dagster-daily-data-audit-low-level-design-v1.md#ths-flow-audit) |
 | `raw_tushare_stk_factor_pro` | **相对交付**：内嵌发布检查绑定已通过文件审计的产物和指纹；日更生产过程中另有独立覆盖门禁及交付记录。 | 原生 check 通过不能脱离对应发布方式和覆盖记录独立宣称全量；历史与日更口径需分开。 | [依据](../../orchestrator/src/orchestrator/defs/assets/stk_factor_pro.py#L715) |
 | `gold_stk_mins_qfq_120m` | 当天实际来源频度的 Silver 已确认齐备，Gold 生产任务成功且该日文件已交付。 | 使用当日生产记录中的文件交付信息，避免重开股票年度文件。 | [输入频度](../../orchestrator/src/orchestrator/defs/run_contracts/cn_a_derived_minute_bars.py#L11) · [当日产出](../../orchestrator/src/orchestrator/defs/assets/stk_mins.py#L411) |
 | `gold_stk_mins_qfq_15m` | 当天实际来源频度的 Silver 已确认齐备，Gold 生产任务成功且该日文件已交付。 | 使用当日生产记录中的文件交付信息，避免重开股票年度文件。 | [输入频度](../../orchestrator/src/orchestrator/defs/run_contracts/cn_a_derived_minute_bars.py#L11) · [当日产出](../../orchestrator/src/orchestrator/defs/assets/stk_mins.py#L411) |
@@ -421,7 +421,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 | `raw_tushare_dc_daily` | **相对分类**：按同日 Raw 分类比行情键，复用已区分首次无报价、历史不可核实和过去有报价后缺失的证据。 | 只证明相对已绑定分类的范围，不能外推所有板块。 | [依据](../../orchestrator/src/orchestrator/defs/asset_guards/dc_board_relations.py#L64) |
 | `silver_dc_daily` | **相对分类**：按同日 Silver 分类比行情键，复用同版所记录的合法未报价和无法核实原因。 | 不能证明分类、源行情或板块成分全集。 | [依据](../../orchestrator/src/orchestrator/defs/asset_guards/dc_board_relations.py#L64) |
 | `raw_tushare_moneyflow_mkt_dc` | **合同范围**：当日大盘资金流向合同要求唯一一行；校验日期、键及数值后可判该汇总行齐备。 | 不证明个股资金流覆盖。 | [依据](../../orchestrator/src/orchestrator/defs/checks/moneyflow.py#L16) |
-| `raw_tushare_moneyflow_ths` | **本次冻结范围**：复用发布时按冻结名单已生成的缺失代码；合法允许少量缺项的门禁通过不是齐备。 | 使用当次名单及最终文件版本；历史未绑定时不复用。 | [依据](../../orchestrator/src/orchestrator/defs/io/moneyflow_ths_raw_merge.py#L96) |
+| `raw_tushare_moneyflow_ths` | 按当批沪深应有名单扣全天停牌，最终缺股或八个资金流向字段有空值即有缺口。 | 股票名称、涨跌幅、最新价按合并前源端逐列提示。缺名单或正式文件同版证据待确认。 | [依据](dagster-daily-data-audit-low-level-design-v1.md#ths-flow-audit) |
 | `gold_stock_daily_trend_channel_state` | **相对输入**：复用同链结果资产的输入覆盖检查验证该版状态，绑定前序状态、生命周期和当天输入。 | 仅状态合同绿灯不够；跨资产版本对不上不复用。 | [依据](../../orchestrator/src/orchestrator/defs/checks/stock_daily_trend_channel_checks.py#L118) |
 
 ### 5.2 日更轻量检查

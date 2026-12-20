@@ -1608,3 +1608,60 @@ curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/js
 北京时间 19:01:44 生成[正式日报](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)，本次只提交一次，运行成功且仅有一份汇总输出，无资产物化或检查事件。对照[刷新前日报](http://127.0.0.1:3000/runs/70926cb2-c58b-465b-85a5-1fc6321b49de)，三行仅版本、齐备结论及观察时间变化，其他 176 行逐字段不变。全部 179 行顺序和更新列不变，已更新 162、无需更新 15、未到期 2。板块标准集版本不变。股票复权因子与东方财富板块成分复查栏仅观察时间变化。
 
 通过数据中心 `DataAuditReader.read` 读回的最新成功版本为本次运行，状态 `ready`，179 行及汇总与正式输出一致。按 `DataAuditPage.tsx` 的分类，齐备 155 项、待系统核验 8 项、待人工确认 1 项、确认缺口 0 项、不适用 15 项。未核验浏览器登录页面或通知投递。
+
+<a id="ths-flow-audit"></a>
+## 29. 同花顺个股资金流向两层齐备和源端提示（2026-12-20）
+
+### 29.1 目标、证据和适用范围
+
+落实[方案第 19 节](dagster-daily-data-audit-wealth-data-center-plan-v1.md#ths-flow-audit)。仅适用于 `raw_tushare_moneyflow_ths` 和 `silver_moneyflow_ths`。第 14.4 节记录当时缺少的证据，不能用今天的股票名单推定历史。12 月 18 日原发布 9096838、9096866 各 5,218 行，原检查 2155767、2155768 通过。两轮规范化源文件与当日正式 Raw 摘要相同。Tushare 当日按代码核对确认 5,218 只股票的股票名称、涨跌幅和最新价均为空，原 `null_value_codes` 因此含 5,218 只，无法用它判断资金字段缺失。
+
+[源合同](../../orchestrator/src/orchestrator/tushare_download/contracts/moneyflow_ths.py)的交易日期和股票代码为业务键，其余 11 列可空。按管理员确认的用途，在 `run_contracts/moneyflow_daily.py` 区分两组，存储列、数值精度和可空合同保持不变。
+
+| 用途 | 字段 | 取数位置 |
+| --- | --- | --- |
+| 判断齐备 | 资金净流入 `net_amount`、5 日主力净额 `net_d5_amount`、今日大单、中单、小单净流入额 `buy_lg_amount`、`buy_md_amount`、`buy_sm_amount` 及各自占比 `buy_lg_amount_rate`、`buy_md_amount_rate`、`buy_sm_amount_rate` | 最终 Raw 中应有的股票，每列统计 NULL，另统计至少一列为空的股票数，同一只只计一次 |
+| 单独提示 | 股票名称 `name`、涨跌幅 `pct_change`、最新价 `latest` | 本次合并前已按适用范围保留的源行，包括合法返回的全天停牌行，逐列统计 NULL。旧文件能补回该值时仍提示本次源端为空 |
+
+### 29.2 生产与消费
+
+1. `source_readiness/moneyflow_ths.py` 已按交易日上市、退市生效日、人民币证券和沪深代码筛选，扣全天停牌。`io/moneyflow_daily_update.py` 复用本次实际加载的应有代码集合。允许的全天停牌行单列，范围外代码仍由原流程排除。原取数两轮一致、缺码达到 25 只停止、按键优先新非空值、文件检查和原子发布都不改。
+2. `io/moneyflow_ths_raw_merge.py` 在原缺股查询内统计源端三列。`io/moneyflow_daily_raw_writer.py` 的两轮文件包含范围外代码，只有两轮比较和最终合并限定了名单。因此统计时必须在原查询中用本次应有名单和全天停牌名单筛选第一轮源文件，范围外空值不提示。在原最终文件查询内核对名单，保留原 `missing_record_codes`、`null_value_codes`。新增 `moneyflow_ths_coverage`，记录应有数、应有代码按字典序以换行连接后 ASCII 的 SHA-256、实际保留的停牌数、八列空值数、受影响股票数、源端三列空值数。发布时绑定交易日和发布完成后的 `file_sha256`。下载摘要 `raw_sha256` 可能因合并不同，不用它代替正式文件摘要。由原资产的扩展元数据随发布写出，不改凭证和湖文件。
+3. `daily_data_audit/evidence.py` 按分区、物化编号和运行匹配检查。`daily_data_audit/summary.py` 与同目录 `moneyflow_ths.py` 核对 Raw 文件检查、同日同版证据和计数。应有实到数等于正式行数减实际保留的停牌行数，应与应有数减最终缺码数一致。实到数只计应有股票，缺股和字段为空分开报告。缺股样例沿用 `checks/daily_audit_coverage.py` 每类至多 10 只的规则。零和负值不计空。三列源端空值在原因中另起一句，只列有空值的列，不制造缺口。原有数据中心列表和详情读取相同原因，无需改接口或页面。
+4. Silver 沿用 `_moneyflow_source` 的同次标准化检查和输入版本核对。确认 Silver 正式版本存在、行数相符且输入摘要等于当日 Raw 正式摘要后，复用同一齐备或缺口结论、计数、提示并记录输入。未通过、证据不全或错版则待确认。两层任一变化，`jobs.py` 在原增量查询中同时取两层，不复用旧日报的齐备结论。其他资金流向不变。
+5. 历史发布没有该记录时，仅接受指向原物化的同名通过检查携带同一结构的证据。必须先核实原用名单可重建、源凭证、两层文件版本、缺码和全部可空字段原结果、标准化对账。历史检查须保留原分区、物化编号、运行、时间和阻断属性。无法证明、已有不同证据或检查位置被占用时不补登。日报不扫描湖或请求数据源。检查通过本身不能推断齐备。
+
+### 29.3 预算、失败和验收
+
+- 复用 `run_contracts/moneyflow.py` 单轮 20,000 行、同花顺单文件 4 MiB、单次更新 300 秒限制。两条既有聚合查询各扩展一次投影，无新增查询、连接、下载、文件遍历或任务。复用已排序应有代码，对每个代码参与一次摘要。合并后中断沿用原检查点，按候选或已发布匹配文件重算同一组聚合，仍用现有取消、超时、内存和文件校验。失败不生成通过证据，不更改重试策略。
+- 日报正常和重试均只取当日两份发布和对应两项检查。单独变更 Silver 时多取同一批中的一份 Raw 和一项检查。复用原日报运行，不加源请求或额外核验作业。历史演练只取目标日两层、同日保留的规范化源文件、当次股票生命周期和全天停牌发布依据及同日股票日线交叉计数。正式获准后最多补一项 Raw 检查、一次双项增量刷新，失败先回读已存在记录，只续未完成步骤。最终按两层证据和新旧各一份日报核对，无需重写正式数据。
+- 隔离样本覆盖源三列全空、旧值保留、八列逐一缺值、零负值、缺股、全天停牌可选、校验失败、错版、旧记录、续跑、首次和增量汇总。12 月 18 日只读对照应有 5,223 减全天停牌 5 等于 5,218 只，缺股和八列空值均为零，源端三列各空 5,218 条。无新证据时保留待确认，补证演练预期两项齐备且其余行不变。正式补登和刷新前另获授权。
+
+### 29.4 12 月 18 日只读核验和隔离验收
+
+**还原当批名单。** 股票生命周期 9094212 为 12 月 18 日下午版，当天停复牌 9094153、股票日线 9094469 均在资金流向 Raw 之前发布，相关检查通过，复核时仍是对应的最新发布。生命周期和股票日线文件属性与原发布一致。按原名单查询计数，沪深当日在市 5,223 只，全天停牌 5 只。与同日沪深有成交股票的代码双向差异为零，取已核对的当日 5,218 个代码重算名单摘要为 `a80e118c656bba4e9c41b6d9881520fc84634ffeab2c5c0742fd6f4f4934bebc`。这是本次复核结果，原发布没有记录这份摘要。
+
+**核对实物。** [原始层运行](http://127.0.0.1:3000/runs/95374a58-8ae5-4a76-a47f-e431f815c5ae)的两轮规范化源文件、下载回执、正式 Raw 以及[标准层运行](http://127.0.0.1:3000/runs/ba758aac-0b99-4a91-9e2d-825fcbd2ab80)记录的输入摘要对应同一份数据。两份正式文件均与原发布摘要匹配。交易日期转换后全部 13 列双向对账通过。重算缺股为空，含空值股票 5,218 只，与原两张代码表一致。资金净流入等八列逐列为零条空值，股票名称、涨跌幅、最新价各 5,218 条空值。未额外请求源端。
+
+**对照日报。** 原记录按新代码仍待确认。仅在内存中向原 Raw 检查附上本次证据，复用原 Silver 检查，与[正式日报](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)逐行比较，两层均为已更新、齐备，应有和实到各 5,218，缺少和多出均为零，分别列出三列源端提示。其余 177 行相同。演练结果为齐备 157、有缺口 0、待确认 7、不适用 15。正式日报仍为齐备 155、有缺口 0、待确认 9、不适用 15。
+
+**隔离验证。** `test_daily_data_audit_moneyflow_ths.py` 使用临时实例、本地测试文件和模拟源。通过实际两层日更、检查和日报，验证旧有非空值被保留、零和负数有效、全天停牌返回行不补缺股。Raw 换版后旧 Silver 转待确认，Silver 追上后两层再次齐备，源端空值消失时提示同步消失。另用旧发布结构补一项绑定原物化的阻断检查，确认两层交付检查继续通过。正式检查位置只读核实为空，执行前仍须复查版本和占用情况。
+
+**回归结果。** 修复前专项测试中 17 项失败，复现了齐备和缺口均显示待确认，以及发布缺逐列统计的问题。另用范围外股票全空的反例发现，直接统计下载文件会把股票名称空值从 1 条算成 2 条，并给涨跌幅和最新价各多算 1 条。按应有名单和全天停牌名单过滤后通过。12 月 18 日范围外代码为零，修正前后该日结果一致。
+
+最终隔离回归按测试编号去重共 675 项通过，其中日报 397 项、同花顺个股资金流向 278 项。两次批量回归分别通过 570 项、305 项，重合 201 项，另有 1 项完整流程。增强换版断言后的日报专项 28 项单独复跑通过，已包含在上述数量内。
+
+`test_moneyflow_ths_full_chain.py` 通过本机模拟源走原下载进程、两轮稳定性等待和 Silver 交接。首轮应有 3 只、实到 2 只，原门槛允许发布，两层均显示缺 1 只，并提示股票名称空 1 条。第二轮补齐后实到 3 只，两层均齐备。旧行的股票名称仍为空，本轮源数据无该空值，提示消失。原 SQL 次数断言仍通过，覆盖预检 2 次、两次 Raw 分别 62 和 66 次、两次 Silver 分别 40 和 44 次、两次读回各 2 次，合计 218 次。该计数仅涵盖测试观测的 DuckDB 语句。未触发正式任务、补登、重载或改写湖文件。
+
+### 29.5 12 月 18 日正式补登和增量刷新范围
+
+管理员授权补登 1 条 Raw 检查、刷新并验收。2026-12-20 19:58:07 本机 `orchestrator` 加载时间晚于本轮生产代码最后修改时间。工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，正式实例 `/Users/congming/.goldenshare/dagster_home`。按第 29.2 至 29.4 节重新核对原物化 9096838、9096866 及其检查、当次上游版本、名单、下载凭证、两份文件和最新成功日报。只对原 Raw 追加同名 `raw_tushare_moneyflow_ths_file_contract_check`，复用原检查元数据并追加重算的字段统计和名单证据。沿用已在隔离实例验证的 `report_runless_asset_event`，目标精确绑定原发布，保留阻断属性。原事件、湖文件和调度不改，不启动采集或重发物化。
+
+首次只读预演成功后才能登记。正式写入前复查版本、在途任务和检查位置。中断时先核对已写事实，已成功则只做读回及剩余动作，冲突时不覆盖。新检查可能被自动刷新识别，先查是否已刷新或在途，避免重复提交。仅当仍未刷新且无在途时按以下配置提交一次汇总，响应不明时先查运行。汇总保留原日历和两处复查读取，正常通知机制不变。验收需同时核对登记记录、原物化、两层交付状态、整份日报与数据中心读回结果，核对其余 177 行和两处复查内容。临时程序仅用于本次执行，清理后勿重放。
+
+```bash
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_ths_accept.UcpuhVMs .venv/bin/python3 -B /private/tmp/dg_ths_accept.UcpuhVMs/preview.py
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_ths_accept.UcpuhVMs .venv/bin/python3 -B /private/tmp/dg_ths_accept.UcpuhVMs/register.py
+DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_ths_accept.UcpuhVMs .venv/bin/python3 -B /private/tmp/dg_ths_accept.UcpuhVMs/verify.py
+curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshMoneyflow($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["raw_tushare_moneyflow_ths","silver_moneyflow_ths"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
+```

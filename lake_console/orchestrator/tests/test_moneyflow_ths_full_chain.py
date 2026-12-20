@@ -7,7 +7,7 @@ server are synthetic; collection uses the real worker and real stability wait.
 
 import json
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
@@ -19,6 +19,9 @@ import orchestrator.defs.assets.moneyflow_ths as assets
 import orchestrator.defs.checks.moneyflow_ths as checks
 import orchestrator.defs.io.moneyflow_candidates as candidates
 import orchestrator.defs.sensors.moneyflow_ths_sensor as sensors
+from orchestrator.defs.daily_data_audit.evidence import SHANGHAI, load_evidence
+from orchestrator.defs.daily_data_audit.registry import targets_for_day
+from orchestrator.defs.daily_data_audit.summary import make_summary
 from orchestrator.defs.paths import (
     raw_moneyflow_path,
     silver_moneyflow_path,
@@ -124,6 +127,9 @@ def test_http_precheck_raw_merge_and_native_silver(market, monkeypatch, ths_prob
         ("600000.SH", "新B", D(-1), D(12), D(250), D(-9), D(10), D(11), D(12), D(13), D(14), D(15)),
     ]
     silver = silver_moneyflow_path(lake, "moneyflow_ths", DAY)
+    day = date.fromisoformat(DAY)
+    targets = tuple(t for t in targets_for_day(day, {day: True})
+                    if t.asset_key in {"raw_tushare_moneyflow_ths", "silver_moneyflow_ths"})
     cycles = []
     started = perf_counter()
     with localhost_source(reply) as (url, received):
@@ -178,6 +184,18 @@ def test_http_precheck_raw_merge_and_native_silver(market, monkeypatch, ths_prob
                 silver_values = connection.execute("SELECT * FROM read_parquet($p,hive_partitioning=false) ORDER BY ts_code", {"p": str(silver)}).fetchall()
             assert raw_values == [("20261110", *r) for r in expected]
             assert silver_values == [(date(2026, 11, 10), *r) for r in expected]
+            # First publication is allowed despite the missing stock. The second retains
+            # 000001.SZ with a null name, but neither new source row has a null name.
+            now = datetime.now(SHANGHAI)
+            evidence = load_evidence(instance, targets, day, now)
+            report = make_summary(day, now, targets, evidence)
+            assert report["summary"]["gap" if cycle == 1 else "complete"] == 2
+            for row in report["rows"]:
+                coverage = row["completeness"]
+                assert coverage["expected_count"] == 3
+                assert coverage["actual_count"] == len(expected)
+                assert coverage["missing_count"] == len(missing)
+                assert ("股票名称 1 条" in coverage["reason"]["message"]) == (cycle == 1)
             cycles.append({"cycle": cycle, "source_rows": 2, "final_rows": len(expected), "missing_record_codes": missing, "null_value_codes": ["000001.SZ"], "receipt": str(receipt_path), "raw_run_id": raw_result.run_id, "silver_run_id": silver_result.run_id, "raw_sha256": digest, "silver_sha256": candidates.candidate_file_hash(silver), "run_key": run_request.run_key, "stability_gap_seconds": receipt["stability_gap_seconds"]})
     names = ("precheck", "raw1", "silver1", "readback1", "raw2", "silver2", "readback2", "callback")
     counts = {name: sum(p == name for p, _ in sql) for name in names}

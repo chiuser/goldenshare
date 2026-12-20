@@ -53,6 +53,7 @@ from orchestrator.defs.daily_data_audit.index_minute_audit import (
     SILVER_INPUTS,
     matching_index_minute_result,
 )
+from orchestrator.defs.daily_data_audit.moneyflow_ths import THS_ASSETS
 from orchestrator.defs.daily_data_audit.registry import (
     DC_CONCEPT_CLASSIFICATION,
     ETF_SHARE_SIZE,
@@ -266,6 +267,8 @@ def generate_data_audit_summary(
     targets = targets_for_day(day, calendar)
     active_keys = {target.asset_key for target in targets}
     changed = active_keys.intersection(config.changed_asset_keys) if previous else set()
+    if changed.intersection(THS_ASSETS):
+        changed.update(THS_ASSETS)
     if changed.intersection((limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET)):
         changed.update((limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET))
     if config.use_board_history and previous:

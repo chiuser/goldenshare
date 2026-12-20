@@ -5,6 +5,7 @@ import shutil
 import threading
 from contextlib import contextmanager
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 
@@ -44,6 +45,11 @@ env = definitions.env
 DAY = definitions.DAY
 FIELDS = definitions.MONEYFLOW_THS_FIELDS
 A, B, C = "000001.SZ", "600000.SH", "000002.SZ"
+# Doc 0348, excluding the two keys and three optional source notices.
+FLOW = (
+    "net_amount", "net_d5_amount", "buy_lg_amount", "buy_lg_amount_rate",
+    "buy_md_amount", "buy_md_amount_rate", "buy_sm_amount", "buy_sm_amount_rate",
+)
 
 
 def record(code, value="1", *, name="人工样本"):
@@ -89,7 +95,15 @@ def test_each_nullable_field_uses_new_non_null_and_preserves_old(tmp_path, field
         md = merge.moneyflow_ths_raw_metadata(connection, final, {A})
     value = read_rows(final, tmp_path)[0][FIELDS.index(field)]
     assert value == (expected if field == "name" or expected is None else Decimal(expected))
-    assert md == {"row_count": 1, "scope_row_counts": {"all": 1}, "missing_record_codes": [], "null_value_codes": [A] if expected is None else []}
+    assert md == {
+        "row_count": 1, "scope_row_counts": {"all": 1}, "missing_record_codes": [],
+        "null_value_codes": [A] if expected is None else [],
+        "moneyflow_ths_coverage": {
+            "expected_count": 1, "expected_sha256": sha256(b"000001.SZ").hexdigest(),
+            "suspended_count": 0, "flow_null_stock_count": int(field in FLOW and expected is None),
+            "flow_null_counts": {f: int(f == field and expected is None) for f in FLOW},
+        },
+    }
 
 
 @pytest.mark.parametrize("value", ["0", "-2"])
@@ -114,7 +128,14 @@ def test_unit_merge_keeps_absent_rows_and_lists_final_missing_only(tmp_path):
         merge.merge_moneyflow_ths_raw_candidate(connection, source, prior, final)
         md = merge.moneyflow_ths_raw_metadata(connection, final, {A, B, C, "000004.SZ"})
     assert [(r[1], r[5]) for r in read_rows(final, tmp_path)] == [(A, Decimal(100)), (C, Decimal(300)), (B, Decimal(250))]
-    assert md == {"row_count": 3, "scope_row_counts": {"all": 3}, "missing_record_codes": ["000004.SZ"], "null_value_codes": [A]}
+    assert md == {
+        "row_count": 3, "scope_row_counts": {"all": 3}, "missing_record_codes": ["000004.SZ"],
+        "null_value_codes": [A],
+        "moneyflow_ths_coverage": {
+            "expected_count": 4, "expected_sha256": sha256(b"000001.SZ\n000002.SZ\n000004.SZ\n600000.SH").hexdigest(),
+            "suspended_count": 0, "flow_null_stock_count": 0, "flow_null_counts": dict.fromkeys(FLOW, 0),
+        },
+    }
 
 
 def test_no_old_raw_and_existing_unpublished_candidate_are_idempotent(tmp_path):
@@ -277,10 +298,10 @@ def test_extra_suspended_row_does_not_reduce_missing_count(tmp_path, missing):
     raw = raw_file(tmp_path, "new", rows)
     with moneyflow_candidate_connection(tmp_path) as connection:
         if missing == 24:
-            merge.assert_moneyflow_ths_source_coverage(connection, raw, expected)
+            merge.assert_moneyflow_ths_source_coverage(connection, raw, expected, {"000099.SZ"})
         else:
             with pytest.raises(MoneyflowContractError, match="source_missing_codes") as error:
-                merge.assert_moneyflow_ths_source_coverage(connection, raw, expected)
+                merge.assert_moneyflow_ths_source_coverage(connection, raw, expected, {"000099.SZ"})
             assert error.value.retryable
 
 
@@ -288,7 +309,7 @@ def test_unknown_extra_code_is_ignored_before_publication(tmp_path):
     raw = raw_file(tmp_path, "new", [record(A), record("999999.SH")])
     final = tmp_path / "raw-merged.parquet"
     with moneyflow_candidate_connection(tmp_path) as connection:
-        merge.assert_moneyflow_ths_source_coverage(connection, raw, {A})
+        merge.assert_moneyflow_ths_source_coverage(connection, raw, {A}, set())
         merge.merge_moneyflow_ths_raw_candidate(connection, raw, tmp_path / "absent", final, allowed_codes={A})
     assert [r[1] for r in read_rows(final, tmp_path)] == [A]
 
@@ -315,6 +336,9 @@ def test_outside_range_changes_do_not_block_raw_silver_or_history(env, change):
     assert md["goldenshare/missing_record_codes"].value == []
     assert md["goldenshare/null_value_codes"].value == [A]
     assert receipt["raw_sha256"] != md["goldenshare/file_sha256"].value
+    coverage = md["goldenshare/moneyflow_ths_coverage"].value
+    assert coverage["source_null_counts"] == {"name": 1, "pct_change": 0, "latest": 0}
+    assert coverage["file_sha256"] == md["goldenshare/file_sha256"].value
     final = raw_moneyflow_path(env.lake, "moneyflow_ths", DAY)
     assert [(r[1], r[5]) for r in read_rows(final, env.staging)] == [(A, Decimal(100)), (C, Decimal(300)), (B, Decimal(200))]
     assert len(read_rows(receipt_path.parent / "raw.parquet", env.staging)) == 4
@@ -457,6 +481,8 @@ def test_capacity_twenty_thousand_and_union_overflow(tmp_path, record_property):
         merge.merge_moneyflow_ths_raw_candidate(connection, source, tmp_path / "absent", final, allowed_codes=expected)
         md = merge.moneyflow_ths_raw_metadata(connection, final, expected)
         assert md["row_count"] == 20000 and md["missing_record_codes"] == []
+        assert md["moneyflow_ths_coverage"]["flow_null_stock_count"] == 20000
+        assert md["moneyflow_ths_coverage"]["flow_null_counts"] == dict.fromkeys(FLOW, 20000)
         assert md["null_value_codes"] == [f"{i:06d}.SZ" for i in range(20000)]
         merged_overflow = tmp_path / "overflow.parquet"
         merge.merge_moneyflow_ths_raw_candidate(connection, source, old, merged_overflow)
@@ -491,6 +517,8 @@ def test_complete_merge_without_intent_resumes_without_rewriting_or_source(env, 
     monkeypatch.setattr(publication, "_checkpoint", original)
     result = update.update_daily_moneyflow_raw(**kwargs)
     assert len(env.source.calls) == 2 and Path(result["target"]).stat().st_ino == inode
+    assert result["moneyflow_ths_coverage"]["file_sha256"] == candidate_file_hash(Path(result["target"]))
+    assert result["moneyflow_ths_coverage"]["trade_date"] == DAY
 
 
 def test_failed_original_file_check_preserves_published_raw(env, monkeypatch):

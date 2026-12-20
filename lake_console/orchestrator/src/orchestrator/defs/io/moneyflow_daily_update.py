@@ -180,8 +180,8 @@ def update_daily_moneyflow_raw(
             candidate = raw
             if ths:
                 check_budget()
-                assert_moneyflow_ths_source_coverage(
-                    connection, raw, expected
+                source_null_counts = assert_moneyflow_ths_source_coverage(
+                    connection, raw, expected, suspended
                 )
                 check_budget()
                 candidate = directory / "raw-merged.parquet"
@@ -244,6 +244,11 @@ def update_daily_moneyflow_raw(
             )
             if ths:
                 check_budget()
+                final_metadata["moneyflow_ths_coverage"].update(
+                    trade_date=trade_date,
+                    file_sha256=state["published_sha256"],
+                    source_null_counts=source_null_counts,
+                )
         return {
             **receipt,
             **final_metadata,

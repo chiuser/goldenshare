@@ -21,6 +21,11 @@ from orchestrator.defs.daily_data_audit.evidence import (
     DeliveryEvidence,
     metadata,
 )
+from orchestrator.defs.daily_data_audit.moneyflow_ths import (
+    THS,
+    THS_ASSETS,
+    ths_stock_coverage,
+)
 from orchestrator.defs.daily_data_audit.registry import (
     DAILY_SNAPSHOTS,
     DC_CONCEPT_CLASSIFICATION,
@@ -213,8 +218,8 @@ def _minute_file_version(details: dict) -> str | None:
 
 
 def _published_version(key: str, details: dict, reused_revision=None) -> str | None:
-    if key in NEWS_DIGEST_FIELDS:
-        digest = details.get(NEWS_DIGEST_FIELDS[key])
+    if key in NEWS_DIGEST_FIELDS or key in THS_ASSETS:
+        digest = details.get(NEWS_DIGEST_FIELDS.get(key, "file_sha256"))
         return (
             digest
             if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -657,7 +662,7 @@ def _reuse(target, day, actual, details, bundle, rows):
         return _reason(
             "check_passed", "现有生产 Check 确认所选日的市场资金流向记录"
         ), []
-    if key in MONEYFLOW_SILVER_INPUTS:
+    if key in MONEYFLOW_SILVER_INPUTS and key != THS.silver_asset:
         raw = _moneyflow_source(key, details, bundle, rows)
         if raw and raw["completeness"]["status"] == "complete":
             return _reason("check_passed", "与核验通过的同版 Raw 资金流向一致"), [
@@ -1599,6 +1604,43 @@ def _macd_kdj_coverage(row, target, evidence, indicator, source):
     )
 
 
+def _ths_moneyflow_rows(day, rows, evidence, recalculated):
+    raw, silver = THS_ASSETS
+    if raw not in recalculated or raw not in rows or rows[raw]["update"]["status"] != "updated":
+        return
+    source = evidence[raw]
+    fields = materialization_fields(source)
+    coverage = ths_stock_coverage(
+        day, rows[raw]["version"]["target_version"], fields, source.checks.get(THS.raw_check)
+    )
+    if not coverage:
+        rows[raw]["completeness"]["reason"] = _reason(
+            "not_verified", "缺少当次沪深股票名单、字段统计或同版文件检查"
+        )
+        return
+    rows[raw]["completeness"].update(coverage)
+    if silver not in recalculated or silver not in rows or rows[silver]["update"]["status"] != "updated":
+        return
+    bundle = evidence[silver]
+    details = materialization_fields(bundle)
+    target = rows[silver]
+    upstream = _moneyflow_source(silver, details, bundle, rows)
+    if (
+        not upstream or not target["version"]["target_version"]
+        or details.get("dagster/row_count") != fields["dagster/row_count"]
+    ):
+        target["completeness"]["reason"] = _reason(
+            "version_mismatch", "未能核实 Silver 正式文件与当日同版 Raw 的标准化对账"
+        )
+        return
+    target["version"]["inputs"] = [_input(upstream)]
+    reason = coverage["reason"]
+    target["completeness"].update({
+        **coverage,
+        "reason": _reason(reason["code"], "与同版 Raw 逐字段一致。" + reason["message"]),
+    })
+
+
 def _limit_list_ths_versions(rows, evidence, recalculated):
     raw, silver = limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET
     for key in (raw, silver):
@@ -1702,6 +1744,7 @@ def make_summary(
                     built[key], target, day, observed_at, index_weight_evidence, index_weight_in_flight,
                 )
     recalculated = set(changed) if prior_rows else set(built)
+    _ths_moneyflow_rows(day, built, evidence, recalculated)
     _limit_list_ths_versions(built, evidence, recalculated)
     for key, raw_keys in STOCK_MINUTE_SILVER_INPUTS.items():
         if key in built and key in recalculated:

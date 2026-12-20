@@ -2650,3 +2650,7 @@ THS Silver独立流程直接加工同日实际Raw，只记实际输入摘要，�
 **首次执行。** 12 月 15 日 15:59，Raw 因两次下载的 `920160.BJ` 收盘价和涨跌幅不同停止。未发布文件，未提交 Silver。建议按[低层设计第 92 节](dagster-moneyflow-tushare-low-level-design-v1.md#moneyflow-dec14-recovery)再次独立采集一次，当两轮全部一致且通过原有检查时才接续。管理员已另行批准再试一次。
 
 **恢复结果。** 12 月 15 日 16:09:12，新的两轮下载完全一致，原始层与标准层均已交付，各 6,040 行，原检查与逐字段对账通过。有成交的 5,578 个股票代码全部覆盖。另有 462 个源代码，详见[第 92 节核对结果](dagster-moneyflow-tushare-low-level-design-v1.md#moneyflow-dec14-recovery)。其中 117 个未在本地基本资料及生命周期中匹配。北矿检测 `920160.BJ` 在个股资金流向与股票日线中的收盘价和涨跌幅不同，保留源值。
+
+## 97. 同花顺个股资金流向的日报齐备判断（2026-12-20）
+
+按[日报方案第 19 节](dagster-daily-data-audit-wealth-data-center-plan-v1.md#ths-flow-audit)执行。发布仍允许缺少不足 25 只股票，日报按当次沪深应有名单逐只核对。缺应有股票或八个资金流向字段任一为空即有缺口，源端股票名称、涨跌幅、最新价的空值各自提示。Silver 核对同版 Raw 后复用这份判断。仅扩展现有发布证据，不改取数、合并、检查门槛和自动化。预算、续跑和验收见[日报低层设计第 29 节](dagster-daily-data-audit-low-level-design-v1.md#ths-flow-audit)。
