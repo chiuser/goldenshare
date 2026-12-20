@@ -309,6 +309,42 @@ def test_concept_mapping_follow_up_uses_only_checked_codes_and_preserves_progres
             assert board_summary.with_mapping_follow_up(report, later, connect, saved) is report
 
 
+def test_concept_mapping_rebuild_keeps_first_verified_release_per_code(tmp_path):
+    # Synthetic original shortfall, using apply_concept_mapping's row shape.
+    # The approved v2 CSV has BK0447 only of this pair. The v3 CSV has both.
+    row = {
+        "scope": {"asset_key": MAPPING, "business_date": MAPPING_DAY.isoformat()},
+        "version": {"target_version": "isolated-original"},
+        "completeness": {
+            "status": "pending", "reason": {"code": "manual_review"}, "missing_count": 2,
+            "samples": [{"ts_code": "BK0447.DC", "name": "互联网服务"}, {"ts_code": "BK1771.DC", "name": "历史新低"}],
+        },
+    }
+    original = {"rows": [row]}
+    first = datetime(2026, 12, 19, 9, tzinfo=SHANGHAI)
+    second = first + timedelta(days=1)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        connect = instance.event_log_storage.index_connection
+        with freeze_time(first):
+            early = _publish_mapping(instance, "v2")
+        partial = board_summary.with_mapping_follow_up(original, first, connect)
+        progress = partial["rows"][0]["mapping_follow_up"]
+        assert progress["remaining_codes"] == ["BK1771.DC"]
+        with freeze_time(second):
+            latest = _publish_mapping(instance, "v3")
+        rebuilt = board_summary.with_mapping_follow_up(original, second, connect, partial)
+        resolved = rebuilt["rows"][0]["mapping_follow_up"]
+        assert resolved["status"] == "resolved" and resolved["remaining_codes"] == []
+        assert [(release["run_id"], release["codes"]) for release in resolved["releases"]] == [
+            (early.run_id, ["BK0447.DC"]), (latest.run_id, ["BK1771.DC"]),
+        ]
+        assert resolved["releases"][0] == progress["releases"][0]
+        assert "mapping_follow_up" not in row
+        assert board_summary.with_mapping_follow_up(
+            rebuilt, second, lambda: pytest.fail("fully resolved mapping should not query DG"),
+        ) is rebuilt
+
+
 def test_concept_mapping_requires_both_current_checks_and_the_approved_seed(tmp_path, monkeypatch):
     observed = datetime(2026, 12, 18, 21, tzinfo=SHANGHAI)
     targets = _mapping_targets()
