@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-18，桌面版[放量成本估算 §11](#etf-cost-plan)已开发并完成[本机验证](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-check)，待管理员部署、验收。**
+**2026-12-20，管理员确认桌面版主要 ETF 放量成本估算验收通过，本轮已收尾。** 交付范围见 [§11](#etf-cost-plan)，本机验证见 [LLD §18.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-check)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
 
 **2026-12-17，指数历史趋势、资金集中程度和选定区间排行已完成开发与本机验证，待管理员验收。** 范围见 [§10](#etf-index-windows-plan)，核对结果见 [LLD §17.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-index-windows-check)。此前验收记录按原交付范围保留。
 
@@ -163,4 +163,4 @@
 - 左侧四卡、价格图、放量成交额和全年收盘价缩略图联动。右侧表按未舍入偏离率升序，可反向排序，空值始终在末尾。完整且无放量显示 0 分钟，只有一分钟可算均价与偏离率，不画区间。缺数据的交易日单独标记，保留可用收盘价。显示行情日与份额数据日。
 - 仅本机 DG。首次切到成本视图读取一次截至行情日的近一年数据，传输逐日收盘价和命中分钟的成交额、成交量。复用现有单只份额日差。与旧的 14 只、5 日异动图分开，不新增数据集，不写湖，不连 Prod，不增加手机页。
 
-实现、异常、验证与性能见 [LLD §18](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-lld)。
+实现、异常、验证与性能见 [LLD §18](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-lld)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
