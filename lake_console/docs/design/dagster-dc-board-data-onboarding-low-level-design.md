@@ -1,6 +1,6 @@
 # Dagster `dc_index` / `dc_member` / `dc_daily` 低层设计（LLD）
 
-> 2026-12-17 [M11.3.2 历史检查复核](#dc-history-review-lld)已完成[开发、隔离验证与独立复核](#dc-history-review-isolated)。正式预演、首批和其余登记未执行。
+> 2026-12-20 [M11.3.2 历史检查复核](#dc-history-review-lld)已完成[正式预演](#dc-history-review-formal-lld)、首批及其余六项补记和[独立验收](#dc-history-review-accepted)。8 项均绑定既有物化，原失败事件保留。
 
 > 2026-12-16 [M11.3.1 标准层板块列表的提交前核对](#dc-silver-index-before-submit-lld)已完成开发和[隔离验证及独立审计](#dc-silver-index-isolated-verification)。正式 DG 重启后已完成首次自动评估，下一开市日的实际提交和次日日报待验收。下文保留各阶段的原始记录。
 
@@ -2406,3 +2406,49 @@ curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: applic
 **独立复核。** 另用只读 SQL 联结隔离实例的事件、最新检查、目标物化及原失败，逐项核对资产、检查名、日期、物化编号、目标运行、原失败编号和事件正文。7 个日期新增 8 条相互独立的成功检查，保留 6 条日线行情和 2 条成分失败。首批另核对目标时间及每日审计需要的成分版本、列表版本。覆盖缺物化、缺检查、错误目标、占用、外部通过、同样行数但内容不同、后续文件类型错误、重复键、列表外成分、额外行情、缺版本、输入更换与写入冲突。原事件、其他日期和日更均不由本工具修改。
 
 本阶段授权止于开发和隔离验证。正式环境最新状态及文件须另做只读预演，保存两批确认信息。首批补记、其余补记及按 §19.1 全段独立验收尚未执行。
+
+<a id="dc-history-review-formal-lld"></a>
+### 19.7 正式预演及分批验收（2026-12-17）
+
+目标是纠正 §19.1 的 8 条检查状态，保持物化、文件、既有失败及历史日报不变。采用 `ffdfd76ff` 的离线入口，沿用 §19.2 至 §19.5 的范围、开销、恢复及验收要求。复核前 DG 工作区已加载，7 项后台服务心跳正常。未发现相关东财作业运行或排队。
+
+正式预演在只读数据库连接上耗时 0.676 秒。23 份文件合计 2,982,986 字节，原始层和标准层目标各 224,375 行，同日列表 7,521 行。八项物化、失败编号与 §19.1 逐项吻合，8 项待补，已通过、缺物化、缺检查、登记冲突均为零。预演起始事件编号 `9063461`，报告 SHA-256 为 `aab33ca409868f6e4ba444077c6cea980b005244d43c743e6c0521b502802674`。两批确认信息来自该次预演。
+
+工作目录为 `/Users/congming/github/goldenshare/lake_console/orchestrator`。目标 `DAGSTER_HOME` 为 `/Users/congming/.goldenshare/dagster_home`，实例适配器核实既有本机存储身份并禁止自动建表。命令按批准阶段分别执行，临时目录仅存本次报告。首批通过工具读回和独立核验后才可执行第二批。
+
+```bash
+PGOPTIONS=-cdefault_transaction_read_only=on .venv/bin/python3 -B -m orchestrator.defs.bootstrap.dc_board_check_reconciliation --storage postgresql://congming@localhost:5432/goldenshare_dagster preview > /private/tmp/gs-dc-checks-m1132.ScO7HL3M/preview.json
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.dc_board_check_reconciliation --storage postgresql://congming@localhost:5432/goldenshare_dagster apply --batch pilot --confirm 9063461-efab94315f79737be7a090f59167a41f2b0a545c0d0501d34ecd277ae09f9bba > /private/tmp/gs-dc-checks-m1132.ScO7HL3M/pilot.json
+.venv/bin/python3 -B -m orchestrator.defs.bootstrap.dc_board_check_reconciliation --storage postgresql://congming@localhost:5432/goldenshare_dagster apply --batch remaining --confirm 9063461-b75cbd92de16d5d1d2deaf37e25efdc62554d739a6ed4d840889731a5beef3a9 > /private/tmp/gs-dc-checks-m1132.ScO7HL3M/remaining.json
+PGOPTIONS=-cdefault_transaction_read_only=on .venv/bin/python3 -B -m orchestrator.defs.bootstrap.dc_board_check_reconciliation --storage postgresql://congming@localhost:5432/goldenshare_dagster verify > /private/tmp/gs-dc-checks-m1132.ScO7HL3M/verify.json
+```
+
+两批均在提交前核对活动作业、物化、检查占用和文件。按 §19.3 发生中断只使用原批确认信息，已完整登记则跳过，状态不明立即停止，禁止删事件或用新预演覆盖原批准。首批独立核对新检查的绑定及文件版本。终验复核全部 23 份文件，比对预演清单，并按原 139 天统计最新检查、分区和物化。正式验收以实际新增事件和绑定为准，不启动调度或刷新旧日报。
+
+<a id="dc-history-review-accepted"></a>
+### 19.8 正式补记与独立验收（2026-12-20）
+
+在正式 DG 只追加 §19.1 确认的 8 项检查。执行前重验 §19.7 的预演报告摘要、23 份文件版本和原失败编号，均未变化。使用原批准的两批确认信息，未重新生成预演。离线入口与 `ffdfd76ff` 一致。以下耗时为工具报告的单次实测，含连接、批量复核及相应操作，不含进程启动和另行独立查询。
+
+| 步骤 | 复核文件数 | 文件合计字节 | 标准层目标行数 | 新增检查 | 耗时（秒） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 12 月 3 日首批 | 5 | 1,107,814 | 108,364 | 2 | 0.585 |
+| 其余六天 | 18 | 1,875,172 | 116,011 | 6 | 0.673 |
+| 全批只读终验 | 23 | 2,982,986 | 224,375 | 0 | 0.417 |
+
+**首批验收。** 先从数据库独立关联两条新检查、原失败、运行和目标物化，另对 5 份文件逐份重算 SHA-256、比对版本和预演清单。首次查询将 Python 属性 `passed` 当成事件存储字段，成功标记读为空。核实本机 Dagster 序列化定义和两条实际事件正文后改用 `success`，重查所有条件均通过，未重复写入。此时两个批次分别查到 2、0 条事件，随后才执行第二批。
+
+| 交易日 | 东方财富标准层数据集 | 原物化编号 | 原失败检查执行编号 | 新检查执行编号 | 新检查事件编号 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2026-12-03 | 板块成分 | 8599169 | 1930023 | 2156267 | 9105322 |
+| 2026-12-03 | 板块日线行情 | 8599225 | 1930025 | 2156268 | 9105323 |
+| 2026-09-11 | 板块日线行情 | 7345824 | 1575606 | 2156269 | 9105324 |
+| 2026-10-21 | 板块日线行情 | 7713536 | 1661193 | 2156270 | 9105325 |
+| 2026-11-20 | 板块日线行情 | 8294805 | 1861306 | 2156271 | 9105326 |
+| 2026-12-02 | 板块成分 | 8592754 | 1929554 | 2156272 | 9105327 |
+| 2026-12-07 | 板块日线行情 | 8632530 | 1938732 | 2156273 | 9105328 |
+| 2026-12-09 | 板块日线行情 | 8647124 | 1939726 | 2156274 | 9105329 |
+
+**全批验收。** 只读终验重新核对两层数据与同日列表，8 项均已完成，待补为零。独立复算 23 份文件的摘要及版本，均与预演相同。数据库按两批确认信息分别查到 2 和 6 条新事件。逐条核实事件正文与检查执行记录一致，资产、分区、检查名、阻断属性、目标物化编号、原运行编号与时间戳、上游引用、行数、文件摘要、成分版本或行情所用列表版本均匹配。原 8 条失败记录和事件仍在，原运行仍为失败，最新绑定检查均为成功。
+
+**原范围对账。** 2026-05-27 至 12-16 的 139 天内，三项资产各有 139 个已登记分区和最新物化。按资产、日期排序，比对操作前后分区和物化编号集合摘要，再排除本次 8 项比对其余 409 项的最新检查编号和状态摘要，均未变化。最新检查从 292 项通过、8 项失败、117 项缺结果变为 300 项通过、0 项失败、117 项缺结果。三项全部通过的日期由 93 天增至 100 天。没有对缺记录日期补记，也未重算或改写历史日报。结论仅适用于本次范围和当前文件，不证明源站历史成分无漏报。
