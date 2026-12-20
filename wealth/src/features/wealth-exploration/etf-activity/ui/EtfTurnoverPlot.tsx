@@ -14,7 +14,7 @@ const LEFT = 56;
 const RIGHT = 638;
 
 function axisTicks(amounts: (number | null)[], fit: boolean): number[] {
-  if (fit) {
+  if (fit && amounts.some(value => value !== null)) {
     const values = amounts.filter((value): value is number => value !== null).map(yuanToYi);
     const low = Math.min(...values);
     const high = Math.max(...values);
@@ -54,11 +54,14 @@ interface EtfTurnoverPlotProps<Field extends string> {
   compact?: boolean;
   fitValues?: boolean;
   legendValue?: string;
+  reviewDate?: string;
+  onReview?: (date: string) => void;
+  onStep?: (offset: number) => void;
 }
 
 export function EtfTurnoverPlot<Field extends string>({
   points, series, ariaLabel, turnoverUnit, selectedDate, onSelectDate,
-  formatDateLabel = (date) => date.slice(5), compact = false, fitValues = false, legendValue,
+  formatDateLabel = (date) => date.slice(5), compact = false, fitValues = false, legendValue, reviewDate, onReview, onStep,
 }: EtfTurnoverPlotProps<Field>) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const { height, top, bottom, dateLabelY } = compact
@@ -66,10 +69,14 @@ export function EtfTurnoverPlot<Field extends string>({
     : { height: 354, top: 11, bottom: 325, dateLabelY: 345 };
   const ticks = axisTicks(points.flatMap((point) => series.map(({ field }) => point[field])), fitValues);
   const last = points.length - 1;
-  const x = (index: number) => last === 0 ? (LEFT + RIGHT) / 2 : LEFT + index * (RIGHT - LEFT) / last;
+  // A locked day shares the lower chart's slot centres and reserved right-hand axis.
+  const right = reviewDate ? 588 : RIGHT;
+  const x = (index: number) => reviewDate ? LEFT + (index + 0.5) * (right - LEFT) / points.length
+    : last === 0 ? (LEFT + right) / 2 : LEFT + index * (right - LEFT) / last;
+  const locked = points.findIndex(p => p.tradeDate === reviewDate);
   const plotY = (value: number) => bottom - (value - ticks[0]) * (bottom - top) / (ticks[ticks.length - 1] - ticks[0]);
   const y = (value: number) => plotY(yuanToYi(value));
-  const activeIndex = points.findIndex((point) => point.tradeDate === (hoveredDate ?? selectedDate));
+  const activeIndex = points.findIndex((point) => point.tradeDate === (hoveredDate ?? (reviewDate ? null : selectedDate)));
   const active = points[activeIndex];
   const labelCount = Math.min(6, points.length);
   const labels = Array.from({ length: labelCount }, (_, index) => Math.round(index * last / Math.max(1, labelCount - 1)));
@@ -77,12 +84,24 @@ export function EtfTurnoverPlot<Field extends string>({
   function pointUnderPointer(event: PointerEvent<SVGRectElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
     const fraction = (event.clientX - bounds.left) / bounds.width;
-    return points[Math.max(0, Math.min(last, Math.round(fraction * last)))];
+    const index = reviewDate ? Math.floor(fraction * points.length) : Math.round(fraction * last);
+    return points[Math.max(0, Math.min(last, index))];
   }
 
   function selectWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Enter" && onReview) {
+      event.preventDefault();
+      onReview(active?.tradeDate ?? reviewDate ?? points[last].tradeDate);
+      setHoveredDate(null);
+      return;
+    }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
+    if (reviewDate) {
+      setHoveredDate(null);
+      onStep?.(event.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
     const next = activeIndex < 0 ? last : Math.max(0, Math.min(last, activeIndex + (event.key === "ArrowLeft" ? -1 : 1)));
     setHoveredDate(null);
     onSelectDate(points[next].tradeDate);
@@ -98,7 +117,7 @@ export function EtfTurnoverPlot<Field extends string>({
         <svg viewBox={`0 0 ${WIDTH} ${height}`} preserveAspectRatio="none" aria-hidden="true">
           {ticks.map((value) => (
             <g key={value}>
-              <line className={value === 0 ? "etf-chart-zero" : "etf-chart-grid"} x1={LEFT} x2={RIGHT} y1={plotY(value)} y2={plotY(value)} />
+              <line className={value === 0 ? "etf-chart-zero" : "etf-chart-grid"} x1={LEFT} x2={right} y1={plotY(value)} y2={plotY(value)} />
               <text textAnchor="end" x={46} y={plotY(value) + 4}>{Number(value.toPrecision(fitValues ? 7 : 3))}</text>
             </g>
           ))}
@@ -117,18 +136,22 @@ export function EtfTurnoverPlot<Field extends string>({
               </g>
             );
           })}
+          {locked >= 0 && <line className="major-etf-review-line" data-review-date={reviewDate}
+            x1={x(locked)} x2={x(locked)} y1={top} y2={bottom} />}
           {active && <line className="etf-chart-crosshair" x1={x(activeIndex)} x2={x(activeIndex)} y1={top} y2={bottom} />}
           {series.map(({ field, color }) => {
-            const point = active ?? points[last];
+            const current = active ? activeIndex : locked >= 0 ? locked : last;
+            const point = points[current];
             const value = point[field];
-            return value !== null && <circle key={field} className={`etf-series-${color}`} cx={x(active ? activeIndex : last)} cy={y(value)} r={3.5} />;
+            return value !== null && <circle key={field} className={`etf-series-${color}`} cx={x(current)} cy={y(value)} r={3.5} />;
           })}
-          <rect className="etf-chart-hit-area" x={LEFT} y={top} width={RIGHT - LEFT} height={bottom - top}
+          <rect className="etf-chart-hit-area" x={LEFT} y={top} width={right - LEFT} height={bottom - top}
             onPointerMove={(event) => setHoveredDate(pointUnderPointer(event)?.tradeDate ?? null)}
             onPointerLeave={() => setHoveredDate(null)}
             onPointerDown={(event) => {
               const point = pointUnderPointer(event);
-              if (point) onSelectDate(point.tradeDate);
+              if (onReview) setHoveredDate(null);
+              if (point) (onReview ?? onSelectDate)(point.tradeDate);
             }} />
         </svg>
         {active && (

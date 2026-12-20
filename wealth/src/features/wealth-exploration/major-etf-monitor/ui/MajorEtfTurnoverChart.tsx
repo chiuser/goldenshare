@@ -7,6 +7,7 @@ import type { IndexGroup, MajorEtfQuote } from "../api/majorEtfMonitorApi";
 import { formatHolding } from "../model/formatNetSubscription";
 import { MAJOR_ETF_RANGES } from "../model/majorEtfRanges";
 import type { DaySpan, Selection, Timeline, visibleWindow } from "../model/majorEtfTimeline";
+import type { DayReview } from "../model/majorEtfWindow";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
 import { MajorEtfNetSubscription } from "./MajorEtfNetSubscription";
 import { MajorEtfTimeSlider } from "./MajorEtfTimeSlider";
@@ -16,6 +17,9 @@ const SERIES = [{ field: "amountYuan", label: "合计成交额", color: "amount"
 
 interface MajorEtfTurnoverChartProps {
   state: MajorEtfMonitorState;
+  review: DayReview | null;
+  onReview: (date: string | null) => void;
+  onStep: (offset: number) => void;
   onRetry: () => void;
   selected?: MajorEtfQuote;
   group?: IndexGroup;
@@ -26,10 +30,17 @@ interface MajorEtfTurnoverChartProps {
   setSelection: (selection: Selection) => void;
 }
 
-export function MajorEtfTurnoverChart({ state, onRetry, selected, group, onClear, timeline, view, selection, setSelection }: MajorEtfTurnoverChartProps) {
+export function MajorEtfTurnoverChart({ state, review, onReview, onStep, onRetry, selected, group, onClear, timeline, view, selection, setSelection }: MajorEtfTurnoverChartProps) {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedShareDate, setSelectedShareDate] = useState<string | null>(null);
   const { data, status } = state;
+  const reviewDate = review?.date;
+  function lock(day: string) {
+    setSelectedDate(null);
+    setSelectedShareDate(null);
+    onReview(day);
+  }
+  const interaction = { reviewDate, onReview: lock, onStep };
   const trend = timeline?.market ?? [];
   const detail = selected?.shareDetail;
   const points = view?.points ?? [];
@@ -69,6 +80,7 @@ export function MajorEtfTurnoverChart({ state, onRetry, selected, group, onClear
   // The slider retains the callback from pointerdown, including both chart readouts.
   function restoreSelection() {
     setSelection(selection);
+    if (reviewDate) onReview(reviewDate);
     setSelectedDate(selectedDate);
     setSelectedShareDate(selectedShareDate);
   }
@@ -82,7 +94,9 @@ export function MajorEtfTurnoverChart({ state, onRetry, selected, group, onClear
     if (selectedShareDate && outside(selectedShareDate)) setSelectedShareDate(null);
   }
 
-  const windowKey = [selected?.tsCode, range?.value, view?.span.start, view?.span.end].join(":");
+  const chartValue = reviewDate ? points.find(p => p.tradeDate === reviewDate) : points.at(-1);
+  const shareValue = reviewDate ? shares.find(p => p.tradeDate === reviewDate) : shares.at(-1);
+  const label = reviewDate ? reviewDate.slice(5) + "  " : "";
   const title = selected ? selected.name ?? selected.tsCode
     : group ? `${group.indexName} · 成交额趋势` : "主要ETF（国家队）成交额趋势";
   return (
@@ -96,22 +110,26 @@ export function MajorEtfTurnoverChart({ state, onRetry, selected, group, onClear
         </>
       )}>
       {data && <div className="etf-trend-caption">{detail
-        ? `${selected.tsCode} · ${detail.indexName} · 份额（亿份）` : `${group?.fundCount ?? data.watchlistCount} 只 ETF · 亿元`}</div>}
-      {detail && shares.some(point => point.totalShares !== null) ? (
-        <EtfTurnoverPlot key={windowKey} points={shares} selectedDate={selectedDate} onSelectDate={setSelectedDate}
+        ? `${selected.tsCode} · ${detail.indexName} · 份额（亿份）` : `${group?.fundCount ?? data.watchlistCount} 只 ETF · 亿元`}
+        {canBrowse && !detail && !group && <span className={reviewDate ? "major-etf-review-label" : undefined}>
+          {reviewDate ? `单日复盘  ${reviewDate.slice(5)}` : "点击柱形复盘单日"}
+        </span>}
+      </div>}
+      {detail && shares.length > 0 && (review || shares.some(point => point.totalShares !== null)) ? (
+        <EtfTurnoverPlot {...interaction} points={shares} selectedDate={selectedDate} onSelectDate={setSelectedDate}
           series={[{ field: "totalShares", label: "总份额", color: "amount" }]} turnoverUnit=" 亿份"
           ariaLabel="单只 ETF 份额趋势图，使用左右方向键选择交易日" compact fitValues
-          legendValue={`${formatHolding(shares.at(-1)!.totalShares)} 亿份`}
+          legendValue={`${label}${formatHolding(shareValue?.totalShares ?? null)} 亿份`}
           formatDateLabel={view?.showYear ? (date) => date.slice(2, 7) : undefined} />
-      ) : hasVisibleTrend ? (
-        <EtfTurnoverPlot key={windowKey} points={points} selectedDate={selectedDate} onSelectDate={setSelectedDate}
+      ) : hasVisibleTrend || (review && points.length > 0) ? (
+        <EtfTurnoverPlot {...interaction} points={points} selectedDate={selectedDate} onSelectDate={setSelectedDate}
           series={SERIES} turnoverUnit=" 亿元" ariaLabel="主要ETF 成交额趋势图，使用左右方向键选择交易日"
-          legendValue={`${formatHolding(points.at(-1)!.amountYuan)} 亿元`}
+          legendValue={`${label}${formatHolding(chartValue?.amountYuan ?? null)} 亿元`}
           formatDateLabel={view?.showYear ? (date) => date.slice(2, 7) : undefined} compact />
       ) : (
         <div className="etf-state major-etf-turnover-state" role={failed ? undefined : "status"}>{message}</div>
       )}
-      <MajorEtfNetSubscription data={data} selected={selected} group={group} view={view} windowKey={windowKey}
+      <MajorEtfNetSubscription review={review} onReview={lock} onStep={onStep} data={data} selected={selected} group={group} view={view}
         selectedDate={selectedShareDate} onSelectDate={setSelectedShareDate} onRetry={retry}>
         {canBrowse && timeline && view && view.span.start >= 0 && (
           <MajorEtfTimeSlider timeline={timeline} fit={!!timeline.fund} span={view.span} onChange={changeSpan} onCancel={restoreSelection} />

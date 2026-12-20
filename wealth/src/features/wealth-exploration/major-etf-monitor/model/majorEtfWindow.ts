@@ -1,37 +1,79 @@
 import type { FundDay, GroupDay, MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
+import { RECENT_TRADE_DAY_COUNT as FIVE, RECENT_TWENTY_TRADE_DAY_COUNT as TWENTY } from "./formatNetSubscription";
 import { compareEtfValues } from "./majorEtfSort";
 import type { SubscriptionPoint } from "./majorEtfTimeline";
 
-// The start day's delta already includes the previous trading day, even at the left edge of the year.
-function summarize(series: (FundDay | GroupDay)[], dates: Set<string>) {
-  let amount = 0;
-  let change = 0;
-  let positive = 0;
-  let negative = 0;
-  let amounts = 0;
-  let changes = 0;
-  for (const day of series) {
-    if (!dates.has(day.tradeDate)) continue;
-    const value = day.netSubscriptionAmountYuan;
-    if (value !== null) {
-      amount += value;
-      amounts++;
-      if (value > 0) positive++;
-      if (value < 0) negative++;
-    }
-    if (day.shareChange !== null) {
-      change += day.shareChange;
-      changes++;
-    }
+type Daily = FundDay | GroupDay;
+
+function totals() {
+  return { amount: 0, amounts: 0, change: 0, changes: 0, positive: 0, negative: 0 };
+}
+
+function accumulate(total: ReturnType<typeof totals>, day: Daily) {
+  const value = day.netSubscriptionAmountYuan;
+  if (value !== null) {
+    total.amount += value;
+    total.amounts++;
+    if (value > 0) total.positive++;
+    if (value < 0) total.negative++;
   }
-  const complete = dates.size > 0 && amounts === dates.size;
+  if (day.shareChange !== null) {
+    total.change += day.shareChange;
+    total.changes++;
+  }
+}
+
+function completeAmount(total: ReturnType<typeof totals>, size: number) {
+  return size > 0 && total.amounts === size ? total.amount : null;
+}
+
+function summarize(series: Daily[], dates: Set<string>) {
+  const total = totals();
+  for (const day of series) {
+    if (dates.has(day.tradeDate)) accumulate(total, day);
+  }
+  const amount = completeAmount(total, dates.size);
   return {
-    amount: complete ? amount : null,
-    positive: complete ? positive : null,
-    negative: complete ? negative : null,
-    change: dates.size > 0 && changes === dates.size ? change : null,
+    amount,
+    positive: amount !== null ? total.positive : null,
+    negative: amount !== null ? total.negative : null,
+    change: dates.size > 0 && total.changes === dates.size ? total.change : null,
   };
 }
+
+// Share series share one continuous calendar. Its prefix is available even at the first visible date.
+function periods<T extends Daily>(series: T[], end: number) {
+  const five = totals();
+  const twenty = totals();
+  for (let i = Math.max(0, end - TWENTY + 1); i <= end; i++) {
+    accumulate(twenty, series[i]);
+    if (i > end - FIVE) accumulate(five, series[i]);
+  }
+  const day: T | undefined = series[end];
+  return {
+    day,
+    netSubscriptionAmountYuan: day?.netSubscriptionAmountYuan ?? null,
+    fiveTradeDayNetSubscriptionAmountYuan: completeAmount(five, FIVE),
+    twentyTradeDayNetSubscriptionAmountYuan: completeAmount(twenty, TWENTY),
+    fiveTradeDayCoverageCount: five.amounts,
+    twentyTradeDayCoverageCount: twenty.amounts,
+  };
+}
+
+export function reviewDay(data: MajorEtfMonitorResponse, date: string) {
+  const net = data.netSubscription;
+  // Look up by date, never by position on the price chart.
+  const end = net.trend.findIndex(point => point.tradeDate === date);
+  const portfolio = periods(net.trend, end);
+  return {
+    date, portfolio,
+    concentration: date === net.shareTradeDate ? net.concentration : portfolio.day?.concentration,
+    funds: new Map(data.quotes.map(q => [q.tsCode, periods(q.shareDetail?.trend ?? [], end)])),
+    indices: new Map(net.indexGroups.map(g => [g.indexName, periods(g.trend, end)])),
+  };
+}
+
+export type DayReview = ReturnType<typeof reviewDay>;
 
 export function windowRanking(data: MajorEtfMonitorResponse, days: SubscriptionPoint[], funds: boolean) {
   const dates = new Set(days.map(point => point.tradeDate));

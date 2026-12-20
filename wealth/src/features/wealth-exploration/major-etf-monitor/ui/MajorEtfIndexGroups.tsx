@@ -4,6 +4,7 @@ import { RangeSwitch } from "../../../../shared/ui/RangeSwitch";
 import type { MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
 import { formatHolding, formatNetSubscription } from "../model/formatNetSubscription";
 import { compareEtfValues, PERIODS, sortQuotes, type PeriodField } from "../model/majorEtfSort";
+import type { DayReview } from "../model/majorEtfWindow";
 import { MajorEtfConcentration } from "./MajorEtfConcentration";
 import { MajorEtfBar } from "./MajorEtfBar";
 
@@ -19,19 +20,23 @@ function PeriodCells({ amounts }: { amounts: Amounts }) {
 
 interface Props {
   active: boolean;
+  review: DayReview | null;
   data: MajorEtfMonitorResponse;
   selectedTarget: string | null;
   onSelect: (target: string | null) => void;
 }
 
-export function MajorEtfIndexGroups({ active, data, selectedTarget, onSelect }: Props) {
+export function MajorEtfIndexGroups({ active, review, data, selectedTarget, onSelect }: Props) {
   const [field, setField] = useState<PeriodField>("netSubscriptionAmountYuan");
   const [open, setOpen] = useState<string | null>(null);
   if (!active) return null;
-  const { indexGroups, latest } = data.netSubscription;
-  const groups = [...indexGroups].sort((a, b) => compareEtfValues(a[field], b[field], "descending"));
-  const max = Math.max(...groups.map(group => Math.abs(group[field] ?? 0)));
-  const members = sortQuotes(data.quotes.filter(row => row.shareDetail?.indexName === open), { field, direction: "descending" });
+  const { indexGroups } = data.netSubscription;
+  const latest = review?.portfolio ?? data.netSubscription.latest;
+  const concentration = review ? review.concentration : data.netSubscription.concentration;
+  const values = (group: typeof indexGroups[number]) => review?.indices.get(group.indexName) ?? group;
+  const groups = [...indexGroups].sort((a, b) => compareEtfValues(values(a)[field], values(b)[field], "descending"));
+  const max = Math.max(...groups.map(group => Math.abs(values(group)[field] ?? 0)));
+  const members = sortQuotes(data.quotes.filter(row => row.shareDetail?.indexName === open), { field, direction: "descending" }, review);
   const period = PERIODS.find(option => option.field === field)!;
   return (
     <div className="major-etf-indices">
@@ -39,7 +44,7 @@ export function MajorEtfIndexGroups({ active, data, selectedTarget, onSelect }: 
         <strong>估算净申购额（亿元）</strong><span>点击指数看趋势，点 + 展开成分 ETF</span>
         <RangeSwitch ariaLabel="指数对比周期" value={field} options={OPTIONS} onChange={next => setField(next as PeriodField)} />
       </div>
-      <MajorEtfConcentration key={field} value={data.netSubscription.concentration[field] ?? null}
+      <MajorEtfConcentration key={field + (review?.date ?? "")} value={concentration?.[field] ?? null}
         count={groups.length} onSelect={onSelect} />
       <div className="major-etf-detail-scroll" role="region" aria-label="指数汇总表体" tabIndex={0}>
         <table className="major-etf-group-table" aria-label="指数汇总">
@@ -57,7 +62,7 @@ export function MajorEtfIndexGroups({ active, data, selectedTarget, onSelect }: 
           <tbody>{groups.map(group => {
             const name = group.indexName;
             const expanded = open === name;
-            const value = group[field];
+            const value = values(group)[field];
             return (
               <Fragment key={name}>
                 <tr className="major-etf-pick" data-selected={selectedTarget === name} onClick={() => onSelect(name)}>
@@ -70,17 +75,17 @@ export function MajorEtfIndexGroups({ active, data, selectedTarget, onSelect }: 
                   </td>
                   <td className="num">{group.fundCount}</td>
                   <td><MajorEtfBar value={value} max={max} label={`${name} ${period.label} ${formatNetSubscription(value).text}`} /></td>
-                  <PeriodCells amounts={group} />
+                  <PeriodCells amounts={values(group)} />
                 </tr>
                 {expanded && members.map(row => (
                   <tr key={row.tsCode} className="major-etf-pick major-etf-member" data-selected={selectedTarget === row.tsCode}
                     onClick={() => onSelect(row.tsCode)}>
                     <td colSpan={3}>
                       <div><button type="button" className="num etf-code" aria-pressed={selectedTarget === row.tsCode}>{row.tsCode}</button>
-                        <span>{row.name ?? "—"}</span><span>份额 {formatHolding(row.shareDetail!.totalShares)} 亿份</span>
+                        <span>{row.name ?? "—"}</span><span>份额 {formatHolding(review ? review.funds.get(row.tsCode)?.day?.totalShares ?? null : row.shareDetail!.totalShares)} 亿份</span>
                       </div>
                     </td>
-                    <PeriodCells amounts={{ ...row.shareDetail!, netSubscriptionAmountYuan: row.netSubscriptionAmountYuan }} />
+                    <PeriodCells amounts={review?.funds.get(row.tsCode) ?? { ...row.shareDetail!, netSubscriptionAmountYuan: row.netSubscriptionAmountYuan }} />
                   </tr>
                 ))}
               </Fragment>

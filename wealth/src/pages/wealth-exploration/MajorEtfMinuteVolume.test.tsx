@@ -87,13 +87,14 @@ it("sends only the specified trading day on the existing minute route", async ()
 it("renders the five dates and exact half-hour axis, keeps lunch adjacent, and ends at 15:00", async () => {
   const { fetcher } = mountWith();
   const image = await screen.findByRole("img", { name: /每 30 分钟/ });
-  expect(screen.getByText("最近 5 个交易日 · 16 只 ETF 合计")).toBeInTheDocument();
+  expect(screen.getByText("盘后 · 最近 5 个交易日")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "查看监测名单" })).toHaveTextContent("16 只 ETF");
   const legend = within(screen.getByRole("group", { name: "选择交易日" }));
   expect(legend.getAllByRole("button").map((button) => button.textContent)).toEqual(DATES.map((d) => d.slice(5)));
   expect(image.querySelectorAll("path[data-trade-date]")).toHaveLength(5);
-  expect(Array.from(image.querySelectorAll("text"), (label) => label.textContent).filter((label) => label?.includes(":")))
+  expect(Array.from(image.querySelectorAll(".etf-minute-axis-label"), (label) => label.textContent).filter((label) => label?.includes(":")))
     .toEqual(["09:30", "10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00"]);
-  const axis = Array.from(image.querySelectorAll("text"), (node) => Number(node.textContent)).filter(Number.isFinite);
+  const axis = Array.from(image.querySelectorAll(".etf-minute-axis-label"), (node) => Number(node.textContent)).filter(Number.isFinite);
   expect(Math.min(...axis)).toBe(0);
   expect(Math.max(...axis)).toBeGreaterThanOrEqual(21.7);
   expect(within(image).getByText("1 倍基准")).toBeInTheDocument();
@@ -174,6 +175,7 @@ it("shows no baseline separately from empty data, and labels a contribution usin
     detailKind: "contribution", details: [{ tsCode: "510300.SH", rollingOnly: false, amountYuan: 25_000_000 }] };
   const view = mountWith(data);
   expect(await screen.findByText("暂无可比基准")).toBeInTheDocument();
+  expect(chart().querySelector(".etf-minute-peak")).toBeNull();
   selectAt(100);
   const table = screen.getByRole("table", { name: "主要成交额贡献" });
   expect(within(table).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["510300.SH", "—", "0.25"]);
@@ -239,4 +241,63 @@ it("keeps the current five days across 20:00 and focus, then reads the new targe
   render(<MajorEtfMinuteVolumePanel />);
   expect(await screen.findByRole("button", { name: DATES[4], pressed: true })).toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("opens the returned roster, picks the earliest tied peak and switches highlights without a request", async () => {
+  const data = minuteData();
+  data.days[4].points[0].multiple = 21.7;
+  data.days[4].points[240].multiple = 21.7;
+  const fetcher = vi.fn(async () => json(data));
+  vi.stubGlobal("fetch", fetcher);
+  render(<MajorEtfMinuteVolumePanel reviewDate={DATES[4]} indexCount={7} />);
+  const button = await screen.findByRole("button", { name: "查看监测名单" });
+  expect(button).toHaveTextContent("16 只 ETF · 7 个指数");
+  fireEvent.pointerEnter(button);
+  const list = screen.getByRole("tooltip");
+  expect(within(list).getAllByRole("listitem")).toHaveLength(16);
+  for (const code of ["510180", "588080"]) expect(list).toHaveTextContent(code);
+  fireEvent.keyDown(button, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  const label = chart().querySelector(".etf-minute-peak")!;
+  expect(label).toHaveTextContent("09:30 21.70×");
+  fireEvent.pointerEnter(label);
+  expect(screen.getByRole("status")).toHaveTextContent("2026-12-04 09:30");
+  fireEvent.click(screen.getByRole("button", { name: DATES[2] }));
+  expect(chart().querySelector(".etf-minute-peak")).toHaveTextContent("10:20 21.70×");
+  expect(screen.getByText("复盘至 2026-12-04 · 5 个交易日")).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("aborts obsolete windows, ignores late success and failure, and retries only the current date", async () => {
+  let succeed!: (value: Response) => void;
+  let fail!: (reason: Error) => void;
+  const fetcher = vi.fn<(_url: string, _init: RequestInit) => Promise<Response>>()
+    .mockImplementationOnce(() => new Promise(resolve => { succeed = resolve; }))
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockImplementation(async () => json());
+  vi.stubGlobal("fetch", fetcher);
+  const view = render(<MajorEtfMinuteVolumePanel reviewDate={DATES[2]} />);
+  await act(async () => {});
+  await act(async () => view.rerender(<MajorEtfMinuteVolumePanel reviewDate={DATES[3]} />));
+  view.rerender(<MajorEtfMinuteVolumePanel reviewDate={DATES[4]} />);
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(fetcher.mock.calls.slice(0, 2).map(([, init]) => init.signal?.aborted)).toEqual([true, true]);
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByRole("button", { name: DATES[4], pressed: true });
+  fireEvent.click(screen.getByRole("button", { name: DATES[0] }));
+  selectAt(100);
+  await act(async () => {
+    succeed(json({ ...minuteData(), status: "empty", days: [] }));
+    fail(new Error("obsolete request"));
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("2026-11-30 11:10");
+  view.rerender(<MajorEtfMinuteVolumePanel />);
+  expect(screen.queryByRole("button", { name: DATES[0] })).toBeNull();
+  expect(await screen.findByRole("button", { name: DATES[4], pressed: true })).toBeInTheDocument();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    API + "?tradeDate=2026-12-02", API + "?tradeDate=2026-12-03",
+    API + "?tradeDate=2026-12-04", API + "?tradeDate=2026-12-04", API,
+  ]);
 });

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { MajorEtfCostResponse } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfCostApi";
 import type { MajorEtfMonitorResponse } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfMonitorApi";
 import { prepareCostFunds, summarizeCost } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfCost";
+import { useMajorEtfMonitor } from "../../features/wealth-exploration/major-etf-monitor/model/useMajorEtfMonitor";
 import { MajorEtfMonitor } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMonitor";
 
 const url = "/api/v1/wealth/market/major-etf-monitor";
@@ -52,7 +53,10 @@ async function mount(fetchCost = async (_signal: AbortSignal) => Response.json(c
   const request = vi.fn((path: string, init: RequestInit) =>
     path === url ? Promise.resolve(Response.json(data)) : fetchCost(init.signal!));
   vi.stubGlobal("fetch", request);
-  render(<MajorEtfMonitor />);
+  function TestMonitor() {
+    return <MajorEtfMonitor monitor={useMajorEtfMonitor()} reviewDate={null} onReview={vi.fn()} />;
+  }
+  render(<TestMonitor />);
   await screen.findByRole("button", { name: "成本估算" });
   expect(request).toHaveBeenCalledTimes(1);
   return request;

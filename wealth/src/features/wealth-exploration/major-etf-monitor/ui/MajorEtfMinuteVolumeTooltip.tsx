@@ -73,6 +73,7 @@ export function MajorEtfMinuteVolumeTooltip({ plot, anchorX, anchorY, series, da
               <span>成交额（亿元）</span>
             </div>
             <table aria-label={point.detailKind === "single" ? "主要放量 ETF" : "主要成交额贡献"}>
+              <colgroup><col /><col /><col /></colgroup>
               <thead className="etf-minute-visually-hidden">
                 <tr><th scope="col">ETF 代码</th><th scope="col">ETF 名称</th><th scope="col">成交额（亿元）</th></tr>
               </thead>

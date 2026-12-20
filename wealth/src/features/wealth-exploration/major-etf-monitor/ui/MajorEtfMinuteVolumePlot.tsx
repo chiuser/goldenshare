@@ -4,11 +4,11 @@ import type { EtfMinuteVolumeDay, EtfMinuteVolumeInstrument } from "../api/major
 import { MajorEtfMinuteVolumeTooltip } from "./MajorEtfMinuteVolumeTooltip";
 
 const LAST_SLOT = 240;
-const HEIGHT = 424;
+const HEIGHT = 280;
 const LEFT = 40;
 const RIGHT_MARGIN = 28;
 const TOP = 35;
-const BOTTOM = 382;
+const BOTTOM = HEIGHT - 36;
 const TIME_TICKS = ["09:30", "10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00"];
 
 function minuteLabel(slot: number) {
@@ -51,10 +51,9 @@ interface MajorEtfMinuteVolumePlotProps {
   days: EtfMinuteVolumeDay[];
   instruments: EtfMinuteVolumeInstrument[];
   selectedDate: string | null;
-  emphasizeDate: string | null;
 }
 
-export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emphasizeDate }: MajorEtfMinuteVolumePlotProps) {
+export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate }: MajorEtfMinuteVolumePlotProps) {
   const plot = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(760);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -63,7 +62,14 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
   const preferredDay = Math.max(0, days.findIndex(({ tradeDate }) => tradeDate === selectedDate));
   const activeDay = selection ? days[selection.dayIndex] : null;
   const activePoint = selection ? activeDay?.points[selection.slot] : undefined;
-  const highlight = activeDay?.tradeDate ?? emphasizeDate;
+  const highlight = activeDay?.tradeDate ?? selectedDate;
+  const peak = useMemo(() => {
+    let best: EtfMinuteVolumeDay["points"][number] | undefined;
+    for (const point of days[preferredDay].points) {
+      if (point.multiple !== null && point.multiple > (best?.multiple ?? -Infinity)) best = point;
+    }
+    return best;
+  }, [days, preferredDay]);
 
   useLayoutEffect(() => {
     const container = plot.current;
@@ -114,6 +120,8 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
     setSelection({ dayIndex: preferredDay, slot });
   }
 
+  const peakX = peak ? Math.max(LEFT + 56, Math.min(right - 56, x(peak.slotIndex))) : 0;
+  const peakY = peak ? y(peak.multiple!) : 0;
   const anchoredX = selection ? x(selection.slot) : 0;
   const anchoredY = activePoint?.multiple != null ? y(activePoint.multiple) : (TOP + BOTTOM) / 2;
   return (
@@ -127,6 +135,7 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
         <svg viewBox={`0 0 ${width} ${HEIGHT}`} aria-label="放量倍数，按北京时间每 30 分钟标记" role="img"
           onPointerMove={(event) => { if (event.target === event.currentTarget) setSelection(null); }}>
           <text className="etf-minute-axis-title" x={6} y={14}>放量倍数</text>
+          <text className="etf-minute-axis-label" x={right} y={14} textAnchor="end">悬停峰值查看放量明细</text>
           {ticks.map((tick) => (
             <g key={tick}>
               <line className={tick === 0 ? "etf-minute-axis-line" : "etf-minute-grid"}
@@ -148,6 +157,11 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
             <path key={day.tradeDate} d={paths[index]} data-series={index} data-trade-date={day.tradeDate}
               className={highlight === day.tradeDate ? "highlight" : highlight ? "dim" : undefined} />
           ))}
+          {peak && !selection && <g data-series={preferredDay}>
+            <line className="etf-minute-crosshair" x1={x(peak.slotIndex)} x2={x(peak.slotIndex)}
+              y1={peakY} y2={BOTTOM} />
+            <circle className="etf-minute-marker" cx={x(peak.slotIndex)} cy={peakY} r={4} />
+          </g>}
           {selection && (
             <g data-series={selection.dayIndex}>
               <line className="etf-minute-crosshair" x1={anchoredX} x2={anchoredX} y1={TOP} y2={BOTTOM} />
@@ -156,6 +170,14 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
           )}
           <rect className="etf-minute-hit-area" x={LEFT} y={TOP} width={right - LEFT} height={BOTTOM - TOP}
             onPointerMove={pickMinute} onPointerDown={pickMinute} />
+          {peak && !selection && (
+            <g data-series={preferredDay} className="etf-minute-peak"
+              onPointerEnter={() => setSelection({ dayIndex: preferredDay, slot: peak.slotIndex })}
+              transform={`translate(${peakX} ${peakY < TOP + 36 ? peakY + 24 : peakY - 24})`}>
+              <rect x={-55} y={-12} width={110} height={24} rx={5} />
+              <text className="num" textAnchor="middle" y={4}>{peak.time}　{peak.multiple!.toFixed(2)}×</text>
+            </g>
+          )}
         </svg>
         {selection && activeDay && (
           <MajorEtfMinuteVolumeTooltip plot={plot} anchorX={anchoredX} anchorY={anchoredY} series={selection.dayIndex}
@@ -164,7 +186,7 @@ export function MajorEtfMinuteVolumePlot({ days, instruments, selectedDate, emph
         )}
       </div>
       <div className="etf-minute-footer">
-        <span>1 倍 = 此前 20 个交易日同一分钟合计成交额的中位数</span>
+        <span>1 倍 = 此前 20 个交易日同一分钟 {instruments.length} 只 ETF 合计成交额的中位数</span>
         <span>北京时间 · 1 分钟</span>
       </div>
     </>

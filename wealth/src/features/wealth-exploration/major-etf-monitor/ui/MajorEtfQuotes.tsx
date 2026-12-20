@@ -8,6 +8,7 @@ import { formatHolding, formatNetSubscription } from "../model/formatNetSubscrip
 import { sortQuotes, type SortField, type QuoteSort } from "../model/majorEtfSort";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
 import type { SubscriptionPoint } from "../model/majorEtfTimeline";
+import type { DayReview } from "../model/majorEtfWindow";
 import { MajorEtfWindowTable } from "./MajorEtfWindowTable";
 import { MajorEtfIndexGroups } from "./MajorEtfIndexGroups";
 
@@ -38,16 +39,20 @@ function SignedCell({ value, reason }: { value: number | null; reason?: string }
   return <td className={`num ${className}`} title={reason} aria-label={reason}>{text}</td>;
 }
 
-function QuoteCells({ quote, flows }: { quote: MajorEtfQuote; flows: boolean }) {
-  const { closePrice, priceChangePct, amountYuan, shareDetail, netSubscriptionMissingReason } = quote;
-  const reason = netSubscriptionMissingReason === null ? undefined : MISSING_REASONS[netSubscriptionMissingReason];
-  const day = <SignedCell value={quote.netSubscriptionAmountYuan} reason={reason} />;
+function QuoteCells({ quote, flows, review }: { quote: MajorEtfQuote; flows: boolean; review: DayReview | null }) {
+  const { closePrice, priceChangePct, amountYuan, shareDetail } = quote;
+  const fund = review?.funds.get(quote.tsCode);
+  const reading = fund ? fund.day : shareDetail;
+  const reason = fund ? fund.day?.netSubscriptionMissingReason : quote.netSubscriptionMissingReason;
+  const day = <SignedCell value={fund ? fund.netSubscriptionAmountYuan : quote.netSubscriptionAmountYuan}
+    reason={reason ? MISSING_REASONS[reason] : undefined} />;
   if (flows && shareDetail) {
+    const periods = fund ?? shareDetail;
     return <>
-      <td>{shareDetail.indexName}</td><td className="num">{formatHolding(shareDetail.totalShares)}</td>
-      <SignedCell value={shareDetail.shareChange} />{day}
-      <SignedCell value={shareDetail.fiveTradeDayNetSubscriptionAmountYuan} />
-      <SignedCell value={shareDetail.twentyTradeDayNetSubscriptionAmountYuan} />
+      <td>{shareDetail.indexName}</td><td className="num">{formatHolding(reading?.totalShares ?? null)}</td>
+      <SignedCell value={reading?.shareChange ?? null} />{day}
+      <SignedCell value={periods.fiveTradeDayNetSubscriptionAmountYuan} />
+      <SignedCell value={periods.twentyTradeDayNetSubscriptionAmountYuan} />
     </>;
   }
   const change = priceChangePct === null ? { text: "—", className: "flat" } : formatEtfPriceChange(priceChangePct);
@@ -63,13 +68,15 @@ interface Props {
   onRetry: () => void;
   selectedTarget: string | null;
   onSelect: (target: string | null) => void;
+  review: DayReview | null;
+  navigation: ReactNode;
   windowDays: SubscriptionPoint[];
   tab: string;
   onTab: (value: string) => void;
   costTable: ReactNode;
 }
 
-export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windowDays, tab, onTab, costTable }: Props) {
+export function MajorEtfQuotes({ state, review, navigation, onRetry, selectedTarget, onSelect, windowDays, tab, onTab, costTable }: Props) {
   const [ranking, setRanking] = useState("indices");
   const [sorts, setSorts] = useState<Record<string, QuoteSort | null>>({
     flows: { field: "netSubscriptionAmountYuan", direction: "descending" }, quotes: null,
@@ -107,16 +114,19 @@ export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windo
         {view === "window" ? "跟随左侧时间滑块　·　点击行查看对应趋势" : loading ? "正在读取主要ETF行情…" : (
           <>
             {view === "quotes" && <span>行情日 <time className="num" dateTime={tradeDate ?? undefined}>{tradeDate ?? "—"}</time></span>}
-            <span>份额数据日 <time className="num" dateTime={shareTradeDate ?? undefined}>{shareTradeDate ?? "—"}</time></span>
+            {flows || view === "indices" || review
+              ? navigation
+              : <span>份额数据日 <time className="num" dateTime={shareTradeDate ?? undefined}>{shareTradeDate ?? "—"}</time></span>}
+            {review && !review.portfolio.day && <span>份额待齐</span>}
             {view === "indices" && <span>{data?.netSubscription.indexGroups.length} 个指数</span>}
             {hasQuotes && data && <span>{data.watchlistCount} 只 ETF</span>}
-            {canExplore && view !== "indices" && <span>点击行查看趋势</span>}
+            {canExplore && view === "quotes" && <span>点击行查看趋势</span>}
             {flows && <span className="major-etf-units">份额（亿份）　净申购额估算（亿元）</span>}
           </>
         )}
       </div>}
       {canExplore && (
-        <MajorEtfIndexGroups active={view === "indices"} data={data} selectedTarget={selectedTarget} onSelect={onSelect} />
+        <MajorEtfIndexGroups active={view === "indices"} data={data} review={review} selectedTarget={selectedTarget} onSelect={onSelect} />
       )}
       {view === "window" && data && (
         <MajorEtfWindowTable data={data} days={windowDays} ranking={ranking} onRanking={setRanking}
@@ -133,20 +143,20 @@ export function MajorEtfQuotes({ state, onRetry, selectedTarget, onSelect, windo
                 <th key={label} scope="col" aria-sort={direction}>
                   {field && hasQuotes ? (
                     <button className="major-etf-sort-button" type="button" onClick={() => changeSort(field)}>
-                      {label}<span aria-hidden="true">{direction === "descending" ? "↓" : direction === "ascending" ? "↑" : "↕"}</span>
+                      {review && field === "totalShares" ? "当日份额" : label}<span aria-hidden="true">{direction === "descending" ? "↓" : direction === "ascending" ? "↑" : "↕"}</span>
                     </button>
                   ) : label}
                 </th>
               );
             })}</tr></thead>
             <tbody>
-              {sortQuotes(quotes, sort).map(quote => (
+              {sortQuotes(quotes, sort, flows ? review : null).map(quote => (
                 <tr key={quote.tsCode} className={canExplore ? "major-etf-pick" : undefined} data-selected={selectedTarget === quote.tsCode}
                   onClick={canExplore ? () => onSelect(quote.tsCode) : undefined}>
                   <td className="num etf-code">{canExplore
                     ? <button type="button" aria-pressed={selectedTarget === quote.tsCode}>{quote.tsCode}</button> : quote.tsCode}</td>
                   <td className="major-etf-name" title={quote.name ?? undefined}>{quote.name ?? "—"}</td>
-                  <QuoteCells quote={quote} flows={flows} />
+                  <QuoteCells quote={quote} flows={flows} review={flows ? review : null} />
                 </tr>
               ))}
               {loading && Array.from({ length: 10 }, (_, index) => (

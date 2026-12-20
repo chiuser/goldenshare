@@ -42,15 +42,20 @@ interface MajorEtfNetSubscriptionPlotProps {
   showYear: boolean;
   watchlistCount: number;
   single?: boolean;
+  reviewDate?: string;
+  onReview: (date: string) => void;
+  onStep: (offset: number) => void;
   selectedDate: string | null;
   onSelectDate: (date: string) => void;
 }
 
 export function MajorEtfNetSubscriptionPlot({
-  points, dailyAxisAmounts, showYear, watchlistCount, single, selectedDate, onSelectDate,
+  points, dailyAxisAmounts, showYear, watchlistCount, single, selectedDate, onSelectDate, reviewDate, onReview, onStep,
 }: MajorEtfNetSubscriptionPlotProps) {
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const activeIndex = hoveredIndex ?? points.findIndex(({ tradeDate }) => tradeDate === selectedDate);
+  const [hoveredDate, setHoveredDate] = useState<string | null>(null);
+  const locked = points.findIndex(point => point.tradeDate === reviewDate);
+  const preview = hoveredDate ?? (reviewDate ? null : selectedDate);
+  const activeIndex = points.findIndex(point => point.tradeDate === preview);
   const active = points[activeIndex];
   const ticks = axisTicks(dailyAxisAmounts);
   const low = ticks[0];
@@ -83,26 +88,37 @@ export function MajorEtfNetSubscriptionPlot({
   }
 
   function selectWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      setHoveredDate(null);
+      onReview(active?.tradeDate ?? reviewDate ?? points[last].tradeDate);
+      return;
+    }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const offset = event.key === "ArrowLeft" ? -1 : 1;
+    if (reviewDate) {
+      setHoveredDate(null);
+      onStep(offset);
+      return;
+    }
     const next = activeIndex < 0 ? last : Math.max(0, Math.min(last, activeIndex + offset));
-    setHoveredIndex(null);
+    setHoveredDate(null);
     onSelectDate(points[next].tradeDate);
   }
 
   const coverage = active?.day && "amountCoverageCount" in active.day ? active.day : null;
   const amount = formatNetSubscription(active?.day?.netSubscriptionAmountYuan ?? null);
   const cumulative = formatNetSubscription(active?.cumulativeYuan ?? null);
-  const total = formatNetSubscription(points[last].cumulativeYuan);
+  const total = formatNetSubscription(points[locked >= 0 ? locked : last].cumulativeYuan);
   return (
     <>
       <div className="major-etf-subscription-legend" aria-label="净申赎图例">
         <span><i className="major-etf-daily-key" aria-hidden="true" />单日（左轴）</span>
         <span><i className="major-etf-cumulative-key" aria-hidden="true" />区间累计（右轴）</span>
-        {cumulativeNotice
+        {cumulativeNotice && (locked < 0 || locked >= through)
           ? <span className="major-etf-cumulative-notice" role="status">{cumulativeNotice}</span>
-          : <span className="major-etf-cumulative-total">区间合计 <span className="num">{total.text} 亿元</span></span>}
+          : <span className="major-etf-cumulative-total">{reviewDate ? "区间起点至复盘日" : "区间合计"} <span className="num">{total.text} 亿元</span></span>}
       </div>
       <div className="etf-chart-plot major-etf-subscription-plot" role="group" tabIndex={0}
         aria-label="主要ETF 净申购额趋势图，使用左右方向键选择交易日" onKeyDown={selectWithKeyboard}>
@@ -120,9 +136,11 @@ export function MajorEtfNetSubscriptionPlot({
           {labels.map((index) => (
             <g key={index}>
               <line className="etf-chart-grid" x1={x(index)} x2={x(index)} y1={TOP} y2={BOTTOM} />
-              <text textAnchor="middle" x={x(index)} y={HEIGHT - 5}>
-                {showYear ? points[index].tradeDate.slice(2, 7) : points[index].tradeDate.slice(5)}
-              </text>
+              {(locked < 0 || Math.abs(x(index) - x(locked)) >= 48) && (
+                <text textAnchor="middle" x={x(index)} y={HEIGHT - 5}>
+                  {showYear ? points[index].tradeDate.slice(2, 7) : points[index].tradeDate.slice(5)}
+                </text>
+              )}
             </g>
           ))}
           {points.map(({ tradeDate, day }, index) => {
@@ -137,13 +155,23 @@ export function MajorEtfNetSubscriptionPlot({
           {cumulativeAmounts.length > 1 && <path className="major-etf-cumulative-line" data-series="cumulative" d={cumulativePath} />}
           {cumulativeAmounts.length === 1 && <circle className="major-etf-cumulative-dot" data-series="cumulative"
             cx={x(0)} cy={cumulativeY(cumulativeAmounts[0])} r={2.5} />}
+          {locked >= 0 && <g className="major-etf-locked" data-review-date={reviewDate}>
+            <line className="major-etf-review-line" x1={x(locked)} x2={x(locked)} y1={TOP} y2={BOTTOM} />
+            {locked < through && <circle className="major-etf-cumulative-dot" cx={x(locked)}
+              cy={cumulativeY(cumulativeAmounts[locked])} r={3} />}
+            <rect x={x(locked) - 24} y={BOTTOM + 1} width={48} height={18} rx={3} />
+            <text textAnchor="middle" x={x(locked)} y={HEIGHT - 5}>{reviewDate?.slice(5)}</text>
+          </g>}
           {active && <line className="etf-chart-crosshair" x1={x(activeIndex)} x2={x(activeIndex)} y1={TOP} y2={BOTTOM} />}
           {active && activeIndex < through && cumulativeAmounts.length > 1 && <circle className="major-etf-cumulative-dot"
             cx={x(activeIndex)} cy={cumulativeY(cumulativeAmounts[activeIndex])} r={3} />}
           <rect className="etf-chart-hit-area" x={LEFT} y={TOP} width={RIGHT - LEFT} height={BOTTOM - TOP}
-            onPointerMove={(event) => setHoveredIndex(indexUnderPointer(event))}
-            onPointerLeave={() => setHoveredIndex(null)}
-            onPointerDown={(event) => onSelectDate(points[indexUnderPointer(event)].tradeDate)} />
+            onPointerMove={(event) => setHoveredDate(points[indexUnderPointer(event)].tradeDate)}
+            onPointerLeave={() => setHoveredDate(null)}
+            onPointerDown={(event) => {
+              setHoveredDate(null);
+              onReview(points[indexUnderPointer(event)].tradeDate);
+            }} />
         </svg>
         {active && (
           <div className="etf-chart-tooltip" role="status" style={{ left: `clamp(0px, ${100 * x(activeIndex) / WIDTH}% ${activeIndex > last / 2 ? "- 228px" : "+ 16px"}, 100% - 210px)` }}>

@@ -1,0 +1,53 @@
+.major-etf-review-nav,
+.major-etf-review-nav > div {
+  display: flex;
+  align-items: center;
+  gap: var(--cs-space-8);
+  white-space: nowrap;
+}
+
+.major-etf-review-nav { height: 26px; }
+.major-etf-review-nav > div {
+  background: var(--cs-color-bg-panel-soft);
+  border: 1px solid var(--cs-color-border-default);
+  border-radius: 6px;
+  color: var(--cs-color-text-primary);
+}
+.major-etf-review-nav button {
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  line-height: 24px;
+  min-width: 26px;
+  padding: 0;
+}
+.major-etf-review-nav > div button { font-size: 18px; }
+.major-etf-review-nav button:disabled { cursor: default; color: var(--cs-color-text-muted); }
+.major-etf-review-nav button:enabled:hover { color: var(--cs-color-brand); }
+.major-etf-review-nav > button {
+  padding-inline: var(--cs-space-12);
+  border: 1px solid var(--cs-color-border-strong);
+  border-radius: 6px;
+  background: var(--cs-color-brand-weak);
+}
+.major-etf-quotes .major-etf-review-nav time { margin: 0; }
+.major-etf-quotes .etf-rank-dates:has(.major-etf-review-nav) {
+  align-items: center;
+  gap: var(--cs-space-12);
+  margin-block: calc(var(--cs-space-8) / 2);
+}
+.major-etf-review-label,
+.major-etf-review-nav[data-reviewing="true"],
+.major-etf-review-nav[data-reviewing="true"] time { color: var(--cs-color-brand); font-weight: 600; }
+.major-etf-trend .etf-trend-caption > span { margin-left: var(--cs-space-16); font-size: 11px; }
+.major-etf-trend .major-etf-review-line {
+  stroke: var(--cs-color-brand);
+  stroke-dasharray: 4 3;
+  stroke-width: 1.5;
+}
+.major-etf-locked rect { fill: var(--cs-color-bg-panel-hover); }
+.major-etf-trend .major-etf-locked text { fill: var(--cs-color-brand); font-weight: 600; }
+.major-etf-review-nav button:focus-visible,
+.etf-minute-watch button:focus-visible { outline: 1px solid var(--cs-color-brand); }

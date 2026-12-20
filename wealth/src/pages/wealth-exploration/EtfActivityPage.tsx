@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useEtfActivity } from "../../features/wealth-exploration/etf-activity/model/useEtfActivity";
 import { EtfActivityChart } from "../../features/wealth-exploration/etf-activity/ui/EtfActivityChart";
 import { EtfActivityRanking } from "../../features/wealth-exploration/etf-activity/ui/EtfActivityRanking";
+import { useMajorEtfMonitor } from "../../features/wealth-exploration/major-etf-monitor/model/useMajorEtfMonitor";
 import { MajorEtfMonitor } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMonitor";
 import { MajorEtfMinuteVolumePanel } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMinuteVolumePanel";
 import { Panel } from "../../shared/ui/Panel";
@@ -15,6 +16,8 @@ const RANGES = [{ value: "1m", label: "1 个月" }, { value: "3m", label: "3 个
 
 export function EtfActivityPage() {
   const { data, pending, error, retry } = useEtfActivity();
+  const monitor = useMajorEtfMonitor();
+  const [reviewDate, setReviewDate] = useState<string | null>(null);
   const [range, setRange] = useState("1m");
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const start = range === "1m" ? data?.oneMonthStartDate : null;
@@ -40,8 +43,9 @@ export function EtfActivityPage() {
             </Panel>
             <EtfActivityRanking data={data} pending={pending} failed={error !== null} onRetry={retry} />
           </div>
-          <MajorEtfMonitor />
-          <MajorEtfMinuteVolumePanel />
+          <MajorEtfMonitor monitor={monitor} reviewDate={reviewDate} onReview={setReviewDate} />
+          <MajorEtfMinuteVolumePanel reviewDate={reviewDate}
+            indexCount={monitor.state.data?.netSubscription.indexGroups.length} />
         </>
       )}
     </WealthExplorationShell>

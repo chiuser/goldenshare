@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { MajorEtfMonitorResponse, NetSubscriptionDay } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfMonitorApi";
 import { buildTimeline, visibleWindow } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfTimeline";
-import { windowRanking } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfWindow";
+import { reviewDay, windowRanking } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfWindow";
 import { EtfActivityPage } from "./EtfActivityPage";
 
 const MARKET_API = "/api/v1/wealth/market/etf-activity";
@@ -133,7 +133,7 @@ function deferred<T>() {
 function useFetchFixture(majorRequest: (init: RequestInit) => Promise<Response>) {
   const fetchMock = vi.fn((url: string, init: RequestInit) => {
     if (url === MAJOR_API) return majorRequest(init);
-    if (url === MINUTE_API) return Promise.resolve(json({ status: "empty", targetTradeDate: null, instruments: [], days: [] }));
+    if (url === MINUTE_API || url.startsWith(MINUTE_API + "?tradeDate=")) return Promise.resolve(json({ status: "empty", targetTradeDate: null, instruments: [], days: [] }));
     expect(url).toBe(MARKET_API);
     return Promise.resolve(json(MARKET));
   });
@@ -995,4 +995,198 @@ it("distinguishes no positive groups from missing data, and counts quote-only sl
   pick("ETF");
   expect(right.getByRole("table").querySelectorAll(".major-etf-bar i")).toHaveLength(0);
   expect(cells(right.getByRole("table").querySelector("tbody tr")!).slice(3)).toEqual(["—", "—", "—", "—"]);
+});
+
+it("computes rolling amounts at the first visible day from existing points without including a later day", () => {
+  const data = twoDayMonitor();
+  const net = data.netSubscription;
+  // LLD §19.2. Short synthetic series ending with the first visible Friday and Monday.
+  // Only 510300 changes in the prefix (+1 through +19 yuan at NAV 1). Friday's net total is zero.
+  const days = ["02", "03", "04", "05", "06", "09", "10", "11", "12", "13", "16", "17", "18", "19", "20", "23", "24", "25", "26"];
+  const prefix = days.map((day, i) => ({ tradeDate: "2026-11-" + day, shareChange: i + 1, netSubscriptionAmountYuan: i + 1 }));
+  net.oneYearStartDate = data.oneYearStartDate = "2026-11-27";
+  net.trend.unshift(...prefix.map(day => ({ ...net.trend[0], ...day })));
+  function prepend<T extends { tradeDate: string }>(series: T[], index: number) {
+    series.unshift(...prefix.map(p => ({ ...series[0], ...p, ...(index ? { shareChange: 0, netSubscriptionAmountYuan: 0 } : {}) })));
+  }
+  net.indexGroups.forEach((group, index) => prepend(group.trend, index));
+  data.quotes.forEach((quote, index) => prepend(quote.shareDetail!.trend, index));
+  expect(buildTimeline(data).dates).toEqual(["2026-11-27", "2026-11-30"]);
+  const first = reviewDay(data, "2026-11-27");
+  expect(first.portfolio.day).toBe(net.trend[19]);
+  expect(first.portfolio).toMatchObject({
+    netSubscriptionAmountYuan: 0, fiveTradeDayNetSubscriptionAmountYuan: 70, twentyTradeDayNetSubscriptionAmountYuan: 190,
+  });
+  expect(first.funds.get(CODES[0])?.day).toBe(data.quotes[0].shareDetail!.trend[19]);
+  expect(first.indices.get("沪深300")?.day).toBe(net.indexGroups[0].trend[19]);
+  for (const subject of [first.indices.get("沪深300"), first.funds.get(CODES[0])]) {
+    expect(subject).toMatchObject({
+      fiveTradeDayNetSubscriptionAmountYuan: -199_999_930, twentyTradeDayNetSubscriptionAmountYuan: -199_999_810,
+    });
+  }
+  net.trend[0].netSubscriptionAmountYuan = null;
+  expect(reviewDay(data, "2026-11-27").portfolio).toMatchObject({
+    fiveTradeDayNetSubscriptionAmountYuan: 70, twentyTradeDayNetSubscriptionAmountYuan: null, twentyTradeDayCoverageCount: 19,
+  });
+  expect(reviewDay(data, "2026-11-30").portfolio.twentyTradeDayNetSubscriptionAmountYuan).toBe(-199_999_811);
+});
+
+const reviewCards = () => Array.from(screen.getByRole("group", { name: "复盘日份额数据摘要" })
+  .querySelectorAll("dd"), cell => cell.textContent);
+
+it("locks zero by date, keeps both graphs, sort, members and concentration on Friday and steps across the weekend", async () => {
+  const data = twoDayMonitor();
+  data.netSubscription.trend[0].concentration = { netSubscriptionAmountYuan: {
+    positiveCount: 1, positiveAmountYuan: 200_000_000, leadingIndexName: "科创50",
+    leadingAmountYuan: 200_000_000, leadingSharePct: 100, otherAmountYuan: -200_000_000,
+  } };
+  const { requests } = await renderSlider(data);
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  const hit = netChart().querySelector(".etf-chart-hit-area")!;
+  vi.spyOn(hit, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 60));
+  fireEvent.pointerMove(hit, { clientX: 32 });
+  expect(summary()).toBeInTheDocument();
+  expect(requests).toHaveBeenCalledTimes(3);
+  fireEvent.pointerDown(hit, { clientX: 32 });
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(reviewCards()).toEqual(["0.00", "—", "—", "480.00", "1", "2", "13", "16 / 16"]);
+  const lines = document.querySelectorAll(".major-etf-review-line");
+  expect(lines).toHaveLength(2);
+  expect(lines[0].getAttribute("x1")).toEqual(lines[1].getAttribute("x1"));
+  expect(right.getByRole("button", { name: "上一交易日" })).toBeDisabled();
+  expect(panel(TREND).getByText(/区间起点至复盘日/)).toHaveTextContent("0.00 亿元");
+  const table = right.getByRole("table");
+  expect(cells(table.querySelector("tbody tr")!)).toEqual([CODES[14], "—", "科创50", "33.00", "+3.00", "+3.00", "—", "—"]);
+  pick("当日净申购");
+  expect(cells(table.querySelector("tbody tr")!)[0]).toBe(CODES[0]);
+  pick("指数汇总");
+  expect(right.getByRole("group", { name: "资金集中程度" })).toHaveTextContent("科创50+2.00");
+  pick("展开科创50成分");
+  expect(right.getByRole("table").querySelector(".major-etf-member")).toHaveTextContent(CODES[14]);
+  pick("科创50");
+  expect(reviewCards().slice(0, 4)).toEqual(["+2.00", "—", "—", "62.00"]);
+  pick(CODES[14]);
+  expect(reviewCards()).toEqual(["+3.00", "—", "—", "33.00", "+3.00"]);
+  pick("申赎");
+  expect(requests).toHaveBeenCalledTimes(4);
+  pick("下一交易日");
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(reviewCards()[0]).toBe("−1.00");
+  expect(right.getByRole("button", { name: "下一交易日" })).toBeDisabled();
+  pick("回到最新");
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(summary()).toBeInTheDocument();
+  expect(requests.mock.calls.slice(3).map(([url]) => url)).toEqual([
+    MINUTE_API + "?tradeDate=2026-11-27", MINUTE_API + "?tradeDate=2026-11-30", MINUTE_API,
+  ]);
+});
+
+it("uses the displayed share date as the cursor, never carrying a previous amount into a price-only date", async () => {
+  const data = twoDayMonitor();
+  data.tradeDate = "2026-12-01";
+  data.trend.push({ tradeDate: data.tradeDate, amountYuan: null });
+  const { requests } = await renderSlider(data);
+  const right = panel(QUOTES);
+  fireEvent.click(right.getByRole("button", { name: "下一交易日" }));
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(right.getByText("份额待齐")).toBeInTheDocument();
+  expect(reviewCards()).toEqual(["—", "—", "—", "—", "—", "—", "—", "— / 16"]);
+  for (const row of right.getByRole("table").querySelectorAll("tbody tr")) {
+    expect(cells(row).slice(3)).toEqual(["—", "—", "—", "—", "—"]);
+  }
+  fireEvent.keyDown(chart(), { key: "ArrowLeft" });
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(reviewCards()[0]).toBe("−2.00");
+  fireEvent.click(right.getByRole("button", { name: "行情" }));
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(summary()).toBeInTheDocument();
+  expect(requests.mock.calls.slice(3).map(([url]) => url)).toEqual([
+    MINUTE_API + "?tradeDate=2026-12-01", MINUTE_API + "?tradeDate=2026-11-30", MINUTE_API,
+  ]);
+});
+
+it("steps out of a one-day window, exits when dragged away and keeps the slider on return", async () => {
+  const { requests, start, end } = await renderSlider(twoDayMonitor());
+  fireEvent.keyDown(start, { key: "ArrowRight" });
+  fireEvent.keyDown(chart(), { key: "ArrowLeft" });
+  expect(requests).toHaveBeenCalledTimes(3);
+  fireEvent.keyDown(chart(), { key: "Enter" });
+  expect(reviewCards()[0]).toBe("−2.00");
+  netChart().focus();
+  fireEvent.keyDown(netChart(), { key: "ArrowLeft" });
+  expect(netChart()).toHaveFocus();
+  expect(reviewCards()[0]).toBe("0.00");
+  for (const handle of [start, end]) expect(handle).toHaveAttribute("aria-valuetext", "2026-11-27");
+  fireEvent.click(screen.getByRole("button", { name: "回到最新" }));
+  expect(summary()).toBeInTheDocument();
+  expect(end).toHaveAttribute("aria-valuetext", "2026-11-27");
+  fireEvent.keyDown(netChart(), { key: "Enter" });
+  fireEvent.keyDown(end, { key: "ArrowRight" });
+  expect(reviewCards()[0]).toBe("0.00");
+  fireEvent.keyDown(start, { key: "ArrowRight" });
+  expect(summary()).toBeInTheDocument();
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+  await screen.findByText("暂无可用的盘后分钟数据");
+});
+
+it("keeps a missing NAV last in either order, retains the independent share change and exits on a shorter range", async () => {
+  const data = twoDayMonitor();
+  const net = data.netSubscription;
+  // Display fixture: the Friday NAV is missing, Monday's is available.
+  data.oneMonthStartDate = net.oneMonthStartDate = "2026-11-30";
+  Object.assign(data.quotes[14].shareDetail!.trend[0], {
+    netSubscriptionAmountYuan: null, netSubscriptionMissingReason: "navUnavailable",
+  });
+  Object.assign(net.indexGroups[6].trend[0], { netSubscriptionAmountYuan: null, amountCoverageCount: 1 });
+  Object.assign(net.trend[0], { netSubscriptionAmountYuan: null, amountCoverageCount: 15 });
+  const { requests } = await renderSlider(data);
+  fireEvent.click(range("1 年"));
+  const hit = chart().querySelector(".etf-chart-hit-area")!;
+  vi.spyOn(hit, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 60));
+  fireEvent.pointerDown(hit, { clientX: 5 });
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(reviewCards()[0]).toBe("—");
+  expect(reviewCards().at(-1)).toBe("15 / 16");
+  const right = panel(QUOTES);
+  const last = () => right.getByRole("table").querySelector<HTMLTableRowElement>("tbody tr:last-child")!;
+  expect(cells(last())[0]).toBe(CODES[14]);
+  expect(cells(last()).slice(-4)).toEqual(["+3.00", "—", "—", "—"]);
+  expect(within(last()).getByTitle("当日单位净值不可用")).toHaveTextContent("—");
+  fireEvent.click(right.getByRole("button", { name: "当日净申购" }));
+  expect(cells(last())[0]).toBe(CODES[14]);
+  fireEvent.click(range("1 个月"));
+  expect(summary()).toBeInTheDocument();
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(requests.mock.calls.slice(3).map(([url]) => url)).toEqual([MINUTE_API + "?tradeDate=2026-11-27", MINUTE_API]);
+});
+
+it("unlocks for the interval and cost tabs, and requests cost only for the actual quote day", async () => {
+  const data = twoDayMonitor();
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === MARKET_API) return json(MARKET);
+    if (url === MAJOR_API) return json(data);
+    if (url.startsWith(MINUTE_API)) return json({ status: "empty", targetTradeDate: null, days: [], instruments: [] });
+    return json({ tradeDate: data.tradeDate, dates: [], funds: [] });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<EtfActivityPage />);
+  await screen.findByRole("group", { name: "最新份额数据摘要" });
+  const pick = (name: string) => fireEvent.click(panel(QUOTES).getByRole("button", { name }));
+  for (const tab of ["选定区间", "成本估算"]) {
+    pick("上一交易日");
+    await screen.findByText("暂无可用的盘后分钟数据");
+    expect(reviewCards()[0]).toBe("0.00");
+    pick(tab);
+    await screen.findByText("暂无可用的盘后分钟数据");
+    expect(screen.queryByRole("button", { name: "回到最新" })).toBeNull();
+    pick("申赎");
+    expect(summary()).toBeInTheDocument();
+  }
+  const paths = fetcher.mock.calls.map(([url]) => url);
+  expect(paths.filter(url => url.startsWith(MINUTE_API))).toEqual([
+    MINUTE_API, MINUTE_API + "?tradeDate=2026-11-27", MINUTE_API, MINUTE_API + "?tradeDate=2026-11-27", MINUTE_API,
+  ]);
+  expect(paths.filter(url => url.startsWith(MAJOR_API) && !url.startsWith(MINUTE_API)))
+    .toEqual([MAJOR_API, MAJOR_API + "/cost?tradeDate=2026-11-30"]);
 });
