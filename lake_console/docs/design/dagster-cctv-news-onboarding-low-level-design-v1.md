@@ -149,3 +149,7 @@ Dagster 定义为 `silver_cctv_news`、`silver_cctv_news_update_job`、`silver_c
 管理员重载正式 DG 后，读回调度 `silver_cctv_news_update_schedule` 为 `RUNNING`，cron 为 `35 22 * * *`，时区为 `Asia/Shanghai`。2026-12-05 北京时间 22:35 触发日更作业，目标分区为 `2026-12-05`。作业在 22:35:08 成功结束。 [Dagster 运行记录](http://127.0.0.1:3000/runs/67e44bb7-165f-4898-8cf3-00d6c91d9e63)
 
 已确认正式日文件 `/Volumes/datasource/data_lake/silver/news/cctv_news/news_date=2026-12-05/part-000.parquet` 生成。同次运行登记了物化 `8620637`，文件存在检查 `silver_cctv_news_file_exists_check`（`8620638`）通过。验收只核对文件是否存在，未读取文件内容。新闻联播 `2021-10-17` 与新闻速览 `2024-07-27` 的历史缺口均保留。
+
+## 新闻联播文字稿的日报取证
+
+日报按本资产的 `cctv_file_sha256` 识别发布版本。用本次播出日的有效采集与已提交日文件核验。日更原有文件检查补记目标物化，无物化仍报文件缺失。有文件时在同一运行读回一条当日物化并绑定检查。复用原采集数、拒绝数、提交状态及行数，不要求去重前后相等。无证据保留待核实，独立检查仍只查文件存在。与日报共用[实现、开销、失败处理和验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

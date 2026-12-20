@@ -220,3 +220,7 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home DAGSTER_TELEMETRY_ENABLED
 北京时间 10:00 调度提交作业 `bcb68a00-ab7c-4383-8836-872bbfab0e48`。正式运行的 `expected_boundary` 为 09:30，`scheduled_boundary` 为 10:00。九个来源全部封存，作业为 `SUCCESS`，正式进度推进到 10:00。当天文件读回 949 条，比手动接续结束时增加 34 条，指纹与本次交付回执一致。文件存在检查 `8619264` 通过并关联当日物化 `8619263`。12 月 4 日文件仍为 5,635 条。半小时调度仍为 `RUNNING`。
 
 2026-12-05 收尾时只读复核，手动接续与首轮自动作业均为 `SUCCESS`，正式半小时调度为 `RUNNING`，日更进度已到北京时间 16:00。
+
+## 新闻快讯的日报取证
+
+日报按本资产的 `news_file_sha256` 识别发布版本。九来源连续采集应覆盖北京时间发布日及次日 00:30 前的回看。单来源合法零行和依原合同生成的空日文件可正常核验。把已提交进度起止和本接口来源随同版摘要记到日更检查的 news_window。原子提交、已有文件复用、按原进度重试及跨日分区规则不变，不追加来源请求或扫描。无证据保留待核实，独立检查仍只查文件存在。与日报共用[实现、开销、失败处理和验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

@@ -71,3 +71,7 @@
 2026-12-04 确认补录已交付分区的历史 Dagster 事件，并核对新闻联播日更调度的启用条件。按正式 Silver 文件和交付回执只为 2,528 个有文件分区登记物化和文件存在检查事件。启用条件核对以正式 code location 和现行日更定义为准。 [事件补录和日更核对](dagster-cctv-news-onboarding-low-level-design-v1.md#9-历史事件补录和日更启用核对)
 
 2026-12-05 北京时间 22:35，正式调度首次按新规则成功更新当天播出日。12 月 5 日正式日文件已生成，同次运行的文件存在检查通过。调度保持 `RUNNING`，新闻联播的 2021-10-17 历史缺口保留。 [首轮正式验收](dagster-cctv-news-onboarding-low-level-design-v1.md#首轮正式验收)
+
+## 新闻联播文字稿的日报齐备判断
+
+用本次播出日的有效采集与已提交日文件核验。日更原有文件检查补记目标物化，无物化仍报文件缺失。更新和齐备分别判断。现有日文件交付、调度及文件检查的通过条件不变。共用[日报方案](dagster-daily-data-audit-wealth-data-center-plan-v1.md#news-daily-coverage)和[验收范围](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

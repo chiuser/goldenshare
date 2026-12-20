@@ -230,3 +230,7 @@ ops:
 1. 先查最新 `checkpoint.json`、最近应跑半点及现有运行。已有半小时作业排队或在运行时，等其结束再确认剩余空档。确有空档时，在获批范围内用当前 `through` 作为 `expected_boundary`，用最近一个已到的整点或半点作为 `scheduled_boundary`，按第 14 节计算分区范围并显式启用 `batch_by_day`。
 2. 两种运行共用 `major_news/locks/update.lock`。已有作业持锁时，另一作业取锁会直接失败。若另一作业先推进，旧配置进入作业时可能因起点过期而跳过。发生竞争时，以实际 `through` 和运行结果重新判断缺口。只有原补跑配置仍符合第 14 节续跑条件时，才用原配置继续。
 3. 手动补跑后核对 `through` 到达冻结截止时间，受影响日期有对应物化和通过的文件存在检查，检查关联同日物化。现有调度在评估时从 `checkpoint.json` 读取起点，已覆盖的计划时点会跳过。核对后续自动作业实际从补跑截止时间接上，并推进到该作业的计划时点。 [写锁](../../orchestrator/src/orchestrator/defs/io/major_news.py#L247) · [调度](../../orchestrator/src/orchestrator/defs/schedules/major_news.py#L32)
+
+## 新闻通讯的日报取证
+
+日报按本资产的 `major_news_file_sha256` 识别发布版本。九来源连续采集应覆盖北京时间发布日及次日 04:30 前的回看。全来源成功才推进进度，凤凰财经等单个来源合法零行仍计入已查询。把已提交进度起止和本接口来源随同版摘要记到日更检查的 news_window。原子提交、已有文件复用、按原进度重试及跨日分区规则不变，不追加来源请求或扫描。无证据保留待核实，独立检查仍只查文件存在。与日报共用[实现、开销、失败处理和验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

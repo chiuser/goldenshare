@@ -88,3 +88,7 @@ Prod 已把新闻时间和文本归一化，首期把这套业务字段直接落
 管理员确认本次首跑从 12 月 4 日零点到执行截止点，每个来源只取一个完整时间窗。归日、文件提交和检查走现有正式作业。手动接续验收成功后启动半小时调度，以首次自动运行验证时间接续。 [正式接续与启用](dagster-news-onboarding-low-level-design-v1.md#14-首次正式接续与启用)
 
 手动接续已补到北京时间 12 月 5 日 09:30，半小时调度首次自动运行成功推进至 10:00，当日正式文件及其文件存在检查通过。 [首次自动运行结果](dagster-news-onboarding-low-level-design-v1.md#首次自动运行结果)
+
+## 新闻快讯的日报齐备判断
+
+九来源连续采集应覆盖北京时间发布日及次日 00:30 前的回看。单来源合法零行和依原合同生成的空日文件可正常核验。更新和齐备分别判断。现有日文件交付、调度及文件检查的通过条件不变。共用[日报方案](dagster-daily-data-audit-wealth-data-center-plan-v1.md#news-daily-coverage)和[验收范围](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

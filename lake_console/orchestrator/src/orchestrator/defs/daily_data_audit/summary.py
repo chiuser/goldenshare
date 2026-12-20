@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -33,7 +34,7 @@ from orchestrator.defs.daily_data_audit.registry import (
 )
 from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
-from orchestrator.defs.run_contracts import limit_list_ths
+from orchestrator.defs.run_contracts import cctv_news, limit_list_ths, major_news, news
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
     CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET,
 )
@@ -55,6 +56,8 @@ from orchestrator.defs.run_contracts.major_index_mins_technical import (
 from orchestrator.defs.run_contracts.major_index_quantitative_structure import (
     STRUCTURE_ASSET,
 )
+from orchestrator.tushare_download.contracts.major_news import MAJOR_NEWS_SOURCES
+from orchestrator.tushare_download.contracts.news import NEWS_SOURCES
 
 STATUSES = ("complete", "gap", "pending", "not_applicable")
 CALENDAR_RAW = "raw_tushare_trade_calendar"
@@ -64,6 +67,11 @@ INDEX_BASIC = {"raw_tushare_index_basic", "silver_index_basic"}
 STOCK_DAILY_SILVER = "silver_stock_daily"
 STOCK_DAILY_QFQ_GOLD = "gold_stock_daily_qfq"
 LOCAL_TECHNICAL = "ch_dc_daily_technical"
+NEWS_DIGEST_FIELDS = {
+    cctv_news.CCTV_NEWS_ASSET: "cctv_file_sha256",
+    major_news.MAJOR_NEWS_ASSET: "major_news_file_sha256",
+    news.NEWS_ASSET: "news_file_sha256",
+}
 STOCK_BASIC_RAW = "raw_tushare_stock_basic"
 NEW_DAILY_CHECK_REASONS = {
     "raw_tushare_daily_info": "当日分类及当批源交付与正式文件一致",
@@ -205,6 +213,13 @@ def _minute_file_version(details: dict) -> str | None:
 
 
 def _published_version(key: str, details: dict, reused_revision=None) -> str | None:
+    if key in NEWS_DIGEST_FIELDS:
+        digest = details.get(NEWS_DIGEST_FIELDS[key])
+        return (
+            digest
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+            else None
+        )
     if key == DC_CONCEPT_CLASSIFICATION:
         return details.get("target_file_sha256")
     if (key in STOCK_MINUTE_RAW_INPUTS or key in STOCK_MINUTE_SILVER_INPUTS) and (
@@ -345,6 +360,67 @@ def _production_coverage(bundle, details):
 def _checks_passed(names, checks):
     return bool(names) and all(
         name in checks and checks[name].evaluation.passed for name in names
+    )
+
+
+def _news_completeness(target, day, details, checks, digest):
+    if not digest:
+        return "pending", _reason("not_verified", "该次新闻发布未记录有效文件摘要")
+    if not _checks_passed(target.check_names, checks):
+        return "pending", _reason(
+            "not_verified", "未找到绑定本次新闻发布且通过的文件检查"
+        )
+    if target.asset_key == cctv_news.CCTV_NEWS_ASSET:
+        source, rejected = details.get("source_rows"), details.get("rejected_rows")
+        rows = details.get("dagster/row_count")
+        if (
+            details.get("delivery_status") == "committed"
+            and type(source) is int
+            and type(rejected) is int
+            and 0 <= rejected < source
+            and type(rows) is int
+            and rows > 0
+        ):
+            return "complete", _reason(
+                "published_coverage", "当日新闻联播有效稿件已提交，日文件检查通过"
+            )
+        return "pending", _reason("not_verified", "缺少当日新闻联播有效稿件及提交证据")
+
+    if target.asset_key == major_news.MAJOR_NEWS_ASSET:
+        contract, sources = major_news, MAJOR_NEWS_SOURCES
+    else:
+        contract, sources = news, NEWS_SOURCES
+    (name,) = target.check_names
+    window = metadata(checks[name].evaluation).get("news_window")
+    if not isinstance(window, dict):
+        return "pending", _reason(
+            "not_verified", "本次文件检查未记录新闻来源与采集时段"
+        )
+    if window.get("file_sha256") != digest:
+        return "pending", _reason(
+            "version_mismatch", "采集证据与本次新闻文件摘要不一致"
+        )
+    observed = window.get("sources")
+    if (
+        not isinstance(observed, list)
+        or len(observed) != len(sources)
+        or not all(source in observed for source in sources)
+    ):
+        return "pending", _reason("not_verified", "采集记录未覆盖全部约定新闻来源")
+    try:
+        origin = contract.update_boundary(window["origin"])
+        through = contract.update_boundary(window["through"])
+    except (KeyError, TypeError, ValueError):
+        return "pending", _reason("not_verified", "无法核实新闻采集的起止时间")
+    end = contract.midnight(day + timedelta(days=1))
+    if origin > contract.midnight(day) or through < end:
+        return "pending", _reason("not_verified", "新闻采集尚未覆盖完整发布日")
+    if through < end + contract.LOOKBACK:
+        return "pending", _reason(
+            "not_verified", "新闻采集已覆盖当日，跨日回看尚未完成"
+        )
+    return "complete", _reason(
+        "published_coverage", "全部约定新闻来源已完成当日采集和跨日回看"
     )
 
 
@@ -1051,6 +1127,8 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             "not_applicable",
             _reason("not_in_scope", target.excluded_reason),
         )
+    elif key in NEWS_DIGEST_FIELDS and record:
+        status, reason = _news_completeness(target, day, details, checks, target_version)
     elif key in NEW_DAILY_CHECK_REASONS:
         if key == "raw_tushare_sz_daily_info" and not record and day.isoformat() in SZ_DAILY_INFO_HISTORICAL_GAPS:
             status, reason = "gap", _reason("missing_or_extra_keys", "历史交付验收已确认该日源端未提供完整报表")

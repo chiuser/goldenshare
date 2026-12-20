@@ -83,3 +83,7 @@ Prod 保存的是归一化结果，首期直接落 Silver。日更以相同合�
 2026-12-04 管理员批准补齐上述 337 天的历史事件，日更调度继续暂停。先登记首日和 12 月 2 日的事件，再按月串行登记其余日期。正式库对账确认 337 条物化、337 条通过的文件存在检查，每天各一条且关联正确，无遗漏或重复。 [正式历史事件补录](dagster-major-news-onboarding-low-level-design-v1.md#12-正式历史事件补录)
 
 2026-12-04 管理员批准首次手动接续新闻通讯日更。以 12 月 3 日已验收文件完成交接，正式作业从北京时间 12 月 4 日 00:00 补到 23:00。已核对成功时间、12 月 4 日正式文件及本次运行关联的文件存在检查。调度为 `STOPPED`。 [首次手动接续](dagster-major-news-onboarding-low-level-design-v1.md#13-首次手动接续日更)
+
+## 新闻通讯的日报齐备判断
+
+九来源连续采集应覆盖北京时间发布日及次日 04:30 前的回看。全来源成功才推进进度，凤凰财经等单个来源合法零行仍计入已查询。更新和齐备分别判断。现有日文件交付、调度及文件检查的通过条件不变。共用[日报方案](dagster-daily-data-audit-wealth-data-center-plan-v1.md#news-daily-coverage)和[验收范围](dagster-daily-data-audit-low-level-design-v1.md#news-daily-coverage)。

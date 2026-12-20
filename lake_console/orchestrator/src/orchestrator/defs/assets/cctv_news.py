@@ -3,10 +3,13 @@
 import dagster as dg
 from dagster._core.definitions.asset_checks.asset_check_evaluation import (
     AssetCheckEvaluation,
+    AssetCheckEvaluationTargetMaterializationData,
 )
+from dagster._core.events import DagsterEventType
 
 from orchestrator.defs.io.cctv_news import (
     FILE_FIELDS,
+    CctvNewsError,
     CctvNewsStore,
     update_transcript_day,
 )
@@ -91,6 +94,7 @@ def silver_cctv_news(context: dg.AssetExecutionContext, lake_root: LakeRootResou
     )
     target = store.target(day)
     exists = target.is_file()
+    publication = None
     if exists:
         yield dg.AssetMaterialization(
             asset_key=context.asset_key,
@@ -108,6 +112,22 @@ def silver_cctv_news(context: dg.AssetExecutionContext, lake_root: LakeRootResou
                 },
             ),
         )
+        records = context.instance.get_records_for_run(
+            run_id, of_type=DagsterEventType.ASSET_MATERIALIZATION, limit=1
+        ).records
+        if (
+            not records
+            or records[0].partition_key != day
+            or records[0].asset_key != context.asset_key
+        ):
+            raise CctvNewsError(
+                f"CCTV current run materialization is unavailable: {day}"
+            )
+        publication = AssetCheckEvaluationTargetMaterializationData(
+            storage_id=records[0].storage_id,
+            run_id=run_id,
+            timestamp=records[0].timestamp,
+        )
     else:
         context.log.warning("Tushare returned no CCTV transcript for %s", day)
     yield AssetCheckEvaluation(
@@ -116,6 +136,7 @@ def silver_cctv_news(context: dg.AssetExecutionContext, lake_root: LakeRootResou
         partition=day,
         passed=exists,
         blocking=True,
+        target_materialization_data=publication,
         metadata=build_check_metadata(
             check_scope=CheckScope.FILE_EXISTS, file_path=target
         ),

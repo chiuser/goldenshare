@@ -155,7 +155,18 @@ def silver_major_news(
             passed=exists,
             blocking=True,
             metadata=build_check_metadata(
-                check_scope=CheckScope.FILE_EXISTS, file_path=path
+                check_scope=CheckScope.FILE_EXISTS,
+                file_path=path,
+                extra_metadata={
+                    "news_window": {
+                        **outcome["news_window"],
+                        "file_sha256": material.asset_materialization.metadata[
+                            "goldenshare/major_news_file_sha256"
+                        ].value,
+                    }
+                }
+                if exists
+                else None,
             ),
             target_materialization_data=(
                 AssetCheckEvaluationTargetMaterializationData(

@@ -186,4 +186,14 @@ def update_news(
             )
             published.update(delivered)
             current_end = boundary
-        return {"stale": False, "records": published}
+        # Only a fully delivered window advances the checkpoint. Keep the bounds
+        # observed under this lock, including when resuming a partial catch-up.
+        return {
+            "stale": False,
+            "records": published,
+            "news_window": {
+                "origin": current["origin"],
+                "through": current["through"],
+                "sources": list(NEWS_SOURCES),
+            },
+        }
