@@ -1665,3 +1665,11 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_th
 DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home TMPDIR=/private/tmp/dg_ths_accept.UcpuhVMs .venv/bin/python3 -B /private/tmp/dg_ths_accept.UcpuhVMs/verify.py
 curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshMoneyflow($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["raw_tushare_moneyflow_ths","silver_moneyflow_ths"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
 ```
+
+### 29.6 正式验收通过（2026-12-20，已执行，勿重放）
+
+提交 `4b2a67fdd`。核对第 29.4 节证据未变，原两次运行均成功，无在途任务，补登位置为空。北京时间 20:00:49 追加检查 2156256，事件 9105095，指向原始层物化 9096838，保留原检查 2155767。标准层物化 9096866 和原检查 2155768 不变。两层交付复验均为 `ready`，正式文件未改动。
+
+只提交一次[双项增量刷新](http://127.0.0.1:3000/runs/bcbe70dc-a593-4455-b5eb-77c5ad575f8d)，20:01:18 生成成功。仅一个汇总输出，无物化或检查事件。两层应有和实到均为 5,218 只，缺少和多出都是 0，八个资金流向字段均有值，股票名称、涨跌幅、最新价各有 5,218 条源端空值提示。标准层输入摘要与原始层发布摘要相同。
+
+对照[上版](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)，两行仅齐备结果和观察时间变化，另 177 行逐字段相同。全部行顺序及更新状态不变，已更新 162、无需更新 15、未到期 2。板块标准集版本未变，股票复权因子与东方财富板块成分复查栏只变更观察时间。通过数据中心 `DataAuditReader.read` 读回同一成功运行，状态 `ready`，179 行和汇总一致。齐备 157、缺口 0、待系统核验 6、待人工确认 1、不适用 15。
