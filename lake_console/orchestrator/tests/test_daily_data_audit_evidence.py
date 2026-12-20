@@ -231,8 +231,82 @@ def test_concept_mapping_uses_the_snapshot_published_before_next_midnight(tmp_pa
         for item in rows.values():
             item["observed_at"] = observed.isoformat()
         assert find_audit_changes(instance, targets, rows, MAPPING_DAY, later) == {}
+        context = SimpleNamespace(instance=instance)
+        request = jobs._report_refresh_request(context, MAPPING_DAY, later, summary=report)
+        assert request is not None
+        assert request.run_key == jobs._report_refresh_request(context, MAPPING_DAY, later, summary=report).run_key
+        assert request.run_config["ops"]["generate_data_audit_summary"]["config"]["changed_asset_keys"] == [MAPPING]
+        updated = board_summary.with_mapping_follow_up(report, later, instance.event_log_storage.index_connection)
+        entry = next(r for r in updated["rows"] if r["scope"]["asset_key"] == MAPPING)
+        assert "mapping_follow_up" not in row
+        assert {k: v for k, v in entry.items() if k != "mapping_follow_up"} == row
+        progress = entry["mapping_follow_up"]
+        assert progress["status"] == "resolved" and progress["published_at"] == midnight.isoformat()
+        assert progress["resolved_codes"] == ["BK1683.DC", "BK1771.DC"] and not progress["remaining_codes"]
+        assert progress["version"].endswith(".v3")
+        assert progress["publication_id"] == next_release.materialization.storage_id
+        assert progress["check_id"] == next_release.checks[f"{MAPPING}_core_check"].id
+        assert select_daily_audit_alerts(updated, MAPPING_CALENDAR) == {}
+        assert jobs._report_refresh_request(context, MAPPING_DAY, later, summary=updated) is None
         row["observed_at"] = (observed - timedelta(hours=2)).isoformat()
         assert set(find_audit_changes(instance, targets, rows, MAPPING_DAY, later)) == {MAPPING}
+
+
+def test_concept_mapping_follow_up_uses_only_checked_codes_and_preserves_progress(tmp_path, monkeypatch):
+    observed = datetime(2026, 12, 18, 21, tzinfo=SHANGHAI)
+    later = observed + timedelta(days=1)
+    targets = _mapping_targets()
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(observed):
+            _publish_mapping(instance, "v2")
+            # Same code with a new name, and a synthetic absent code bearing a known name.
+            _publish_directory(instance, [("BK1683.DC", "改名"), ("BK9999.DC", "历史新低")])
+        report = make_summary(MAPPING_DAY, observed, targets, load_evidence(instance, targets, MAPPING_DAY, observed))
+        row = next(r for r in report["rows"] if r["scope"]["asset_key"] == MAPPING)
+        connect = instance.event_log_storage.index_connection
+        follow = board_summary.mapping_follow_up
+        assert follow(row, later, connect) is row
+        with freeze_time(later - timedelta(hours=2)):
+            _publish_mapping(instance, "v3", passed=False)
+        assert follow(row, later, connect) is row
+        with freeze_time(later - timedelta(hours=1)):
+            _publish_mapping(instance, "v3")
+        assert follow(row, later - timedelta(minutes=90), connect) is row
+        with monkeypatch.context() as truncated:
+            truncated.setitem(row["completeness"], "samples", [{"ts_code": "BK1683.DC"}])
+            assert follow(row, later, connect) is row
+        verified = board_summary.latest_mapping_evidence(connect, later)
+        name = f"{MAPPING}_core_check"
+        with monkeypatch.context() as wrong_run:
+            # The file and all values match but the check was run separately.
+            wrong_run.setattr(board_summary, "latest_mapping_evidence", lambda *_: verified)
+            wrong_run.setitem(verified.checks, name, SimpleNamespace(
+                evaluation=verified.checks[name].evaluation, run_id="another-run",
+            ))
+            assert follow(row, later, connect) is row
+        with monkeypatch.context() as wrong_file:
+            wrong_file.setattr(board_summary, "latest_mapping_evidence", lambda *_: verified)
+            wrong_file.setitem(verified.checks[name].evaluation.metadata, "goldenshare/target_file_sha256",
+                               dg.MetadataValue.text("a" * 64))
+            assert follow(row, later, connect) is row
+        partial = follow(row, later, connect)
+        assert partial["mapping_follow_up"]["status"] == "partial"
+        assert partial["mapping_follow_up"]["remaining_codes"] == ["BK9999.DC"]
+        assert partial["mapping_follow_up"]["resolved_codes"] == ["BK1683.DC"]
+        assert select_daily_audit_alerts({**report, "rows": [partial]}, MAPPING_CALENDAR) == {MAPPING: "manual_review"}
+        assert follow(partial, later, connect) is partial
+        with freeze_time(later):
+            _publish_mapping(instance, "v3", passed=False)
+        assert follow(partial, later, connect) is partial
+        assert follow(row, later, connect) is row
+        saved = {**report, "rows": [partial]}
+        rebuilt = board_summary.with_mapping_follow_up(report, later, connect, saved)
+        assert partial in rebuilt["rows"]
+        with monkeypatch.context() as corrected:
+            corrected.setitem(row, "completeness", {
+                **row["completeness"], "missing_count": 1, "samples": [{"ts_code": "BK9999.DC"}],
+            })
+            assert board_summary.with_mapping_follow_up(report, later, connect, saved) is report
 
 
 def test_concept_mapping_requires_both_current_checks_and_the_approved_seed(tmp_path, monkeypatch):
@@ -284,6 +358,40 @@ def test_concept_mapping_requires_both_current_checks_and_the_approved_seed(tmp_
             _publish_mapping(instance, "v3", passed=False)
         evidence = load_evidence(instance, targets, MAPPING_DAY, observed)
         verify("not_verified")  # A failed v3 must not fall back to the earlier successful v2.
+
+
+def test_concept_mapping_job_refreshes_once_after_later_publication(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "targets_for_day", lambda *_: _mapping_targets())
+    monkeypatch.setattr(jobs, "DEFAULT_LAKE_ROOT", str(tmp_path / "lake"))
+    monkeypatch.setattr(jobs, "read_calendar", lambda *_: MAPPING_CALENDAR)
+    start = datetime(2026, 12, 18, 17, tzinfo=SHANGHAI)
+    later = start + timedelta(days=1)
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        context = SimpleNamespace(instance=instance)
+        with freeze_time(start):
+            _publish_mapping(instance, "v2")
+            _publish_directory(instance, [("BK1771.DC", "历史新低")])
+        with freeze_time(start + timedelta(minutes=1)):
+            assert jobs.daily_data_audit_summary_job.execute_in_process(
+                instance=instance, run_config=jobs._request(MAPPING_DAY, "initial").run_config,
+            ).success
+        original = read_summary(instance, MAPPING_DAY)
+        with freeze_time(later):
+            _publish_mapping(instance, "v3")
+        with freeze_time(later + timedelta(minutes=1)):
+            request = jobs._report_refresh_request(context, MAPPING_DAY, later, {MAPPING})
+            assert jobs.daily_data_audit_summary_job.execute_in_process(
+                instance=instance, run_config=request.run_config,
+            ).success
+        latest = read_summary(instance, MAPPING_DAY)
+        before, after = [next(r for r in report["rows"] if r["scope"]["asset_key"] == MAPPING)
+                         for report in (original, latest)]
+        assert "mapping_follow_up" not in before
+        assert before["completeness"] == after["completeness"]
+        assert before["version"] == after["version"]
+        assert latest["summary"] == original["summary"]
+        assert after["mapping_follow_up"]["resolved_codes"] == ["BK1771.DC"]
+        assert jobs._report_refresh_request(context, MAPPING_DAY, later + timedelta(hours=1), {MAPPING}) is None
 
 
 def test_concept_mapping_refreshes_on_directory_and_mapping_changes_only(tmp_path, monkeypatch):

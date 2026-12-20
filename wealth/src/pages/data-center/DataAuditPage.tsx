@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   completenessLabels, dataAuditApi, DC_CLASSIFICATION_RAW, DC_CLASSIFICATION_SILVER, STOCK_ADJ_FACTOR, updateLabels,
-  DC_MEMBER_SILVER, type AuditDay, type AuditDetail, type AuditRevision, type AuditRow, type AuditSummaryRun,
+  DC_CONCEPT_MAPPING, DC_MEMBER_SILVER, type AuditDay, type AuditDetail, type AuditRevision, type AuditRow, type AuditSummaryRun,
   type MemberSummary, type UpdateStatus,
 } from "../../features/data-center/api/dataAuditApi";
 import { clientPolicy } from "../../features/data-center/api/clientPolicy";
@@ -17,6 +17,7 @@ const displayLabels = {
   ...completenessLabels,
   pending: "待人工确认",
   system_pending: "待系统核验",
+  resolved: "后续已解决",
 };
 type DisplayStatus = keyof typeof displayLabels;
 const completenessStates = Object.keys(displayLabels) as DisplayStatus[];
@@ -45,6 +46,12 @@ function displayStatus(
     (component) => component.status === "pending" && component.reason.code === "manual_review",
   )) return "pending";
   return "system_pending";
+}
+
+function rowStatus(row: AuditRow): DisplayStatus {
+  const status = displayStatus(row.completeness);
+  return row.scope.asset_key === DC_CONCEPT_MAPPING && status === "pending" &&
+    row.mapping_follow_up?.status === "resolved" ? "resolved" : status;
 }
 
 function readAuditLink(search: string) {
@@ -142,15 +149,18 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
     run: result.summary_run_id,
     board: linkedRow.scope.asset_key === DC_CLASSIFICATION_RAW && displayStatus(linkedRow.completeness) === "pending",
   } : undefined);
-  const manualCount = result?.rows.filter((row) => displayStatus(row.completeness) === "pending").length ?? 0;
+  const manualCount = result?.rows.filter((row) => rowStatus(row) === "pending").length ?? 0;
+  const resolved = result?.rows.filter((row) => rowStatus(row) === "resolved").length ?? 0;
+  const states = completenessStates.filter((status) => status !== "resolved" || resolved > 0 || completeness === "resolved");
   const counts = result?.summary && {
     ...result.summary,
     pending: manualCount,
-    system_pending: result.summary.pending - manualCount,
+    system_pending: result.summary.pending - manualCount - resolved,
+    resolved,
   };
   const issuesOnly = view === "issues";
   const matched = (result?.rows ?? []).filter((row) => {
-    const status = displayStatus(row.completeness);
+    const status = rowStatus(row);
     return (!issuesOnly || row.update.status === "overdue" || status === "gap" || status === "pending") &&
       (!update || row.update.status === update) && (!completeness || status === completeness);
   });
@@ -179,6 +189,7 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
       <Field label="业务日期"><input type="date" value={day} onChange={(event) => {
         if (!event.target.value) return;
         setDay(event.target.value);
+        if (completeness === "resolved") setCompleteness("");
         setObserved(undefined);
         setSelection(undefined);
         if (view === "asset") setView("day");
@@ -199,9 +210,10 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
     {result?.state === "ready" && result.summary && <>
       <Panel title="每日总结" action={<span className="dc-secondary">生成时间 {timestamp(result.generated_at)}</span>}>
         <div className="dc-audit-metrics">
-          {completenessStates.map((status) => <button type="button" key={status} className={`dc-audit-metric ${status}`}
+          {states.map((status) => <button type="button" key={status} className={`dc-audit-metric ${status}`}
             aria-label={`${displayLabels[status]} ${counts?.[status]}`}
             aria-pressed={completeness === status} onClick={() => {
+              if (status === "resolved") setView("day");
               setCompleteness(status); setUpdate(""); goToPage(0);
               detailHeading.current?.scrollIntoView?.({ block: "nearest" });
             }}>
@@ -220,8 +232,9 @@ export function DataAuditPage({ search = "" }: { search?: string }) {
         }}><option value="">全部更新状态</option>{updateStates.map((status) =>
           <option key={status} value={status}>{updateLabels[status]}</option>)}</select>
         <select aria-label="齐备状态" value={completeness} onChange={(event) => {
+          if (event.target.value === "resolved") setView("day");
           setCompleteness(event.target.value as DisplayStatus | ""); goToPage(0);
-        }}><option value="">全部齐备状态</option>{completenessStates.map((status) =>
+        }}><option value="">全部齐备状态</option>{states.map((status) =>
           <option key={status} value={status}>{displayLabels[status]}</option>)}</select>
       </div>}>
         {matched.length ? <div ref={table} className="dc-table-scroll dc-audit-table">
@@ -266,7 +279,7 @@ function AuditTableRow({ row, component, revision, member, onOpen }: {
   const status = component ?? row.completeness;
   const name = component?.name ?? row.dataset_name;
   const regular = !component && status.status === "complete" && row.scope.coverage_scope === "regular_session";
-  const label = displayStatus(status);
+  const label = component ? displayStatus(component) : rowStatus(row);
   return <tr>
     <td>{name}{!component && STOCK_ADJ_FACTOR.includes(row.scope.asset_key) &&
       <RevisionSummary report={revision} />}
@@ -277,7 +290,9 @@ function AuditTableRow({ row, component, revision, member, onOpen }: {
     <td><span className={`dc-audit-status ${label}`}>{displayLabels[label]}{regular && "（常规时段）"}</span></td>
     <td className="dc-audit-time">{timestamp(row.update.published_at)}</td>
     <td className="dc-audit-time">{timestamp(row.completeness.checked_at)}</td>
-    <td className="dc-secondary">{status.reason.message}</td>
+    <td className="dc-secondary">{status.reason.message}
+      {!component && row.mapping_follow_up && <div className="dc-mapping-progress">{row.mapping_follow_up.message}</div>}
+    </td>
     <td><button className="dc-link" type="button" onClick={onOpen} aria-label={`查看${name}`}>查看</button></td>
   </tr>;
 }
@@ -308,7 +323,14 @@ function Details({ day, assetKey, name, run, onClose, onBoardStandard }: {
         <MemberReviewDetails report={detail.dc_member_review} timestamp={timestamp} />}
       <dl className="dc-audit-detail">
         <dt>更新状态</dt><dd>{updateLabels[detail.update.status]} · {detail.update.reason.message}</dd>
-        <dt>齐备状态</dt><dd>{displayLabels[displayStatus(detail.completeness)]} · {detail.completeness.reason.message}</dd>
+        <dt>齐备状态</dt><dd>{displayLabels[rowStatus(detail)]} · {detail.completeness.reason.message}</dd>
+        {detail.mapping_follow_up && <><dt>后续处理</dt><dd>{detail.mapping_follow_up.message}
+          {detail.mapping_follow_up.releases.map((release) => <div key={release.check_id}>
+            <a className="dc-link" href={`http://127.0.0.1:3000/runs/${encodeURIComponent(release.run_id)}`}
+              target="_blank" rel="noreferrer">{release.version.split(".").pop()} · {timestamp(release.checked_at)} 检查通过</a>
+            <div>已分类 {release.codes.join("、")}</div>
+          </div>)}
+        </dd></>}
         <dt>适用截至</dt><dd>{detail.scope.as_of_date ?? "—"}</dd>
         <dt>频度 / 分区</dt><dd>{detail.scope.frequency ?? "未记录"} / {detail.scope.partition_key ?? "未记录"}</dd>
         <dt>核验范围</dt><dd>{detail.scope.coverage_scope === "regular_session" ? "常规交易时段" : detail.scope.coverage_scope === "listed_sh_sz_etf" ? "当天上市的沪深 ETF" : "该数据集适用范围"}</dd>

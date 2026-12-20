@@ -6,6 +6,7 @@ const assetPath = (day: string, key: string) => `${ROOT}/days/${day}/assets/${en
 
 export const DC_CLASSIFICATION_RAW = "raw_tushare_dc_index";
 export const DC_CLASSIFICATION_SILVER = "silver_dc_index";
+export const DC_CONCEPT_MAPPING = "silver_dc_concept_classification";
 export const DC_MEMBER_SILVER = "silver_dc_member";
 export const STOCK_ADJ_FACTOR = ["raw_tushare_adj_factor", "silver_adj_factor"];
 
@@ -44,6 +45,16 @@ type Completeness = {
 };
 
 export type AuditRow = {
+  mapping_follow_up?: {
+    status: "resolved" | "partial";
+    message: string;
+    releases: {
+      version: string; published_at: string; checked_at: string; run_id: string;
+      publication_id: number; check_id: number; codes: string[];
+    }[];
+    resolved_codes: string[];
+    remaining_codes: string[];
+  };
   dataset_name: string;
   layer: string;
   scope: Scope;

@@ -19,7 +19,9 @@ import duckdb
 from orchestrator.defs.daily_data_audit.alert_candidates import (
     select_daily_audit_alerts,
 )
+from orchestrator.defs.daily_data_audit.board_summary import mapping_resolved
 from orchestrator.defs.daily_data_audit.registry import (
+    DC_CONCEPT_CLASSIFICATION,
     ETF_SHARE_SIZE,
     SHANGHAI,
     audit_refresh_dates,
@@ -61,6 +63,7 @@ from orchestrator.maintenance.audit_notification_source import (
     read_report,
     read_revision,
     validate_report,
+    verify_mapping,
 )
 
 STATE_DIR = Path.home() / ".goldenshare" / "data_audit_notifications"
@@ -103,6 +106,9 @@ def _asset_findings(report: dict, calendar: dict, selected: set[str] | None, tra
     for row in report["rows"]:
         key = row["scope"]["asset_key"]
         if key in findings or (selected is not None and key not in selected and key not in tracked):
+            continue
+        if mapping_resolved(row):
+            findings[key] = ("withdrawn", None)
             continue
         if kind := alerts.get(key):
             findings[key] = (kind, asset_notice(row, kind))
@@ -326,6 +332,7 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
             if snapshot.state == "unavailable":
                 _LOG.warning("日报 %s 暂无法核实", label)
             findings = {}
+            hold_mapping = False
             revision_members = []
             if snapshot.state == "ready":
                 generated = snapshot.report["generated_at"]
@@ -334,6 +341,17 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                     record["state"] = "version_conflict"
                     continue
                 findings = _asset_findings(snapshot.report, day_calendar, selected, ledger.tracked_assets(label))
+                key = DC_CONCEPT_CLASSIFICATION
+                if key in findings and findings[key][0] == "manual_review":
+                    original = next(r for r in snapshot.report["rows"] if r["scope"]["asset_key"] == key)
+                    current = verify_mapping(original, now)
+                    if current is None:
+                        hold_mapping = True
+                        _LOG.warning("%s 无法复核板块映射的后续发布，暂缓该项提醒", label)
+                    elif mapping_resolved(current):
+                        findings[key] = ("withdrawn", None)
+                    else:
+                        findings[key] = ("manual_review", asset_notice(current, "manual_review"))
                 if selected is None:
                     revision_members = revisions.reconcile(snapshot, day_calendar)
                 ledger.save_report(label, snapshot.run_id, generated)
@@ -353,6 +371,9 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
                 findings[REPORT_ASSET] = diagnostic
             _withdraw_obsolete(ledger, label, findings, timestamp)
             record["reserved"] = _record_findings(ledger, label, findings, snapshot.run_id, timestamp, revision_members)
+            if hold_mapping:
+                # Keep its reservation so an unchanged report is checked on the next round.
+                del findings[DC_CONCEPT_CLASSIFICATION]
             selections.extend(_delivery_members(
                 ledger, day, findings, snapshot.run_id, revisions, day_calendar, now, verify_overdue, record,
             ))

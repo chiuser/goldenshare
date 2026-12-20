@@ -3,6 +3,7 @@
 from datetime import date, datetime
 from typing import Literal
 
+from orchestrator.defs.daily_data_audit.board_summary import mapping_resolved
 from orchestrator.defs.daily_data_audit.registry import targets_for_day
 
 AuditAlertKind = Literal["overdue", "gap", "manual_review"]
@@ -31,7 +32,7 @@ def select_daily_audit_alerts(report: dict, calendar: dict[date, bool]) -> dict[
         ):
             alerts[key] = "overdue"
             continue
-        if target.excluded_reason:
+        if target.excluded_reason or mapping_resolved(row):
             continue
 
         completeness = row["completeness"]

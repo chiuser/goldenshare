@@ -33,6 +33,7 @@ from orchestrator.defs.daily_data_audit.registry import (
     OUTSIDE_LOCAL,
     SILVER_INDEX_PERIOD,
     AuditTarget,
+    targets_for_day,
 )
 from orchestrator.defs.paths import silver_stock_daily_path
 from orchestrator.defs.run_contracts.stock_basic import (
@@ -321,10 +322,31 @@ def _load_scoped_partition_evidence(
     storage = instance.event_log_storage
     if not isinstance(storage, SqlEventLogStorage):
         raise TypeError("data audit requires SQL event storage")
+    return _read_checked_evidence(
+        storage.index_connection, keys, day, observed_at,
+        require_unambiguous_checks=require_unambiguous_checks, new_runless_checks=new_runless_checks,
+    )
+
+
+def latest_mapping_evidence(index_connection, observed_at):
+    """Keep the later publication outside the business day's snapshot."""
+    day = observed_at.astimezone(SHANGHAI).date()
+    targets = (t for t in targets_for_day(day, {}) if t.asset_key == DC_CONCEPT_CLASSIFICATION)
+    evidence = _read_checked_evidence(
+        index_connection, _publication_targets(targets), day, observed_at, require_unambiguous_checks=False,
+        propagate_check_errors=True,
+    )
+    return evidence.get((DC_CONCEPT_CLASSIFICATION, None))
+
+
+def _read_checked_evidence(
+    index_connection, keys, day, observed_at, *, require_unambiguous_checks, new_runless_checks=(),
+    propagate_check_errors=False,
+):
     if not keys:
         return {}
     cutoff = observed_at.astimezone(UTC).replace(tzinfo=None)
-    with storage.index_connection() as connection:
+    with index_connection() as connection:
         evidence = _load_publication_evidence(connection, keys, day, cutoff, new_runless_checks=new_runless_checks)
         check_scope = [
             (
@@ -392,7 +414,7 @@ def _load_scoped_partition_evidence(
         try:
             evaluations = connection.execute(query).mappings().all()
         except SQLAlchemyError:
-            if require_unambiguous_checks:
+            if require_unambiguous_checks or propagate_check_errors:
                 raise
             logger.exception("无法读取本批 Check 记录")
             return evidence

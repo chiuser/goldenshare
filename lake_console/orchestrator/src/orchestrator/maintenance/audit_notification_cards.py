@@ -80,6 +80,8 @@ def asset_notice(row: dict, kind: str, *, report_time: str = "") -> CardNotice:
             "交付截止": card_time(update["deadline_at"]), "核查时间": card_time(row["observed_at"]),
         })
     if kind == "manual_review":
+        if progress := row.get("mapping_follow_up"):
+            return CardNotice(name, progress["message"])
         reasons = [
             part["reason"]["message"]
             for part in quality["components"]

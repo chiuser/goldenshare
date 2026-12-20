@@ -4,6 +4,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from http.client import HTTPException
@@ -17,6 +18,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from orchestrator.defs.adj_factor_revision import INTERVALS
+from orchestrator.defs.daily_data_audit.board_summary import mapping_follow_up
 from orchestrator.defs.daily_data_audit.evidence import (
     BUSINESS_DATE_TAG,
     SUMMARY_JOB,
@@ -69,6 +71,28 @@ def outdated_report(snapshot: ReportRead, generated_at: str | None, run_id: str 
     return current < previous or (current == previous and snapshot.run_id != run_id)
 
 
+@contextmanager
+def _evidence_connection():
+    _, url = local_dagster_postgres_config(os.environ, Path.home())
+    engine = create_engine(url, isolation_level="AUTOCOMMIT", connect_args={
+        "connect_timeout": 3,
+        "options": "-c default_transaction_read_only=on -c statement_timeout=3000",
+    })
+    try:
+        with engine.connect() as connection:
+            yield connection
+    finally:
+        engine.dispose()
+
+
+def verify_mapping(row, now):
+    """A stale report may still have a pending notification after a newer release."""
+    try:
+        return mapping_follow_up(row, now, _evidence_connection)
+    except (StartupError, OSError, SQLAlchemyError):
+        return None
+
+
 def read_overdue_publications(
     day: date, calendar: dict[date, bool], now: datetime, asset_keys: set[str],
 ) -> dict[str, Literal["published", "unpublished", "unverified"]]:
@@ -85,16 +109,8 @@ def read_overdue_publications(
     if not requested:
         return states
     try:
-        _, url = local_dagster_postgres_config(os.environ, Path.home())
-        engine = create_engine(url, isolation_level="AUTOCOMMIT", connect_args={
-            "connect_timeout": 3,
-            "options": "-c default_transaction_read_only=on -c statement_timeout=3000",
-        })
-        try:
-            with engine.connect() as connection:
-                evidence = load_publication_evidence(connection, requested, day, now)
-        finally:
-            engine.dispose()
+        with _evidence_connection() as connection:
+            evidence = load_publication_evidence(connection, requested, day, now)
     except (StartupError, OSError, SQLAlchemyError):
         return states
 

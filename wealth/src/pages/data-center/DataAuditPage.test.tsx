@@ -316,6 +316,69 @@ describe("local data audit", () => {
     expect(screen.getByLabelText("业务日期")).toHaveValue(DAY);
   });
 
+  it.each(["resolved", "partial"] as const)("keeps the original mapping evidence when %s", async (status) => {
+    // Daily audit LLD §31. Exercise a two-code subset of the 18 December snapshot.
+    const closed = status === "resolved";
+    const codes = ["BK1683.DC", "BK1771.DC"];
+    const resolved = closed ? codes : codes.slice(0, 1);
+    const historical = "当日有 2 个代码未分类";
+    const message = closed ? "已全部解决" : "仍待分类 BK1771.DC";
+    const mapping = row("silver_dc_concept_classification", "pending", "not_required");
+    mapping.dataset_name = "概念板块分类映射";
+    mapping.completeness.reason = { code: "manual_review", message: historical };
+    mapping.mapping_follow_up = {
+      status, message, resolved_codes: resolved, remaining_codes: closed ? [] : codes.slice(1),
+      releases: [{ version: "eastmoney_dc_concept_classification.cn_a.v3", published_at: checked,
+        checked_at: checked, run_id: RUN, publication_id: 9101681, check_id: 2156072, codes: resolved }],
+    };
+    const read = vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [...ready.rows, mapping],
+      summary: { complete: 1, gap: 1, pending: 2, not_applicable: 0 } });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue({ ...stockDetail(1), ...mapping,
+      completeness: { ...stockDetail(1).completeness, ...mapping.completeness, expected_count: 2,
+        actual_count: 0, missing_count: 2, extra_count: 0, samples: codes.map((ts_code) => ({ ts_code })) } });
+    render(<DataAuditPage search={`?date=${DAY}&view=issues`} />);
+    const table = within(await screen.findByRole("table"));
+    expect(screen.getByRole("button", { name: "已确认齐备 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "待系统核验 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: closed ? "待人工确认 0" : "待人工确认 1" })).toBeInTheDocument();
+    if (closed) {
+      expect(table.queryByText(mapping.dataset_name)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "后续已解决 1" }));
+      expect(table.queryByText("ETF 日线行情")).toBeNull();
+    }
+    expect(table.getByText(message)).toBeInTheDocument();
+    fireEvent.click(table.getByRole("button", { name: "查看概念板块分类映射" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const current = closed ? "后续已解决" : "待人工确认";
+    expect(await dialog.findByText(`${current} · ${historical}`)).toBeInTheDocument();
+    if (closed) expect(dialog.queryByText(/待人工确认/)).toBeNull();
+    expect(dialog.getByText(message)).toBeInTheDocument();
+    expect(dialog.getByText("应有 / 实际").nextElementSibling).toHaveTextContent("2 / 0");
+    expect(dialog.getByText("缺少 / 多出").nextElementSibling).toHaveTextContent("2 / 0");
+    expect(dialog.getByText(/差异样本.*BK1683.DC.*BK1771.DC/)).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not carry the resolved filter to a date with no follow-up", async () => {
+    const mapping = row("silver_dc_concept_classification", "pending", "not_required");
+    mapping.completeness.reason = { code: "manual_review", message: "当日待确认" };
+    const manual = row("其他待确认项", "pending", "updated");
+    manual.completeness.reason = mapping.completeness.reason;
+    const follow = { status: "resolved" as const, message: "已全部解决", resolved_codes: ["BK1683.DC"],
+      remaining_codes: [], releases: [] };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValueOnce({ ...ready,
+      rows: [{ ...mapping, mapping_follow_up: follow }, manual],
+      summary: { complete: 0, gap: 0, pending: 2, not_applicable: 0 },
+    }).mockResolvedValue({ ...ready, business_date: "2026-11-19" });
+    render(<DataAuditPage />);
+    expect(await screen.findByRole("button", { name: "待人工确认 1" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "后续已解决 1" }));
+    expect(screen.queryByText("其他待确认项")).toBeNull();
+    fireEvent.change(screen.getByLabelText("业务日期"), { target: { value: "2026-11-19" } });
+    expect(await screen.findByText("ETF 日线行情")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /后续已解决/ })).toBeNull();
+  });
+
   it("opens only current operational issues and permits returning to the full report", async () => {
     const waiting = row("股票分钟前复权", "pending", "updated");
     vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [...ready.rows, waiting] });

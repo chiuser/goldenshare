@@ -22,6 +22,9 @@ from orchestrator.defs.daily_data_audit.board_summary import (
     RAW_CLASSIFICATION,
     SILVER_CLASSIFICATION,
     apply_board_rows,
+    mapping_follow_up,
+    mapping_pending,
+    with_mapping_follow_up,
 )
 from orchestrator.defs.daily_data_audit.daily_limits import LIMIT_PAIRS
 from orchestrator.defs.daily_data_audit.dc_index_review import (
@@ -192,7 +195,9 @@ def _refresh_board_summary(instance, day, observed_at, previous, config):
     refresh_board_dependents(rows, active, day, observed_at, evidence, dependents)
     if DC_CONCEPT_CLASSIFICATION in read_keys and DC_CONCEPT_CLASSIFICATION in rows:
         refreshed = concept_mapping_row(active[DC_CONCEPT_CLASSIFICATION], day, observed_at, evidence)
-        if refreshed != {**rows[DC_CONCEPT_CLASSIFICATION], "observed_at": refreshed["observed_at"]}:
+        original = {**rows[DC_CONCEPT_CLASSIFICATION], "observed_at": refreshed["observed_at"]}
+        original.pop("mapping_follow_up", None)
+        if refreshed != original:
             rows[DC_CONCEPT_CLASSIFICATION] = refreshed
     report = {
         **previous,
@@ -228,6 +233,11 @@ def generate_data_audit_summary(
     ) else None
 
     def publish(report):
+        if any(mapping_pending(row) for row in report["rows"]):
+            report = with_mapping_follow_up(
+                report, observed_at, context.instance.event_log_storage.index_connection,
+                previous or read_summary(context.instance, day),
+            )
         report = dc_member_refresh.merge(context.instance, day, calendar, observed_at, report)
         context.add_output_metadata({SUMMARY_META: dg.MetadataValue.json(report)})
 
@@ -681,6 +691,20 @@ def _report_refresh_request(context, day, observed_at, only_keys=None, *, summar
                     deadlines[INDEX_WEIGHT_ASSET] = f"{cutoff.isoformat()}:settled:{','.join(sorted(settled))}"
     changed = set(changes) | deadlines.keys()
     if not changed:
+        row = rows.get(DC_CONCEPT_CLASSIFICATION)
+        if row and mapping_pending(row):
+            updated = mapping_follow_up(row, observed_at, context.instance.event_log_storage.index_connection)
+            if updated is not row:
+                progress = updated["mapping_follow_up"]
+                unit = build_batch_id(
+                    producer="audit-refresh", scope=day.isoformat(),
+                    payload={
+                        "producer_run_id": progress["run_id"],
+                        "original": [item["record_id"] for item in row["completeness"]["evidence"]],
+                        "publication": progress["publication_id"], "check": progress["check_id"],
+                    },
+                )
+                return _request(day, unit, [DC_CONCEPT_CLASSIFICATION])
         return None
     if changed & (MORNING_AUDIT_ASSETS | {INDEX_WEIGHT_ASSET}):
         evidence = load_partition_evidence(

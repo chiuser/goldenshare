@@ -7,7 +7,11 @@ from orchestrator.defs.checks.daily_audit_coverage import (
     BOARD_CLASSIFICATION_FILE_VERSION,
     version_string,
 )
-from orchestrator.defs.daily_data_audit.evidence import SHANGHAI, metadata
+from orchestrator.defs.daily_data_audit.evidence import (
+    SHANGHAI,
+    latest_mapping_evidence,
+    metadata,
+)
 from orchestrator.defs.daily_data_audit.registry import DC_CONCEPT_CLASSIFICATION
 from orchestrator.seeds.board.eastmoney_dc_concept_classification import (
     APPROVED_VERSIONS,
@@ -106,6 +110,84 @@ def apply_concept_mapping(row, evidence):
         samples=[{"ts_code": code, "name": current[code]} for code in missing],
     )
     return directory_check, target
+
+
+def mapping_pending(row):
+    return (
+        row["scope"]["asset_key"] == DC_CONCEPT_CLASSIFICATION
+        and row["completeness"]["status"] == "pending"
+        and row["completeness"]["reason"]["code"] == "manual_review"
+    )
+
+
+def mapping_resolved(row):
+    return mapping_pending(row) and row.get("mapping_follow_up", {}).get("status") == "resolved"
+
+
+def mapping_follow_up(row, observed_at, index_connection):
+    """Only close original missing codes backed by a later verified release."""
+    if not mapping_pending(row) or mapping_resolved(row):
+        return row
+    day = row["scope"]["business_date"]
+    result = row["completeness"]
+    codes = {item["ts_code"] for item in result.get("samples", [])}
+    if not codes or len(codes) != result["missing_count"] or observed_at.astimezone(SHANGHAI).date().isoformat() <= day:
+        return row
+    delivery = latest_mapping_evidence(index_connection, observed_at)
+    if not delivery or not (publication := delivery.materialization):
+        return row
+    published = datetime.fromtimestamp(publication.timestamp, SHANGHAI)
+    check = delivery.checks.get(f"{DC_CONCEPT_CLASSIFICATION}_core_check")
+    if published.date().isoformat() <= day or not check or not check.evaluation.passed or check.run_id != publication.run_id:
+        return row
+    prior = row.get("mapping_follow_up", {})
+    if check.id == prior.get("check_id") or not (version := _checked_mapping_version(delivery, check)):
+        return row
+    try:
+        approved = {code for code, _, _ in load_classification_seed(version)}
+    except (OSError, ValueError):
+        return row
+    resolved = set(prior.get("resolved_codes", []))
+    newly = (codes - resolved) & approved
+    if not newly:
+        return row
+    resolved.update(newly)
+    remaining = sorted(codes - resolved)
+    proof = {
+        "version": version.version,
+        "published_at": published.isoformat(),
+        "checked_at": datetime.fromtimestamp(check.event.timestamp, SHANGHAI).isoformat(),
+        "publication_id": publication.storage_id,
+        "run_id": publication.run_id,
+        "check_id": check.id,
+    }
+    label = version.version.rsplit(".", 1)[-1]
+    message = f"当日有 {len(codes)} 个代码未分类，"
+    if remaining:
+        message += f"截至 {published.date()}（{label}）已解决 {len(resolved)} 项，仍待分类 {'、'.join(remaining)}"
+    else:
+        message += f"已于 {published.date()}（{label}）全部解决。"
+    return {**row, "mapping_follow_up": {
+        **proof, "status": "partial" if remaining else "resolved", "message": message,
+        "resolved_codes": sorted(resolved), "remaining_codes": remaining,
+        "releases": [*prior.get("releases", []), {**proof, "codes": sorted(newly)}],
+    }}
+
+
+def with_mapping_follow_up(report, observed_at, index_connection, previous=None):
+    row = next((r for r in report["rows"] if mapping_pending(r)), None)
+    if row is None:
+        return report
+    current = row
+    if previous and "mapping_follow_up" not in row:
+        prior = next((r for r in previous["rows"] if mapping_pending(r)), None)
+        if (prior and "mapping_follow_up" in prior and prior["version"] == row["version"]
+                and prior["completeness"] == row["completeness"]):
+            current = {**row, "mapping_follow_up": prior["mapping_follow_up"]}
+    updated = mapping_follow_up(current, observed_at, index_connection)
+    if updated is row:
+        return report
+    return {**report, "rows": [updated if r is row else r for r in report["rows"]]}
 
 
 def _category_codes(boards, category):

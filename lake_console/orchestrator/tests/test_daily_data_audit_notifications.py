@@ -403,6 +403,52 @@ def test_pending_batch_is_updated_to_current_evidence_then_canceled_when_obsolet
         assert ledger.status(first[0]["id"])["status"] == "canceled"
 
 
+@pytest.mark.parametrize("retry", [False, True])
+def test_mapping_follow_up_removes_only_resolved_pending_members(tmp_path, monkeypatch, retry):
+    key = "silver_dc_concept_classification"
+    row = _row(DAY, key, "pending", update="not_required", reason="manual_review")
+    row["completeness"]["samples"] = [{"ts_code": code} for code in ("BK1683.DC", "BK1771.DC")]
+    old = _ready(DAY, 11, row, _row(DAY, ETF, "gap"))
+    # Simulate the read-only verifier. Actual event binding is covered by the snapshot test.
+    progress = {"status": "partial", "message": "仍待分类 BK1771.DC", "remaining_codes": ["BK1771.DC"]}
+    monkeypatch.setattr(notifications, "verify_mapping", lambda original, now: {**original, "mapping_follow_up": progress})
+    with closing(open_ledger(tmp_path / "ledger.sqlite3")) as conn:
+        ledger = DeliveryLedger(conn)
+        first, = _round(ledger, {DAY: old})
+        text = next(m["text"] for m in first[1] if m["asset"] == key)
+        assert "BK1771.DC" in text and "BK1683.DC" not in text
+        if retry:
+            _deliver(ledger, [first], CardReceipt("retryable", 11232))
+        progress = {"status": "resolved", "message": "已全部解决", "remaining_codes": []}
+        snapshot = old if retry else _ready(DAY, 12, {**row, "mapping_follow_up": progress}, old.report["rows"][1])
+        if not retry:
+            monkeypatch.setattr(notifications, "verify_mapping", lambda *_: pytest.fail("already resolved"))
+        remaining, = _round(ledger, {DAY: snapshot})
+        assert [m["asset"] for m in remaining[1]] == [ETF]
+        assert ledger.current_issue(DAY.isoformat(), key) is None
+        _deliver(ledger, [remaining])
+        assert not _round(ledger, {DAY: snapshot})
+
+
+def test_mapping_verification_outage_holds_only_mapping_until_retry(tmp_path, monkeypatch):
+    key = "silver_dc_concept_classification"
+    row = _row(DAY, key, "pending", update="not_required", reason="manual_review")
+    old = _ready(DAY, 11, row, _row(DAY, ETF, "gap"))
+    monkeypatch.setattr(notifications, "verify_mapping", lambda *_: None)
+    with closing(open_ledger(tmp_path / "ledger.sqlite3")) as conn:
+        ledger = DeliveryLedger(conn)
+        first, = _round(ledger, {DAY: old})
+        assert [m["asset"] for m in first[1]] == [ETF]
+        _deliver(ledger, [first])
+        monkeypatch.setattr(notifications, "verify_mapping", lambda *_: row)
+        second, = _round(ledger, {DAY: old})
+        assert [m["asset"] for m in second[1]] == [key]
+        _deliver(ledger, [second])
+        resolved = {**row, "mapping_follow_up": {"status": "resolved", "remaining_codes": []}}
+        assert not _round(ledger, {DAY: _ready(DAY, 12, resolved, old.report["rows"][1])})
+        assert ledger.current_issue(DAY.isoformat(), key) is None
+
+
 def test_paused_asset_retracts_a_pending_notice_without_recovery(tmp_path, monkeypatch):
     report = _ready(DAY, 11, _row(DAY, ETF, "gap"))
     with closing(open_ledger(tmp_path / "ledger.sqlite3")) as conn:

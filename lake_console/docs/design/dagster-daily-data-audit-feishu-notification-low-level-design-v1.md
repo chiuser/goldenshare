@@ -611,3 +611,14 @@ tail -n 3 "$HOME/.goldenshare/data_audit_notifications/summary.log"
 ```
 
 暂停前先查是否在运行、是否有发送中批次。按 §4 核对已有结果，确认本轮结束后用 `launchctl bootout "$domain/$label"` 卸载并确认该项不再加载。保留受限配置、日志、原锁和账本。恢复前复核原批次和锁，确认没有同名启动项后用 `launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"` 加载，按上述命令检查下一轮。代码从当前项目目录加载，若修改了启动脚本来源或定时配置，需同步核对本机副本。用户退出登录或机器停机期间无法靠本机启动项自报。
+
+<a id="concept-follow-up"></a>
+## 16. 东方财富概念、风格与特殊板块映射解决后的撤回
+
+按[日报 LLD 第 31 节](./dagster-daily-data-audit-low-level-design-v1.md#concept-follow-up)判断，限定原映射人工确认项。select_daily_audit_alerts 跳过已解决项。prepare_round 仍先核对日报版本，有待发批次时仍重读。若日报尚有未解决的原始代码，沿用 audit_notification_source 的只读连接和日报证据读取方法复核后续版本，只更新本轮判断。数据库不可读时暂停该项发送，保留原账本等待下轮，其他项继续。无有效新证据不结案。
+
+_asset_findings 将已解决项标记为 withdrawn。沿用 _withdraw_obsolete 和 _record_findings 逐成员撤回，不清整卡。部分解决由 asset_notice 列出余项。旧消息不修改，不新增恢复消息、账本结构、配置或独立任务。沿用原事务和恢复流程，中断再读相同批次和最新日报。
+
+每个待复核日报每轮最多额外查询该映射最新发布、绑定检查各一次和读取一个批准名单。重试或中断后每轮同样计费。验收使用隔离账本模拟首次发送、混合待发、重试及重复执行，核对 12 月 18 日原 9 项被 19 日发布全部覆盖后不再入选。无真实发送或正式账本写入。
+
+**开发验收通过（2026-12-20）。** 隔离账本覆盖未发送、明确可重试、已发送、读取失败后复核、部分处理、同卡其他缺口和重复轮次。部分处理只列剩余代码，已解决的成员撤回，同行的 ETF 日线行情缺口仍可发送。数据库暂不可读时只保留映射待发，下轮重读。对[18 日原日报的只读预演](./dagster-daily-data-audit-low-level-design-v1.md#concept-follow-up-acceptance)，发送前独立查询和新日报的结果一致。没有触发正式投递。

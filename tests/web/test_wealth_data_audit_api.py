@@ -513,6 +513,36 @@ def audit_versions(monkeypatch, summary):
             yield client, versions, requests
 
 
+def test_mapping_follow_up_is_pinned_with_the_original_pending_report(audit_versions):
+    client, versions, requests = audit_versions
+    report = versions[RUN]
+    key = "silver_dc_concept_classification"
+    entry = report["rows"][0]
+    entry.update(scope={"asset_key": key}, dataset_name="东方财富概念板块分类映射", update={"status": "not_required"})
+    entry["completeness"] = {
+        **entry["completeness"], "status": "pending", "reason": {"code": "manual_review", "message": "当日缺两项"},
+        "samples": [{"ts_code": "BK1683.DC"}, {"ts_code": "BK1771.DC"}],
+    }
+    report["summary"].update(gap=0, pending=1)
+    path = f"{AUDIT}/days/{DAY}"
+    assert "mapping_follow_up" not in client.get(path).json()["rows"][0]
+    newer = str(uuid4())
+    updated = json.loads(json.dumps(report))
+    # Projection test for the optional row field defined in daily audit LLD §31.
+    follow_up = {"status": "resolved", "message": "已全部解决", "remaining_codes": [],
+                 "resolved_codes": ["BK1683.DC", "BK1771.DC"], "releases": []}
+    updated["rows"][0]["mapping_follow_up"] = follow_up
+    versions[newer] = updated
+    latest = client.get(path).json()
+    assert latest["rows"][0]["mapping_follow_up"] == follow_up
+    assert latest["summary"]["pending"] == 1
+    url = f"{path}/assets/{key}"
+    detail = client.get(url, params={"summary_run_id": newer}).json()
+    assert detail["mapping_follow_up"] == follow_up and detail["completeness"] == entry["completeness"]
+    assert "mapping_follow_up" not in client.get(url, params={"summary_run_id": RUN}).json()
+    assert len(requests) == 8
+
+
 def test_stock_revision_is_public_once_and_both_layers_read_the_selected_version(audit_versions, revision):
     client, versions, requests = audit_versions
     versions[RUN]["adj_factor_revision"] = revision

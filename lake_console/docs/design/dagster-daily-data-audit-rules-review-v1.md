@@ -511,3 +511,7 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 ## 10. 每日涨跌停名单和每日涨跌停价格
 
 按[日报方案第 20 节](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#daily-limit-audit)及[详细设计第 30 节](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-audit)统一执行。每日涨跌停名单核对完整分页交付和涨停、跌停、炸板事件，某一类别可为空。每日涨跌停价格核对采集时应有股票是否全部覆盖，应有与实际只统计发布时的 A 股名单，文件总行数和名单外行数只在详情的产出记录中单列。两份 Silver 都核对对应 Raw 和标准化结果。四项分别保留当前发布和同版检查。
+
+## 11. 东方财富概念、风格与特殊板块映射的历史判断与当前提醒
+
+当日判定按业务日结束前的批准版本保留。后续批准版本实际发布且相应检查通过后，只按代码确认原缺项是否已解决。未解决继续提醒，部分解决只提示剩余项，全部解决只作历史展示，不改当日齐备数。旧日报没有后续结果时，提醒程序在发送前复核。详见[日报 LLD 第 31 节](./dagster-daily-data-audit-low-level-design-v1.md#concept-follow-up)。
