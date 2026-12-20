@@ -508,6 +508,6 @@ Raw、Silver 分层核验。更新状态按业务交易日记录各层实际交�
 
 `raw_tushare_ths_daily` 和 `silver_ths_daily` 自交接首日起按上交所开市日核对。当日整日为空、错日、重复键或分页未结束均不交付。Raw 以完整响应中的唯一板块代码为准，Silver 绑定同日 Raw 版本，转换交易日并核对全部 16 列。覆盖结论仅说明[源响应与两层文件](dagster-ths-daily-onboarding-low-level-design-v1.md)一致。当前板块列表和成分均不作为历史应有代码清单。
 
-## 10. 每日涨跌停价格
+## 10. 每日涨跌停名单和每日涨跌停价格
 
-按[日报方案第 20 节](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#daily-limit-audit)及[详细设计第 30 节](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-audit)执行。每日涨跌停价格核对采集时应有股票是否全部覆盖，应有与实际只统计发布时的 A 股名单，文件总行数和名单外行数只在详情的产出记录中单列。Silver 核对对应 Raw 和标准化结果。
+按[日报方案第 20 节](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#daily-limit-audit)及[详细设计第 30 节](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-audit)统一执行。每日涨跌停名单核对完整分页交付和涨停、跌停、炸板事件，某一类别可为空。每日涨跌停价格核对采集时应有股票是否全部覆盖，应有与实际只统计发布时的 A 股名单，文件总行数和名单外行数只在详情的产出记录中单列。两份 Silver 都核对对应 Raw 和标准化结果。四项分别保留当前发布和同版检查。

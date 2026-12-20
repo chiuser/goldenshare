@@ -1,4 +1,4 @@
-"""Daily publication and bound file checks for Tushare limit prices."""
+"""Daily publication and bound file checks for Tushare limit events and prices."""
 
 from datetime import date, datetime
 from functools import partial
@@ -28,11 +28,13 @@ price_store = prices.store
 
 DAY = date(2026, 12, 18)
 AT = datetime.fromisoformat("2026-12-20T20:01:18+08:00")
+EVENTS = "raw_tushare_limit_list_d", "silver_limit_list_d"
 PRICES = "raw_tushare_stk_limit", "silver_stk_limit"
+KEYS = EVENTS + PRICES
 
 
 def targets():
-    return tuple(t for t in targets_for_day(DAY, {DAY: True}) if t.asset_key in PRICES)[
+    return tuple(t for t in targets_for_day(DAY, {DAY: True}) if t.asset_key in KEYS)[
         ::-1
     ]
 
@@ -41,23 +43,29 @@ def delivery(
     key,
     *,
     run="daily",
+    check_run=None,
     passed=True,
     omit=(),
     check=None,
     count=3,
+    storage_id=None,
     **changes,
 ):
     # Published fields and unprefixed check counts from the 2026-12-18 daily jobs.
     # Simulate the result after load_evidence has bound checks to publications.
-    raw = key == PRICES[0]
+    raw = key in (EVENTS[0], PRICES[0])
     fields = {"file_sha256": ("a" if raw else "b") * 64, "source": "tushare"}
     if not raw:
-        fields.update(raw_sha256="a" * 64, source="raw")
+        fields.update(raw_sha256="a" * 64, source=EVENTS[0] if key in EVENTS else "raw")
+    if key in EVENTS:
+        fields.update(limit_up_rows=2, limit_down_rows=0, failed_limit_up_rows=1)
+        counts = {"rows": 3, "up": 2, "down": 0, "broken": 1}
     else:
-        fields.update(
-            lifecycle_sha256="c" * 64, expected_codes=2, outside_lifecycle=1
-        )
-    counts = {"row_count": 3}
+        if raw:
+            fields.update(
+                lifecycle_sha256="c" * 64, expected_codes=2, outside_lifecycle=1
+            )
+        counts = {"row_count": 3}
     fields.update(changes)
     published = dg.AssetMaterialization(
         asset_key=key,
@@ -71,13 +79,13 @@ def delivery(
         asset_materialization=published,
         timestamp=AT.timestamp(),
         run_id=run,
-        storage_id=11 if raw else 13,
+        storage_id=storage_id or (11 if raw else 13),
     )
     if passed is None:
         return DeliveryEvidence(record)
     result = SimpleNamespace(
         id=17,
-        run_id=run,
+        run_id=run if check_run is None else check_run,
         event=SimpleNamespace(timestamp=AT.timestamp()),
         evaluation=dg.AssetCheckResult(
             passed=passed, metadata=counts if check is None else check
@@ -87,30 +95,41 @@ def delivery(
 
 
 def report(**overrides):
-    evidence = {key: delivery(key) for key in PRICES}
+    evidence = {key: delivery(key) for key in KEYS}
     result = make_summary(DAY, AT, targets(), evidence | overrides)
     return {r["scope"]["asset_key"]: r for r in result["rows"]}
 
 
-def test_covered_prices_with_outside_stocks():
-    rows = report()
-    assert set(rows) == set(PRICES)
-    for row in rows.values():
+@pytest.mark.parametrize("same_run", [False, True])
+def test_empty_event_category_and_covered_prices_with_outside_stocks(same_run):
+    silver = (
+        delivery(EVENTS[1], omit=("raw_sha256",))
+        if same_run
+        else delivery(EVENTS[1], run="retry")
+    )
+    rows = report(**{EVENTS[1]: silver})
+    assert set(rows) == set(KEYS)
+    for key, row in rows.items():
         c = row["completeness"]
         assert row["update"]["status"] == "updated" and c["status"] == "complete"
         assert [ref["type"] for ref in c["evidence"]] == ["materialization", "check"]
-        assert c["expected_count"] == c["actual_count"] == 2
-        assert c["missing_count"] == c["extra_count"] == 0
-        assert "文件 3 行，名单外 1 行" in c["evidence"][0]["message"]
+        if key in EVENTS:
+            assert c["expected_count"] is None and c["actual_count"] == 3
+            assert "涨停 2 条、跌停 0 条、炸板 1 条" in c["reason"]["message"]
+        else:
+            assert c["expected_count"] == c["actual_count"] == 2
+            assert c["missing_count"] == c["extra_count"] == 0
+            assert "文件 3 行，名单外 1 行" in c["evidence"][0]["message"]
     assert rows[PRICES[0]]["version"]["inputs"] == [
         {"asset_key": "silver_stock_lifecycle", "scope": {}, "target_version": "c" * 64}
     ]
-    raw, silver = PRICES
-    assert rows[silver]["version"]["inputs"] == [
-        {"asset_key": raw, "scope": rows[raw]["scope"], "target_version": "a" * 64}
-    ]
+    for raw, silver in (EVENTS, PRICES):
+        assert rows[silver]["version"]["inputs"] == [
+            {"asset_key": raw, "scope": rows[raw]["scope"], "target_version": "a" * 64}
+        ]
 
 
+@pytest.mark.parametrize("pair", [EVENTS, PRICES])
 @pytest.mark.parametrize(
     "bad",
     [
@@ -121,21 +140,45 @@ def test_covered_prices_with_outside_stocks():
         {"count": 4},
     ],
 )
-def test_weak_raw_evidence_leaves_both_pending(bad):
-    rows = report(**{PRICES[0]: delivery(PRICES[0], **bad)})
+def test_weak_raw_evidence_leaves_both_pending(pair, bad):
+    rows = report(**{pair[0]: delivery(pair[0], **bad)})
     assert {
         k for k, r in rows.items() if r["completeness"]["status"] == "pending"
-    } == set(PRICES)
-    for k in PRICES:
-        c = rows[k]["completeness"]
-        assert c["expected_count"] is c["actual_count"] is None
-        assert c["missing_count"] is c["extra_count"] is None
-        assert "message" not in c["evidence"][0]
+    } == set(pair)
+    if pair == PRICES:
+        for k in pair:
+            c = rows[k]["completeness"]
+            assert c["expected_count"] is c["actual_count"] is None
+            assert c["missing_count"] is c["extra_count"] is None
+            assert "message" not in c["evidence"][0]
 
 
 @pytest.mark.parametrize(
     "key,bad",
     [
+        (
+            EVENTS[0],
+            {"limit_up_rows": 1, "check": {"rows": 3, "up": 1, "down": 0, "broken": 1}},
+        ),
+        (
+            EVENTS[0],
+            {
+                "limit_up_rows": 3,
+                "limit_down_rows": -1,
+                "check": {"rows": 3, "up": 3, "down": -1, "broken": 1},
+            },
+        ),
+        (EVENTS[0], {"check": {"rows": 3, "up": 1, "down": 1, "broken": 1}}),
+        (EVENTS[0], {"check": {"row_count": 3}}),
+        (
+            EVENTS[0],
+            {
+                "count": 0,
+                "limit_up_rows": 0,
+                "failed_limit_up_rows": 0,
+                "check": {"rows": 0, "up": 0, "down": 0, "broken": 0},
+            },
+        ),
         (PRICES[0], {"lifecycle_sha256": "bad"}),
         (PRICES[0], {"expected_codes": 3}),
         (PRICES[0], {"expected_codes": 0, "outside_lifecycle": 3}),
@@ -143,7 +186,7 @@ def test_weak_raw_evidence_leaves_both_pending(bad):
         (PRICES[0], {"omit": ("outside_lifecycle",)}),
     ],
 )
-def test_bad_lifecycle_counts(key, bad):
+def test_bad_categories_or_lifecycle_counts(key, bad):
     rows = report(**{key: delivery(key, **bad)})
     assert rows[key]["completeness"]["status"] == "pending"
 
@@ -151,6 +194,19 @@ def test_bad_lifecycle_counts(key, bad):
 @pytest.mark.parametrize(
     "key,bad",
     [
+        (EVENTS[1], {"omit": ("raw_sha256",), "run": "retry"}),
+        (EVENTS[1], {"omit": ("raw_sha256",), "check_run": "other"}),
+        (EVENTS[1], {"omit": ("raw_sha256",), "storage_id": 10}),
+        (EVENTS[1], {"raw_sha256": "d" * 64}),
+        (EVENTS[1], {"omit": ("raw_sha256",), "passed": False}),
+        (
+            EVENTS[1],
+            {
+                "limit_up_rows": 1,
+                "limit_down_rows": 1,
+                "check": {"rows": 3, "up": 1, "down": 1, "broken": 1},
+            },
+        ),
         (PRICES[1], {"omit": ("raw_sha256",)}),
         (PRICES[1], {"raw_sha256": "d" * 64}),
         (PRICES[1], {"passed": None}),
@@ -163,13 +219,25 @@ def test_silver_needs_current_raw_and_its_own_check(key, bad):
     assert {k for k, r in rows.items() if r["completeness"]["status"] == "pending"} == {
         key
     }
-    c = rows[key]["completeness"]
-    assert c["expected_count"] is c["actual_count"] is None
-    assert c["missing_count"] is c["extra_count"] is None
-    assert "message" not in c["evidence"][0]
-    assert rows[PRICES[0]]["completeness"]["evidence"][0]["message"] == (
-        "文件 3 行，名单外 1 行。"
+    if key in PRICES:
+        c = rows[key]["completeness"]
+        assert c["expected_count"] is c["actual_count"] is None
+        assert c["missing_count"] is c["extra_count"] is None
+        assert "message" not in c["evidence"][0]
+        assert rows[PRICES[0]]["completeness"]["evidence"][0]["message"] == (
+            "文件 3 行，名单外 1 行。"
+        )
+
+
+@pytest.mark.parametrize("run,check_run", [("", ""), ("daily", "other")])
+def test_missing_input_digest_needs_one_identifiable_run(run, check_run):
+    rows = report(
+        **{
+            EVENTS[0]: delivery(EVENTS[0], run=run, check_run=check_run),
+            EVENTS[1]: delivery(EVENTS[1], omit=("raw_sha256",), run=run),
+        }
     )
+    assert rows[EVENTS[1]]["completeness"]["status"] == "pending"
 
 
 def test_later_lifecycle_snapshot_does_not_replace_validated_price_scope():
@@ -308,7 +376,7 @@ def test_price_job_keeps_outside_stocks_without_inflating_coverage(
 
 def test_refresh_from_either_layer_reads_only_its_pair(tmp_path, monkeypatch):
     # Real summary job and instance, with the calendar and bound deliveries isolated.
-    evidence = {key: delivery(key) for key in PRICES}
+    evidence = {key: delivery(key) for key in KEYS}
     seen = []
 
     def load(instance, selected, *args):
@@ -333,9 +401,9 @@ def test_refresh_from_either_layer_reads_only_its_pair(tmp_path, monkeypatch):
     with dg.DagsterInstance.local_temp(
         str(tmp_path), overrides={"telemetry": {"enabled": False}}
     ) as instance:
-        assert refresh([])["complete"] == 2
-        raw, silver = PRICES
-        evidence[raw] = delivery(raw, file_sha256="d" * 64)
-        assert refresh([raw])["pending"] == 1 and seen[-1] == {raw, silver}
-        evidence[silver] = delivery(silver, raw_sha256="d" * 64)
-        assert refresh([silver])["complete"] == 2 and seen[-1] == {raw, silver}
+        assert refresh([])["complete"] == 4
+        for raw, silver in (EVENTS, PRICES):
+            evidence[raw] = delivery(raw, file_sha256="d" * 64)
+            assert refresh([raw])["pending"] == 1 and seen[-1] == {raw, silver}
+            evidence[silver] = delivery(silver, raw_sha256="d" * 64)
+            assert refresh([silver])["complete"] == 4 and seen[-1] == {raw, silver}

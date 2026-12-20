@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -6,6 +7,7 @@ from orchestrator.defs.io.limit_list_d import (
     LimitListError,
     LimitListPending,
     download_day,
+    validated_rows,
 )
 from orchestrator.tushare_download import DownloadError, DownloadMode, DownloadTask
 from orchestrator.tushare_download.contracts.limit_list_d import LIMIT_LIST_D_CONTRACT
@@ -58,6 +60,19 @@ def test_full_page_followed_by_short_or_empty_page(extra):
         for offset in (0, 2500)
     ]
     assert all(request.fields == FIELDS for request in calls)
+
+
+def test_valid_events_cannot_prove_an_incomplete_download():
+    downloader, _, _, _ = build(
+        lambda *_: [event("920092.BJ")], definition=LIMIT_LIST_D_CONTRACT
+    )
+    task = DownloadTask("limit_list_d", DownloadMode.BY_POINT, points=(DAY,))
+    with downloader.download(task) as session:
+        complete = next(iter(session))
+    assert len(validated_rows(DAY, complete)) == 1
+    partial = replace(complete.termination, all_scopes_complete=False)
+    with pytest.raises(LimitListError, match="分页未完整结束"):
+        validated_rows(DAY, replace(complete, termination=partial))
 
 
 @pytest.mark.parametrize("name", ["exchange", "limit_type", "ts_code", "start_date"])

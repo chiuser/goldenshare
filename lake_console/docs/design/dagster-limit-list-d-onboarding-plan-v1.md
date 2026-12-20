@@ -132,3 +132,9 @@ Tushare doc_id 298 支持 `trade_date`、`ts_code`、`start_date`、`end_date`�
 ## 10. 日更交接
 
 开发收尾已核验正式历史交接及晚间分区注册器状态。下一开市日为 2026-12-07。首日日更按 §4 的晚间窗口验收，先核实当天分区和 Tushare 实际出齐情况，再按该次启用授权核对作业、两层落湖和阻断检查。[日更交接验收](dagster-limit-list-d-onboarding-low-level-design-v1.md#23-开发收尾与日更交接)
+
+## 11. 每日涨跌停名单 Raw 和 Silver 日报判定（2026-12-20）
+
+按当日完整分页和事件唯一性判断齐备，涨停、跌停、炸板逐类核对，两层总数和分类一致。Silver 随发布记录已核对的 Raw 摘要。
+
+采集和文件发布门槛不变。范围和验收按[日报方案第 20 节](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#daily-limit-audit)执行。

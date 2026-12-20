@@ -74,6 +74,7 @@ def materialization_metadata(path, evidence):
             "limit_down_rows": evidence["down"],
             "failed_limit_up_rows": evidence["broken"],
             **evidence["metadata"],
+            **({"raw_sha256": evidence["raw_sha"]} if evidence["layer"] == "silver" else {}),
         },
     )
 

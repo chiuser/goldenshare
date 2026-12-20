@@ -602,3 +602,11 @@ DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home .venv/bin/python3 -B /pri
 2026-12-06 的收尾只读复核确认，名单 Raw、Silver 及其阻断检查均已加载到正式 Dagster。两层文件、注册分区、物化和通过的检查均覆盖同一组 708 个历史日期。再次核对首日和 12 月 7 日回看窗口内 9 个历史交易日的正式文件，文件指纹、大小与修改时间均和对应物化一致。每日涨跌停价格和每日涨跌停名单的 111 项定向测试通过。晚间交易日分区注册器 `stock_trade_day_sensor` 为 `RUNNING`，名单更新 sensor 为 `STOPPED`。
 
 下一开市日为 2026-12-07，核验时当天尚无晚间分区、目标作业或文件。首日按 §5 验收，北京时间 17:00 后确认当日分区注册，19:30 左右观察 Tushare 当日名单是否取齐。获得启用授权并确认源已就绪后，读回 sensor 状态，核对当日唯一作业、两层正式文件及物化、各自通过的合同检查和文件指纹。首日验收结果与实测时刻留在本节。
+
+## 25. 每日涨跌停名单 Raw 和 Silver 日报判定（2026-12-20）
+
+在 `assets/limit_list_d.py::materialization_metadata` 将 Silver 检查点的 `raw_sha` 写入 `goldenshare/raw_sha256`。日更和历史登记共用出口。日报核对检查的四个计数及对应 Raw 输入，未记录摘要的交付须有同次日更先后关系和双向逐字段检查。用 12 月 18 日原检查点与正式文件交叉验收。
+
+采集和文件发布门槛不变。取证字段、增量范围、失败续跑、开销和回归按[日报详细设计第 30 节](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-audit)执行。
+
+**验收结果。** [日报验收记录](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-acceptance)已核对原发布、文件、对应检查和检查点。两层均 79 条事件，隔离日更验证新发布含 Raw 摘要，原日更的同次发布与逐字段检查也足以证明输入。无需补登。
