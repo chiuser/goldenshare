@@ -15,7 +15,7 @@ export function MajorEtfMinuteVolumePanel() {
   return (
     <Panel title="主要ETF成交额异动监测" className="etf-minute-volume-panel">
       <div className="etf-minute-heading">
-        <p>最近 5 个交易日 · 14 只 ETF 合计</p>
+        <p>最近 5 个交易日{data && ` · ${data.instruments.length} 只 ETF 合计`}</p>
         {!!data?.days.length && (
           <div className="etf-minute-legend" role="group" aria-label="选择交易日">
             {data.days.map((day, index) => (

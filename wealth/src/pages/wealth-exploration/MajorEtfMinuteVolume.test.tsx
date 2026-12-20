@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type {
-  EtfMinuteVolumePoint,
-  MajorEtfMinuteVolumeResponse,
+import {
+  fetchMajorEtfMinuteVolume,
+  type EtfMinuteVolumePoint,
+  type MajorEtfMinuteVolumeResponse,
 } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfMinuteVolumeApi";
 import { MajorEtfMinuteVolumePanel } from "../../features/wealth-exploration/major-etf-monitor/ui/MajorEtfMinuteVolumePanel";
 
@@ -12,8 +13,7 @@ const API = "/api/v1/wealth/market/major-etf-monitor/minute-volume";
 const DATES = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"];
 
 function minuteData(): MajorEtfMinuteVolumeResponse {
-  // LLD §12 records this independently recalculated DG sample. The other points below
-  // isolate the view's gap, baseline, tie and explicit timeframe behavior.
+  // Synthetic display fixture using the old §12 tooltip values. The 16 codes follow §14.2.
   const sample: EtfMinuteVolumePoint = {
     slotIndex: 233, time: "14:53", amountYuan: 646_464_807.9, multiple: 1.543,
     detailKind: "single", details: [
@@ -28,6 +28,9 @@ function minuteData(): MajorEtfMinuteVolumeResponse {
       { tsCode: "510310.SH", name: "易方达沪深300ETF" },
       { tsCode: "159915.SZ", name: "易方达创业板ETF" },
       { tsCode: "512100.SH", name: "南方中证1000ETF" },
+      ...["510300.SH", "510330.SH", "159919.SZ", "510050.SH", "510180.SH", "510500.SH", "512500.SH",
+        "159845.SZ", "560010.SH", "159629.SZ", "159977.SZ", "588000.SH", "588080.SH"]
+        .map(tsCode => ({ tsCode, name: null })),
     ],
     days: DATES.map((tradeDate) => ({
       tradeDate, status: "ready", readySlots: 241,
@@ -73,9 +76,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("sends only the specified trading day on the existing minute route", async () => {
+  const fetcher = vi.fn(async () => Response.json(minuteData()));
+  vi.stubGlobal("fetch", fetcher);
+  const signal = new AbortController().signal;
+  await fetchMajorEtfMinuteVolume(signal, DATES[4]);
+  expect(fetcher).toHaveBeenCalledWith(API + "?tradeDate=2026-12-04", expect.objectContaining({ signal }));
+});
+
 it("renders the five dates and exact half-hour axis, keeps lunch adjacent, and ends at 15:00", async () => {
   const { fetcher } = mountWith();
   const image = await screen.findByRole("img", { name: /每 30 分钟/ });
+  expect(screen.getByText("最近 5 个交易日 · 16 只 ETF 合计")).toBeInTheDocument();
   const legend = within(screen.getByRole("group", { name: "选择交易日" }));
   expect(legend.getAllByRole("button").map((button) => button.textContent)).toEqual(DATES.map((d) => d.slice(5)));
   expect(image.querySelectorAll("path[data-trade-date]")).toHaveLength(5);
@@ -107,6 +119,7 @@ it("uses the selected point's exact ETF code, name and amount and badges only ro
   for (let i = 0; i < 7; i += 1) fireEvent.keyDown(chart(), { key: "ArrowLeft" });
   const tooltip = screen.getByRole("status");
   expect(tooltip).toHaveTextContent("2026-12-02 14:53");
+  expect(tooltip).toHaveTextContent("16 只合计成交额");
   expect(tooltip).toHaveTextContent("6.46 亿元");
   const rows = within(tooltip).getAllByRole("row").slice(1);
   expect(rows.map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent))).toEqual([

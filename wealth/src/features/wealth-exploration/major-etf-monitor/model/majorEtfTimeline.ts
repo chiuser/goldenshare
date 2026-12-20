@@ -28,21 +28,36 @@ export function zoomSpan({ start, end }: DaySpan, cursor: number, direction: num
   return placeSpan(start + (length - size) * anchor, size, count);
 }
 
+export function visibleDays<T extends { tradeDate: string }>(trend: T[], start: string | null) {
+  const visible = new Map<string, T>();
+  for (const day of trend) {
+    if (start && day.tradeDate >= start) visible.set(day.tradeDate, day);
+  }
+  return visible;
+}
+
 export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetail | null, group?: IndexGroup) {
   const market = group?.turnoverTrend ?? data.trend;
-  const quotes = new Map(market.map(day => [day.tradeDate, day]));
-  const shares = new Map<string, GroupDay>((group?.trend ?? data.netSubscription.trend).map(day => [day.tradeDate, day]));
-  const dates = [...new Set([...quotes.keys(), ...shares.keys()])].sort();
+  const yearStart = (data.tradeDate ?? "") > (data.netSubscription.shareTradeDate ?? "")
+    ? data.oneYearStartDate : data.netSubscription.oneYearStartDate;
+  const quotes = visibleDays(market, yearStart);
+  const shares = visibleDays<GroupDay>(group?.trend ?? data.netSubscription.trend, yearStart);
+  // The portfolio trend also holds missing market dates not present in an index's turnover.
+  const calendar = new Set(shares.keys());
+  for (const day of data.trend) {
+    if (yearStart && day.tradeDate >= yearStart) calendar.add(day.tradeDate);
+  }
+  const dates = [...calendar].sort();
   const turnover = dates.map(tradeDate => ({ tradeDate, amountYuan: quotes.get(tradeDate)?.amountYuan ?? null }));
-  const fund = detail && new Map(detail.trend.map(day => [day.tradeDate, day]));
+  const fund = detail && visibleDays(detail.trend, yearStart);
   const overview = fund ? dates.map(date => fund.get(date)?.totalShares ?? null) : turnover.map(day => day.amountYuan);
   const end = fund ? dates.indexOf(data.netSubscription.shareTradeDate!) : dates.length - 1;
   const presets = MAJOR_ETF_RANGES.map(range => {
     const quoteStart = fund ? null : data[range.start];
     const shareStart = data.netSubscription[range.start];
     const firsts = [
-      quoteStart && market.find(day => day.tradeDate >= quoteStart)?.tradeDate,
-      shareStart && data.netSubscription.trend.find(day => day.tradeDate >= shareStart)?.tradeDate,
+      quoteStart && market.find(day => day.tradeDate >= quoteStart && quotes.has(day.tradeDate))?.tradeDate,
+      shareStart && data.netSubscription.trend.find(day => day.tradeDate >= shareStart && shares.has(day.tradeDate))?.tradeDate,
     ].filter((date): date is string => !!date);
     const start = dates.findIndex(date => firsts.includes(date));
     // A preset may have different endpoints on the two charts. A manual window never does.
@@ -52,13 +67,13 @@ export function buildTimeline(data: MajorEtfMonitorResponse, detail?: ShareDetai
         && data.tradeDate === data.netSubscription.shareTradeDate);
     return { range, start, aligned };
   });
-  return { dates, turnover, shares, presets, fund, overview, end, market, group };
+  return { dates, turnover, shares, presets, fund, overview, end, market, group, yearStart };
 }
 
 export type Timeline = ReturnType<typeof buildTimeline>;
 
 export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline, selection: Selection) {
-  const { dates, turnover, shares, presets, fund, end } = timeline;
+  const { dates, turnover, shares, presets, fund, end, yearStart } = timeline;
   const preset = "value" in selection
     ? presets.find(item => item.range === selection)
     : presets.find(item => item.aligned && selection.end === end && selection.start === item.start);
@@ -73,9 +88,10 @@ export function visibleWindow(data: MajorEtfMonitorResponse, timeline: Timeline,
   if (range) {
     const quoteStart = data[range.start];
     const shareStart = data.netSubscription[range.start];
-    const points = timeline.market.filter(day => quoteStart && day.tradeDate >= quoteStart);
-    const days = data.netSubscription.trend.filter(day => shareStart && day.tradeDate >= shareStart);
-    const subscription = timeline.group ? rebase(days.map(day => day.tradeDate), shares)
+    const points = timeline.market.filter(day => quoteStart && yearStart && day.tradeDate >= quoteStart && day.tradeDate >= yearStart);
+    const days = data.netSubscription.trend.filter(day => shareStart && day.tradeDate >= shareStart && shares.has(day.tradeDate));
+    const clipped = shareStart && yearStart && shareStart < yearStart;
+    const subscription = timeline.group || clipped ? rebase(days.map(day => day.tradeDate), shares)
       : days.map(day => ({ tradeDate: day.tradeDate, day, cumulativeYuan: day[range.cumulative] }));
     return { range, span, points, subscription, showYear: range.showYear };
   }

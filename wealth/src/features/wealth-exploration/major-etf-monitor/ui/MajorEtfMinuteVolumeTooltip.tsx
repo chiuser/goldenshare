@@ -64,7 +64,7 @@ export function MajorEtfMinuteVolumeTooltip({ plot, anchorX, anchorY, series, da
         </div>
         <dl className="etf-minute-readouts">
           <div><dt>放量倍数</dt><dd className="etf-minute-multiple"><span className="num">{point?.multiple?.toFixed(2) ?? "—"}</span> <small>倍</small></dd></div>
-          <div><dt>14 只合计成交额</dt><dd><span className="num">{formatTurnover(point?.amountYuan ?? null)}</span> <small>亿元</small></dd></div>
+          <div><dt>{names.size} 只合计成交额</dt><dd><span className="num">{formatTurnover(point?.amountYuan ?? null)}</span> <small>亿元</small></dd></div>
         </dl>
         {hasDetails && !!details?.length && (
           <div className="etf-minute-details">

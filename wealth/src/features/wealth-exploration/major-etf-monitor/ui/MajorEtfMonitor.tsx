@@ -43,7 +43,7 @@ export function MajorEtfMonitor() {
   const cost = useMajorEtfRequest(loadCost, !!costCode && !!date);
   const history = cost.state.data?.tradeDate === date ? cost.state.data : null;
   const dates = history?.dates ?? [];
-  const funds = useMemo(() => data && history ? prepareCostFunds(history, data.quotes, filter === "increase") : [],
+  const funds = useMemo(() => data && history ? prepareCostFunds(history, data, filter === "increase") : [],
     [data, history, filter]);
   const costSelection = locate(choice, dates);
   const period = data && dates.length ? costWindow(data, dates, costSelection) : null;

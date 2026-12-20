@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-20，最近一年单日复盘及盘后 16 只联动方案及实施设计已确认。** 见[方案 §12](#etf-day-review-plan)和[LLD §19](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)。
+**2026-12-20，最近一年单日复盘及盘后 16 只联动已完成[阶段一本机对账](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-local-check)，待推进桌面交互。** 见[方案 §12](#etf-day-review-plan)和[LLD §19](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)。
 
 **2026-12-20，管理员确认桌面版主要 ETF 放量成本估算验收通过，本轮已收尾。** 交付范围见 [§11](#etf-cost-plan)，本机验证见 [LLD §18.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-check)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
 

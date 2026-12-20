@@ -34,8 +34,9 @@ export interface MajorEtfMinuteVolumeResponse {
   days: EtfMinuteVolumeDay[];
 }
 
-export async function fetchMajorEtfMinuteVolume(signal: AbortSignal): Promise<MajorEtfMinuteVolumeResponse> {
-  const response = await wealthFetch("/api/v1/wealth/market/major-etf-monitor/minute-volume", { method: "GET", signal });
+export async function fetchMajorEtfMinuteVolume(signal: AbortSignal, tradeDate?: string): Promise<MajorEtfMinuteVolumeResponse> {
+  const path = "/api/v1/wealth/market/major-etf-monitor/minute-volume";
+  const response = await wealthFetch(tradeDate ? `${path}?tradeDate=${tradeDate}` : path, { method: "GET", signal });
   if (!response.ok) throw new Error(`Major ETF minute volume request failed (${response.status})`);
   return await response.json() as MajorEtfMinuteVolumeResponse;
 }

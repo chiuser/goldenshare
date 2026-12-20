@@ -23,6 +23,8 @@ NetSubscriptionMissingReason = Literal["shareUnavailable", "navUnavailable", "sh
 
 class MajorEtfFundPointDto(BaseModel):
     tradeDate: date
+    fundSizeYuan: FiniteFloat | None
+    netSubscriptionMissingReason: NetSubscriptionMissingReason | None
     totalShares: FiniteFloat | None
     shareChange: FiniteFloat | None
     netSubscriptionAmountYuan: FiniteFloat | None
@@ -63,6 +65,8 @@ class NetSubscriptionDayDto(BaseModel):
 
 
 class MajorEtfGroupDayDto(NetSubscriptionDayDto):
+    totalShares: FiniteFloat | None
+    fundSizeYuan: FiniteFloat | None
     shareChange: FiniteFloat | None
 
 
@@ -88,6 +92,7 @@ class MajorEtfConcentrationDto(BaseModel):
 
 
 class NetSubscriptionTrendPointDto(MajorEtfGroupDayDto):
+    concentration: dict[str, MajorEtfConcentrationDto | None] | None
     oneMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None
     threeMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None
     sixMonthCumulativeNetSubscriptionAmountYuan: FiniteFloat | None

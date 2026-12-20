@@ -8,6 +8,8 @@ export interface MajorEtfTrendPoint {
 export type NetSubscriptionMissingReason = "shareUnavailable" | "navUnavailable" | "shareUnitChange";
 
 export interface FundDay {
+  fundSizeYuan: number | null;
+  netSubscriptionMissingReason: NetSubscriptionMissingReason | null;
   tradeDate: string;
   totalShares: number | null;
   shareChange: number | null;
@@ -70,10 +72,13 @@ export interface NetSubscriptionDay {
 }
 
 export interface GroupDay extends NetSubscriptionDay {
+  totalShares: number | null;
+  fundSizeYuan: number | null;
   shareChange: number | null;
 }
 
 export interface NetSubscriptionTrendPoint extends GroupDay {
+  concentration: NetSubscription["concentration"] | null;
   oneMonthCumulativeNetSubscriptionAmountYuan: number | null;
   threeMonthCumulativeNetSubscriptionAmountYuan: number | null;
   sixMonthCumulativeNetSubscriptionAmountYuan: number | null;

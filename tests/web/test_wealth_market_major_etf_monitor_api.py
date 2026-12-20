@@ -179,11 +179,17 @@ def request_api(wiring, lake, monkeypatch):
     monkeypatch.setattr(wiring, "FORMAL_LAKE_ROOT", lake.root)
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("The monitor route may not read the trade calendar")
+        pytest.fail("The monitor route must not choose a different market date via the calendar")
 
-    for method in ("latest_open_among", "recent_open_rows"):
-        monkeypatch.setattr(LakeTradeCalendarReader, method, forbidden)
+    monkeypatch.setattr(LakeTradeCalendarReader, "latest_open_among", forbidden)
+    prefix_reads = []
+    recent = LakeTradeCalendarReader.recent_open_rows
 
+    def read_prefix(self, **kwargs):
+        prefix_reads.append(kwargs)
+        return recent(self, **kwargs)
+
+    monkeypatch.setattr(LakeTradeCalendarReader, "recent_open_rows", read_prefix)
     calendar_reads = []
     range_rows = LakeTradeCalendarReader.range_rows
 
@@ -233,7 +239,7 @@ def request_api(wiring, lake, monkeypatch):
     monkeypatch.setattr(etf_daily_reader.EtfDailyLakeReader, "query_parquet", read)
     return SimpleNamespace(
         client=_client(wiring, APP_ENV="local", GOLDENSHARE_LAKE_ROOT=str(lake.root)),
-        requests=requests, reference=reference, reads=reads, calendar_reads=calendar_reads,
+        requests=requests, reference=reference, reads=reads, calendar_reads=calendar_reads, prefix_reads=prefix_reads,
     )
 
 
@@ -277,7 +283,9 @@ def test_route_aggregates_only_monitored_codes_and_returns_quotes_in_fixed_order
     assert request_api.requests == [{"day": "2026-03-31"}]
     days = [_YEAR_START, _START, date(2026, 1, 5), date(2026, 2, 27), date(2026, 3, 2), _TODAY]
     assert request_api.reads == [(*(_daily_path(lake.root, day) for day in days), lake.basic)]
-    assert request_api.calendar_reads == []
+    [fallback] = request_api.calendar_reads
+    assert (fallback["start"], fallback["end"]) == (_YEAR_START, _TODAY)
+    assert not request_api.prefix_reads
 
 
 def test_partial_latest_keeps_all_16_rows_and_does_not_report_a_partial_sum(request_api, lake):
@@ -433,7 +441,7 @@ def share_history(lake):
         ]
         inputs[day] = rows
         _write_shares(_share_path(lake.root, day), [*reversed(rows), (raw_date, _OUTSIDER, 10_000 * (i + 1), 1000)])
-    for excluded in (date(2025, 3, 27), date(2026, 3, 29), date(2026, 4, 1)):
+    for excluded in (date(2025, 2, 28), date(2026, 3, 29), date(2026, 4, 1)):
         path = _share_path(lake.root, excluded)
         path.parent.mkdir(parents=True)
         path.write_text("out of range or closed day")
@@ -447,7 +455,7 @@ def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, sha
     assert net["status"] == "ready"
     assert {key: net[key] for key in _WINDOWS} == {key: data[key] for key in _WINDOWS} == _WINDOWS
     assert [point["tradeDate"] for point in net["trend"]] == [
-        row[1].isoformat() for row in share_history.calendar if row[2] and row[1] >= _YEAR_START
+        row[1].isoformat() for row in share_history.calendar if row[2]
     ]
     assert len(net["trend"]) < len(share_history.calendar)
     assert net["trend"][-6]["netSubscriptionAmountYuan"] is None
@@ -458,18 +466,91 @@ def test_share_contract_and_inputs_use_only_bounded_files(request_api, lake, sha
         "unchangedCount": 14, "fiveTradeDayNetSubscriptionAmountYuan": 300_000.0, "fiveTradeDayCoverageCount": 5,
         "twentyTradeDayNetSubscriptionAmountYuan": None, "twentyTradeDayCoverageCount": 5,
     }
+    assert net["trend"][0]["tradeDate"] == _YEAR_SEED.isoformat()
+    assert net["trend"][0]["concentration"] is net["trend"][-1]["concentration"] is None
     assert net["trend"][-5] == {
         key: value for key, value in net["latest"].items()
         if not key.startswith(("fiveTradeDay", "twentyTradeDay")) and key not in {"totalShares", "fundSizeYuan"}
-    } | {"tradeDate": "2026-03-25", "shareChange": 10_000, **dict.fromkeys(_CUMULATIVE_KEYS)}
+    } | {
+        "tradeDate": "2026-03-25", "shareChange": 10_000, **dict.fromkeys(_CUMULATIVE_KEYS),
+        "totalShares": 16_010_000, "fundSizeYuan": 48_000_000,
+        "concentration": {
+            "netSubscriptionAmountYuan": net["concentration"]["netSubscriptionAmountYuan"],
+            "fiveTradeDayNetSubscriptionAmountYuan": None, "twentyTradeDayNetSubscriptionAmountYuan": None,
+        },
+    }
     assert [row["tsCode"] for row in data["quotes"]] == list(_CODES)
     assert [row["netSubscriptionAmountYuan"] for row in data["quotes"]] == [80_000.0, -20_000.0, *([0.0] * 14)]
     assert [row["netSubscriptionMissingReason"] for row in data["quotes"]] == [None] * 16
     assert request_api.reads[-1] == tuple(_share_path(lake.root, day) for day in _TEST_SHARE_DAYS)
     assert request_api.requests == [{"day": "2026-03-31"}]
+    [prefix] = request_api.prefix_reads
+    assert (prefix["exchange"], prefix["bound"], prefix["include_bound"], prefix["limit"]) == ("SSE", _YEAR_START, False, 19)
     [calendar] = request_api.calendar_reads
     assert (calendar["exchange"], calendar["start"], calendar["end"]) == ("SSE", _YEAR_START, _TODAY)
     assert calendar["timeout_seconds"] <= 5
+
+
+def test_full_prefix_and_gap_only_affect_dependent_windows(request_api, lake, share_history):
+    # Synthetic SSE calendar. March 3..28 has twenty weekdays before the first visible Monday.
+    seed = date(2025, 3, 3)
+    previous = date(2025, 2, 28)
+    calendar = []
+    days = []
+    for i in range((_YEAR_SEED - seed).days):
+        day = seed + timedelta(days=i)
+        calendar.append(("SSE", day, day.weekday() < 5, previous))
+        if day.weekday() < 5:
+            days.append(day)
+            previous = day
+    _write_calendar(lake.root, calendar + share_history.calendar)
+    days += [row[1] for row in share_history.calendar if row[2]][:21]
+    # Only 510180.SH increases by 10,000 shares a day, at NAV 2.
+    for i, day in enumerate(days):
+        _write_shares(_share_path(lake.root, day), [
+            (day.strftime("%Y%m%d"), code, 100 + i if code == "510180.SH" else 100, 2)
+            for code in _CODES
+        ])
+    data = request_api.client.get(_PATH).json()
+    net = data["netSubscription"]
+    assert len(request_api.reads) == 2 and request_api.reads[1][0] == _share_path(lake.root, seed)
+    assert net["trend"][0]["tradeDate"] == "2025-03-04"
+    assert all(row["concentration"] is None and all(row[key] is None for key in _CUMULATIVE_KEYS)
+               for row in net["trend"][:19])
+    first = net["trend"][19]
+    assert first["tradeDate"] == "2025-03-31"
+    assert first["oneYearCumulativeNetSubscriptionAmountYuan"] == 20_000
+    assert first["totalShares"] == 16_200_000 and first["fundSizeYuan"] == 48_000_000
+    for key, amount in [("netSubscriptionAmountYuan", 20_000), ("fiveTradeDayNetSubscriptionAmountYuan", 100_000),
+                        ("twentyTradeDayNetSubscriptionAmountYuan", 400_000)]:
+        period = first["concentration"][key]
+        assert period["leadingIndexName"] == "上证180" and period["leadingAmountYuan"] == amount
+        assert period["positiveCount"] == 1 and period["leadingSharePct"] == 100
+    group = next(g for g in net["indexGroups"] if g["indexName"] == "上证180")
+    fund = next(q for q in data["quotes"] if q["tsCode"] == "510180.SH")["shareDetail"]
+    for series in (group["trend"], fund["trend"]):
+        assert [r["tradeDate"] for r in series] == [r["tradeDate"] for r in net["trend"]]
+        assert series[19]["totalShares"] == 1_200_000 and series[19]["fundSizeYuan"] == 3_000_000
+    assert net["trend"][38]["oneYearCumulativeNetSubscriptionAmountYuan"] == 400_000
+
+    _share_path(lake.root, days[10]).unlink()
+    gap = request_api.client.get(_PATH).json()["netSubscription"]["trend"]
+    assert gap[9]["totalShares"] is None and gap[10]["totalShares"] is not None
+    assert gap[9]["netSubscriptionAmountYuan"] is gap[10]["netSubscriptionAmountYuan"] is None
+    assert gap[19]["concentration"]["twentyTradeDayNetSubscriptionAmountYuan"] is None
+    assert gap[19]["concentration"]["fiveTradeDayNetSubscriptionAmountYuan"]["positiveAmountYuan"] == 100_000
+    assert gap[19]["oneYearCumulativeNetSubscriptionAmountYuan"] == 20_000
+    assert gap[30]["concentration"]["twentyTradeDayNetSubscriptionAmountYuan"]["positiveAmountYuan"] == 400_000
+
+
+def test_missing_share_source_keeps_calendar_slots_and_never_fills_weekends(request_api, lake, share_history):
+    _share_path(lake.root, _TODAY).write_text("unreadable")
+    data = request_api.client.get(_PATH).json()
+    assert data["netSubscription"]["status"] == "unavailable"
+    observed = {p["tradeDate"]: p["amountYuan"] for p in data["trend"]}
+    assert observed["2026-03-30"] is None and observed["2026-03-02"] == 0
+    assert "2026-03-29" not in observed and "2026-01-01" not in observed
+    assert len(request_api.calendar_reads) == 1  # A bad share partition must not cause a second calendar scan.
 
 
 def test_year_window_clamps_leap_day_in_previous_year():
@@ -505,7 +586,10 @@ def test_four_cumulative_windows_and_twenty_day_summary(request_api, lake, share
     def read_net():
         response = request_api.client.get(_PATH)
         assert response.status_code == 200
-        return response.json()["netSubscription"]
+        net = response.json()["netSubscription"]
+        prefix = net["trend"].pop(0)
+        assert prefix["tradeDate"] == _YEAR_SEED.isoformat() and all(prefix[key] is None for key in _CUMULATIVE_KEYS)
+        return net
 
     def cumulative(point):
         return [point[key] for key in _CUMULATIVE_KEYS]
@@ -671,7 +755,15 @@ def test_first_open_date_reads_its_seed_and_small_nonzero_amount_keeps_direction
         for i, code in enumerate(_CODES)
     ])
     net = request_api.client.get(_PATH).json()["netSubscription"]
-    assert net["trend"][0] == {
+    assert net["trend"][1] == {
+        "totalShares": 16_000_000.01, "fundSizeYuan": 48_000_000,
+        "concentration": {
+            "netSubscriptionAmountYuan": {
+                "positiveCount": 1, "positiveAmountYuan": 0.02, "leadingIndexName": "沪深300",
+                "leadingAmountYuan": 0.02, "leadingSharePct": 100, "otherAmountYuan": 0,
+            },
+            "fiveTradeDayNetSubscriptionAmountYuan": None, "twentyTradeDayNetSubscriptionAmountYuan": None,
+        },
         "tradeDate": _YEAR_START.isoformat(), "netSubscriptionAmountYuan": 0.02, "shareChange": 0.01,
         "amountCoverageCount": 16, "shareChangeCoverageCount": 16, "subscriptionCount": 1,
         "redemptionCount": 0, "unchangedCount": 15,
@@ -711,6 +803,7 @@ def test_confirmed_event_affects_only_the_cross_unit_comparison(request_api, lak
     assert masked["subscriptionCount"] == 0
     assert masked["shareChange"] is None
     assert data["quotes"][0]["shareDetail"]["trend"][-2]["shareChange"] is None
+    assert data["quotes"][0]["shareDetail"]["trend"][-2]["netSubscriptionMissingReason"] == "shareUnitChange"
     group = next(g for g in net["indexGroups"] if g["indexName"] == "沪深300")
     assert group["trend"][-2]["shareChange"] is None and group["trend"][-1]["shareChange"] == 10_000
     assert net["latest"]["netSubscriptionAmountYuan"] == 0.0
@@ -785,6 +878,7 @@ def test_share_details_and_seven_index_groups_follow_daily_list(request_api, lak
     assert one["trend"][-6]["totalShares"] == 1_000_000
     assert one["trend"][-6]["netSubscriptionAmountYuan"] is None
     assert one["trend"][-1] == {
+        "fundSizeYuan": 3_000_000, "netSubscriptionMissingReason": None,
         "tradeDate": "2026-03-31", "totalShares": 1_100_000, "shareChange": 20_000, "netSubscriptionAmountYuan": 80_000,
     }
     assert one["shareChange"] == 20_000 and two["shareChange"] == -10_000
@@ -811,6 +905,7 @@ def test_share_details_and_seven_index_groups_follow_daily_list(request_api, lak
     assert csi["totalShares"] == 4_050_000 and csi["fundSizeYuan"] == 12_000_000
     assert csi["fiveTradeDayCoverageCount"] == csi["twentyTradeDayCoverageCount"] == 5
     assert csi["trend"][-1] == {
+        "fundSizeYuan": 12_000_000, "totalShares": 4_050_000,
         "tradeDate": "2026-03-31", "shareChange": 10_000, "netSubscriptionAmountYuan": 60_000,
         "amountCoverageCount": 4, "shareChangeCoverageCount": 4, "subscriptionCount": 1,
         "redemptionCount": 1, "unchangedCount": 2,

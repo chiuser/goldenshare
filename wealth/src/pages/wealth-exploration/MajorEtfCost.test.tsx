@@ -24,7 +24,7 @@ const monitor: MajorEtfMonitorResponse = {
       ...periods, indexName: ["科创50", "上证180", "中证500"][i], totalShares: 10, shareChange: 0, fundSizeYuan: null,
       trend: ["2026-12-15", ...dates].map((tradeDate, j) => ({
         tradeDate, shareChange: [[1, 1, 1], [1, 1, 0], [-1, 1, -1]][i][j],
-        totalShares: null, netSubscriptionAmountYuan: null,
+        totalShares: null, netSubscriptionAmountYuan: null, fundSizeYuan: null, netSubscriptionMissingReason: "navUnavailable",
       })),
     },
   })),
@@ -105,11 +105,19 @@ it("uses the previous trading day's delta even without NAV and marks unknown sha
   quotes[2].shareDetail!.trend[1].shareChange = null;
   quotes[2].shareDetail!.trend[2].shareChange = 20;
   quotes[2].closePrice = null;
-  const filtered = summarizeCost(prepareCostFunds(cost, quotes, true), { start: 0, end: 1 });
+  const filtered = summarizeCost(prepareCostFunds(cost, { ...monitor, quotes }, true), { start: 0, end: 1 });
   expect(filtered[0]).toMatchObject({ missing: 1, average: 8, deviation: null, minutes: 1, lower: null, upper: null });
   expect(filtered[0].days[0].amount).toBeNull();
   expect(filtered[1]).toMatchObject({ minutes: 0, amount: 0, missing: 0 });
   expect(filtered[2]).toMatchObject({ minutes: null, amount: null, missing: 2 });
+});
+
+it("does not use a pre-year share increase when the cost window starts earlier", () => {
+  const source = { ...monitor, netSubscription: { ...monitor.netSubscription, oneYearStartDate: dates[1] } };
+  const funds = prepareCostFunds(cost, source, true);
+  expect(funds[0].points[0].bursts).toBeNull();
+  expect(funds[0].points[1].bursts).toEqual([]);
+  expect(prepareCostFunds(cost, source, false)[0].points[0].bursts).toEqual(cost.funds[0].days[0].bursts);
 });
 
 it("keeps the unfiltered view available during a share outage and handles retry, timeout and late responses", async () => {

@@ -1,7 +1,7 @@
 """Build the monitored ETF turnover and closing quotes from the same DG daily rows."""
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from time import monotonic
 
 from src.biz.queries.wealth.market.date_windows import months_before
@@ -20,6 +20,7 @@ from src.foundation.clients.local_lake.etf_daily_reader import (
     EtfDailyReadError,
     remaining_etf_read_seconds,
 )
+from src.foundation.clients.reference_data import ReferenceDataReadError, TradeCalendarRow
 from src.foundation.config.major_etf_watchlist import load_major_etf_daily_watchlist
 
 _logger = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ def query_major_etf_monitor(
     trade_date, trend, quote_rows, has_quotes, turnovers = _read_market(
         reader, today=today, deadline=deadline, request_id=request_id,
     )
-    subscription, amounts = query_net_subscription(
+    subscription, amounts, calendar = query_net_subscription(
         reader, codes=_WATCH_CODES, today=today, deadline=deadline, request_id=request_id, turnovers=turnovers,
     )
     # A partial group history is usable only when the index view is available.
@@ -104,6 +105,11 @@ def query_major_etf_monitor(
         day.amountYuan is not None for group in subscription.indexGroups for day in group.turnoverTrend
     ):
         trade_date, trend = None, []
+    elif trade_date and (not subscription.shareTradeDate or subscription.shareTradeDate < trade_date):
+        _fill_market_gaps(
+            reader, trade_date=trade_date, share_day=subscription.shareTradeDate, trend=trend,
+            calendar=calendar, deadline=deadline, request_id=request_id,
+        )
     quotes = []
     if has_quotes or subscription.status == "ready":
         if not quote_rows:
@@ -129,6 +135,32 @@ def query_major_etf_monitor(
         request_id, trade_date, subscription.shareTradeDate, (monotonic() - started_at) * 1000,
     )
     return result
+
+
+def _fill_market_gaps(
+    reader: EtfDailyLakeReader, *, trade_date: date, share_day: date | None, trend: list[MajorEtfTrendPointDto],
+    calendar: tuple[TradeCalendarRow, ...], deadline: float, request_id: str | None,
+) -> None:
+    start, end = months_before(trade_date, 12), trade_date
+    missing = {row.trade_date for row in calendar if row.is_open and start <= row.trade_date <= end}
+    # The share timeline already covers the overlap. On a share error reuse its calendar instead.
+    if share_day:
+        start = max(start, share_day + timedelta(days=1))
+    elif calendar:
+        if calendar[0].trade_date > start:
+            end = min(end, calendar[0].trade_date - timedelta(days=1))
+        else:
+            start = max(start, calendar[-1].trade_date + timedelta(days=1))
+    if start <= end and start < trade_date:
+        try:
+            rows = reader.share_calendar(start=start, end=end, deadline=deadline)
+            missing.update(row.trade_date for row in rows if row.is_open)
+        except (EtfDailyReadError, ReferenceDataReadError, TimeoutError, OSError) as exc:
+            _logger.warning("主要ETF 行情日期补齐失败 request_id=%s: %s", request_id, exc)
+    missing.difference_update(point.tradeDate for point in trend)
+    if missing:
+        trend.extend(MajorEtfTrendPointDto(tradeDate=day, amountYuan=None) for day in missing)
+        trend.sort(key=lambda point: point.tradeDate)
 
 
 def _read_market(

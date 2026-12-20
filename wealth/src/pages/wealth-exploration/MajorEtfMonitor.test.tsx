@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { MajorEtfMonitorResponse, NetSubscriptionDay } from "../../features/wealth-exploration/major-etf-monitor/api/majorEtfMonitorApi";
+import { buildTimeline, visibleWindow } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfTimeline";
+import { windowRanking } from "../../features/wealth-exploration/major-etf-monitor/model/majorEtfWindow";
 import { EtfActivityPage } from "./EtfActivityPage";
 
 const MARKET_API = "/api/v1/wealth/market/etf-activity";
@@ -36,7 +38,8 @@ const ZERO = {
 };
 function trendDay(day: NetSubscriptionDay, one: number | null, three: number | null, six: number | null, year: number | null) {
   return {
-    ...day, shareChange: null, oneMonthCumulativeNetSubscriptionAmountYuan: one, threeMonthCumulativeNetSubscriptionAmountYuan: three,
+    ...day, totalShares: null, fundSizeYuan: null, concentration: null,
+    shareChange: null, oneMonthCumulativeNetSubscriptionAmountYuan: one, threeMonthCumulativeNetSubscriptionAmountYuan: three,
     sixMonthCumulativeNetSubscriptionAmountYuan: six, oneYearCumulativeNetSubscriptionAmountYuan: year,
   };
 }
@@ -74,9 +77,9 @@ const READY: MajorEtfMonitorResponse = {
       fundSizeYuan: 6_000_000_000, fiveTradeDayNetSubscriptionAmountYuan: index === 3 ? null : 120_000_000,
       twentyTradeDayNetSubscriptionAmountYuan: -80_000_000,
       trend: [
-        { tradeDate: "2026-10-29", totalShares: null, shareChange: null, netSubscriptionAmountYuan: null },
-        { tradeDate: "2026-11-27", totalShares: 3_100_000_000, shareChange: 200_000_000, netSubscriptionAmountYuan: 200_000_000 },
-        { tradeDate: "2026-11-30", totalShares: 3_000_000_000, shareChange: -100_000_000, netSubscriptionAmountYuan: -100_000_000 },
+        { tradeDate: "2026-10-29", totalShares: null, shareChange: null, netSubscriptionAmountYuan: null, fundSizeYuan: null, netSubscriptionMissingReason: "shareUnavailable" },
+        { tradeDate: "2026-11-27", totalShares: 3_100_000_000, shareChange: 200_000_000, netSubscriptionAmountYuan: 200_000_000, fundSizeYuan: 6_200_000_000, netSubscriptionMissingReason: null },
+        { tradeDate: "2026-11-30", totalShares: 3_000_000_000, shareChange: -100_000_000, netSubscriptionAmountYuan: -100_000_000, fundSizeYuan: 6_000_000_000, netSubscriptionMissingReason: null },
       ],
     },
   })),
@@ -422,7 +425,7 @@ it("can browse an all-missing share series with no turnover dates and distinguis
         shareDetail: {
           indexName: quote.shareDetail!.indexName, totalShares: null, fundSizeYuan: null, shareChange: null,
           fiveTradeDayNetSubscriptionAmountYuan: null, twentyTradeDayNetSubscriptionAmountYuan: null,
-          trend: [{ tradeDate: gap.tradeDate, totalShares: null, shareChange: null, netSubscriptionAmountYuan: null }],
+          trend: [{ tradeDate: gap.tradeDate, totalShares: null, shareChange: null, netSubscriptionAmountYuan: null, fundSizeYuan: null, netSubscriptionMissingReason: "shareUnavailable" }],
         },
       })),
       netSubscription: {
@@ -813,6 +816,7 @@ function twoDayMonitor() {
     const detail = row.shareDetail!;
     detail.trend = dates.map((tradeDate, j) => ({
       tradeDate, totalShares: (30 + pair(i)[0] + (j ? pair(i)[1] : 0)) * unit,
+      fundSizeYuan: (30 + pair(i)[0] + (j ? pair(i)[1] : 0)) * unit, netSubscriptionMissingReason: null,
       shareChange: pair(i)[j] * unit, netSubscriptionAmountYuan: pair(i)[j] * unit,
     }));
     detail.totalShares = detail.fundSizeYuan = detail.trend[1].totalShares;
@@ -823,8 +827,11 @@ function twoDayMonitor() {
     const delta = (i === undefined ? [0, -2] : i === 6 ? [2, 1] : pair(i))[j] * unit;
     const subscriptionCount = Number(i === 6 || i === undefined);
     const redemptionCount = Number(i === 0 || i === undefined) + subscriptionCount;
+    const priorChange = j && i === 0 ? -2 : j && i === 6 ? 2 : 0;
+    const shares = (count * 30 + priorChange) * unit + delta;
     return {
       tradeDate: dates[j], shareChange: delta, netSubscriptionAmountYuan: delta,
+      totalShares: shares, fundSizeYuan: shares,
       shareChangeCoverageCount: count, amountCoverageCount: count, subscriptionCount, redemptionCount,
       unchangedCount: count - subscriptionCount - redemptionCount,
     };
@@ -837,7 +844,7 @@ function twoDayMonitor() {
   });
   net.trend = [0, 1].map(j => {
     const n = j === 0 ? 0 : -2 * unit;
-    return { ...trendDay(day(j), n, n, n, n), shareChange: n };
+    return { ...trendDay(day(j), n, n, n, n), ...day(j) };
   });
   Object.assign(net.latest!, day(1), { totalShares: 478 * unit, fundSizeYuan: 478 * unit });
   net.concentration.netSubscriptionAmountYuan = {
@@ -846,6 +853,50 @@ function twoDayMonitor() {
   };
   return data;
 }
+
+it("keeps calculation days outside the slider, the three charts and manual rankings", () => {
+  const data = twoDayMonitor();
+  const net = data.netSubscription;
+  const prior = { tradeDate: "2025-11-28", netSubscriptionAmountYuan: 1_000_000_000 };
+  // A lagging market year can include a date that is only a seed in the newer share year.
+  data.tradeDate = "2026-11-27";
+  data.trend = [{ tradeDate: prior.tradeDate, amountYuan: 10 }, data.trend[0]];
+  net.trend.unshift({ ...net.trend[0], ...prior });
+  for (const group of net.indexGroups) {
+    group.trend.unshift({ ...group.trend[0], ...prior });
+    group.turnoverTrend = data.trend;
+  }
+  for (const quote of data.quotes) {
+    const series = quote.shareDetail!.trend;
+    series.unshift({ ...series[0], ...prior });
+  }
+  for (const timeline of [buildTimeline(data), buildTimeline(data, null, net.indexGroups[0]),
+    buildTimeline(data, data.quotes[0].shareDetail)]) {
+    expect(timeline.dates).toEqual(["2026-11-27", "2026-11-30"]);
+    expect(timeline.shares.has(prior.tradeDate)).toBe(false);
+    expect(timeline.fund?.has(prior.tradeDate)).toBeFalsy();
+    const view = visibleWindow(data, timeline, { start: 0, end: 1 });
+    expect(view.subscription.map(day => day.tradeDate)).toEqual(timeline.dates);
+    for (const funds of [false, true]) {
+      expect(windowRanking(data, view.subscription, funds).total.amount).toBe(-200_000_000);
+    }
+  }
+});
+
+it("rebases the annual preset when the newer market year excludes the first share date", () => {
+  const data = twoDayMonitor();
+  data.tradeDate = "2026-12-03";
+  data.oneYearStartDate = "2025-12-03";
+  data.trend.push({ tradeDate: "2026-12-03", amountYuan: 1 });
+  const net = data.netSubscription;
+  net.trend.unshift({ ...net.trend[0], tradeDate: "2025-12-01", netSubscriptionAmountYuan: 100 });
+  net.trend[1].oneYearCumulativeNetSubscriptionAmountYuan = 100;
+  net.trend[2].oneYearCumulativeNetSubscriptionAmountYuan = -199_999_900;
+  const timeline = buildTimeline(data);
+  const annual = timeline.presets.find(item => item.range.value === "1y")!;
+  expect(timeline.dates).toEqual(["2026-11-27", "2026-11-30", "2026-12-03"]);
+  expect(visibleWindow(data, timeline, annual.range).subscription.map(p => p.cumulativeYuan)).toEqual([0, -200_000_000]);
+});
 
 function cells(row: Element) {
   return Array.from(row.querySelectorAll("td"), cell => cell.textContent);

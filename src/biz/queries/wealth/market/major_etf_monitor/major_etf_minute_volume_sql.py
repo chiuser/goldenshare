@@ -17,11 +17,11 @@ WITH watch AS (
     SELECT slot, CASE WHEN slot <= 120 THEN 570 + slot ELSE 660 + slot END AS clock_minute
     FROM range(241) AS grid(slot)
 ), files AS (
-    SELECT unnest($5::DATE[]) AS trade_date, unnest($6::VARCHAR[]) AS filename
+    SELECT unnest($7::DATE[]) AS trade_date, unnest($8::VARCHAR[]) AS filename
 ), raw AS MATERIALIZED (
     SELECT f.trade_date, p.trade_time, p.freq, w.ordinal, p.amount,
            hour(p.trade_time) * 60 + minute(p.trade_time) AS clock_minute
-    FROM read_parquet($6, filename=true, hive_partitioning=false) p
+    FROM read_parquet($8, filename=true, hive_partitioning=false) p
     JOIN files f USING (filename)
     JOIN watch w USING (ts_code)
 ), partition_check AS (
@@ -38,8 +38,8 @@ WITH watch AS (
     FROM raw JOIN slots s USING (clock_minute)
     GROUP BY trade_date, s.slot, ordinal
 ), minute_sums AS (
-    -- Object IDs are 1..14 (ETF), 15..20 (index groups), and 21 (entire basket).
-    SELECT d.trade_date, s.slot, coalesce(w.ordinal, w.group_id, 21) AS object_id,
+    -- $5 is the last ETF, $6 the last index group. The next ID is the whole basket.
+    SELECT d.trade_date, s.slot, coalesce(w.ordinal, w.group_id, $6 + 1) AS object_id,
            CASE WHEN count(a.amount) = count(*) AND isfinite(sum(a.amount))
                 THEN sum(a.amount) END AS amount
     FROM calendar d CROSS JOIN slots s CROSS JOIN watch w
@@ -65,8 +65,8 @@ WITH watch AS (
 ), limits AS (
     SELECT h.trade_date, a.object_id,
            CASE WHEN count(a.amount - r.baseline) = 20 * 237 THEN CASE
-                WHEN a.object_id <= 14 THEN quantile_cont(a.amount - r.baseline, 0.98)
-                WHEN a.object_id <= 20 THEN quantile_cont(a.amount - r.baseline, 0.90)
+                WHEN a.object_id <= $5 THEN quantile_cont(a.amount - r.baseline, 0.98)
+                WHEN a.object_id <= $6 THEN quantile_cont(a.amount - r.baseline, 0.90)
                 ELSE quantile_cont(a.amount - r.baseline, 0.95) END END AS minute_limit,
            CASE WHEN count(a.rolling_amount - r.rolling_baseline) = 20 * 233
                 THEN quantile_cont(a.rolling_amount - r.rolling_baseline, 0.98) END AS rolling_limit
@@ -87,8 +87,8 @@ WITH watch AS (
 ), signals AS (
     SELECT a.*,
            CASE WHEN NOT isfinite(a.multiple) THEN NULL ELSE a.multiple END AS plotted_multiple,
-           CASE WHEN a.object_id <= 14 THEN a.multiple >= 4 AND a.excess >= l.minute_limit
-                WHEN a.object_id <= 20 THEN a.multiple >= 2 AND a.excess >= l.minute_limit
+           CASE WHEN a.object_id <= $5 THEN a.multiple >= 4 AND a.excess >= l.minute_limit
+                WHEN a.object_id <= $6 THEN a.multiple >= 2 AND a.excess >= l.minute_limit
                 ELSE a.multiple >= 3 AND a.excess >= l.minute_limit END AS minute_hit,
            CASE WHEN a.slot IN (1, 2, 121, 122) THEN false
                 WHEN a.rolling_amount IS NOT NULL THEN a.rolling_multiple >= 2
@@ -100,18 +100,18 @@ WITH watch AS (
     FROM signals s LEFT JOIN watch w ON w.ordinal = s.object_id
 ), point_summary AS (
     SELECT trade_date, slot,
-           max(amount) FILTER (WHERE object_id = 21) AS amount,
-           max(plotted_multiple) FILTER (WHERE object_id = 21) AS multiple,
-           bool_or(minute_hit) FILTER (WHERE object_id = 21) AS total_hit,
-           count(*) FILTER (WHERE object_id BETWEEN 15 AND 20 AND minute_hit) AS group_hits,
-           count(*) FILTER (WHERE object_id BETWEEN 15 AND 20 AND minute_hit IS NULL) AS group_unknown,
-           count(*) FILTER (WHERE object_id <= 14 AND single_hit IS FALSE) AS singles_false,
+           max(amount) FILTER (WHERE object_id = $6 + 1) AS amount,
+           max(plotted_multiple) FILTER (WHERE object_id = $6 + 1) AS multiple,
+           bool_or(minute_hit) FILTER (WHERE object_id = $6 + 1) AS total_hit,
+           count(*) FILTER (WHERE object_id BETWEEN $5 + 1 AND $6 AND minute_hit) AS group_hits,
+           count(*) FILTER (WHERE object_id BETWEEN $5 + 1 AND $6 AND minute_hit IS NULL) AS group_unknown,
+           count(*) FILTER (WHERE object_id <= $5 AND single_hit IS FALSE) AS singles_false,
            list(struct_pack(tsCode := ts_code, amountYuan := amount,
                             rollingOnly := rolling_hit IS TRUE AND minute_hit IS NOT TRUE)
-                ORDER BY excess DESC NULLS LAST, object_id) FILTER (WHERE object_id <= 14 AND single_hit)
+                ORDER BY excess DESC NULLS LAST, object_id) FILTER (WHERE object_id <= $5 AND single_hit)
                 AS single_details,
            list(struct_pack(tsCode := ts_code, amountYuan := amount, rollingOnly := false)
-                ORDER BY excess DESC, object_id) FILTER (WHERE object_id <= 14 AND excess > 0)
+                ORDER BY excess DESC, object_id) FILTER (WHERE object_id <= $5 AND excess > 0)
                 AS contribution_details
     FROM point_inputs GROUP BY trade_date, slot
 ), classified AS (
@@ -122,8 +122,8 @@ WITH watch AS (
     SELECT trade_date, slot, amount, multiple,
            CASE WHEN slot NOT BETWEEN 1 AND 237 THEN 'notEvaluated'
                 WHEN single_details IS NOT NULL THEN 'single'
-                WHEN singles_false = 14 AND basket_hit IS TRUE THEN 'contribution'
-                WHEN singles_false = 14 AND basket_hit IS FALSE THEN 'none'
+                WHEN singles_false = $5 AND basket_hit IS TRUE THEN 'contribution'
+                WHEN singles_false = $5 AND basket_hit IS FALSE THEN 'none'
                 ELSE 'notEvaluated' END AS detail_kind,
            single_details, contribution_details
     FROM classified

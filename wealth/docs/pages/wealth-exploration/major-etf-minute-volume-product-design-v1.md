@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF成交额异动监测产品设计 v1
 
-**2026-12-20，已确认扩至固定 16 只，并按复盘日展示截至该日的五个交易日。** 新范围见[§8](#etf-minute-review-plan)，下文原 14 只版本保留历史记录。
+**2026-12-20，固定 16 只、截至复盘日五个交易日的接口已完成[阶段一本机对账](./major-etf-minute-volume-low-level-design-v1.md#etf-minute-local-check)，待推进桌面交互。** 新范围见[§8](#etf-minute-review-plan)，下文原 14 只版本保留历史记录。
 
 2026-12-06。管理员已确认桌面交互、首尾读数、异动阈值及滚动 3 分钟明细标识。产品口径以本文及第 5 节画稿为准，技术实施以[低层设计](./major-etf-minute-volume-low-level-design-v1.md)为评审依据。
 

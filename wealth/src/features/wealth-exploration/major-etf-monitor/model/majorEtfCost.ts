@@ -1,8 +1,8 @@
 import { formatEtfPrice, formatEtfPriceChange } from "../../etf-activity/model/etfActivityFormatters";
 import type { EtfBurst, MajorEtfCostResponse } from "../api/majorEtfCostApi";
-import type { MajorEtfMonitorResponse, MajorEtfQuote } from "../api/majorEtfMonitorApi";
+import type { MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
 import { MAJOR_ETF_RANGES } from "./majorEtfRanges";
-import type { DaySpan, Selection } from "./majorEtfTimeline";
+import { type DaySpan, type Selection, visibleDays } from "./majorEtfTimeline";
 
 export const COST_FILTERS = [
   { value: "all", label: "全部爆量分钟" },
@@ -48,15 +48,16 @@ function distribution(samples: EtfBurst[]) {
   return { lower, upper };
 }
 
-export function prepareCostFunds(data: MajorEtfCostResponse, quotes: MajorEtfQuote[], increaseOnly: boolean) {
+export function prepareCostFunds(data: MajorEtfCostResponse, monitor: MajorEtfMonitorResponse, increaseOnly: boolean) {
+  const { quotes, netSubscription: { oneYearStartDate } } = monitor;
   const byCode = new Map(quotes.map(quote => [quote.tsCode, quote]));
   return data.funds.map(({ tsCode, days }) => {
     const quote = byCode.get(tsCode)!;
-    const changes = increaseOnly ? new Map(quote.shareDetail?.trend.map(day => [day.tradeDate, day.shareChange])) : null;
+    const changes = increaseOnly ? visibleDays(quote.shareDetail?.trend ?? [], oneYearStartDate) : null;
     const points = days.map(({ closePrice, bursts }, i) => {
       const tradeDate = data.dates[i];
       if (changes) {
-        const change = changes.get(tradeDate);
+        const change = changes.get(tradeDate)?.shareChange;
         // A known non-increase excludes the whole day even when minutes are missing.
         // Conversely an empty minute list contributes zero regardless of the share delta.
         if (change != null && change <= 0) bursts = [];
