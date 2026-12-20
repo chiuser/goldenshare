@@ -41,6 +41,8 @@ STOCKS = [
     row("688845.SH", Decimal("18.18"), Decimal("99999.999"), Decimal("0.01")),
     row("920092.BJ", Decimal("30.73"), Decimal("39.94"), Decimal("21.52"), "BSE"),
 ]
+# Dec 2 source key and exchange from the stk_limit LLD, synthetic prices.
+OUTSIDE_B_SHARE = row("900901.BJ", 1, 2, 0, "SSE")
 
 
 def source(rows, fields=FIELDS, complete=True):
@@ -235,6 +237,20 @@ def test_incomplete_prices_never_remove_required_stocks(store):
         assert pending.value.samples == [STOCKS[1 - i]["ts_code"]]
         assert not store.target(DAY, "raw").exists()
         assert not (store.work("incomplete", DAY, "raw") / "checkpoint.json").exists()
+
+
+def test_equal_row_count_with_b_share_cannot_hide_missing_beijing_a_share(store):
+    rows, _ = validated_rows(DAY, source([STOCKS[0], OUTSIDE_B_SHARE]))
+    assert len(rows) == 2
+    with (
+        store.connect("replacement", DAY, "raw") as db,
+        pytest.raises(StkLimitPending) as pending,
+    ):
+        store.build(db, "replacement", DAY, "raw", rows=rows)
+    assert pending.value.missing_count == 1
+    assert pending.value.samples == ["920092.BJ"]
+    assert not store.target(DAY, "raw").exists()
+    assert not (store.work("replacement", DAY, "raw") / "checkpoint.json").exists()
 
 
 def test_valid_empty_and_real_missing_are_different():

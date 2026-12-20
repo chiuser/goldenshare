@@ -23,6 +23,7 @@ from orchestrator.defs.daily_data_audit.board_summary import (
     SILVER_CLASSIFICATION,
     apply_board_rows,
 )
+from orchestrator.defs.daily_data_audit.daily_limits import LIMIT_PAIRS
 from orchestrator.defs.daily_data_audit.dc_index_review import (
     BASELINE_DAY,
     read_board_review,
@@ -267,6 +268,9 @@ def generate_data_audit_summary(
     targets = targets_for_day(day, calendar)
     active_keys = {target.asset_key for target in targets}
     changed = active_keys.intersection(config.changed_asset_keys) if previous else set()
+    for pair in LIMIT_PAIRS:
+        if changed.intersection(pair):
+            changed.update(pair)
     if changed.intersection(THS_ASSETS):
         changed.update(THS_ASSETS)
     if changed.intersection((limit_list_ths.RAW_ASSET, limit_list_ths.SILVER_ASSET)):

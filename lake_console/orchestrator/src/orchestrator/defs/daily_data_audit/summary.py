@@ -9,6 +9,7 @@ from orchestrator.defs.catalog.lake_assets import (
     SILVER_STOCK_DAILY_CHECKS,
 )
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.daily_data_audit import daily_limits
 from orchestrator.defs.daily_data_audit.board_summary import (
     BOARD_CHECKS,
     RAW_CLASSIFICATION,
@@ -218,7 +219,7 @@ def _minute_file_version(details: dict) -> str | None:
 
 
 def _published_version(key: str, details: dict, reused_revision=None) -> str | None:
-    if key in NEWS_DIGEST_FIELDS or key in THS_ASSETS:
+    if key in NEWS_DIGEST_FIELDS or key in THS_ASSETS or key in daily_limits.LIMIT_CHECKS:
         digest = details.get(NEWS_DIGEST_FIELDS.get(key, "file_sha256"))
         return (
             digest
@@ -1325,7 +1326,8 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
 
 
 def _counts(status, key, details):
-    rows = details.get("dagster/row_count")
+    # Price files also retain stocks outside the validated A-share scope.
+    rows = None if key in daily_limits.PRICES else details.get("dagster/row_count")
     verified_calendar = status == "complete" and key in {CALENDAR_RAW, CALENDAR_SILVER}
     expected = None
     if verified_calendar:
@@ -1604,6 +1606,53 @@ def _macd_kdj_coverage(row, target, evidence, indicator, source):
     )
 
 
+def _daily_limit_rows(rows, evidence, recalculated):
+    for raw, silver in daily_limits.LIMIT_PAIRS:
+        if raw not in recalculated or rows[raw]["update"]["status"] != "updated":
+            continue
+        source = rows[raw]
+        fields = daily_limits.verified_fields(raw, evidence[raw])
+        coverage = daily_limits.raw_coverage(raw, fields)
+        if not source["version"]["target_version"] or not coverage:
+            source["completeness"]["reason"] = _reason(
+                "not_verified", "无法核实当日 Raw 发布统计和同版文件检查"
+            )
+            continue
+        message, counts = coverage
+        price_note = None
+        if raw in daily_limits.PRICES:
+            source["version"]["inputs"] = [
+                _versioned_input("silver_stock_lifecycle", fields["lifecycle_sha256"])
+            ]
+            # Only the detail view includes the publication that _row puts first.
+            price_note = (
+                f"文件 {fields['dagster/row_count']} 行，名单外 {fields['outside_lifecycle']} 行。"
+            )
+            source["completeness"]["evidence"][0]["message"] = price_note
+        source["completeness"].update(
+            status="complete", reason=_reason("published_coverage", message), **counts
+        )
+        if silver not in recalculated or rows[silver]["update"]["status"] != "updated":
+            continue
+        target = rows[silver]
+        details = daily_limits.verified_fields(silver, evidence[silver])
+        if not target["version"]["target_version"] or not daily_limits.silver_matches(
+            silver, details, fields, evidence
+        ):
+            target["completeness"]["reason"] = _reason(
+                "version_mismatch", "未能核实 Silver 对应的 Raw 版本和标准化检查"
+            )
+            continue
+        target["version"]["inputs"] = [_input(source)]
+        if price_note:
+            target["completeness"]["evidence"][0]["message"] = price_note
+        target["completeness"].update(
+            status="complete",
+            reason=_reason("published_coverage", "同版 Raw 标准化检查通过。" + message),
+            **counts,
+        )
+
+
 def _ths_moneyflow_rows(day, rows, evidence, recalculated):
     raw, silver = THS_ASSETS
     if raw not in recalculated or raw not in rows or rows[raw]["update"]["status"] != "updated":
@@ -1744,6 +1793,7 @@ def make_summary(
                     built[key], target, day, observed_at, index_weight_evidence, index_weight_in_flight,
                 )
     recalculated = set(changed) if prior_rows else set(built)
+    _daily_limit_rows(built, evidence, recalculated)
     _ths_moneyflow_rows(day, built, evidence, recalculated)
     _limit_list_ths_versions(built, evidence, recalculated)
     for key, raw_keys in STOCK_MINUTE_SILVER_INPUTS.items():

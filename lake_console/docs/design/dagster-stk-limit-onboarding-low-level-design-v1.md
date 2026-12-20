@@ -474,3 +474,51 @@ CodeGraph 审计覆盖了现行单条 HTTP 探测、早盘分区、路径与运�
 **开销。** 另以单调时钟各测一次正常样本和退市信息晚到样本。计时包含隔离进程内作业初始化、读写、物化和检查。正常样本的价格作业 493.14 毫秒。晚到样本的首次价格作业 263.48 毫秒后失败结束，随后原始和标准股票基础信息复查分别用时 223.47、377.88 毫秒，第二次价格作业 256.02 毫秒。完整测试流程含重复评估和验收，三项资产批读共 8 + 14 次，每次 5.40–9.53 毫秒，八项检查批读共 7 + 13 次，每次 19.95–40.57 毫秒。这是小样本和本地 SQLite 的观测值，不能推算正式网络、并发队列或 PostgreSQL 耗时。
 
 **复核结果。** 18 个文件隔离回归 323 项、77 个子测试通过。两个需要专用启动器的套件最初误用普通 pytest，未按该轮结果验收。改用规定的隔离启动器，股票日线检查 5 项及 4 个子测试通过。全仓静态治理检查第 7 批停在未改动的 `bootstrap/stk_limit_history_cli.py:70` 直接连接 DuckDB，后续批次未验，保留原治理事项。全仓 Ruff 致命错误检查和改动文件默认规则检查通过。正式切换和真实开市日验收见[股票基础信息方案 §13.6](dagster-basic-facts-two-stage-refresh-plan.md#stock-basic-early-refresh)。
+
+## 17. 每日涨跌停价格 Raw 和 Silver 日报判定（2026-12-20）
+
+复用 `StkLimitStore.build` 在发布前核对的股票生命周期摘要、应有代码数和范围外数量，结合各自的文件检查、Raw 摘要及行数判断两层齐备。12 月 18 日验收额外双向核对日期转换和其余六列。
+
+采集和文件发布门槛不变。取证字段、增量范围、失败续跑、开销和回归按[日报详细设计第 30 节](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-audit)执行。
+
+<a id="price-audit-counts"></a>
+### 17.1 财势每日涨跌停价格的 A 股覆盖数（2026-12-20 已确认）
+
+**依据与边界。** 对应[原方案 §8.1](./dagster-stk-limit-onboarding-plan-v1.md#price-audit-scope)。[写入前核对](../../orchestrator/src/orchestrator/defs/io/stk_limit.py#L242)按 `is_cny_stock`、上市日不晚于交易日、退市日为空或晚于交易日去重。股票代码唯一，缺一只就中止发布。成功发布的 `expected_codes` 代表当时已核对的应有数量，`outside_lifecycle` 是文件行数减应有数量。它没有记录证券类别明细。日期、代码、股票类型和文件摘要由[两层文件检查](../../orchestrator/src/orchestrator/defs/checks/stk_limit_checks.py#L27)验证。日更和历史发布共用同一文件构建逻辑。
+
+**只读核实。** 2026-12-18 [价格作业](http://127.0.0.1:3000/runs/fc87ca00-9eee-485c-aeef-4c5a24c788cd)发布记录 9092649、9092667 各自绑定通过的检查，均为 5,660 行。Raw 记录 5,582 个应有代码和 78 行名单外记录，Silver 的输入摘要与该 Raw 一致。08:33 与 17:12 股票生命周期快照分别有 5,929 和 5,930 条历史记录。盘后有效名单为 5,583 只，当日唯一上市的泓毅股份（920097.BJ）在价格表和日线均有记录。仅靠早盘摘要不能指认变化的代码。[原日报](http://127.0.0.1:3000/runs/bcbe70dc-a593-4455-b5eb-77c5ad575f8d)两行均已更新、待系统核验，实际数取了文件总行数。
+
+**显示与失败处理。** 在 `daily_data_audit/summary.py` 复用 §30.2 的同日发布、同版检查和两层输入关系。通过时应有数取 Raw 应有代码数，实际覆盖数取文件行数减名单外行数，两数必须相等，缺少和多出均为零。齐备原因只说明发布时的 A 股覆盖情况。详情中对应的 DG 产出记录注明文件总行数、名单外行数。证据不足时不能把文件行数当成实到 A 股数，不能从未发布的缺数尝试推算缺口。两层独立保留更新状态，Raw 未证实则 Silver 不能单独判齐。Silver 证据不符只影响 Silver。名单在盘后改变不否定发布时的结论。
+
+**读写与成本。** `jobs.py` 在展开现有依赖前将任一价格层的变更扩为同日两层。仅查两层时，已有查询按批读取两条发布和各一条绑定检查。按现有规则，若当日天梯已发布，追加天梯及六项输入中其余五项，即当日共八项，另核前一交易日天梯一项。首次汇总复用原范围。确认计数只消费内存证据，新增行情文件、全表扫描、外部请求和写湖均为零。中断后复用上次成功日报，按相同范围重新读取。无新增配置、权限、调度或正式写入。正式刷新另行授权。
+
+**隔离验收。** 用发布及检查真实字段构造 12 月 18 日样本，两层均应显示 5,582 / 5,582、缺少 0、多出 0，保留 5,660 和 78 的说明。另用临时生命周期和实际文件构建验证北交所 A 股、名单外沪市 B 股、名单外新增股票同时存在时仍正确。漏一只应有代码、检查缺失或失败、行数相互矛盾、Raw 换版后 Silver 仍指向旧版均不能误判齐备。分别核对首次、单侧增量、反向顺序和无关行不变。验收复用上述同日证据，不重抓来源、不提交正式日报。
+
+**调整数量前的审计。** CodeGraph 的 search、explore、callers、callees 和 impact 结合源码核对了日报作业、证据读取、汇总、连板天梯依赖和测试。财势 [DataAuditReader.read](../../../src/biz/services/wealth/data_center/data_audit.py#L150) 取所选日最近一次成功汇总，[审计明细](../../../wealth/src/pages/data-center/DataAuditPage.tsx#L316)直接显示四个计数。现有工作区另一组改动已处理同组联动和证据绑定，但 `daily_data_audit/daily_limits.py` 的 `raw_coverage` 仅覆盖应有数、缺少和多出，实际数沿用 `summary.py` 的文件总行数，`test_daily_data_audit_limits.py` 也按文件总数断言。这样 12 月 18 日将显示应有 5,582、实际 5,660、多出 78。与 A 股范围内核对的目标不一致，暂不通过。确认后只调整价格的数量、说明和对应断言，复用已有联动与版本判断，不改每日涨跌停名单。
+
+**确认结果。** 管理员已确认按发布时 A 股名单显示应有和实际，文件总行数、名单外行数仅在说明中单列。按此修正上段审计发现的数量问题。`summary.py::_counts` 在价格证据不全时不填实际数，`daily_limits.py::raw_coverage` 验证后填写两层的四个计数，名单外行数为零也在说明中列明。
+
+**价格项复审通过。** 逐项核对发布前的代码查缺、日报引用的发布与检查、财势读取和展示，确认上述调整已解决数量冲突。隔离回归沿用 12 月 2 日源端的 `900901.BJ` 和 `SSE` 组合，和北交所 A 股 `920092.BJ` 同时出现时按名单区分。再用前者替换后者，保持文件行数等于应有数，验证发布前仍能识别缺失的 A 股。按名单核对，不按代码后缀新增过滤规则。
+
+**详情显示复审。** [列表](../../../wealth/src/pages/data-center/DataAuditPage.tsx#L279)和详情共用齐备原因，若将文件数量写在这里，两处都会显示。改用[详情已支持的产出记录说明](../../../wealth/src/features/data-center/api/dataAuditApi.ts#L138)。`summary.py::_row` 有发布记录时先放入该条产出，再追加绑定检查。`_daily_limit_rows` 仅对已核实的价格层填写产出的 `message`，两层共用发布时的计数，保留检查原文。[列表接口](../../../src/biz/api/wealth/data_center/data_audit.py#L40)不带证据，[详情](../../../wealth/src/pages/data-center/DataAuditPage.tsx#L326)直接显示该说明。无需改接口、前端或数据文件。复审通过。用隔离回放的同一份日报经财势读取器验证一份列表和两条详情，模拟 DG 查询响应，新增正式请求为零。
+
+**验收结果。** 已按确认口径修正上段数量问题。[日报验收记录](./dagster-daily-data-audit-low-level-design-v1.md#daily-limit-acceptance)中，隔离日更应有和实到均为 2 只，文件为 4 行。12 月 18 日只读重算两层均为 5,582 / 5,582，缺少和多出均为零，另列文件 5,660 行及名单外 78 行。正式日报尚未刷新。
+
+**仅价格项的复验（2026-12-20）。** 复用上面两条发布和绑定检查 2155517、2155518，与当日历史日报核对记录编号、运行、摘要和时间。首次离线转换检查行数时漏读了 `intValue`，导致回放待核验。修正转换并断言检查行数后，使用相同证据复现 `36db8aa86` 的两层待核验、实际 5,660，以及本次两层齐备、应有和实际各 5,582。以 12 月 20 日 07:03:58 观察的 179 行历史日报为输入，只向 `make_summary` 指定两个价格资产，反向顺序首次生成与增量结果一致，其余 177 行逐行相同。此比对限于汇总函数，作业的已发布天梯依赖另见日报验收记录。
+
+旧的齐备原因会让列表也显示文件和名单外数量，12 月 18 日专项用例在修改前复现。改用产出记录说明后，隔离调用财势列表和两层详情，模拟 DG 返回本次回放的价格日报。列表只说明发布时覆盖齐全，详情均显示「文件 5660 行，名单外 78 行。」且检查原文不变。未调用正式服务，未做浏览器验收。
+
+`test_stk_limit_contract.py`、`test_daily_data_audit_limits.py` 及 `test_daily_data_audit_evidence.py` 的增量范围与同版检查两组用例共 77 项通过。用沪市 B 股替换应有的北交所 A 股后，候选数据仍为两行，发布前报缺 `920092.BJ`，未产生正式文件和检查点。证据不足的层不显示四个计数或文件数量说明。项目静态错误检查、涉及文件的 Ruff 检查和文档检查通过。
+
+<a id="price-report-refresh"></a>
+### 17.2 12 月 18 日正式日报刷新（2026-12-20 获准）
+
+管理员已重载 DG，批准刷新 2026-12-18 正式日报并验收。原因是原日报的每日涨跌停价格两层已交付但未确认齐备。按 §17.1 复用原发布和检查。仅指定两层价格，不提交涨跌停名单、采集、检查或其他业务作业。服务中的名单相关并行修改不作为本次提交内容。
+
+**执行前审计。** `local_startup.py` 限定本机正式实例。工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，目标服务 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`。核对已加载的代码位置和作业配置、当日两次发布和同版检查、两份日文件的 SHA-256 与上次成功日报。只在仍需更新且没有在途汇总时提交一次。若已有合格的新日报则只验收。已有的 `generate_data_audit_summary` 读取日历和最近成功日报，在展开已发布天梯依赖后按 §17.1 读取当日八项及前一交易日天梯，沿用复权因子与板块成分两处复查栏合并。写入仅为本机正式 DG 的运行记录和一份日报，财势将读取最新成功结果，保留现有通知机制。无源请求、写湖、重载或调度变更。
+
+```bash
+curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/json' --data-binary '{"query":"mutation RefreshPrice($p: ExecutionParams!) { launchRun(executionParams: $p) { __typename ... on LaunchRunSuccess { run { runId status } } ... on PythonError { message } ... on RunConfigValidationInvalid { errors { message } } } }","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-18","changed_asset_keys":["raw_tushare_stk_limit","silver_stk_limit"]}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-18"}]}}}}' http://127.0.0.1:3000/graphql
+```
+
+**中断与验收。** 请求超时先按日期和作业查运行，已有运行跟踪至终态，不重复提交。失败保留上次成功日报，核实原因后再决定是否重试。恢复跟踪只查该次状态及结果。复验按相同日期读取刷新前后各一份成功日报、对应运行事件、两条价格发布与原检查和两份当日价格文件，财势沿用列表和两层详情读取。单次刷新和另行获准的重试取证范围相同。应满足 §17.1 的数量、版本、详情与检查，天梯可以更新观察时间，输入和结论须一致。比较全部日报行、汇总和两处复查栏，确认没有新增业务物化或检查。

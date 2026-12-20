@@ -1673,3 +1673,26 @@ curl --silent --show-error --fail --max-time 30 -H 'Content-Type: application/js
 只提交一次[双项增量刷新](http://127.0.0.1:3000/runs/bcbe70dc-a593-4455-b5eb-77c5ad575f8d)，20:01:18 生成成功。仅一个汇总输出，无物化或检查事件。两层应有和实到均为 5,218 只，缺少和多出都是 0，八个资金流向字段均有值，股票名称、涨跌幅、最新价各有 5,218 条源端空值提示。标准层输入摘要与原始层发布摘要相同。
 
 对照[上版](http://127.0.0.1:3000/runs/684b885e-c3f9-4e01-8e4f-8938f6c10c87)，两行仅齐备结果和观察时间变化，另 177 行逐字段相同。全部行顺序及更新状态不变，已更新 162、无需更新 15、未到期 2。板块标准集版本未变，股票复权因子与东方财富板块成分复查栏只变更观察时间。通过数据中心 `DataAuditReader.read` 读回同一成功运行，状态 `ready`，179 行和汇总一致。齐备 157、缺口 0、待系统核验 6、待人工确认 1、不适用 15。
+
+<a id="daily-limit-audit"></a>
+## 30. 每日涨跌停价格的发布与检查证据（2026-12-20）
+
+### 30.1 范围和调用关系
+
+落实[日报方案第 20 节](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#daily-limit-audit)。CodeGraph 的 explore、impact 和源码核对覆盖两层资产、文件生产、检查、历史事件登记、日报生成、依赖验证及查询展示。现有 `daily_data_audit/evidence.py` 按分区读取最新发布，检查必须指向同一发布记录编号和运行编号。沿用 [Dagster 发布元数据](https://dagster.io/docs/guides/build/assets/metadata-and-tags)和[资产检查](https://dagster.io/docs/guides/test/asset-checks)，本机 Dagster 1.13.26。保留日报字段和页面，不增加配置。
+
+`jobs.py` 在计算下游依赖前将任一侧变化扩为同组 Raw 和 Silver。`summary.py` 在建好行后统一处理两层，顺序不影响结果。沿用价格运行合同里的资产名和检查名。只判定当天已更新且适用的行，目标版本须为发布的 `file_sha256`，摘要为 64 位小写十六进制。仅使用对应文件检查通过、来源与生产代码相符、发布和检查的正整数行数相等的证据。先判 Raw，再判 Silver。证据缺失、失败、计数矛盾或输入不匹配时相应行待确认，不把证据不足推成真实缺口。保留发布和检查引用。Silver 的输入记录 Raw 分区与版本。
+
+### 30.2 具体规则
+
+1. 每日涨跌停价格。现行 `io/stk_limit.py::StkLimitStore.build` 用股票生命周期中人民币股票、已上市且尚未退市的代码去重，与下载结果逐码核对。基线为空、期间文件变动或缺任一应有股票都不能发布。Raw 来源为 `tushare`，要求有效的 `lifecycle_sha256`、正整数 `expected_codes`、非负整数 `outside_lifecycle`，后两者之和为实际行数。记录当时股票生命周期输入摘要，无需与后续版本相等。两层文件检查的 `row_count` 均应与各自发布一致。
+2. 每日涨跌停价格 Silver 来源为 `raw`，必须有与当前 Raw 一致的 `raw_sha256`。沿用日期转换和其余六列原值投影、文件结构、股票类别、键、日期、指纹检查及两层行数核对。按[价格详细设计第 17.1 节](./dagster-stk-limit-onboarding-low-level-design-v1.md#price-audit-counts)统一两层的 A 股范围。`summary.py::_counts` 不以价格文件行数预填实际数。`daily_limits.py::raw_coverage` 核对通过后，实际数为文件行数减 `outside_lifecycle`，必须等于 `expected_codes`。缺少和多出均为零。齐备原因写明发布时 A 股覆盖情况，文件总行数和名单外行数只放入详情中该层产出证据的 `message`，不改检查原文。证据不足时四个覆盖计数均留空。生产检查没有逐列比较七个字段，验收另做当日双向比对。
+
+### 30.3 成本、失败与验收
+
+按[价格详细设计第 17.1 节](./dagster-stk-limit-onboarding-low-level-design-v1.md#price-audit-counts)执行。
+
+<a id="daily-limit-acceptance"></a>
+### 30.4 2026-12-18 只读验收与隔离回归
+
+每日涨跌停价格发布引用的股票生命周期摘要匹配早盘发布 9092362 的提交回执，与盘后发布 9094212 的摘要不同。早盘覆盖结论依据是生产时逐码检查通过并留存的计数与版本。文件 5,660 行减名单外 78 行，实际覆盖 5,582 只，与应有数一致。两层均显示 5,582 / 5,582，缺少和多出均为 0。另用盘后当日名单核对 5,583 只，沪市 2,318、深市 2,905、北交所 360，缺少 0。当天有成交的 5,578 只和全天停牌的 5 只全部有价格。盘后范围仅供复核，未用它替换发布时的数量。未将早盘名单外 78 行全部认作 B 股。
