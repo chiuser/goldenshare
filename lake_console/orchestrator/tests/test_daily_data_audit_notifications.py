@@ -525,6 +525,77 @@ def test_once_without_wealth_origin_sends_signed_text_card_and_records_receipt(t
     assert (status["status"], status["receipt_code"], status["attempts"]) == ("accepted", 0, 1)
 
 
+@pytest.mark.parametrize("category", ["alerts", "recovery"])
+@pytest.mark.parametrize(("total", "visible", "element_count"), [
+    (32, 32, 200), (33, 31, 196), (38, 31, 196), (154, 31, 196),
+])
+def test_card_limits_count_nested_text_and_the_omission_line(category, total, visible, element_count):
+    # LLD §17. 8 fixed tags + 6 per summary row + 2 for an omission note.
+    # The 18 December failed batch had 38 members, small enough in bytes alone.
+    batch = {"id": "d7ab6324d5364158", "day": DAY.isoformat(), "category": category}
+    kind = "recovered" if category == "recovery" else "overdue"
+    members = [{"kind": kind, "text": f"数据集{i:03}"} for i in range(total)]
+    body = notifications._body("fixture", batch, members, 1797000000)
+    assert len(body) <= 20_000
+    assert body.count(b'"tag":') == element_count
+    lines = _card_text(json.loads(body)["card"])
+    assert lines[0] == f"{total} 项" + ("已恢复" if category == "recovery" else "需要处理")
+    assert [t for t in lines if t.startswith("数据集")] == [f"数据集{i:03}" for i in range(visible)]
+    assert [t for t in lines if t.startswith("其余")] == (
+        [f"其余 {total - visible} 项见本机数据审计"] if visible < total else []
+    )
+    assert len(members) == total
+
+
+def test_card_byte_limit_can_bind_before_the_element_limit():
+    members = [{"kind": "gap", "text": "汉" * 3000} for _ in range(3)]
+    body = notifications._body("fixture", {"day": DAY.isoformat(), "category": "alerts", "id": "test"},
+                               members, 1797000000)
+    assert len(body) <= 20_000
+    assert "其余 1 项见本机数据审计" in _card_text(json.loads(body)["card"])
+
+
+def test_preview_honors_same_component_limit_as_delivery(tmp_path, monkeypatch):
+    keys = [t.asset_key for t in registry.targets_for_day(DAY, SSE) if not t.excluded_reason][:38]
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(_ready(DAY, 11, *[_row(DAY, k, "gap") for k in keys]).report))
+    monkeypatch.setattr(notifications, "preview_revisions", lambda *_: [])
+    card, = notifications._preview(path, lambda _: SSE)
+    assert json.dumps(card).count('"tag":') == 196
+    assert "其余 7 项见本机数据审计" in _card_text(card)
+
+
+def test_failed_card_activity_records_numeric_subcode_without_response_body(tmp_path):
+    # Synthetic response using the documented Feishu ext=ErrCode syntax.
+    data = b'{"code":11246,"msg":"failed, ext=ErrCode: 11310; ErrMsg: private-text; ErrorValue: 99"}'
+    activity = {}
+    with closing(open_ledger(tmp_path / "delivery.sqlite3")) as conn:
+        ledger = DeliveryLedger(conn)
+        keys = [t.asset_key for t in registry.targets_for_day(DAY, SSE) if not t.excluded_reason][:38]
+        report = {DAY: _ready(DAY, 11, *[_row(DAY, k, "gap") for k in keys])}
+        selection = _round(ledger, report)
+        sent_bodies = []
+
+        def sender(_url, body):
+            sent_bodies.append(body)
+            return classify_card_receipt(200, data)
+
+        notifications.deliver_round(ledger, selection, "unused", "fixture", send=sender, activity=activity)
+        sent, = activity["deliveries"]
+        assert sent["status"] == "indeterminate" and sent["code"] == 11246
+        assert sent["sub_code"] == "11310"
+        assert sent["body_bytes"] == len(sent_bodies[0])
+        assert sent["elements"] == sent_bodies[0].count(b'"tag":') == 196
+        assert len(sent_bodies) == 1 and sent["members"] == 38
+        assert {m["asset"] for m in ledger.members(sent["batch"])} == set(keys)
+        assert "private-text" not in json.dumps(activity)
+        assert keys[0] not in json.dumps(activity)
+        assert not _round(ledger, report)
+        assert ledger.status(sent["batch"])["receipt_code"] == 11246
+    for msg in ("ErrorValue: 11310", "ErrorValue: ext=ErrCode: 12345", "ErrCode: invalid", 42, None):
+        assert classify_card_receipt(200, json.dumps({"code": 11246, "msg": msg}).encode()).sub_code is None
+
+
 def test_oversized_card_keeps_total_and_local_review_note_and_incomplete_reply_is_ambiguous(monkeypatch):
     members = [{"asset": key, "kind": "gap", "text": "缺" * 4_000} for key in (ETF, SZ)]
     body = notifications._body("fixture-secret", {"day": DAY.isoformat(), "category": "alerts", "id": "test"},

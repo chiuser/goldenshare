@@ -43,6 +43,7 @@ def truncate_text(text: str, max_length: int) -> str:
 class CardReceipt:
     status: Literal["accepted", "retryable", "rejected", "indeterminate"]
     code: int | None = None
+    sub_code: str | None = None
 
 
 def validate_card_webhook(webhook: str) -> None:
@@ -73,9 +74,13 @@ def classify_card_receipt(status: int, body: bytes) -> CardReceipt:
         return CardReceipt("accepted", code)
     if code == 11232:
         return CardReceipt("retryable", code)
-    if code in {9499, 19021, 19022, 19024}:
-        return CardReceipt("rejected", code)
-    return CardReceipt("indeterminate", code)
+    # Keep only the numeric card diagnostic. ErrorValue may include message content.
+    message = result.get("msg")
+    match = None
+    if isinstance(message, str):
+        match = re.search(r"(?:^|\bext=)ErrCode:\s*([0-9]+)(?=\s*(?:;|$))", message.partition("ErrorValue:")[0])
+    outcome = "rejected" if code in {9499, 19021, 19022, 19024} else "indeterminate"
+    return CardReceipt(outcome, code, match[1] if match else None)
 
 
 class _NoRedirect(request.HTTPRedirectHandler):

@@ -39,11 +39,13 @@ from orchestrator.defs.notifications.feishu import (
 )
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT
 from orchestrator.maintenance.audit_notification_cards import (
+    CARD_ELEMENT_LIMIT,
     REPORT_ASSET,
     TITLES,
     CardNotice,
     asset_notice,
     build_card,
+    card_element_count,
     card_time,
 )
 from orchestrator.maintenance.audit_notification_ledger import (
@@ -384,15 +386,27 @@ def prepare_round(ledger, now, start, load_calendar, fetch_report=read_report, *
     return selections
 
 
-def _body(secret, batch, members, timestamp):
-    shown = len(members)
-    while shown >= 0:
+def _body(secret, batch, members, timestamp, *, metrics=None):
+    # Try the complete card first: it has no omission line. Among shortened
+    # cards, each additional summary row increases both size and element count.
+    low, high = 0, min(len(members), CARD_ELEMENT_LIMIT)
+    shown = high
+    best = None
+    while low <= high:
         card = build_card(batch["day"], batch["category"], batch["id"], members, shown=shown)
-        body = signed_card_body(card, timestamp, secret)
-        if len(body) <= WEBHOOK_BODY_LIMIT:
-            return body
-        shown -= 1
-    raise ValueError("Even the audit card heading exceeds the body limit")
+        elements = card_element_count(card)
+        if elements <= CARD_ELEMENT_LIMIT and len(body := signed_card_body(card, timestamp, secret)) <= WEBHOOK_BODY_LIMIT:
+            best = body, elements
+            low = shown + 1
+        else:
+            high = shown - 1
+        shown = (low + high) // 2
+    if best is None:
+        raise ValueError("Even the audit card heading exceeds the card limits")
+    body, elements = best
+    if metrics is not None:
+        metrics.update(body_bytes=len(body), elements=elements)
+    return body
 
 
 def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card, activity=None):
@@ -409,10 +423,10 @@ def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card,
         if delay:
             sleep(delay)
         started = datetime.now(SHANGHAI)
-        body = _body(secret, batch, members, int(started.timestamp()))
+        sent = {"batch": batch["id"], "day": batch["day"], "members": len(members), "status": "sending"}
+        body = _body(secret, batch, members, int(started.timestamp()), metrics=sent)
         with ledger.conn:
             ledger.sending(batch["id"], started.isoformat())
-        sent = {"batch": batch["id"], "day": batch["day"], "members": len(members), "status": "sending"}
         if activity is not None:
             activity.setdefault("deliveries", []).append(sent)
         timestamps.append(monotonic())
@@ -420,6 +434,8 @@ def deliver_round(ledger, selections, webhook, secret, *, send=send_signed_card,
         with ledger.conn:
             status = ledger.finish(batch["id"], receipt, datetime.now(SHANGHAI).isoformat())
         sent.update(status=status, code=receipt.code)
+        if receipt.sub_code is not None:
+            sent["sub_code"] = receipt.sub_code
 
 
 def _preview(path: Path, load_calendar) -> list[dict]:
@@ -436,7 +452,10 @@ def _preview(path: Path, load_calendar) -> list[dict]:
     ]
     if calendar.get(day):
         members.extend(preview_revisions(report, calendar))
-    return [build_card(day.isoformat(), "alerts", "preview", members)] if members else []
+    if not members:
+        return []
+    batch = {"day": day.isoformat(), "category": "alerts", "id": "preview"}
+    return [json.loads(_body("preview", batch, members, int(datetime.now(SHANGHAI).timestamp())))["card"]]
 
 
 def _report_day(value: str) -> date:

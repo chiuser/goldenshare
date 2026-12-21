@@ -32,6 +32,15 @@ FOLLOW_UP = {
     "revision_audit_failed": "在本机数据审计核对股票复权因子复查进度。",
 }
 REPORT_ASSET = "daily_data_audit_summary_job"
+CARD_ELEMENT_LIMIT = 200  # Feishu card JSON 2.0, including nested text elements.
+
+
+def card_element_count(value) -> int:
+    if isinstance(value, dict):
+        return int("tag" in value) + sum(card_element_count(v) for v in value.values())
+    if isinstance(value, list):
+        return sum(card_element_count(v) for v in value)
+    return 0
 
 
 @dataclass(frozen=True)

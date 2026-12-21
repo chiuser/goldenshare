@@ -117,3 +117,14 @@
 ## 8. 东方财富概念、风格与特殊板块映射的提醒
 
 [日报后续处理方案](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#concept-follow-up)保留业务日判断。飞书只提示仍未分类的代码。发送和重试前即使只读到旧日报，也按日报相同规则检查后续已发布的批准名单。全部解决则撤销该事项的待发和重试，不发恢复卡，不删除已发送记录。部分解决保留原事项，只列剩余代码。合并卡片中的其他事项照常办理。本步只用测试账本验收，不启停正式提醒、不调用飞书。
+
+<a id="audit-card-capacity"></a>
+## 9. 飞书合并提醒的容量与失败依据（2026-12-20）
+
+12 月 19 日零点后，18 日的 38 项超期提醒合并为一张卡。飞书返回 11246，账本没有确认送达。按原成员离线重建得到 16,393 字节、236 个组件和元素。旧程序只限制到 20,000 字节，漏了[飞书卡片 JSON 2.0 的 200 个元素或组件上限](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/cardkit-v1/card-element/create)。超限可复现。旧回执没有保留子错误码，无法唯一归因。38 项已恢复，原批次不重发。
+
+目标是保留一张卡的总数、顺序、处理提示和批次，同时符合两个上限。提醒、恢复及预览统一按实际卡片裁减展示行，省略的项数另列，账本和日报保留所有成员。保留飞书原错误码和可识别的数字子错误码，记录实际发送大小及元素数，禁止记录响应正文、卡片内容、签名和机器人地址。维持原投递分类、去重和重试规则。
+
+按[提醒 LLD 第 17 节](./dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-card-capacity)以隔离账本、模拟响应和原批次只读回放验收。与[日报查询优化](./dagster-daily-data-audit-wealth-data-center-plan-v1.md#audit-change-index)同步完成，无真实外发、配置切换或历史记录更改。
+
+**开发及离线验收通过。** 38 项原批次缩减为 196 个元素，展示前 31 项和省略 7 项提示，保留全批成员。已接收的单项样本内容不变。详见[提醒 LLD 第 17.4 节](./dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-card-acceptance)。旧回执缺少子码，不能据此认定历史发送失败的唯一原因。

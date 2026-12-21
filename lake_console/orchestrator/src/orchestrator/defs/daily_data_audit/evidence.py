@@ -109,7 +109,7 @@ def _delivery_date_matches(connection, target):
     )
 
 
-def _publication_at_date(connection, scoped, midnight, snapshot_cutoff):
+def _publication_at_date(connection, scoped, midnight, snapshot_cutoff, partition_match):
     # Older snapshots have neither field. A morning/manual event must not hide
     # a valid afternoon publication or stand in for a missing one.
     label, value = _event_metadata_fields(connection)
@@ -132,7 +132,7 @@ def _publication_at_date(connection, scoped, midnight, snapshot_cutoff):
             ~other_stage,
         ),
         Events.c.asset_key == scoped.c.asset_key,
-        Events.c.partition.is_not_distinct_from(scoped.c.partition),
+        partition_match,
         Events.c.dagster_event_type == "ASSET_MATERIALIZATION",
         Events.c.timestamp <= scoped.c.cutoff,
         sa.or_(
@@ -225,7 +225,10 @@ def _load_publication_evidence(connection, keys, day, cutoff, *, new_runless_che
     evidence = {}
     last_event = (
         sa.select(Events.c.id)
-        .where(_publication_at_date(connection, scoped, midnight, snapshot_cutoff))
+        .where(_publication_at_date(
+            connection, scoped, midnight, snapshot_cutoff,
+            Events.c.partition.is_not_distinct_from(scoped.c.partition),
+        ))
         .order_by(Events.c.id.desc())
         .limit(1)
         .correlate(scoped)
@@ -479,10 +482,18 @@ def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_
         sa.column("observed_at", sa.DateTime),
     ).data(day_scope).cte("audit_refresh_scope")
     with instance.event_log_storage.index_connection() as connection:
-        latest = (
-            sa.select(Events.c.id)
-            .where(_publication_at_date(connection, scope, midnight, snapshot_cutoff))
-            .order_by(Events.c.id.desc()).limit(1).correlate(scope).scalar_subquery()
+        def latest_id(partition_match):
+            return (
+                sa.select(Events.c.id)
+                .where(_publication_at_date(connection, scope, midnight, snapshot_cutoff, partition_match))
+                .order_by(Events.c.id.desc()).limit(1).correlate(scope).scalar_subquery()
+            )
+
+        # Equality lets PostgreSQL seek directly into idx_events_by_asset_partition.
+        # Fixed snapshots have no partition and use the asset index instead.
+        latest = sa.case(
+            (scope.c.partition.is_(None), latest_id(Events.c.partition.is_(None))),
+            else_=latest_id(Events.c.partition == scope.c.partition),
         )
         publications = sa.select(
             scope.c.asset_key, scope.c.observed_at, scope.c.partition,
@@ -492,32 +503,34 @@ def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_
             publications.c.asset_key, publications.c.timestamp.label("changed_at"),
         ).where(publications.c.timestamp > publications.c.observed_at)
         if check_scope:
+            # Folding a one-row list into constants makes PostgreSQL scan the
+            # check's history even when the publication id is available.
             names = sa.values(
                 sa.column("asset_key", sa.Text), sa.column("check_name", sa.Text),
-            ).data(check_scope).cte("audit_refresh_checks")
-            checks = sa.select(
-                publications.c.asset_key, Checks.c.evaluation_event_timestamp.label("changed_at"),
-            ).select_from(publications.join(names, names.c.asset_key == publications.c.asset_key).join(
-                Checks,
-                sa.and_(
-                    Checks.c.asset_key == names.c.asset_key,
-                    Checks.c.check_name == names.c.check_name,
-                    Checks.c.materialization_event_storage_id == publications.c.id,
-                    sa.or_(Checks.c.partition.is_(None), Checks.c.partition == publications.c.partition),
-                    sa.or_(
-                        publications.c.trade_date_only.is_(False),
-                        Checks.c.run_id == publications.c.run_id,
-                        Checks.c.check_name.in_(tuple(LATE_STOCK_DAILY_COVERAGE_CHECKS.values())),
-                    ),
+            ).data(check_scope).cte("audit_refresh_checks").prefix_with("MATERIALIZED", dialect="postgresql")
+            # Correlate the aggregate with the publication so the index lookup
+            # includes its materialization id, even when the check runs much later.
+            last_check = sa.select(sa.func.max(Checks.c.evaluation_event_timestamp)).where(
+                Checks.c.asset_key == names.c.asset_key,
+                Checks.c.check_name == names.c.check_name,
+                Checks.c.materialization_event_storage_id == publications.c.id,
+                sa.or_(Checks.c.partition.is_(None), Checks.c.partition == publications.c.partition),
+                sa.or_(
+                    publications.c.trade_date_only.is_(False),
+                    Checks.c.run_id == publications.c.run_id,
+                    Checks.c.check_name.in_(tuple(LATE_STOCK_DAILY_COVERAGE_CHECKS.values())),
                 ),
-            )).where(
                 Checks.c.execution_status.in_(("SUCCEEDED", "FAILED")),
                 Checks.c.evaluation_event_timestamp > publications.c.observed_at,
                 Checks.c.evaluation_event_timestamp <= cutoff,
+            ).correlate(publications, names).scalar_subquery()
+            checks = sa.select(publications.c.asset_key, last_check.label("changed_at")).select_from(
+                publications.join(names, names.c.asset_key == publications.c.asset_key)
             )
             changes = changes.union_all(checks)
         hits = changes.subquery()
-        query = sa.select(hits.c.asset_key, sa.func.max(hits.c.changed_at)).group_by(hits.c.asset_key)
+        latest_change = sa.func.max(hits.c.changed_at)
+        query = sa.select(hits.c.asset_key, latest_change).group_by(hits.c.asset_key).having(latest_change.is_not(None))
         return {
             keys[key]: timestamp.replace(tzinfo=UTC).timestamp()
             for key, timestamp in connection.execute(query)

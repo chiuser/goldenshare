@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -6,8 +7,13 @@ from types import SimpleNamespace
 import dagster as dg
 import duckdb
 import pytest
+from dagster._core.definitions.asset_checks.asset_check_evaluation import (
+    AssetCheckEvaluation,
+    AssetCheckEvaluationTargetMaterializationData,
+)
 from dagster._core.storage.tags import PARTITION_NAME_TAG
 from dagster._core.test_utils import freeze_time
+from sqlalchemy.dialects import postgresql, sqlite
 
 from orchestrator.defs.catalog.lake_assets import (
     SILVER_STOCK_DAILY_CHECKS,
@@ -775,6 +781,71 @@ def test_refresh_reuses_native_daily_index_input_and_rejects_another_release(tmp
         assert after["update"] == before["update"]
         assert after["completeness"]["reason"]["code"] == "version_mismatch"
         assert after["completeness"]["status"] == "pending"
+
+
+def test_refresh_scope_uses_one_indexable_query_with_mixed_partitions(tmp_path):
+    # Daily audit LLD §32. Native events for a fixed snapshot and two adjacent partitions.
+    when = datetime(2026, 12, 18, 17, tzinfo=SHANGHAI)
+    later = when + timedelta(hours=1)
+    previous = "2026-12-17"
+    targets = tuple(t for t in targets_for_day(MAPPING_DAY, MAPPING_CALENDAR) if t.asset_key in {MAPPING, RAW})
+    rows = {t.asset_key: {"observed_at": when.isoformat(), "scope": {"partition_key": t.partition},
+                          "update": {"expected_date": None}} for t in targets}
+    watch = {RAW: (previous, "2026-12-18")}
+    statements = []
+    with dg.DagsterInstance.local_temp(str(tmp_path), overrides={"telemetry": {"enabled": False}}) as instance:
+        with freeze_time(when):
+            _materialize(instance, key=RAW, partition=previous)
+            _materialize(instance, key=RAW, partition="2026-12-18")
+        target = next(t for t in targets if t.asset_key == RAW)
+        old = load_evidence(instance, (replace(target, partition=previous),), MAPPING_DAY, when)[RAW].materialization
+        with freeze_time(later):
+            _publish_mapping(instance, "v2")
+            # A failed legacy check with no partition is valid only for its exact target.
+            instance.report_runless_asset_event(AssetCheckEvaluation(
+                asset_key=dg.AssetKey(RAW), partition=None, check_name="raw_tushare_dc_member_core_check",
+                passed=False, blocking=True,
+                target_materialization_data=AssetCheckEvaluationTargetMaterializationData(
+                    storage_id=old.storage_id, run_id=old.run_id, timestamp=old.timestamp,
+                ),
+            ))
+
+        @contextmanager
+        def capture():
+            with instance.event_log_storage.index_connection() as connection:
+                def execute(query):
+                    statements.append(query)
+                    return connection.execute(query)
+                yield SimpleNamespace(dialect=connection.dialect, execute=execute)
+
+        reader = SimpleNamespace(event_log_storage=SimpleNamespace(index_connection=capture))
+        changes = find_audit_changes(reader, targets, rows, MAPPING_DAY, later, partitions_by_asset=watch)
+        assert changes == {RAW: later.timestamp(), MAPPING: later.timestamp()}
+        statement, = statements
+        query = str(statement.compile(dialect=sqlite.dialect()))
+        assert "AS MATERIALIZED" not in query
+        pg_query = str(statement.compile(dialect=postgresql.dialect()))
+        assert "audit_refresh_checks(asset_key, check_name) AS MATERIALIZED" in pg_query
+        assert "event_logs.partition = audit_refresh_scope.partition" in query
+        assert "event_logs.partition IS NULL" in query
+        assert "max(asset_check_executions.evaluation_event_timestamp)" in query
+        assert "materialization_event_storage_id = audit_refresh_publications.id" in query
+        assert not find_audit_changes(reader, targets, rows, MAPPING_DAY, when, partitions_by_asset=watch)
+        assert not find_audit_changes(reader, (target,), rows, MAPPING_DAY, later)
+        with freeze_time(later + timedelta(minutes=1)):
+            _materialize(instance, key=RAW, partition=previous)
+        # Even a check arriving after replacement cannot affect a different publication.
+        with freeze_time(later + timedelta(minutes=2)):
+            instance.report_runless_asset_event(AssetCheckEvaluation(
+                asset_key=dg.AssetKey(RAW), partition=previous, check_name="raw_tushare_dc_member_core_check",
+                passed=True, blocking=True,
+                target_materialization_data=AssetCheckEvaluationTargetMaterializationData(
+                    storage_id=old.storage_id, run_id=old.run_id, timestamp=old.timestamp,
+                ),
+            ))
+        rows[RAW]["observed_at"] = (later + timedelta(minutes=1)).isoformat()
+        assert not find_audit_changes(reader, (target,), rows, MAPPING_DAY, later + timedelta(hours=1),
+                                      partitions_by_asset=watch)
 
 
 def test_change_query_uses_actual_as_of_date_not_shared_week_partition(tmp_path):
