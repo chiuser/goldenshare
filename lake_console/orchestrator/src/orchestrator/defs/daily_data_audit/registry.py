@@ -23,6 +23,7 @@ from orchestrator.defs.margin_contract import MARGIN_DAILY_START, MARGIN_PROBE_E
 from orchestrator.defs.margin_detail_contract import MARGIN_DETAIL_DAILY_START
 from orchestrator.defs.paths import silver_trade_calendar_path
 from orchestrator.defs.run_contracts import (
+    dc_board_strength,
     limit_list_ths,
     stock_limit_streak,
     ths_daily,
@@ -293,8 +294,8 @@ def targets_for_day(day: date, calendar: dict[date, bool]) -> tuple[AuditTarget,
                 excluded = "指数成分权重在自然月末核验"
             if due:
                 deadline = index_weight_audit_deadline(day)
-        elif key == stock_limit_streak.ASSET:
-            first = stock_limit_streak.FIRST_DAY
+        elif key in (stock_limit_streak.ASSET, dc_board_strength.ASSET):
+            first = stock_limit_streak.FIRST_DAY if key == stock_limit_streak.ASSET else dc_board_strength.FIRST_DAY
             if first is None or day < first:
                 due = False
             elif due:

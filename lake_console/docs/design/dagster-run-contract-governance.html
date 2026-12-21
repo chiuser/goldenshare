@@ -514,6 +514,12 @@
     </div>
 
     <h3>5.2 Sensor Definition Tags 第一版字段</h3>
+    <p>东方财富最强板块统计的 <code>gold_dc_board_strength_update_job_sensor</code> 通过
+      <code>build_sensor_tags</code> 登记 <code>goldenshare/sensor_domain=derived_metric</code>、
+      <code>goldenshare/sensor_target_layer=gold</code> 和 <code>goldenshare/sensor_role=asset_update</code>。
+      复用股票交易日分区，按 <code>gold_dc_board_strength</code> 和交易日去重。
+      默认停用，日更与每日审计共用的首日尚未设置。
+      见<a href="dagster-dc-board-strength-low-level-design-v1.md#strength-dg-acceptance">隔离验收</a>。</p>
     <p>股票收盘封板与连板天梯使用 <code>gold_stock_limit_streak_update_job_sensor</code>。
       通过 <code>build_sensor_tags</code> 登记 <code>goldenshare/sensor_domain=derived_metric</code>、
       <code>goldenshare/sensor_target_layer=gold</code> 和 <code>goldenshare/sensor_role=asset_update</code>。

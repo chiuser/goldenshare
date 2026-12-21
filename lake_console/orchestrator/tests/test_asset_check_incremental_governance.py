@@ -869,23 +869,18 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         phase="M4",
         retention_allowed=True,
     ),
+    # The ranking sensor also needs the exact checked Silver publications.
     "silver_dc_index": _rules(
         (SILVER_DC_BOARD_CHECKS[0],),
-        category=MOVE_TO_SENSOR_LAKE_READINESS,
-        phase="M6",
-        retention_allowed=True,
+        category=KEEP_BLOCKING_DAGSTER, phase="M11.6", readiness=True, retention_allowed=False,
     ),
     "silver_dc_member": _rules(
         (SILVER_DC_BOARD_CHECKS[1],),
-        category=MOVE_TO_SENSOR_LAKE_READINESS,
-        phase="M6",
-        retention_allowed=True,
+        category=KEEP_BLOCKING_DAGSTER, phase="M11.6", readiness=True, retention_allowed=False,
     ),
     "silver_dc_daily": _rules(
         (SILVER_DC_BOARD_CHECKS[2],),
-        category=MOVE_TO_SENSOR_LAKE_READINESS,
-        phase="M6",
-        retention_allowed=True,
+        category=KEEP_BLOCKING_DAGSTER, phase="M11.6", readiness=True, retention_allowed=False,
     ),
     "raw_index_global": _rules(
         INDEX_GLOBAL_RAW_CHECKS,
@@ -1032,6 +1027,10 @@ ASSET_CHECK_GOVERNANCE: dict[str, dict[str, AssetCheckGovernanceRule]] = {
         category=MOVE_TO_SENSOR_LAKE_READINESS,
         phase="P4",
         retention_allowed=True,
+    ),
+    "gold_dc_board_strength": _rules(
+        ("gold_dc_board_strength_partition_contract_check",),
+        category=KEEP_BLOCKING_DAGSTER, phase="M11.6", readiness=True, retention_allowed=False,
     ),
     "gold_stock_limit_streak": _rules(
         ("gold_stock_limit_streak_partition_contract_check",),
@@ -1212,10 +1211,11 @@ def _readiness_check_pairs() -> set[tuple[str, str]]:
     # their contract to evaluate_snapshot, which queries the two layer checks.
     pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in ths_daily_sensor.LAYERS)
     pairs.update((key.asset_key.to_user_string(), key.name) for key, _ in limit_list_ths_sensor.LAYERS)
-    from orchestrator.defs.run_contracts import stock_limit_streak
+    from orchestrator.defs.run_contracts import dc_board_strength, stock_limit_streak
     checks = _catalog_blocking_checks_by_asset()
-    for asset in (stock_limit_streak.ASSET, *stock_limit_streak.INPUTS):
-        pairs.update((asset, name) for name in checks[asset])
+    for source in (stock_limit_streak, dc_board_strength):
+        for asset in (source.ASSET, *source.INPUTS):
+            pairs.update((asset, name) for name in checks[asset])
     for sensor in (ths_index_sensor, ths_member_sensor):
         source = sensor.contract
         pairs.add((source.RAW_ASSET, source.RAW_CHECK))

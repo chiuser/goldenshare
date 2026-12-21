@@ -13,6 +13,7 @@ from orchestrator.defs.daily_data_audit.evidence import metadata
 from orchestrator.defs.daily_data_audit.index_minute_audit import (
     INDEX_MINUTE_GOLD_INPUTS,
 )
+from orchestrator.defs.run_contracts import dc_board_strength as strength
 from orchestrator.defs.run_contracts import stock_limit_streak as streak
 from orchestrator.defs.run_contracts.adj_factor import (
     ADJ_FACTOR_RETIRED_RETENTION_START_DATE,
@@ -61,6 +62,7 @@ DEPENDENT_INPUTS = {
     "gold_market_breadth_daily": (STOCK_DAILY,),
     "gold_stock_return_distribution": (STOCK_DAILY,),
     streak.ASSET: streak.INPUTS,
+    strength.ASSET: strength.INPUTS,
     "gold_wealth_market_turnover": (
         STOCK_DAILY, *(f"silver_stk_mins_{freq}m" for freq in (1, 5, 15, 30, 60)),
     ),
@@ -189,6 +191,54 @@ def _streak_evidence(row, rows, evidence, check_names, previous):
     result.update(status="complete", reason={"code": "check_passed", "message": "已核对当日输入及前一开市日连板状态"})
 
 
+def _strength_evidence(row, rows, evidence, check_names):
+    fields = metadata(evidence[strength.ASSET].materialization.asset_materialization)
+    ids = fields.get("input_publications", {})
+    result = row["completeness"]
+    classification = fields.get("classification", {})
+    if (fields.get("rule_version") != strength.RULE_VERSION
+            or classification.get("concept_version") != strength.CONCEPT_VERSION
+            or classification.get("industry_version") != strength.INDUSTRY_VERSION):
+        result["reason"] = {"code": "version_mismatch", "message": "最强板块统计规则或分类版本不符"}
+        return
+    row["version"]["inputs"] = [
+        {"asset_key": key, "scope": rows[key]["scope"], "target_version": f"dg-materialization:{ids[key]}"}
+        for key in strength.INPUTS if key in ids and key in rows
+    ]
+    for key in strength.INPUTS:
+        bundle = evidence.get(key)
+        actual = bundle.materialization.storage_id if bundle and bundle.materialization else None
+        if actual is not None and actual != ids.get(key):
+            result["reason"] = {
+                "code": "version_mismatch", "message": f"{key} 统计使用物化 {ids.get(key)}，当前为 {actual}",
+            }
+            return
+        source = rows.get(key)
+        if (not source or not actual or source["completeness"]["status"] != "complete"
+                or not all(_passing_check(bundle, name) for name in check_names[key])):
+            result["reason"] = {"code": "upstream_pending", "message": f"等待 {key} 同版交付和齐备核验"}
+            return
+        # Reviewed board directories preserve their checked file identity instead of
+        # the materialization reference in the original summary row.
+        if key == SILVER_BOARD_INDEX:
+            checked = _board_check_version(bundle, key)
+            same = checked and version_string(checked) == source["version"]["target_version"]
+        else:
+            publication = _publication(source)
+            same = publication and publication["record_id"] == actual
+        if not same:
+            result["reason"] = {"code": "version_mismatch", "message": f"{key} 日报尚未核验物化 {actual}"}
+            return
+        result["evidence"].append({
+            "type": "materialization", "asset_key": key, "record_id": actual,
+            "run_id": bundle.materialization.run_id, "target_version": source["version"]["target_version"],
+        })
+    message = "四项同日输入与统计实际使用的物化一致"
+    if fields.get("issues"):
+        message += "。需关注" + "、".join(f"{name} {count}" for name, count in fields["issues"].items())
+    result.update(status="complete", reason={"code": "check_passed", "message": message})
+
+
 def apply_dependent_evidence(report, evidence, targets, changed, *, previous_streak=(None, None)):
     rows = {row["scope"]["asset_key"]: row for row in report["rows"]}
     check_names = {target.asset_key: target.check_names for target in targets}
@@ -205,6 +255,9 @@ def apply_dependent_evidence(report, evidence, targets, changed, *, previous_str
             row["completeness"]["reason"] = {
                 "code": "not_verified", "message": "缺少本次发布通过的生产 Check",
             }
+            continue
+        if key == strength.ASSET:
+            _strength_evidence(row, rows, evidence, check_names)
             continue
         if key == streak.ASSET:
             _streak_evidence(row, rows, evidence, check_names, previous_streak)

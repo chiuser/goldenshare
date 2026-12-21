@@ -41,6 +41,7 @@ from orchestrator.defs.daily_data_audit.registry import (
 from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.run_contracts import cctv_news, limit_list_ths, major_news, news
+from orchestrator.defs.run_contracts import dc_board_strength as strength
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
     CN_A_GOLD_MINUTE_SOURCE_FREQ_BY_TARGET,
 )
@@ -1102,6 +1103,9 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
         "inputs": [],
         "rule_version": target.entry.data_contract,
     }
+    if key == strength.ASSET and record:
+        version["rule_version"] = details.get("rule_version")
+        version["classification"] = details.get("classification")
     if key == "gold_stock_limit_streak" and record:
         version["previous_trade_date"] = details.get("previous_trade_date")
     update = _update(target, day, observed_at, record, actual)
@@ -1133,6 +1137,8 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             "not_applicable",
             _reason("not_in_scope", target.excluded_reason),
         )
+    elif key == strength.ASSET:
+        reason = _reason("not_verified", "待核对三项东方财富板块数据和股票收盘封板与连板天梯")
     elif key in NEWS_DIGEST_FIELDS and record:
         status, reason = _news_completeness(target, day, details, checks, target_version)
     elif key in NEW_DAILY_CHECK_REASONS:
@@ -1305,6 +1311,9 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
     coverage = index_period_coverage or local_coverage or production_coverage
     if coverage:
         counts = {field: coverage[field] for field in counts}
+    samples = coverage["samples"] if coverage else list(confirmed_missing_codes)
+    if key == strength.ASSET:
+        samples = details.get("samples", [])
     return {
         "dataset_name": target.entry.dataset_name,
         "layer": target.entry.layer.value,
@@ -1317,7 +1326,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             "reason": reason,
             "checked_at": _timestamp(check_time) if check_time is not None else None,
             **counts,
-            "samples": coverage["samples"] if coverage else list(confirmed_missing_codes),
+            "samples": samples,
             "exceptions": [],
             "evidence": proof,
             "components": components,

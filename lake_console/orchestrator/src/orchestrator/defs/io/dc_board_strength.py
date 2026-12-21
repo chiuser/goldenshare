@@ -53,6 +53,10 @@ def _classification():
     )
 
 
+def classification_metadata():
+    return _classification()[2]
+
+
 def input_paths(root, day):
     return {
         "silver_dc_index": paths.silver_dc_index_path(root, day),
@@ -264,7 +268,7 @@ def publish(db, root, day, operation, *, publications, checks, versions, cancell
         "target": str(target),
         "original_target_version": None,
         "rule_version": contract.RULE_VERSION,
-        "classification": _classification()[2],
+        "classification": classification_metadata(),
         "input_paths": {key: str(path) for key, path in files.items()},
         "input_publications": publications,
         "input_checks": checks,

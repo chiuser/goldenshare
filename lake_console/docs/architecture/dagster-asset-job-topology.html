@@ -425,6 +425,16 @@
     </div>
 
 
+    <div class="note" id="dc-board-strength">
+      <strong>东方财富最强板块统计</strong>。
+      <code>gold_dc_board_strength_update_job_sensor</code> 使用
+      <code>derived_metric / gold / asset_update</code>，默认停止，首日未设置。
+      复用股票交易日分区，同日 <code>silver_dc_index</code>、<code>silver_dc_member</code>、
+      <code>silver_dc_daily</code> 及 <code>gold_stock_limit_streak</code> 均通过检查后，
+      <code>gold_dc_board_strength_update_job</code> 只生成 <code>gold_dc_board_strength</code>
+      并运行 <code>gold_dc_board_strength_partition_contract_check</code>。
+      每日审计核对四项输入的实际物化编号。见<a href="../design/dagster-dc-board-strength-plan-v1.md">自主计算方案</a>。
+    </div>
     <div class="note" id="stock-limit-streak">
       <strong>股票收盘封板与连板天梯（历史已验收，日更传感器已启用）</strong>
       <code>gold_stock_limit_streak_update_job_sensor</code> 使用

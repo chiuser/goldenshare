@@ -2,7 +2,7 @@
 
 状态：保留资产族接入设计与历史调研。旧湖初始化路线已撤回。
 
-2026-12-20 · M11.4 已通过[东方财富最强板块统计专项方案](dagster-dc-board-strength-plan-v1.md)和[低层设计](dagster-dc-board-strength-low-level-design-v1.md)评审。管理员已确认 2026-05-27 为历史起点，首批用概念分类 v3 和行业层级 v2 回看当日成分。三日成分修订与[八项历史检查复核](dagster-dc-board-data-onboarding-plan.md#dc-history-review-formal)已验收。第 17、18 节保留当时试算与修订前证据。最强板块统计已通过 [M11.5 单日计算与隔离验收](dagster-dc-board-strength-low-level-design-v1.md#10-m115-开发与独立验收)，尚未接入正式 DG。
+2026-12-21 · M11.4 已通过[东方财富最强板块统计专项方案](dagster-dc-board-strength-plan-v1.md)和[低层设计](dagster-dc-board-strength-low-level-design-v1.md)评审。管理员已确认 2026-05-27 为历史起点，首批用概念分类 v3 和行业层级 v2 回看当日成分。三日成分修订与[八项历史检查复核](dagster-dc-board-data-onboarding-plan.md#dc-history-review-formal)已验收。第 17、18 节保留当时试算与修订前证据。最强板块统计已通过 [M11.5 单日计算与隔离验收](dagster-dc-board-strength-low-level-design-v1.md#10-m115-开发与独立验收)和 [M11.6 DG 接入与每日审计隔离验收](dagster-dc-board-strength-low-level-design-v1.md#strength-dg-acceptance)。首日仍未设定，尚未回填历史或启用调度。
 
 2026-12-13 · M9 的[同花顺涨跌停榜单专项方案](dagster-limit-list-ths-onboarding-plan-v1.md)和[低层设计](dagster-limit-list-ths-onboarding-low-level-design-v1.md)已通过，开发和隔离验收已完成。通过 DG 公共下载组件按交易日和五类榜单直接取数，M9.3 已完成 2023-11-01 至 2026-12-11 的两层历史文件写入和独立验收，M9.4 已登记并独立核验 756 个分区、1,512 条物化和 1,512 条成功检查，M9.5 已启用分区登记与 19:30 日更，从 12 月 14 日起纳入每日审计，待交易日验收。本文中该接口的 Prod 日更、按三个市场分拆为 15 路、查询辅助键及覆盖规则仅保留为历史依据。M9 未新增连板天梯和最强板块统计接口。
 

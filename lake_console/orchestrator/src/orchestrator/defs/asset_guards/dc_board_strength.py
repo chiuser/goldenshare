@@ -1,6 +1,25 @@
 """File identity for promotion and the separate checks of a published ranking."""
 
+from datetime import datetime
+
+from orchestrator.defs.asset_guards.stock_limit_streak import checked_id, target
+from orchestrator.defs.checks.daily_audit_coverage import (
+    BOARD_CLASSIFICATION_FILE_VERSION,
+    stat_version,
+)
+from orchestrator.defs.daily_data_audit.evidence import (
+    load_partition_evidence,
+    metadata,
+)
+from orchestrator.defs.daily_data_audit.registry import SHANGHAI
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.partitions import (
+    cn_a_dc_daily_trade_days,
+    cn_a_dc_index_trade_days,
+    cn_a_dc_member_trade_days,
+    cn_a_stock_trade_days,
+)
+from orchestrator.defs.run_contracts import dc_board_strength as contract
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     GOLD_DC_BOARD_STRENGTH_SCHEMA,
 )
@@ -95,3 +114,74 @@ def check_result(db, path, day, expected):
     observed = {g["board_type"]: [g["boards"], g["ranked"]] for g in groups}
     if observed != expected["groups"]:
         raise ValueError(f"{day} 板块分类或入榜数量不符")
+
+
+BOARD_PARTITIONS = (
+    cn_a_dc_index_trade_days,
+    cn_a_dc_member_trade_days,
+    cn_a_dc_daily_trade_days,
+)
+
+
+def require_partitions(instance, day, *, stock=True):
+    partitions = (
+        (*BOARD_PARTITIONS, cn_a_stock_trade_days) if stock else BOARD_PARTITIONS
+    )
+    for definition in partitions:
+        if day not in instance.event_log_storage.get_existing_dynamic_partitions(
+            definition.name, [day]
+        ):
+            raise ValueError(f"{day} 等待分区登记 {definition.name}")
+
+
+def read_batch(instance, items, at):
+    return load_partition_evidence(
+        instance, items, items[0].expected_date, at, require_unambiguous_checks=True
+    )
+
+
+def input_evidence(instance, day, at, *, include_output=False):
+    """Only the four same-day publications are inputs. Never walk the ladder backward."""
+    items = tuple(target(key, day) for key in contract.INPUTS)
+    requested = items + (target(contract.ASSET, day),) if include_output else items
+    batch = read_batch(instance, requested, at)
+    publications = {}
+    for item in items:
+        publications[item.asset_key] = checked_id(item, batch[item.asset_key, day])
+    return publications, batch
+
+
+def production_inputs(instance, day, files, *, include_output=False):
+    publications, batch = input_evidence(
+        instance, day, datetime.now(SHANGHAI), include_output=include_output
+    )
+    versions = {key: stat_version(path) for key, path in files.items()}
+    checks = {}
+    for key, path in files.items():
+        bundle = batch[key, day]
+        published = metadata(bundle.materialization.asset_materialization)
+        (check,) = bundle.checks.values()
+        checks[key] = check.id
+        proof = metadata(check.evaluation)
+        if (
+            published.get("dagster/uri") != str(path)
+            or published.get("dagster/row_count") is None
+            or published["dagster/row_count"] != proof.get("checked_row_count")
+        ):
+            raise ValueError(f"{day} {key} 物化路径或检查行数不符，请核对 {path}")
+        for version in (
+            published.get("audit_file_version"),
+            published.get("board_classification_input", {}).get("target_version"),
+            proof.get("audit_file_version"),
+        ):
+            if version is not None and version != versions[key]:
+                raise ValueError(
+                    f"{day} {key} 文件版本已变化，请核对物化 {publications[key]}"
+                )
+        # The quote check stores the directory version, not the quote file version.
+        index_version = proof.get(BOARD_CLASSIFICATION_FILE_VERSION)
+        if index_version is not None and index_version != versions["silver_dc_index"]:
+            raise ValueError(f"{day} {key} 检查对应的板块列表已变化，请复核同日列表")
+    return {"publications": publications, "checks": checks, "versions": versions}, (
+        batch[contract.ASSET, day].materialization if include_output else None
+    )

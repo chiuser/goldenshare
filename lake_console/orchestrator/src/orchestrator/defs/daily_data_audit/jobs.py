@@ -353,7 +353,7 @@ def generate_data_audit_summary(
     previous_streak = (None, None)
     try:
         evidence = load_evidence(context.instance, selected, day, observed_at)
-        if streak.ASSET in evidence and evidence[streak.ASSET].materialization:
+        if (not previous or streak.ASSET in changed) and streak.ASSET in evidence and evidence[streak.ASSET].materialization:
             prior_day = max((d for d, opened in calendar.items() if d < day and opened), default=None)
             current = next(t for t in selected if t.asset_key == streak.ASSET)
             if prior_day and current.requires_update:

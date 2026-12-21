@@ -1,5 +1,7 @@
 # 财势乾坤本地 DG 每日数据审计 LLD v1
 
+> 2026-12-21 [东方财富最强板块统计隔离验收](dagster-dc-board-strength-low-level-design-v1.md#strength-dg-acceptance)已通过，日更首日仍为空。按[依赖顺序](dagster-dc-board-strength-low-level-design-v1.md#52-交付修订与每日审计)在东方财富板块列表、成分、日线行情及股票收盘封板与连板天梯之后核对四个当日物化编号。板块列表经标准集确认后按绑定检查的文件版本核对日报行。单独刷新排名不回读前日天梯，单独刷新成分复查不改排名。
+
 > 2026-12-20 [第 28 节](#news-daily-coverage)已完成三份新闻的[隔离、只读验收](#news-daily-acceptance)和[12 月 18 日正式补登、刷新与验收](#news-daily-result)。
 
 > 2026-12-20 [第 27 节](#dc-board-dependent-lld)已完成东方财富板块下游齐备判断与标准集版本的[隔离验收](#dc-board-dependent-acceptance)和[12 月 18 日正式日报验收](#dc-board-dependent-result)。

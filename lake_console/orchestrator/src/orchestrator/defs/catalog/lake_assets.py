@@ -56,6 +56,7 @@ from orchestrator.defs.paths import (
     PATH_TEMPLATE_SNAPSHOT_ID,
     PATH_TEMPLATE_TS_CODE,
     PATH_TEMPLATE_YEAR,
+    gold_dc_board_strength_path,
     gold_dc_daily_technical_path,
     gold_index_mins_path,
     gold_major_index_daily_nineturn_path,
@@ -172,6 +173,7 @@ from orchestrator.defs.run_contracts import (
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     CH_DC_DAILY_TECHNICAL_SERVING_SCHEMA,
     CH_SHARE_FACT_MARKET_BREADTH_DAILY_SCHEMA,
+    GOLD_DC_BOARD_STRENGTH_SCHEMA,
     GOLD_DC_DAILY_TECHNICAL_SCHEMA,
     GOLD_INDEX_MINS_SCHEMA,
     GOLD_MAJOR_INDEX_DAILY_NINETURN_SCHEMA,
@@ -689,6 +691,7 @@ class PartitionModel(str, Enum):
         "trade_date_partition_gold_market_breadth"
     )
     TRADE_DATE_PARTITION_GOLD_STOCK_LIMIT_STREAK = "trade_date_partition_gold_stock_limit_streak"
+    TRADE_DATE_PARTITION_GOLD_DC_BOARD_STRENGTH = "trade_date_partition_gold_dc_board_strength"
     TRADE_DATE_PARTITION_GOLD_STOCK_RETURN_DISTRIBUTION = (
         "trade_date_partition_gold_stock_return_distribution"
     )
@@ -1810,6 +1813,14 @@ PARTITION_MODEL_DEFINITIONS = (
         PartitionModelFamily.TRADE_DATE_PARTITION,
         AssetLayer.GOLD,
         "market_breadth",
+        "trade_date",
+        PartitionPhysicalLayout.PARTITION_FILE,
+    ),
+    _model(
+        PartitionModel.TRADE_DATE_PARTITION_GOLD_DC_BOARD_STRENGTH,
+        PartitionModelFamily.TRADE_DATE_PARTITION,
+        AssetLayer.GOLD,
+        "dc_board_strength",
         "trade_date",
         PartitionPhysicalLayout.PARTITION_FILE,
     ),
@@ -4076,6 +4087,22 @@ LAKE_ASSET_CATALOG += (
         ),
         partition_model=PartitionModel.TRADE_DATE_PARTITION_GOLD_MARKET_BREADTH,
         blocking_check_names=GOLD_MARKET_BREADTH_CHECKS,
+        batch_grain="trade_date",
+        write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
+    ),
+    _derived_entry(
+        asset_key="gold_dc_board_strength",
+        dataset_id="dc_board_strength",
+        layer=AssetLayer.GOLD,
+        data_domain=DataDomain.DERIVED_METRIC,
+        group_name="board",
+        data_contract="dc_board_strength",
+        column_schema=GOLD_DC_BOARD_STRENGTH_SCHEMA,
+        path_template=lake_path_template(
+            gold_dc_board_strength_path(PATH_TEMPLATE_LAKE_ROOT, PATH_TEMPLATE_PARTITION_KEY)
+        ),
+        partition_model=PartitionModel.TRADE_DATE_PARTITION_GOLD_DC_BOARD_STRENGTH,
+        blocking_check_names=("gold_dc_board_strength_partition_contract_check",),
         batch_grain="trade_date",
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
     ),

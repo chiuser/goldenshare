@@ -149,6 +149,7 @@ def board(tmp_path, monkeypatch):
             "status": "complete", "expected_count": 3, "actual_count": 3, "missing_codes": [], "extra_codes": [],
         }}
         yield SimpleNamespace(
+            instance=instance,
             audit=audit, publish=publish, reads=reads, first=first, version=confirmed.run_id,
             late_flow=lambda passed: _late_check(instance, FLOW, passed, flow_fields),
             late_index=lambda passed: _late_check(instance, INDEX, passed, {

@@ -27,6 +27,7 @@ from orchestrator.defs.assets.clickhouse_serving import (
 )
 from orchestrator.defs.assets.daily_basic import raw_tushare_daily_basic
 from orchestrator.defs.assets.daily_info import raw_tushare_daily_info
+from orchestrator.defs.assets.dc_board_strength import gold_dc_board_strength
 from orchestrator.defs.assets.dc_concept_classification import (
     silver_dc_concept_classification,
 )
@@ -458,6 +459,7 @@ ACTIVE_ASSET_DEFINITIONS = (
     silver_etf_adj_factor,
     gold_market_major_indices_daily,
     gold_market_breadth_daily,
+    gold_dc_board_strength,
     gold_stock_limit_streak,
     gold_stock_return_distribution,
     gold_wealth_market_turnover,

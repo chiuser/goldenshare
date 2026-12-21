@@ -1,5 +1,7 @@
 # 财势乾坤数据中心：本地 DG 每日数据审计方案 v1
 
+> 2026-12-21 [东方财富最强板块统计](dagster-dc-board-strength-plan-v1.md)已在隔离实例接入日报。首日未设定。启用后从首个应交付开市日开始，次日零点分别核对是否已更新、四项输入与排名是否同版齐备。历史补录不改变以前的应交付范围。
+
 > 2026-12-20 [第 18 节](#news-daily-coverage)已完成三份新闻的[正式补登和日报验收](dagster-daily-data-audit-low-level-design-v1.md#news-daily-result)。12 月 18 日三项已更新、齐备，其余 176 行不变。
 
 > 2026-12-20 [第 17 节](#dc-board-dependent-plan)已完成东方财富板块下游齐备判断及标准集版本的[正式日报验收](dagster-daily-data-audit-low-level-design-v1.md#dc-board-dependent-result)。12 月 18 日四项恢复齐备，其余 175 行不变。
