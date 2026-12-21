@@ -845,6 +845,31 @@ PROD_CORE_STOCK_DAILY_QFQ_NINETURN_SCHEMA = (
     ColumnContract("published_at", "TIMESTAMPTZ", "发布到 prod serving 的时间"),
 )
 
+GOLD_DC_BOARD_STRENGTH_SCHEMA = (
+    ColumnContract("trade_date", "DATE", "开市日"),
+    ColumnContract("ts_code", "VARCHAR", "东方财富板块代码"),
+    ColumnContract("name", "VARCHAR", "当日板块名称"),
+    ColumnContract("board_type", "VARCHAR", "概念或二级行业"),
+    ColumnContract("market_traded_count", "INTEGER", "全市场交易股票家数"),
+    ColumnContract("market_sealed_count", "INTEGER", "全市场确认封板家数"),
+    ColumnContract("member_count", "INTEGER", "当日成分家数"),
+    ColumnContract("suspended_count", "INTEGER", "成分中全日停牌家数"),
+    ColumnContract("unmatched_count", "INTEGER", "未匹配当日股票状态的成分家数"),
+    ColumnContract("traded_count", "INTEGER", "交易成分家数"),
+    ColumnContract("sealed_count", "INTEGER", "确认封板家数"),
+    ColumnContract("unknown_count", "INTEGER", "交易成分中封板状态未知家数"),
+    ColumnContract("conflict_count", "INTEGER", "交易成分中封板证据冲突家数"),
+    ColumnContract("quote_missing", "BOOLEAN", "当日未匹配到同类板块行情"),
+    ColumnContract("pct_change", "DOUBLE", "板块日线涨跌幅，百分比，可空"),
+    ColumnContract("excess_numerator", "BIGINT", "超额封板家数乘全市场交易家数"),
+    ColumnContract("excess_sealed_count", "DOUBLE", "扣除市场平均封板水平后的封板家数"),
+    ColumnContract("sealed_rank", "INTEGER", "组内按确认封板家数排名，零封板为空"),
+    ColumnContract("excess_rank", "INTEGER", "组内按超额封板家数排名，零封板为空"),
+    ColumnContract("reported_count_exceeds_members", "BOOLEAN", "目录涨跌家数合计超过成分家数，依据不足为空"),
+    ColumnContract("leader_missing", "BOOLEAN", "领涨股缺于成分，未提供代码时为空"),
+)
+
+
 GOLD_DC_DAILY_TECHNICAL_SCHEMA = (
     ColumnContract("ts_code", "VARCHAR", "东方财富板块代码"),
     ColumnContract("trade_date", "DATE", "交易日"),

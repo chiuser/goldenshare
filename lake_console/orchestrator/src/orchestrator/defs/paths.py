@@ -1076,6 +1076,18 @@ def _qfq_nineturn_run_id_part(run_id: str) -> str:
     return f"run_id={normalized}"
 
 
+def gold_dc_board_strength_path(root: Path, partition_key: str) -> Path:
+    return lake_path(
+        root, GOLD, "board", "dc_board_strength",
+        f"trade_date={partition_key}", "part-000.parquet",
+    )
+
+
+def dc_board_strength_run_dir(staging: Path, operation: str, day: str) -> Path:
+    run = _safe_run_id_part(operation, asset_family="dc_board_strength")
+    return staging / "dc_board_strength" / run / day
+
+
 def gold_dc_daily_technical_path(root: Path, partition_key: str) -> Path:
     return lake_path(
         root,
