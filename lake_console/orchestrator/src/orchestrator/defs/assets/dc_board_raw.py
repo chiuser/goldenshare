@@ -6,6 +6,7 @@ materialization metadata, while delegating all source and staging work to the
 bounded M3 writers.
 """
 
+import hashlib
 import re
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from pathlib import Path
 import dagster as dg
 
 from orchestrator.defs.asset_guards.dc_board_run_recovery import (
+    read_dc_run_history,
     validate_dc_running_identity,
 )
 from orchestrator.defs.asset_guards.dc_board_source_probe import (
@@ -263,9 +265,34 @@ def raw_tushare_dc_member(
     prod_postgres: ProdPostgresResource,
     config: DcBoardRawRunConfig,
 ) -> dg.MaterializeResult:
-    with _raw_execution_boundary(context, config, asset_name="raw_tushare_dc_member") as proof:
+    with _raw_execution_boundary(
+        context, config, asset_name="raw_tushare_dc_member"
+    ) as proof:
         lake_root.ensure_available_for_run()
         partition_key = _normalize_partition_key(context.partition_key)
+        identity = config.recovery_identity
+        previous = config.resume_from_run_id
+        if previous:
+            reason, records = read_dc_run_history(
+                context.instance,
+                job_name="raw_tushare_dc_member_update_job",
+                trade_date=partition_key,
+                exclude_run_id=context.run.run_id,
+            )
+            if (
+                reason
+                or not records
+                or records[0].dagster_run.run_id != previous
+                or records[0].dagster_run.status
+                not in (dg.DagsterRunStatus.FAILURE, dg.DagsterRunStatus.CANCELED)
+            ):
+                raise DcBoardRawValidationError(
+                    "manual resume requires the latest failed member run"
+                )
+        elif identity and identity.checkpoint_digest:
+            previous = identity.source_failure_run_id
+        directory = raw_dc_index_path(lake_root.root(), partition_key)
+        directory_digest = hashlib.sha256(directory.read_bytes()).hexdigest()
         candidate_codes = plan_dc_member_candidate_codes(
             lake_root_path=lake_root.root(),
             duckdb_resource=duckdb,
@@ -279,6 +306,11 @@ def raw_tushare_dc_member(
             source_snapshot_config=proof,
             partition_key=partition_key,
             candidate_codes=candidate_codes,
+            directory_digest=directory_digest,
+            run_id=context.run.run_id,
+            resume_run_id=previous,
+            resume_digest=identity.checkpoint_digest if identity else None,
+            log=context.log.info,
         )
         return _materialize_result(result, schema=RAW_TUSHARE_DC_MEMBER_SCHEMA)
 

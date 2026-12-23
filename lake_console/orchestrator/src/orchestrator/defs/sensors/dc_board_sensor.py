@@ -376,14 +376,16 @@ def _source_freeze_result(
     run_config = build_raw_dc_board_update_job_run_config(
         asset_name=asset_name, partition_key=selected_trade_date, proof=proof,
         recovery_identity=checked.identity)
-    if checked.identity.automatic_attempt == 1:
+    continuation = checked.identity.continuation
+    if checked.identity.automatic_attempt == 1 and not continuation:
         request = build_run_request(
             run_key=build_asset_update_run_key(subject=job_name.removesuffix("_job"), unit_id=selected_trade_date),
             partition_key=selected_trade_date, run_config=run_config)
     else:
         request = build_run_request(
             run_key=build_repair_attempt_run_key(subject=job_name.removesuffix("_job"),
-                repair_scope_id=selected_trade_date, attempt=checked.identity.automatic_attempt),
+                repair_scope_id=selected_trade_date, attempt=checked.identity.automatic_attempt,
+                attempt_scope=f"continue-{continuation}" if continuation else None),
             partition_key=selected_trade_date, run_config=run_config)
     return dg.SensorResult(run_requests=[request], cursor=cursor)
 

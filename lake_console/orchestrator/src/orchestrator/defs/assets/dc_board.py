@@ -19,6 +19,7 @@ from datetime import date, datetime
 from numbers import Real
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 from orchestrator.defs.asset_guards.dc_board_quote_coverage import (
     batch_board_quote_coverage,
@@ -40,6 +41,7 @@ from orchestrator.defs.io.dc_board_candidate import (
     assert_dc_board_candidate_can_promote,
     dc_board_candidate_path,
 )
+from orchestrator.defs.io.dc_member_resume import MemberJournal
 from orchestrator.defs.paths import (
     raw_dc_daily_path,
     raw_dc_index_path,
@@ -782,6 +784,11 @@ def write_dc_member_partition(
     partition_key: str,
     candidate_codes: Sequence[str],
     source_snapshot_config: DcBoardSourceFreezeConfig,
+    directory_digest: str | None = None,
+    run_id: str | None = None,
+    resume_run_id: str | None = None,
+    resume_digest: str | None = None,
+    log=None,
     policy=DC_REQUEST_POLICY,
 ) -> DcBoardRawWriteResult:
     """Fetch one member request per candidate board code and atomically write it."""
@@ -797,51 +804,143 @@ def write_dc_member_partition(
             "dc_member candidate_codes contain invalid board codes: "
             f"{invalid_candidates[:20]}"
         )
+    target = raw_dc_member_path(lake_root_path, partition_key)
+    if resume_run_id and target.exists():
+        raise DcBoardRawValidationError(
+            "cannot resume over a published member partition"
+        )
     started_at = perf_counter()
-    observation = revalidate_dc_board_source(
-        proof=source_snapshot_config, asset_name="raw_tushare_dc_member", partition_key=partition_key,
-        lake_root=lake_root_path, duckdb_resource=duckdb_resource,
-        tushare=tushare, prod_postgres=prod_postgres, policy=policy,
+    journal = MemberJournal(
+        root=lake_root_path,
+        day=partition_key,
+        codes=normalized_codes,
+        proof=source_snapshot_config,
+        run_id=run_id or uuid4().hex,
+        previous=resume_run_id,
+        digest=resume_digest,
+        log=log,
+        directory_digest=directory_digest,
     )
+    try:
+        return _collect_member_partition(
+            journal=journal,
+            started_at=started_at,
+            lake_root_path=lake_root_path,
+            duckdb_resource=duckdb_resource,
+            tushare=tushare,
+            prod_postgres=prod_postgres,
+            source_snapshot_config=source_snapshot_config,
+            partition_key=partition_key,
+            normalized_codes=normalized_codes,
+            policy=policy,
+        )
+    except DcBoardRequestFailure as exc:
+        facts = replace(
+            exc.facts, request_count=journal.requests, retry_count=journal.retries
+        )
+        if facts.partition_retryable:
+            facts = replace(facts, checkpoint_digest=journal.digest.hexdigest())
+        raise DcBoardRequestFailure(facts) from exc
+
+
+def _collect_member_partition(
+    *,
+    journal,
+    started_at,
+    lake_root_path,
+    duckdb_resource,
+    tushare,
+    prod_postgres,
+    source_snapshot_config,
+    partition_key,
+    normalized_codes,
+    policy,
+):
+    def remaining_seconds():
+        return policy.max_elapsed_seconds - (perf_counter() - started_at)
+
+    def observe(allowance):
+        seconds = remaining_seconds()
+        if seconds <= 0:
+            raise DcBoardRequestFailure(
+                DcBoardFailureFacts(
+                    reason_code="request_or_resource_budget_exhausted",
+                    failed_count=0,
+                    request_count=0,
+                    retry_count=0,
+                    budget_exceeded=True,
+                    budget_reason="max_elapsed_seconds_exceeded",
+                )
+            )
+        return revalidate_dc_board_source(
+            proof=source_snapshot_config,
+            asset_name="raw_tushare_dc_member",
+            partition_key=partition_key,
+            lake_root=lake_root_path,
+            duckdb_resource=duckdb_resource,
+            tushare=tushare,
+            prod_postgres=prod_postgres,
+            policy=replace(policy, max_requests=allowance, max_elapsed_seconds=seconds),
+        )
+
+    def send(code, offset):
+        return tushare.call(
+            "dc_member",
+            {
+                "trade_date": partition_key.replace("-", ""),
+                "ts_code": code,
+                "limit": DC_MEMBER_PAGE_LIMIT,
+                "offset": offset,
+            },
+            DC_MEMBER_FIELDS,
+        )
+
+    observation = journal.observe(observe, policy.max_requests - journal.requests)
     fresh_completion = observation.prod.snapshot
-    remaining_requests = policy.max_requests - observation.source.request_count - DC_BOARD_SOURCE_OBSERVATION_MAX_REQUESTS
-    remaining_seconds = policy.max_elapsed_seconds - (perf_counter() - started_at)
-    if remaining_requests < len(normalized_codes) or remaining_seconds <= 0:
-        raise DcBoardRequestFailure(DcBoardFailureFacts(
-            reason_code="request_or_resource_budget_exhausted", failed_count=0, unattempted_count=len(normalized_codes),
-            request_count=observation.source.request_count, retry_count=observation.source.retry_count,
-            budget_exceeded=True, budget_reason="member_candidates_and_final_proof_budget"))
-    member_policy = replace(policy, max_requests=remaining_requests, max_elapsed_seconds=remaining_seconds)
+    remaining_requests = (
+        policy.max_requests
+        - journal.requests
+        - DC_BOARD_SOURCE_OBSERVATION_MAX_REQUESTS
+    )
+    pending = len(normalized_codes) - len(journal.done["initial"])
+    seconds = remaining_seconds()
+    if remaining_requests < pending or seconds <= 0:
+        raise DcBoardRequestFailure(
+            DcBoardFailureFacts(
+                reason_code="request_or_resource_budget_exhausted",
+                failed_count=0,
+                unattempted_count=pending,
+                budget_exceeded=True,
+                budget_reason="member_candidates_and_final_proof_budget",
+            )
+        )
     with duckdb_resource.connect() as connection:
         _create_table(connection, "dc_member")
-        request_session = BoundedCodePageRequestSession(policy=member_policy)
-        initial_result = request_session.execute(
-            codes=normalized_codes,
-            request_page=lambda code, offset: tushare.call(
-                "dc_member",
-                {
-                    "trade_date": partition_key.replace("-", ""),
-                    "ts_code": code,
-                    "limit": DC_MEMBER_PAGE_LIMIT,
-                    "offset": offset,
-                },
-                DC_MEMBER_FIELDS,
-            ),
-            extract_rows=lambda response: _tushare_extract_rows(
-                response, DC_MEMBER_FIELDS
-            ),
-            page_size=DC_MEMBER_PAGE_LIMIT,
-            row_key=lambda row: (
-                row.get("trade_date"),
-                row.get("ts_code"),
-                row.get("con_code"),
-            ),
+        request_session = None
+        if remaining_requests:
+            request_session = BoundedCodePageRequestSession(
+                policy=replace(
+                    policy, max_requests=remaining_requests, max_elapsed_seconds=seconds
+                )
+            )
+
+        def collect(phase, codes):
+            return journal.collect(
+                phase,
+                codes,
+                request_session,
+                send=send,
+                page_size=DC_MEMBER_PAGE_LIMIT,
+                extract=lambda response: _tushare_extract_rows(
+                    response, DC_MEMBER_FIELDS
+                ),
+                limit=policy.max_requests,
+            )
+
+        initial_result = collect("initial", normalized_codes)
+        initial_rows = _dc_member_rows_from_request_result(
+            initial_result, phase="initial"
         )
-        try:
-            initial_rows = _dc_member_rows_from_request_result(initial_result, phase="initial")
-        except DcBoardRequestFailure as exc:
-            raise DcBoardRequestFailure(exc.facts.with_prior_requests(
-                observation.source.request_count, observation.source.retry_count)) from exc
         if not initial_rows:
             raise DcBoardRawValidationError(
                 f"dc_member returned no rows for any candidate code on {partition_key}."
@@ -865,40 +964,17 @@ def write_dc_member_partition(
             raise DcBoardRawValidationError(str(exc)) from exc
         _load_prod_dc_member_pairs_for_diagnostics(connection, prod_pairs=prod_pairs)
         initial_pair_diff = _inspect_dc_member_prod_diff(connection)
-        confirmation_result: BoundedCodeRequestResult[TushareResult] | None = None
         final_pair_diff = initial_pair_diff
         stable_source_fingerprint = _dc_member_rows_fingerprint(initial_rows)
+        if "confirmation" in journal.scopes and not initial_pair_diff.affected_codes:
+            raise DcBoardRawValidationError("member confirmation set changed")
         if initial_pair_diff.affected_codes:
-            confirmation_result = request_session.execute(
-                codes=initial_pair_diff.affected_codes,
-                request_page=lambda code, offset: tushare.call(
-                    "dc_member",
-                    {
-                        "trade_date": partition_key.replace("-", ""),
-                        "ts_code": code,
-                        "limit": DC_MEMBER_PAGE_LIMIT,
-                        "offset": offset,
-                    },
-                    DC_MEMBER_FIELDS,
-                ),
-                extract_rows=lambda response: _tushare_extract_rows(
-                    response,
-                    DC_MEMBER_FIELDS,
-                ),
-                page_size=DC_MEMBER_PAGE_LIMIT,
-                row_key=lambda row: (
-                    row.get("trade_date"),
-                    row.get("ts_code"),
-                    row.get("con_code"),
-                ),
+            confirmation_result = collect(
+                "confirmation", initial_pair_diff.affected_codes
             )
-            try:
-                confirmation_rows = _dc_member_rows_from_request_result(
-                    confirmation_result, phase="source_stability_confirmation")
-            except DcBoardRequestFailure as exc:
-                raise DcBoardRequestFailure(exc.facts.with_prior_requests(
-                    observation.source.request_count + initial_result.request_count,
-                    observation.source.retry_count + initial_result.retry_count)) from exc
+            confirmation_rows = _dc_member_rows_from_request_result(
+                confirmation_result, phase="source_stability_confirmation"
+            )
             _assert_dc_member_source_rows_stable(
                 affected_codes=initial_pair_diff.affected_codes,
                 initial_result=initial_result,
@@ -915,41 +991,57 @@ def write_dc_member_partition(
             )
             final_pair_diff = _inspect_dc_member_prod_diff(connection)
 
-        confirmation_page_count = (
-            sum(confirmation_result.page_counts.values())
-            if confirmation_result is not None
-            else 0
+        confirmation_page_count = sum(
+            pages for _, pages in journal.done["confirmation"].values()
         )
-        confirmation_request_count = (
-            confirmation_result.request_count if confirmation_result is not None else 0
-        )
-        confirmation_retry_count = (
-            confirmation_result.retry_count if confirmation_result is not None else 0
-        )
+
         def final_source_guard():
-            remaining_seconds = policy.max_elapsed_seconds - (perf_counter() - started_at)
-            if remaining_seconds <= 0:
-                raise DcBoardRequestFailure(DcBoardFailureFacts(
-                    reason_code="request_or_resource_budget_exhausted", failed_count=0, unattempted_count=1,
-                    request_count=observation.source.request_count + request_session.request_count,
-                    retry_count=observation.source.retry_count + request_session.retry_count,
-                    budget_exceeded=True, budget_reason="member_final_proof_elapsed_budget"))
+            if remaining_seconds() <= 0:
+                journal.time_limit(
+                    "final", 0, "member_final_proof_elapsed_budget", policy.max_requests
+                )
             try:
-                terminal = revalidate_dc_board_source(
-                    proof=source_snapshot_config, asset_name="raw_tushare_dc_member", partition_key=partition_key,
-                    lake_root=lake_root_path, duckdb_resource=duckdb_resource,
-                    tushare=tushare, prod_postgres=prod_postgres,
-                    policy=replace(policy, max_requests=DC_BOARD_SOURCE_OBSERVATION_MAX_REQUESTS,
-                                   max_elapsed_seconds=remaining_seconds),
+                terminal = journal.observe(
+                    observe, policy.max_requests - journal.requests
                 )
             except DcBoardRequestFailure as exc:
-                raise DcBoardRequestFailure(exc.facts.with_prior_requests(
-                    observation.source.request_count + request_session.request_count,
-                    observation.source.retry_count + request_session.retry_count)) from exc
-            if perf_counter() - started_at >= policy.max_elapsed_seconds:
-                raise DcBoardRawValidationError("member elapsed budget exceeded; promotion blocked")
-            return {"request_count": terminal.source.request_count,
-                    "page_count": terminal.source.page_count, "retry_count": terminal.source.retry_count}
+                if exc.facts.failed_count == 0 and exc.facts.budget_reason in (
+                    "max_elapsed_seconds_exceeded",
+                    "rate_limit_wait_exceeds_time_budget",
+                ):
+                    journal.time_limit(
+                        "final",
+                        0,
+                        "member_final_proof_elapsed_budget",
+                        policy.max_requests,
+                    )
+                raise
+            if remaining_seconds() <= 0:
+                journal.time_limit(
+                    "final", 0, "member_final_proof_elapsed_budget", policy.max_requests
+                )
+            if journal.directory_digest is not None:
+                directory = raw_dc_index_path(lake_root_path, partition_key)
+                if (
+                    hashlib.sha256(directory.read_bytes()).hexdigest()
+                    != journal.directory_digest
+                ):
+                    raise DcBoardRawValidationError(
+                        "member directory changed before publication"
+                    )
+            if (
+                journal.resumed
+                and raw_dc_member_path(lake_root_path, partition_key).exists()
+            ):
+                raise DcBoardRawValidationError(
+                    "cannot resume over a published member partition"
+                )
+            return {
+                "request_count": terminal.source.request_count,
+                "page_count": terminal.source.page_count,
+                "retry_count": terminal.source.retry_count,
+            }
+
         return _promote_table(
             connection,
             lake_root_path=lake_root_path,
@@ -957,10 +1049,11 @@ def write_dc_member_partition(
             partition_key=partition_key,
             target_path=raw_dc_member_path(lake_root_path, partition_key),
             source_method="tushare_api_by_ts_code",
-            request_count=request_session.request_count + observation.source.request_count,
-            page_count=observation.source.page_count + sum(initial_result.page_counts.values())
+            request_count=journal.requests,
+            page_count=journal.proof_pages
+            + sum(initial_result.page_counts.values())
             + confirmation_page_count,
-            retry_count=request_session.retry_count + observation.source.retry_count,
+            retry_count=journal.retries,
             started_at=started_at,
             promotion_guard=final_source_guard,
             empty_codes=initial_result.empty_codes,
@@ -972,9 +1065,9 @@ def write_dc_member_partition(
                 "member_source_stability_code_count": len(
                     initial_pair_diff.affected_codes
                 ),
-                "member_source_stability_request_count": confirmation_request_count,
+                "member_source_stability_request_count": journal.confirmation_requests,
                 "member_source_stability_page_count": confirmation_page_count,
-                "member_source_stability_retry_count": confirmation_retry_count,
+                "member_source_stability_retry_count": journal.confirmation_retries,
                 "member_final_prod_missing_pair_count": final_pair_diff.missing_pair_count,
                 "member_final_prod_extra_pair_count": final_pair_diff.extra_pair_count,
             },

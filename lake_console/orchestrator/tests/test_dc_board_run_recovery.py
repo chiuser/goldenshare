@@ -34,7 +34,11 @@ from orchestrator.defs.tushare_request_policy import (
     execute_bounded_code_requests,
 )
 from tests.dc_board_quote_test_support import source_proof
-from tests.test_dc_board_raw_io import _completion, _source_result
+from tests.test_dc_board_raw_io import (
+    _completion,
+    _source_result,
+    _write_daily_index_baseline,
+)
 
 DAY = "2026-07-14"
 ASSET = "raw_tushare_dc_member"
@@ -474,7 +478,7 @@ def test_actual_raw_asset_failure_event_roundtrip_in_ephemeral_instance(
     from orchestrator.defs.assets import dc_board_raw
     from orchestrator.defs.resources import LakeRootResource
 
-    # Hardcoded fakes and patched writer prevent resource initialization, source or file access.
+    # Real isolated directory fingerprint, no network or formal instance.
     monkeypatch.setattr(LakeRootResource, "ensure_available_for_run", lambda self: None)
     seen = []
 
@@ -483,6 +487,8 @@ def test_actual_raw_asset_failure_event_roundtrip_in_ephemeral_instance(
         raise DcBoardRequestFailure(FACTS)
 
     monkeypatch.setattr(dc_board_raw, "write_dc_member_partition", writer)
+    _write_daily_index_baseline(tmp_path, ("BK1615.DC",))
+    initial_files = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     monkeypatch.setattr(
         dc_board_raw, "plan_dc_member_candidate_codes", lambda **_: ("BK1615.DC",)
     )
@@ -529,7 +535,7 @@ def test_actual_raw_asset_failure_event_roundtrip_in_ephemeral_instance(
             for key, value in failure.user_failure_data.metadata.items()
         } == FACTS.metadata()
         assert failure.error.cause is not None
-        assert not list(tmp_path.iterdir())
+        assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == initial_files
 
 
 @pytest.mark.parametrize("missing", list(FACTS.metadata()))
@@ -599,6 +605,8 @@ def test_full_automatic_chain_with_real_stored_runs_failures_and_bounded_queries
         raise DcBoardRequestFailure(FACTS)
 
     monkeypatch.setattr(dc_board_raw, "write_dc_member_partition", writer)
+    _write_daily_index_baseline(tmp_path, ("BK1615.DC",))
+    initial_files = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     monkeypatch.setattr(
         dc_board_raw, "plan_dc_member_candidate_codes", lambda **_: ("BK1615.DC",)
     )
@@ -688,7 +696,7 @@ def test_full_automatic_chain_with_real_stored_runs_failures_and_bounded_queries
             ).reason_code
             == "automatic_attempts_exhausted"
         )
-        assert len(executed) == 3 and not list(tmp_path.iterdir())
+        assert len(executed) == 3 and {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == initial_files
 
 
 @pytest.mark.parametrize(
@@ -794,3 +802,182 @@ def test_known_requests_transport_types_remain_retryable_without_message_guessin
     for error in (request_errors.ConnectionError("opaque"), request_errors.Timeout("opaque")):
         assert classify_tushare_error(error) == ("transient", True)
     assert classify_tushare_error(OSError("opaque")) == ("non_retryable", False)
+
+def slice_facts(**changes):
+    # Observed 21 Dec: 305 requests including opening proof. The receipt fields
+    # are emitted only by the new writer, never inferred for that historical run.
+    return {
+        **DcBoardFailureFacts(
+            "member_time_slice_complete",
+            failed_count=0,
+            unattempted_count=801,
+            request_count=305,
+            retry_count=0,
+            budget_exceeded=True,
+            budget_reason="max_elapsed_seconds_exceeded",
+            checkpoint_digest="d" * 64,
+            member_phase="initial",
+            completed_in_slice=301,
+        ).metadata(),
+        **changes,
+    }
+
+
+def continued(n, *, attempt=1, source=None):
+    run = record(run_id=f"continued-{n}", end=NOW.timestamp())
+    native = run.dagster_run
+    native.tags[RUN_KEY_TAG] = (
+        f"raw_tushare_dc_member_update:{DAY}:continue-{n}:{attempt}"
+    )
+    native.run_config["ops"][ASSET]["config"]["recovery_identity"].update(
+        continuation=n,
+        automatic_attempt=attempt,
+        checkpoint_digest="d" * 64,
+        source_failure_run_id=source or ("run-1" if n == 1 else f"continued-{n - 1}"),
+    )
+    return run
+
+
+def test_time_continuations_independent_of_network_attempts_and_cooldown():
+    history = [record(end=NOW.timestamp())]
+    for n in range(1, 4):
+        decision = decide(Instance(history, [event(slice_facts())]))
+        assert decision.allowed and decision.identity.automatic_attempt == 1
+        assert decision.identity.continuation == n
+        assert decision.identity.source_failure_run_id == history[0].dagster_run.run_id
+        assert decision.identity.checkpoint_digest == "d" * 64
+        history.insert(0, continued(n))
+    assert (
+        decide(Instance(history, [event(slice_facts())])).reason_code
+        == "member_continuations_exhausted"
+    )
+    network = event(
+        {**FACTS.metadata(), "checkpoint_digest": "a" * 64, "unattempted_count": 5}
+    )
+    assert decide(Instance(history, [network])).reason_code == "recovery_cooldown"
+    history[0].end_time -= 600
+    retry = decide(Instance(history, [network])).identity
+    assert (retry.automatic_attempt, retry.continuation, retry.checkpoint_digest) == (
+        2,
+        3,
+        "a" * 64,
+    )
+    assert not decide(Instance(history, [event()])).allowed
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"checkpoint_digest": None},
+        {"checkpoint_digest": "?" * 64},
+        {"completed_in_slice": 0},
+        {"completed_in_slice": True},
+        {"member_phase": "other"},
+        {"request_count": 1199},
+        {"budget_reason": "max_requests_exceeded"},
+        {"unattempted_count": 0},
+        {"partition_retryable": True},
+        {"failed_count": 1},
+        {"failure_samples": ["BK1615.DC"]},
+        {"retry_count": -1},
+        {"budget_exceeded": False},
+        {"request_retryable": True},
+    ],
+)
+def test_invalid_time_evidence_never_grants_continuation(changes):
+    assert not decide(Instance([record()], [event(slice_facts(**changes))])).allowed
+
+
+def test_time_recovery_requires_member_native_key_immediate_previous_and_correct_step():
+    history = [record()]
+    valid = event(slice_facts())
+    assert not decide(Instance(history, [valid, valid])).allowed
+    assert not decide(Instance([continued(2), *history], [valid])).allowed
+    assert not decide(
+        Instance([continued(1, source="other"), *history], [valid])
+    ).allowed
+    forged = continued(1)
+    forged.dagster_run.tags[RUN_KEY_TAG] = expected_dc_run_key(JOB, DAY, 2)
+    assert not decide(Instance([forged, *history], [valid])).allowed
+    other = "raw_tushare_dc_daily"
+    job = other + "_update_job"
+    other_instance = Instance([record(job=job)], [event(slice_facts(), step=other)])
+    assert not dc_recovery_decision(
+        other_instance, job_name=job, trade_date=DAY, now=NOW
+    ).allowed
+    assert not decide(
+        Instance([record(status=dg.DagsterRunStatus.CANCELED)], [valid])
+    ).allowed
+
+
+def test_sensor_resume_reuses_key_and_revalidates_its_predecessor(monkeypatch):
+    from orchestrator.defs.sensors import dc_board_sensor
+    from tests.test_dc_board_sensors import (
+        _context,
+        _not_ready_batch,
+        _prepare_index,
+        _window_and_gap,
+    )
+    from tests.test_dc_board_source_freeze import observation
+
+    context = _context(cursor=None)
+    context.instance = Instance([record()], [event(slice_facts())])
+    _prepare_index(monkeypatch, observe=lambda **_: observation(NOW))
+
+    def tick():
+        return dc_board_sensor._source_freeze_result(
+            context,
+            evaluated_at=NOW,
+            sensor_name=JOB + "_sensor",
+            job_name=JOB,
+            partition_set="cn_a_dc_member_trade_days",
+            expected_window=_window_and_gap()[0],
+            gap_status=_window_and_gap()[2],
+            batch_status=_not_ready_batch(),
+            selected_trade_date=DAY,
+        ).run_requests[0]
+
+    first = tick()
+    assert (
+        first.run_key
+        == tick().run_key
+        == f"raw_tushare_dc_member_update:{DAY}:continue-1:1"
+    )
+    config = first.run_config["ops"][ASSET]["config"]
+    assert config["source_proof"]["source_observed_at_second"] == NOW.isoformat()
+    identity = DcBoardRecoveryIdentityConfig.model_validate(config["recovery_identity"])
+    run = continued(1).dagster_run
+    run.run_config = first.run_config
+    run.status = dg.DagsterRunStatus.STARTED
+    execution = NS(run=run, instance=context.instance, partition_key=DAY)
+    validate_dc_running_identity(execution, identity, asset_name=ASSET, now=NOW)
+    context.instance.events = [event(slice_facts(checkpoint_digest="a" * 64))]
+    with pytest.raises(ValueError):
+        validate_dc_running_identity(execution, identity, asset_name=ASSET, now=NOW)
+
+
+def test_manual_resume_is_specific_to_member_and_separate_from_automatic_runs():
+    proof = source_proof(_completion(), _source_result(), ASSET)
+    config = build_raw_dc_board_update_job_run_config(
+        asset_name=ASSET, partition_key=DAY, proof=proof, resume_from_run_id="old"
+    )
+    assert config["ops"][ASSET]["config"]["resume_from_run_id"] == "old"
+    with pytest.raises(ValueError):
+        DcBoardRawRunConfig(
+            source_proof=proof, recovery_identity=identity(), resume_from_run_id="old"
+        )
+    with pytest.raises(ValueError):
+        DcBoardRawRunConfig(
+            source_proof=proof.model_copy(
+                update={"target_asset": "raw_tushare_dc_index"}
+            ),
+            resume_from_run_id="old",
+        )
+
+
+def test_remaining_resume_budget_includes_opening_and_closure():
+    # 379 already charged + 4 opening + 801 pending + 16 reserved = 1,200.
+    assert decide(Instance([record()], [event(slice_facts(request_count=379))])).allowed
+    assert not decide(
+        Instance([record()], [event(slice_facts(request_count=380))])
+    ).allowed

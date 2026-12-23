@@ -70,6 +70,8 @@ DC_INDEX_PAGE_LIMIT = 5_000
 DC_MEMBER_PAGE_LIMIT = 5_000
 DC_DAILY_PAGE_LIMIT = 2_000
 DC_BOARD_AUTO_MAX_ATTEMPTS = 3
+# 2026-12-21: ceil(1102 / 301) segments including the first (LLD §20.3).
+DC_MEMBER_MAX_CONTINUATIONS = 3
 DC_BOARD_AUTO_RETRY_COOLDOWN_SECONDS = (600, 1800)
 DC_BOARD_RECOVERY_POLICY_VERSION = "dc_board_recovery_v1"
 DC_BOARD_RECOVERY_RUN_RECORD_LIMIT = 20
@@ -161,6 +163,12 @@ class DcBoardProdCompletionSnapshot:
             "member_row_count": self.member_row_count,
             "member_code_count": self.member_code_count,
         }
+
+
+def dc_member_resume_fits(requests: int, pending: int, limit: int) -> bool:
+    """At least one page per index type and one daily page before resuming."""
+    opening = len(DC_INDEX_TYPES) + 1
+    return requests + opening + pending + DC_BOARD_SOURCE_OBSERVATION_MAX_REQUESTS <= limit
 
 
 def build_dc_board_prod_completion_snapshot(

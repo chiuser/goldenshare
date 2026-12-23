@@ -1004,3 +1004,7 @@ subject 固定为 `raw_tushare_dc_index_update`、`raw_tushare_dc_member_update`
 ## 股票复权因子日更补齐（2026-12-19）
 
 按[详细设计第 32 节](dagster-stock-adj-factor-history-repair-low-level-design-v1.md#adj-daily-completion-lld)使用 `build_repair_attempt_run_key` 生成 `raw_adj_factor_completion:<交易日>:<尝试次数>`。次数来自同日补数配置，在途不重复，空源后继续。补齐后的 `build_asset_update_run_key` 使用 `silver_adj_factor_update:<交易日>:<Raw 文件 SHA-256>`，普通首次交付仍为原日期键。不得用运行编号或事件编号判重，测试覆盖相同输入、旧失败和重试。
+
+## 东方财富板块成分续采（2026-12-23）
+
+仅 raw_tushare_dc_member_update_job_sensor 的续采使用现有 build_repair_attempt_run_key，subject 沿用原值，repair_scope_id 为交易日，attempt 为自动尝试编号，attempt_scope 标识续采序号。首次及未续采的网络恢复键不变。运行参数显式传入，按[成分低层设计 §20](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-resume-20261223)核验前次失败，不解析键。

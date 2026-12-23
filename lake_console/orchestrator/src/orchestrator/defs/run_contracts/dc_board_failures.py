@@ -34,8 +34,21 @@ class DcBoardFailureFacts:
     budget_reason: str | None = None
     failure_samples: tuple[str, ...] = ()
 
+    checkpoint_digest: str | None = None
+    member_phase: str | None = None
+    completed_in_slice: int = 0
+
     def metadata(self) -> dict[str, object]:
         return {
+            **(
+                {
+                    "checkpoint_digest": self.checkpoint_digest,
+                    "member_phase": self.member_phase,
+                    "completed_in_slice": self.completed_in_slice,
+                }
+                if self.checkpoint_digest
+                else {}
+            ),
             "failure_policy_version": DC_BOARD_RECOVERY_POLICY_VERSION,
             "reason_code": self.reason_code,
             "request_retryable": self.request_retryable,

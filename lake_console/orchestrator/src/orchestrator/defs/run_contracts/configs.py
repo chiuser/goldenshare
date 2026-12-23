@@ -20,6 +20,7 @@ from orchestrator.defs.run_contracts.dc_board import (
     DC_BOARD_RECOVERY_POLICY_VERSION,
     DC_BOARD_REFERENCE_STABILITY_SECONDS,
     DC_DAILY_HISTORY_START_DATE,
+    DC_MEMBER_MAX_CONTINUATIONS,
     DC_QUOTE_COVERAGE_POLICY_VERSION,
 )
 from orchestrator.defs.run_contracts.stk_mins import ProdStkMinsCompletionReference
@@ -69,6 +70,15 @@ class DcBoardRecoveryIdentityConfig(dg.Config):
     policy_version: str
     automatic_attempt: int
     source_failure_run_id: str | None = None
+    continuation: int = 0
+    checkpoint_digest: str | None = None
+
+    @field_validator("continuation", mode="before")
+    @classmethod
+    def strict_continuation(cls, value):
+        if type(value) is not int or not 0 <= value <= DC_MEMBER_MAX_CONTINUATIONS:
+            raise ValueError("invalid member continuation")
+        return value
 
     @field_validator("policy_version", "source_failure_run_id", mode="before")
     @classmethod
@@ -89,8 +99,18 @@ class DcBoardRecoveryIdentityConfig(dg.Config):
         if self.policy_version != DC_BOARD_RECOVERY_POLICY_VERSION:
             raise ValueError("recovery policy version mismatch")
         source = self.source_failure_run_id
-        if self.automatic_attempt == 1:
-            if source is not None:
+        if self.continuation and not self.checkpoint_digest:
+            raise ValueError("continuation requires a checkpoint")
+        if (
+            self.checkpoint_digest is not None
+            and self.checkpoint_digest
+            != _normalize_sha256_hex(
+                self.checkpoint_digest, field_name="checkpoint_digest"
+            )
+        ):
+            raise ValueError("invalid member checkpoint digest")
+        if self.automatic_attempt == 1 and not self.continuation:
+            if source is not None or self.checkpoint_digest is not None:
                 raise ValueError("first attempt cannot reference a failure")
         elif not source or not source.strip() or source != source.strip():
             raise ValueError("recovery must reference a nonempty failure run id")
@@ -100,6 +120,25 @@ class DcBoardRecoveryIdentityConfig(dg.Config):
 class DcBoardRawRunConfig(dg.Config):
     source_proof: DcBoardSourceFreezeConfig
     recovery_identity: DcBoardRecoveryIdentityConfig | None = None
+    resume_from_run_id: str | None = None
+
+    @model_validator(mode="after")
+    def resume_scope(self):
+        if (
+            self.recovery_identity
+            and self.recovery_identity.checkpoint_digest
+            and self.source_proof.target_asset != "raw_tushare_dc_member"
+        ):
+            raise ValueError("only member runs can use checkpoints")
+        if self.resume_from_run_id is not None and (
+            self.recovery_identity is not None
+            or self.source_proof.target_asset != "raw_tushare_dc_member"
+            or not self.resume_from_run_id.strip()
+        ):
+            raise ValueError(
+                "manual resume requires one member run and no automatic identity"
+            )
+        return self
 
 
 class DcIndustryHierarchyConfig(dg.Config):
@@ -512,13 +551,21 @@ def validate_dc_board_source_freeze_config(
 def build_raw_dc_board_update_job_run_config(
     *, asset_name: str, partition_key: str, proof: DcBoardSourceFreezeConfig,
     recovery_identity: DcBoardRecoveryIdentityConfig | None = None,
+    resume_from_run_id: str | None = None,
 ) -> dict[str, object]:
     validate_dc_board_source_freeze_config(proof, partition_key=partition_key, asset_name=asset_name)
     config = DcBoardRawRunConfig.model_validate({
         "source_proof": proof.model_dump(),
+        "resume_from_run_id": resume_from_run_id,
         "recovery_identity": recovery_identity.model_dump() if recovery_identity is not None else None,
     })
-    return {"ops": {asset_name: {"config": config.model_dump()}}}
+    values = config.model_dump()
+    if resume_from_run_id is None:
+        del values["resume_from_run_id"]
+    if recovery_identity is not None and not recovery_identity.checkpoint_digest:
+        del values["recovery_identity"]["continuation"]
+        del values["recovery_identity"]["checkpoint_digest"]
+    return {"ops": {asset_name: {"config": values}}}
 
 
 def build_stock_daily_raw_repair_run_config(

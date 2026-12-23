@@ -589,3 +589,7 @@ key 不含评价日期、时间戳、UUID、源指纹或事件 id；跨日、重
 ## 股票复权因子日更补齐（2026-12-19）
 
 [复权因子方案第 21 节](dagster-adj-factor-asset-design.md#adj-daily-completion)保留普通日更及已有标准文件重建的去重规则。缺失股票单独按交易日和补数次数提交。补齐后按交易日及原始文件内容判重，避免首次失败的日期键阻止标准文件生成。
+
+## 东方财富板块成分续采（2026-12-23）
+
+仅 raw_tushare_dc_member_update_job_sensor 的续采使用现有 build_repair_attempt_run_key，subject 沿用原值，repair_scope_id 为交易日，attempt 为自动尝试编号，attempt_scope 标识续采序号。首次及未续采的网络恢复键不变。运行参数显式传入，按[成分低层设计 §20](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-resume-20261223)核验前次失败，不解析键。
