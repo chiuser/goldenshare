@@ -1,12 +1,14 @@
-"""Request a complete snapshot, then verify only boards without rows."""
+"""Request one trading day from the market or individual boards."""
 
 from contextlib import contextmanager
+from decimal import Decimal
 from time import monotonic, sleep
 
 from orchestrator.defs.io.ths_index import now
 from orchestrator.defs.run_contracts.ths_member import FIELDS, RELEASE_TIME
 from orchestrator.tushare_download.contracts.ths_member import PAGE_SIZE
 from orchestrator.tushare_download.download_api import TushareDownloader
+from orchestrator.tushare_download.download_errors import DownloadErrorCode
 from orchestrator.tushare_download.download_models import (
     DownloadControl,
     DownloadMode,
@@ -18,22 +20,48 @@ from orchestrator.tushare_download.download_models import (
 INTERVAL = 60 / 200
 
 
+class MarketMismatch(ValueError):
+    """Market rows cannot establish the membership of the day."""
+
+
+def retryable(error):
+    return (
+        error.details.retry_exhausted
+        and not error.details.cleanup_errors
+        and error.code
+        in (
+            DownloadErrorCode.TRANSIENT_SOURCE,
+            DownloadErrorCode.RATE_LIMIT,
+            DownloadErrorCode.NO_VALID_RESPONSE,
+        )
+    )
+
+
+def check_weight(v):
+    if v is not None and (
+        type(v) not in (int, Decimal)
+        or abs(v) >= 1000000
+        or Decimal(v) != Decimal(v).quantize(Decimal("0.000001"))
+    ):
+        raise ValueError("同花顺板块成分权重无法无损写入 DECIMAL(12,6)")
+
+
 def require_snapshot_day(day):
     at = now()
-    if at.date().isoformat() != day or at.time() < RELEASE_TIME:
-        raise ValueError(f"{day} 同花顺板块成分只可在当日更新窗口内请求")
+    if day > at.date().isoformat() or (
+        day == at.date().isoformat() and at.time() < RELEASE_TIME
+    ):
+        raise ValueError(f"{day} 同花顺板块成分尚未到采集时间")
     return at.isoformat()
 
 
 def check_response(result):
-    if (
-        not result.termination.all_scopes_complete
-        or not result.observed_field_sets
-        or any(
-            sorted(fields) != sorted(FIELDS) for fields in result.observed_field_sets
-        )
+    if not result.observed_field_sets or any(
+        sorted(fields) != sorted(FIELDS) for fields in result.observed_field_sets
     ):
-        raise ValueError("同花顺板块成分分页不完整或响应字段不符")
+        raise ValueError("同花顺板块成分响应字段不符")
+    if not result.termination.all_scopes_complete:
+        raise MarketMismatch("同花顺板块成分分页不完整")
 
 
 class MemberDownload:
@@ -46,6 +74,7 @@ class MemberDownload:
         self.client = TushareDownloader.load()
         self.last_start = None
         self.stopped = False
+        self.requests = self.retries = 0
 
     def _pace(self):
         if self.last_start is not None:
@@ -76,7 +105,7 @@ class MemberDownload:
                 self._pace()
 
     def _stop(self):
-        return self.stopped or now().date().isoformat() != self.day
+        return self.stopped
 
     @contextmanager
     def _session(self, task):
@@ -90,6 +119,8 @@ class MemberDownload:
                 yield stream
         finally:
             stats = stream.summary
+            self.requests += stats.request_count
+            self.retries += stats.retry_count
             self.log(
                 f"{self.day} 同花顺板块成分 {task.mode.name} 会话结束 "
                 f"请求={stats.request_count} 重试={stats.retry_count} 完成单元={stats.completed_units} 耗时={stats.elapsed_seconds:.3f}秒"
@@ -106,13 +137,20 @@ class MemberDownload:
         return result
 
     def market(self):
-        with self._session(DownloadTask("ths_member", DownloadMode.SNAPSHOT)) as stream:
+        with self._session(
+            DownloadTask("ths_member", DownloadMode.BY_POINT, points=(self.day,))
+        ) as stream:
             return self._next(stream)
 
-    def confirm(self, codes):
+    def boards(self, codes):
         if not codes:
             return
-        task = DownloadTask("ths_member", DownloadMode.BY_OBJECT, objects=tuple(codes))
+        task = DownloadTask(
+            "ths_member",
+            DownloadMode.BY_OBJECT_POINT,
+            objects=tuple(codes),
+            points=(self.day,),
+        )
         with self._session(task) as stream:
             for code in codes:
                 result = self._next(stream)
@@ -120,6 +158,27 @@ class MemberDownload:
                     r.as_mapping()["ts_code"] != code for r in result.records
                 ):
                     raise ValueError(f"{code} 同花顺板块成分单查返回错误板块")
-                if result.records:
-                    raise ValueError(f"{code} 同花顺板块成分全市场无记录但单查有行")
-                yield code, result.statistics
+                if any(
+                    r.as_mapping()["trade_date"] != self.day.replace("-", "")
+                    for r in result.records
+                ):
+                    raise ValueError(f"{code} 同花顺板块成分交易日不符")
+                yield code, result
+
+    def confirm(self, codes):
+        for code, result in self.boards(codes):
+            if result.records:
+                for record in result.records:
+                    row = record.as_mapping()
+                    check_weight(row["weight"])
+                    if (
+                        not isinstance(row["con_code"], str)
+                        or not row["con_code"].strip()
+                    ):
+                        raise ValueError("同花顺板块成分组合键异常")
+                    if row["con_name"] is not None and not isinstance(
+                        row["con_name"], str
+                    ):
+                        raise ValueError("同花顺板块成分字段类型错误 con_name")
+                raise MarketMismatch(f"{code} 同花顺板块成分全市场无记录但单查有行")
+            yield code, result.statistics

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .download_errors import DownloadError
 from .download_errors import DownloadErrorCode as Code
 from .download_models import (
@@ -112,7 +114,10 @@ class PageDownloader:
                     0 < size < policy.effective_limit and policy.short_page_ends
                 )
         if invalid:
-            raise DownloadError(Code.SOURCE_PROTOCOL, details=control.error_location())
+            raise DownloadError(
+                Code.SOURCE_PROTOCOL,
+                details=replace(control.error_location(), cause_type="InvalidPagination"),
+            )
         return terminal
 
     def _accept(self, buffer, page):

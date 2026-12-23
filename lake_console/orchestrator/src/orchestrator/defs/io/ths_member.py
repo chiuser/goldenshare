@@ -2,7 +2,6 @@
 
 import fcntl
 import json
-from decimal import Decimal
 from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
@@ -11,8 +10,11 @@ from orchestrator.defs.checks.daily_audit_coverage import stat_version
 from orchestrator.defs.io.limit_list_d import fingerprint, safe_path, save_record
 from orchestrator.defs.io.ths_index import promote_snapshot
 from orchestrator.defs.io.ths_member_download import (
+    MarketMismatch,
     MemberDownload,
+    check_weight,
     require_snapshot_day,
+    retryable,
 )
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_STAGING_ROOT,
@@ -21,11 +23,15 @@ from orchestrator.defs.paths import (
     silver_ths_member_path,
 )
 from orchestrator.defs.run_contracts.ths_member import FIELDS, RAW_TYPES, SILVER_TYPES
+from orchestrator.tushare_download.contracts.ths_member import THS_MEMBER_CONTRACT
+from orchestrator.tushare_download.download_errors import (
+    DownloadError,
+    DownloadErrorCode,
+)
 
 ORDER = "ts_code,con_code"
 PROJECTION = """ts_code,con_code,con_name,weight,
-    strptime(in_date,'%Y%m%d')::DATE AS in_date,
-    strptime(out_date,'%Y%m%d')::DATE AS out_date,is_new"""
+    strptime(trade_date,'%Y%m%d')::DATE AS trade_date"""
 SCHEMA = ", ".join(f"{k} {kind}" for k, kind in zip(FIELDS, RAW_TYPES, strict=True))
 
 
@@ -56,12 +62,7 @@ def _bind_records(db, records):
         for name, values in columns.items():
             if name == "weight":
                 for v in values:
-                    if v is not None and (
-                        type(v) not in (int, Decimal)
-                        or abs(v) >= 1000000
-                        or Decimal(v) != Decimal(v).quantize(Decimal("0.000001"))
-                    ):
-                        raise ValueError("同花顺板块成分权重无法无损写入 DECIMAL(12,6)")
+                    check_weight(v)
             elif any(v is not None and not isinstance(v, str) for v in values):
                 raise ValueError(f"同花顺板块成分字段类型错误 {name}")
         params = ", ".join(f"unnest(?::{kind}[])" for kind in RAW_TYPES)
@@ -72,13 +73,19 @@ def _bind_records(db, records):
     return db.table("ths_market")
 
 
-def _keys(data, expected_count):
-    size, keys, invalid = data.aggregate("""count(*),count(distinct (ts_code,con_code)),
-        count(*) filter(ts_code is null or con_code is null or trim(ts_code)='' or trim(con_code)='')""").fetchone()
-    if size != expected_count or invalid or keys != size:
-        raise ValueError(
-            f"同花顺板块成分行数或组合键异常 行数={size} 唯一键={keys} 空键={invalid}"
-        )
+def _keys(data, expected_count, day):
+    expected_day = day if str(data.types[-1]) == "DATE" else day.replace("-", "")
+    size, keys, invalid, wrong_day = (
+        data.aggregate(f"""count(*),count(distinct (ts_code,con_code)),
+        count(*) filter(ts_code is null or con_code is null or trim(ts_code)='' or trim(con_code)=''),
+        count(*) filter (trade_date::VARCHAR is distinct from '{expected_day}')""").fetchone()
+    )
+    if wrong_day:
+        raise ValueError(f"同花顺板块成分交易日不符 目标={day} 异常={wrong_day}")
+    if size != expected_count or invalid:
+        raise ValueError(f"同花顺板块成分行数或组合键异常 行数={size} 空键={invalid}")
+    if keys != size:
+        raise MarketMismatch(f"同花顺板块成分组合键重复 行数={size} 唯一键={keys}")
 
 
 def _equal(actual, expected):
@@ -86,20 +93,22 @@ def _equal(actual, expected):
         actual.except_(expected).limit(1).fetchone()
         or expected.except_(actual).limit(1).fetchone()
     ):
-        raise ValueError("同花顺板块成分七列不一致")
+        raise ValueError("同花顺板块成分五列不一致")
 
 
 def _capture(db, day, client, path, list_info):
     start = require_snapshot_day(day)
     result = client.market()
     market = _bind_records(db, result.records)
-    _keys(market, len(result.records))
+    _keys(market, len(result.records), day)
     market.write_parquet(str(path))
     _equal(read(db, path), market)
     db.execute("DROP TABLE ths_market")
     return {
         "as_of_trade_date": day,
         "started_at": start,
+        "contract_version": THS_MEMBER_CONTRACT.version,
+        "collection_method": "market",
         "completed_at": require_snapshot_day(day),
         "list_sha256": list_info["file_sha256"],
         "list_version": list_info["audit_file_version"],
@@ -152,7 +161,7 @@ def validate_file(db, path, info, targets, *, raw=None, expected=None):
     types = RAW_TYPES if raw is None else SILVER_TYPES
     if tuple(data.columns) != FIELDS or tuple(map(str, data.types)) != types:
         raise ValueError("同花顺板块成分字段或类型不符")
-    _keys(data, info["source_rows"])
+    _keys(data, info["source_rows"], info["as_of_trade_date"])
     present = _codes(data)
     empty = set(info["empty_codes"])
     if (
@@ -173,42 +182,136 @@ def validate_file(db, path, info, targets, *, raw=None, expected=None):
     }
 
 
+def _boards(db, folder, info, targets, client, log):
+    day = info["as_of_trade_date"]
+    codes = sorted(targets)
+    pending, files = {}, []
+    info.update(source_rows=0, empty_codes=[])
+    identity = {
+        k: info[k]
+        for k in ("as_of_trade_date", "list_version", "list_sha256", "contract_version")
+    }
+
+    def include(code, path, record):
+        if (
+            record["code"] != code
+            or any(record[k] != v for k, v in identity.items())
+            or fingerprint(path) != record["sha256"]
+        ):
+            raise ValueError(f"{code} 同花顺板块成分单查检查点冲突")
+        if not record["rows"]:
+            info["empty_codes"].append(code)
+        info["source_rows"] += record["rows"]
+        info["request_count"] += record["requests"]
+        info["retry_count"] += record["retries"]
+        info["completed_at"] = max(info["completed_at"], record["completed_at"])
+
+    board_dir = safe_path(folder / "boards")
+    board_dir.mkdir(exist_ok=True)
+    for index, code in enumerate(codes):
+        path = safe_path(board_dir / f"{index}.parquet")
+        receipt = safe_path(path.with_suffix(".json"))
+        files.append(str(path))
+        if receipt.exists():
+            include(code, path, json.loads(receipt.read_text()))
+        else:
+            pending[code] = path
+
+    log(
+        f"{day} 同花顺板块成分 逐板块采集 已完成={len(codes) - len(pending)} 待采={len(pending)}"
+    )
+    for code, result in client.boards(pending):
+        path = pending[code]
+        data = _bind_records(db, result.records)
+        _keys(data, len(result.records), day)
+        data.write_parquet(str(path))
+        _equal(read(db, path), data)
+        record = {
+            **identity,
+            "code": code,
+            "rows": len(result.records),
+            "sha256": fingerprint(path),
+            "completed_at": require_snapshot_day(day),
+            "requests": result.statistics.request_count,
+            "retries": result.statistics.retry_count,
+        }
+        save_record(path.with_suffix(".json"), record)
+        include(code, path, record)
+
+    data = db.read_parquet(files, hive_partitioning=False)
+    _keys(data, info["source_rows"], day)
+    info["empty_codes"].sort()
+    return data, info
+
+
 def prepare_raw(db, folder, day, targets, list_info, cancelled, log):
     path = folder / "market.parquet"
     receipt = folder / "collection.json"
-    client = None
+    client = MemberDownload(day, cancelled, log)
+    info = None
     if receipt.exists():
         info = json.loads(receipt.read_text())
         verify_list(info, list_info)
         if (
             info["as_of_trade_date"] != day
-            or fingerprint(path) != info["market_sha256"]
+            or info.get("contract_version") != THS_MEMBER_CONTRACT.version
         ):
             raise ValueError("同花顺板块成分暂存源版本冲突")
-    else:
-        require_snapshot_day(day)
-        client = MemberDownload(day, cancelled, log)
-        info = _capture(db, day, client, path, list_info)
-        save_record(receipt, info)
-    data, counts = _selected(db, path)
-    if sum(counts.values()) != info["market_rows"]:
-        raise ValueError("同花顺板块成分市场归属计数不符")
-    info.update(counts)
-    present = _codes(data)
-    remaining = sorted(targets - present - set(info["empty_codes"]))
-    log(
-        f"{day} 同花顺板块成分 全市场={info['market_rows']} 保留={info['source_rows']} 有行={len(present)} 待单查={len(remaining)}"
-    )
-    if remaining:
-        require_snapshot_day(day)
-        client = client or MemberDownload(day, cancelled, log)
+        if info["collection_method"] == "boards":
+            return _boards(db, folder, info, targets, client, log)
+        if fingerprint(path) != info["market_sha256"]:
+            raise ValueError("同花顺板块成分暂存源版本冲突")
+    previous_requests = info["request_count"] if info else 0
+    previous_retries = info["retry_count"] if info else 0
+    start = info["started_at"] if info else require_snapshot_day(day)
+    try:
+        if info is None:
+            info = _capture(db, day, client, path, list_info)
+            save_record(receipt, info)
+        data, counts = _selected(db, path)
+        if sum(counts.values()) != info["market_rows"]:
+            raise ValueError("同花顺板块成分市场归属计数不符")
+        info.update(counts)
+        present = _codes(data)
+        remaining = sorted(targets - present - set(info["empty_codes"]))
+        log(
+            f"{day} 同花顺板块成分 全市场={info['market_rows']} 保留={info['source_rows']} 有行={len(present)} 待单查={len(remaining)}"
+        )
         for code, stats in client.confirm(remaining):
             info["empty_codes"].append(code)
             info["request_count"] += stats.request_count
             info["retry_count"] += stats.retry_count
             info["completed_at"] = require_snapshot_day(day)
             save_record(receipt, info)
-    return data, info
+        return data, info
+    except (MarketMismatch, DownloadError) as error:
+        if isinstance(error, DownloadError) and not (
+            retryable(error)
+            or (
+                error.code == DownloadErrorCode.SOURCE_PROTOCOL
+                and error.details.cause_type == "InvalidPagination"
+                and not error.details.cleanup_errors
+            )
+        ):
+            raise
+        reason = str(error)
+
+    # Persist the switch before starting the first board. Never mix both sources.
+    info = {
+        "as_of_trade_date": day,
+        "started_at": start,
+        "completed_at": require_snapshot_day(day),
+        "collection_method": "boards",
+        "contract_version": THS_MEMBER_CONTRACT.version,
+        "list_sha256": list_info["file_sha256"],
+        "list_version": list_info["audit_file_version"],
+        "request_count": previous_requests + client.requests,
+        "retry_count": previous_retries + client.retries,
+        "market_failure": reason,
+    }
+    save_record(receipt, info)
+    log(f"{day} 同花顺板块成分 放弃全市场改为按日逐板块采集 原因={reason}")
+    return _boards(db, folder, info, targets, client, log)
 
 
 def publish(db, root, operation, day, list_info, *, raw_info, cancelled, log):
@@ -241,6 +344,8 @@ def publish(db, root, operation, day, list_info, *, raw_info, cancelled, log):
                     k: raw_info[k]
                     for k in (
                         "as_of_trade_date",
+                        "contract_version",
+                        "collection_method",
                         "started_at",
                         "completed_at",
                         "source_rows",

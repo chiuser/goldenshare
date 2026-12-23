@@ -8,5 +8,5 @@ from orchestrator.defs.assets.ths_member import (
 raw_ths_member_update_job = dg.define_asset_job(
     "raw_ths_member_update_job",
     selection=dg.AssetSelection.assets(raw_tushare_ths_member, silver_ths_member),
-    description="采集当日同花顺板块成分，交付A 股全部板块的 Raw、Silver 和两层检查。",
+    description="按交易日采集同花顺板块成分，交付 A 股全部板块的 Raw、Silver 和两层检查。",
 )

@@ -1,4 +1,4 @@
-"""All-market board membership and individual board verification."""
+"""Trade-date scoped board membership and individual board verification."""
 
 from orchestrator.tushare_download.download_models import DownloadMode
 from orchestrator.tushare_download.source_contract import (
@@ -8,6 +8,7 @@ from orchestrator.tushare_download.source_contract import (
     SourceDatasetContract,
     SourceField,
     SourceKind,
+    TimeRule,
 )
 
 THS_MEMBER_SOURCE_DOC = "https://tushare.pro/document/2?doc_id=261"
@@ -16,7 +17,7 @@ THS_MEMBER_CONTRACT = SourceDatasetContract(
     contract_name="ths_member",
     dataset_id="ths_member",
     source_api_name="ths_member",
-    version="1",
+    version="2",
     fields=(
         SourceField(
             "ts_code", SourceKind.STRING, description="板块代码", nullable=False
@@ -26,15 +27,23 @@ THS_MEMBER_CONTRACT = SourceDatasetContract(
         ),
         SourceField("con_name", SourceKind.STRING, description="成分名称"),
         SourceField("weight", SourceKind.NUMBER, description="权重"),
-        SourceField("in_date", SourceKind.STRING, "YYYYMMDD", "纳入日"),
-        SourceField("out_date", SourceKind.STRING, "YYYYMMDD", "剔除日"),
-        SourceField("is_new", SourceKind.STRING, description="是否最新"),
+        SourceField(
+            "trade_date", SourceKind.STRING, "YYYYMMDD", "交易日", nullable=False
+        ),
     ),
-    parameters=(ParameterRule("ts_code", SourceKind.STRING),),
+    parameters=(
+        ParameterRule("ts_code", SourceKind.STRING),
+        ParameterRule("trade_date", SourceKind.STRING),
+    ),
     modes=(
-        ModeRule(DownloadMode.SNAPSHOT),
-        ModeRule(DownloadMode.BY_OBJECT, object_param="ts_code"),
+        ModeRule(DownloadMode.BY_POINT, point_param="trade_date"),
+        ModeRule(
+            DownloadMode.BY_OBJECT_POINT,
+            object_param="ts_code",
+            point_param="trade_date",
+        ),
     ),
+    time_rules=(TimeRule("day", "1", "YYYY-MM-DD", "YYYYMMDD", "trade_date"),),
     pagination=PaginationRule(
         strategy=2,
         effective_limit=PAGE_SIZE,

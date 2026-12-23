@@ -26,6 +26,15 @@ from orchestrator.defs.run_contracts.dc_board import (
 from orchestrator.defs.run_contracts.stk_mins import ProdStkMinsCompletionReference
 
 
+class ThsMemberRawConfig(dg.Config):
+    resume_run_id: str | None = None
+
+
+def build_ths_member_resume_config(previous_run_id: str) -> dict:
+    config = ThsMemberRawConfig(resume_run_id=previous_run_id)
+    return {"ops": {"raw_tushare_ths_member": {"config": config.model_dump()}}}
+
+
 class DailyBasicRawConfig(dg.Config):
     write_mode: Literal["write_new", "replace"] = "write_new"
 

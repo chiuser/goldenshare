@@ -593,3 +593,7 @@ key 不含评价日期、时间戳、UUID、源指纹或事件 id；跨日、重
 ## 东方财富板块成分续采（2026-12-23）
 
 仅 raw_tushare_dc_member_update_job_sensor 的续采使用现有 build_repair_attempt_run_key，subject 沿用原值，repair_scope_id 为交易日，attempt 为自动尝试编号，attempt_scope 标识续采序号。首次及未续采的网络恢复键不变。运行参数显式传入，按[成分低层设计 §20](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-resume-20261223)核验前次失败，不解析键。
+
+### 同花顺板块成分按日恢复（2026-12-24）
+
+按[成分方案](dagster-ths-member-onboarding-plan-v1.md)保留首次交易日键。相同分区、相同自动尝试只提交一次。仅凭失败事件确认可恢复，手动历史补采独立执行。

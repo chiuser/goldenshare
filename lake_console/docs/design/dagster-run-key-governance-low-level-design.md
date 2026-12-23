@@ -1008,3 +1008,7 @@ subject 固定为 `raw_tushare_dc_index_update`、`raw_tushare_dc_member_update`
 ## 东方财富板块成分续采（2026-12-23）
 
 仅 raw_tushare_dc_member_update_job_sensor 的续采使用现有 build_repair_attempt_run_key，subject 沿用原值，repair_scope_id 为交易日，attempt 为自动尝试编号，attempt_scope 标识续采序号。首次及未续采的网络恢复键不变。运行参数显式传入，按[成分低层设计 §20](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-resume-20261223)核验前次失败，不解析键。
+
+### 同花顺板块成分按日恢复（2026-12-24）
+
+raw_ths_member_update_job_sensor 用原 build_asset_update_run_key 发起首次采集。build_repair_attempt_run_key 的 subject 为 raw_ths_member，repair_scope_id 为交易日，attempt 为本次自动尝试序号。Raw 配置传入前序运行编号，工作进程重新核对该分区的原生失败记录、首次编号和序号。禁止从运行键反推身份。范围、开销、冷却和测试见[成分详细设计](dagster-ths-member-onboarding-low-level-design-v1.md)。

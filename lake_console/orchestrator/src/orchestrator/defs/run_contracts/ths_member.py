@@ -1,4 +1,4 @@
-"""Same-day collection and file contracts for 同花顺板块成分."""
+"""Trade-date collection and file contracts for 同花顺板块成分."""
 
 from datetime import date, time
 from zoneinfo import ZoneInfo
@@ -6,16 +6,8 @@ from zoneinfo import ZoneInfo
 from orchestrator.tushare_download.contracts.ths_member import THS_MEMBER_CONTRACT
 
 FIELDS = THS_MEMBER_CONTRACT.field_names
-RAW_TYPES = (
-    "VARCHAR",
-    "VARCHAR",
-    "VARCHAR",
-    "DECIMAL(12,6)",
-    "VARCHAR",
-    "VARCHAR",
-    "VARCHAR",
-)
-SILVER_TYPES = (*RAW_TYPES[:4], "DATE", "DATE", "VARCHAR")
+RAW_TYPES = ("VARCHAR", "VARCHAR", "VARCHAR", "DECIMAL(12,6)", "VARCHAR")
+SILVER_TYPES = (*RAW_TYPES[:4], "DATE")
 RAW_ASSET = "raw_tushare_ths_member"
 SILVER_ASSET = "silver_ths_member"
 RAW_CHECK = f"{RAW_ASSET}_partition_contract_check"

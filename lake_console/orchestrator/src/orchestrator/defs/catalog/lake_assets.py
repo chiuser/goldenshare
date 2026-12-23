@@ -3062,8 +3062,8 @@ LAKE_ASSET_CATALOG = (
         source_api="ths_member", source_doc=THS_MEMBER_SOURCE_DOC,
         blocking_check_names=(ths_member.RAW_CHECK,), batch_grain="snapshot_date",
         bootstrap_sources=(IngestionSource.TUSHARE_API,),
-        source_request_policy="All-market snapshot via 6000-row pages and object checks for absent A-share boards",
-        performance_notes="全市场分页，仅补查当日 A 股无行板块，按当日列表选取。",
+        source_request_policy="Trade-date market pages of 6000 rows with absent-board checks or a complete per-board download",
+        performance_notes="按交易日分页，单查无行板块。市场分页异常时按同日 A 股板块列表逐板块采集。",
     ),
     _derived_entry(
         asset_key=ths_member.SILVER_ASSET, dataset_id="ths_member", layer=AssetLayer.SILVER,
@@ -3074,7 +3074,7 @@ LAKE_ASSET_CATALOG = (
         blocking_check_names=(ths_member.SILVER_CHECK,), batch_grain="snapshot_date",
         write_policy=WritePolicy.PARTITION_FILE_ATOMIC_REPLACE,
         bootstrap_sources=(IngestionSource.DERIVED_FROM_ASSETS,),
-        notes="从同日 Raw 转换纳入日、剔除日并按组合键核对。",
+        notes="从同日 Raw 转换源交易日并按板块和证券组合键核对全部五列。",
     ),
     _entry(
         asset_key=limit_list_d.RAW_ASSET, dataset_id="limit_list_d", layer=AssetLayer.RAW,

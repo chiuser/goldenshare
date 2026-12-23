@@ -69,7 +69,7 @@ def _check(context, lake_root, duckdb, *, silver):
                 **counts,
                 "request_count": source["request_count"],
                 "audit_coverage": {
-                    "rule_version": "ths_member_snapshot_v1",
+                    "rule_version": "ths_member_trade_date_v2",
                     "file_version": info["audit_file_version"],
                     "inputs": inputs,
                     "status": "complete",

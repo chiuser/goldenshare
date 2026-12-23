@@ -64,10 +64,10 @@ from tests.test_ths_index import AT, DATE, DAY, isolated_definitions, scripted
 
 member_lake = index_support.lake
 
-# Tushare docs 259/261, 2026-12-12 real sample includes nulls and 700320.TI
-# returned no rows despite a positive displayed count. Dates, weight and codes
-# below deliberately exercise synthetic boundaries absent from today's feed.
-FIELDS = ("ts_code", "con_code", "con_name", "weight", "in_date", "out_date", "is_new")
+# Doc 261 and 20261221 five-column response. DATE here is the isolated
+# calendar fixture, the non-null decimal tests the contract precision.
+FIELDS = ("ts_code", "con_code", "con_name", "weight", "trade_date")
+TRADE = "20261211"
 BOARDS = [
     ("A.TI", "甲", None, "A", "20261211", "N"),
     ("B.TI", "乙", 9, "A", None, "I"),
@@ -76,8 +76,8 @@ BOARDS = [
     ("H.TI", "港", 1, "HK", None, "N"),
     ("U.TI", None, None, None, None, None),
 ]
-FIRST = ("A.TI", "920113.BJ", "邦泽创科", None, None, None, "Y")
-SECOND = ("B.TI", "920113.BJ", "旧名", Decimal("0.123456"), "20200102", "20261210", "N")
+FIRST = ("A.TI", "920113.BJ", "邦泽创科", None, TRADE)
+SECOND = ("B.TI", "920113.BJ", "旧名", Decimal("0.123456"), TRADE)
 MARKET = [
     FIRST,
     SECOND,
@@ -106,7 +106,10 @@ def client(monkeypatch, answer):
 def reply(req, _):
     if req.api_name == "ths_index":
         return BOARDS
-    return [] if "ts_code" in dict(req.params) else MARKET
+    args = dict(req.params)
+    return (
+        [] if "ts_code" in args else [(*row[:4], args["trade_date"]) for row in MARKET]
+    )
 
 
 def board_version(db, root, boards=BOARDS):
@@ -146,7 +149,7 @@ def test_cost_full_page_empty_tail_cross_session_retry(monkeypatch):
         ):
             return AttemptFailure(DownloadErrorCode.RATE_LIMIT)
         if args.get("offset") == 0 and "ts_code" not in args:
-            return [("A.TI", str(i), None, None, None, None, "Y") for i in range(6000)]
+            return [("A.TI", str(i), None, None, TRADE) for i in range(6000)]
         return []
 
     calls, clock = client(monkeypatch, respond)
@@ -155,12 +158,12 @@ def test_cost_full_page_empty_tail_cross_session_retry(monkeypatch):
     assert [key for key, _ in worker.confirm(EMPTY)] == EMPTY
     assert all(r.fields == FIELDS and r.api_name == "ths_member" for r in calls)
     assert [dict(r.params) for r in calls] == [
-        {"limit": 6000, "offset": 0},
-        {"limit": 6000, "offset": 6000},
-        {"limit": 6000, "offset": 6000},
-        {"ts_code": "700320.TI", "limit": 6000, "offset": 0},
-        {"ts_code": "Z.TI", "limit": 6000, "offset": 0},
-        {"ts_code": "Z.TI", "limit": 6000, "offset": 0},
+        {"trade_date": TRADE, "limit": 6000, "offset": 0},
+        {"trade_date": TRADE, "limit": 6000, "offset": 6000},
+        {"trade_date": TRADE, "limit": 6000, "offset": 6000},
+        {"ts_code": "700320.TI", "trade_date": TRADE, "limit": 6000, "offset": 0},
+        {"ts_code": "Z.TI", "trade_date": TRADE, "limit": 6000, "offset": 0},
+        {"ts_code": "Z.TI", "trade_date": TRADE, "limit": 6000, "offset": 0},
     ]
     assert times == pytest.approx([0, 0.3, 1.3, 1.6, 1.9, 2.9])
 
@@ -168,7 +171,7 @@ def test_cost_full_page_empty_tail_cross_session_retry(monkeypatch):
 def test_forbidden_dates_filters_and_cancel(monkeypatch):
     calls, _ = client(monkeypatch, reply)
     for task in [
-        DownloadTask("ths_member", DownloadMode.BY_POINT, points=(DAY,)),
+        DownloadTask("ths_member", DownloadMode.SNAPSHOT),
         DownloadTask("ths_member", DownloadMode.SNAPSHOT, filters={"ts_code": "A.TI"}),
     ]:
         with (
@@ -186,48 +189,74 @@ def test_forbidden_dates_filters_and_cancel(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize(
-    "single,reason", [("700320.TI", "单查有行"), ("H.TI", "错误板块")]
-)
-def test_missing_board_requires_successful_empty_only(
-    member_lake, monkeypatch, single, reason
-):
+def individual(req):
+    return [r for r in (FIRST, SECOND) if r[0] == dict(req.params)["ts_code"]]
+
+
+def test_single_wrong_board(member_lake, monkeypatch):
     calls, _ = client(
-        monkeypatch,
-        lambda req, n: (
-            [(single, *FIRST[1:])] if "ts_code" in dict(req.params) else MARKET
-        ),
+        monkeypatch, lambda req, n: [FIRST] if "ts_code" in dict(req.params) else MARKET
     )
-    with DuckDBResource().connect() as db, pytest.raises(ValueError, match=reason):
+    with DuckDBResource().connect() as db, pytest.raises(ValueError, match="错误板块"):
         publish(db, member_lake, board_version(db, member_lake))
     assert len(calls) == 2 and not raw_ths_member_path(member_lake, DAY).exists()
+
+
+def test_market_missing_board_discards_batch(member_lake, monkeypatch):
+    calls, _ = client(
+        monkeypatch,
+        lambda req, n: individual(req) if "ts_code" in dict(req.params) else [SECOND],
+    )
+    with DuckDBResource().connect() as db:
+        path, proof = publish(
+            db, member_lake, board_version(db, member_lake, BOARDS[:2])
+        )
+        assert io.read(db, path).fetchall() == [FIRST, SECOND]
+        assert proof["collection_method"] == "boards"
+        assert [dict(c.params).get("ts_code") for c in calls] == [
+            None,
+            "A.TI",
+            "A.TI",
+            "B.TI",
+        ]
 
 
 def test_sixth_page_equal_size_duplicate_outside_target(member_lake, monkeypatch):
     # Page six repeats one excluded board key instead of a distinct member.
     def respond(req, _):
+        if "ts_code" in dict(req.params):
+            return individual(req)
         offset = dict(req.params)["offset"]
         page = [
-            ("H.TI", str(i), None, None, None, None, "Y")
+            ("H.TI", str(i), None, None, TRADE)
             for i in range(offset, min(offset + 6000, 36000))
         ]
         if offset == 30000:
-            page[-1] = ("H.TI", "0", None, None, None, None, "Y")
+            page[-1] = ("H.TI", "0", None, None, TRADE)
         return page
 
     calls, _ = client(monkeypatch, respond)
-    with DuckDBResource().connect() as db, pytest.raises(ValueError, match="组合键"):
-        publish(db, member_lake, board_version(db, member_lake))
-    assert [dict(r.params)["offset"] for r in calls] == list(range(0, 36001, 6000))
-    assert not raw_ths_member_path(member_lake, DAY).exists()
+    with DuckDBResource().connect() as db:
+        path, proof = publish(db, member_lake, board_version(db, member_lake))
+        assert io.read(db, path).fetchall() == [FIRST, SECOND]
+        assert proof["empty_codes"] == EMPTY
+    assert [dict(r.params)["offset"] for r in calls[:7]] == list(range(0, 36001, 6000))
+    assert [dict(r.params)["ts_code"] for r in calls[7:]] == [
+        "700320.TI",
+        "A.TI",
+        "B.TI",
+        "Z.TI",
+    ]
 
 
 @pytest.mark.parametrize(
     "bad,reason",
     [
-        (("A.TI", "", None, None, None, None, "Y"), "组合键"),
-        (("A.TI", "000001.SZ", None, Decimal("1.2345678"), None, None, "Y"), "无损"),
-        (("A.TI", "000001.SZ", None, 1000000, None, None, "Y"), "无损"),
+        (("A.TI", "", None, None, TRADE), "组合键"),
+        (("A.TI", "000001.SZ", None, Decimal("1.2345678"), TRADE), "无损"),
+        (("A.TI", "000001.SZ", None, 1000000, TRADE), "无损"),
+        ((*FIRST[:4], "20261210"), "交易日"),
+        ((*FIRST[:4], None), "交易日"),
         (SourcePage(FIELDS[:3], (SourceRecord(FIELDS[:3], FIRST[:3], 0),)), "字段"),
     ],
 )
@@ -250,11 +279,8 @@ def test_resume_empty_confirmations_and_rename(member_lake, monkeypatch):
         with pytest.raises(DownloadError):
             publish(db, member_lake, info)
         assert len(calls) == 3 and not raw_ths_member_path(member_lake, DAY).exists()
-        monkeypatch.setattr(download, "now", lambda: AT + timedelta(days=1))
-        with pytest.raises(ValueError, match="当日"):
-            publish(db, member_lake, info)
-        assert len(calls) == 3
         calls, _ = client(monkeypatch, reply)
+        monkeypatch.setattr(download, "now", lambda: AT + timedelta(days=1))
         original = ths_index.replace_file
 
         def after_replace(candidate, target):
@@ -282,7 +308,7 @@ def test_resume_empty_confirmations_and_rename(member_lake, monkeypatch):
 def test_cover_all_without_extra_queries_and_exact_value_comparison(
     member_lake, monkeypatch
 ):
-    rows = [FIRST, SECOND, ("A.TI", "000001.SZ", "新增", 0, None, None, None)]
+    rows = [FIRST, SECOND, ("A.TI", "000001.SZ", "新增", 0, TRADE)]
     calls, _ = client(monkeypatch, lambda *_: rows)
     with DuckDBResource().connect() as db:
         info = board_version(db, member_lake, BOARDS[:2])
@@ -291,9 +317,9 @@ def test_cover_all_without_extra_queries_and_exact_value_comparison(
         silver, _ = publish(db, member_lake, info, proof)
         bad = member_lake.parent / "bad.parquet"
         io.read(db, silver).project(
-            "ts_code,con_code,'错' as con_name,weight,in_date,out_date,is_new"
+            "ts_code,con_code,'错' as con_name,weight,trade_date"
         ).write_parquet(str(bad))
-        with pytest.raises(ValueError, match="七列"):
+        with pytest.raises(ValueError, match="五列"):
             io.validate_file(db, bad, proof, {"A.TI", "B.TI"}, raw=raw)
         with pytest.raises(ValueError, match="空板块"):
             io.validate_file(db, raw, proof, {"A.TI", "B.TI", "Z.TI"})
@@ -491,8 +517,8 @@ def test_same_day_dependency_delivery_and_daily_audit(
             assert tuple(raw.columns) == tuple(silver.columns) == FIELDS
             assert raw.order("ts_code").fetchall() == [FIRST, SECOND]
             assert silver.order("ts_code").fetchall() == [
-                FIRST,
-                (*SECOND[:4], date(2020, 1, 2), date(2026, 12, 10), "N"),
+                (*FIRST[:4], DATE),
+                (*SECOND[:4], DATE),
             ]
         at = max(datetime.now(contract.SHANGHAI), AT) + timedelta(days=1)
         changes = find_audit_changes(
@@ -611,7 +637,7 @@ def test_independent_board_comparison_is_needed_for_unique_but_incomplete_input(
     independent = [
         FIRST,
         SECOND,
-        ("A.TI", "000001.SZ", "另一成员", None, None, None, "Y"),
+        ("A.TI", "000001.SZ", "另一成员", None, TRADE),
     ]
     calls, _ = client(monkeypatch, lambda *_: [SECOND, FIRST])
     with DuckDBResource().connect() as db:
@@ -619,3 +645,200 @@ def test_independent_board_comparison_is_needed_for_unique_but_incomplete_input(
         raw, proof = publish(db, member_lake, info)
         assert proof["nonempty_boards"] == 2 and len(calls) == 1
         assert set(independent) - set(io.read(db, raw).fetchall()) == {independent[2]}
+
+
+@pytest.mark.parametrize(
+    "market",
+    [
+        SourcePage(FIELDS, (), next_offset=1),
+        AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE),
+    ],
+)
+def test_switch_persists_completed_boards_including_empty(
+    member_lake, monkeypatch, market
+):
+    def interrupt(req, n):
+        code = dict(req.params).get("ts_code")
+        if not code:
+            return market
+        if code == "B.TI":
+            return AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+        return individual(req)
+
+    calls, _ = client(monkeypatch, interrupt)
+    with DuckDBResource().connect() as db:
+        upstream = board_version(db, member_lake)
+        with pytest.raises(DownloadError) as error:
+            publish(db, member_lake, upstream)
+        assert download.retryable(error.value)
+        assert [dict(r.params).get("ts_code") for r in calls][-6:] == [
+            "700320.TI",
+            "A.TI",
+            *(["B.TI"] * 4),
+        ]
+        assert not raw_ths_member_path(member_lake, DAY).exists()
+        calls, _ = client(monkeypatch, lambda req, n: individual(req))
+        monkeypatch.setattr(download, "now", lambda: AT + timedelta(days=1))
+        with pytest.raises(ValueError, match="列表版本"):
+            publish(db, member_lake, {**upstream, "file_sha256": "new"})
+        with pytest.raises(InterruptedError):
+            publish(db, member_lake, upstream, cancelled=lambda: True)
+        path, proof = publish(db, member_lake, upstream)
+        assert [dict(c.params)["ts_code"] for c in calls] == ["B.TI", "Z.TI"]
+        assert proof["empty_codes"] == EMPTY
+        assert io.read(db, path).fetchall() == [FIRST, SECOND]
+        publish(db, member_lake, upstream, proof)
+
+
+@pytest.mark.parametrize(
+    "bad,reason",
+    [
+        ([FIRST, FIRST], "组合键"),
+        ([(*FIRST[:4], "20261212")], "交易日"),
+        ([(*FIRST[:3], Decimal("0.0000001"), TRADE)], "无损"),
+    ],
+)
+def test_per_board_invalid_response_is_fatal(member_lake, monkeypatch, bad, reason):
+    calls, _ = client(
+        monkeypatch,
+        lambda req, n: bad if "ts_code" in dict(req.params) else [FIRST, FIRST],
+    )
+    with DuckDBResource().connect() as db, pytest.raises(ValueError, match=reason):
+        publish(db, member_lake, board_version(db, member_lake, BOARDS[:2]))
+    assert len(calls) == 2
+    assert not raw_ths_member_path(member_lake, DAY).exists()
+
+
+def test_automatic_retry_from_native_failure(member_lake, monkeypatch, tmp_path):
+    from dagster._core.storage.tags import RUN_KEY_TAG, SENSOR_NAME_TAG
+
+    from orchestrator.defs.asset_guards import ths_member_recovery as guard
+    from orchestrator.defs.assets import ths_member as assets
+
+    def answer(req, n):
+        if req.api_name == "ths_index":
+            return BOARDS
+        code = dict(req.params).get("ts_code")
+        if code in (None, "B.TI"):
+            return AttemptFailure(DownloadErrorCode.TRANSIENT_SOURCE)
+        return individual(req)
+
+    calls, _ = client(monkeypatch, answer)
+    monkeypatch.setattr(listing, "FIRST_DAY", DATE)
+    monkeypatch.setattr(contract, "FIRST_DAY", DATE)
+    defs = definitions(member_lake)
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as inst:
+        ctx = SimpleNamespace(
+            instance=inst, resources=SimpleNamespace(**defs.resources)
+        )
+        for partition in (cn_a_ths_index_trade_days, cn_a_ths_member_trade_days):
+            inst.add_dynamic_partitions(partition.name, [DAY])
+        defs.resolve_job_def("raw_ths_index_update_job").execute_in_process(
+            instance=inst, partition_key=DAY
+        )
+        job = defs.resolve_job_def(guard.JOB)
+        request = evaluate_ths_member(ctx, AT).run_requests[0]
+        for attempt in (1, 2, 3):
+            assert request.run_key == f"raw_ths_member:{DAY}" + (
+                "" if attempt == 1 else f":{attempt}"
+            )
+            result = job.execute_in_process(
+                instance=inst,
+                partition_key=DAY,
+                tags={
+                    RUN_KEY_TAG: request.run_key,
+                    SENSOR_NAME_TAG: guard.JOB + "_sensor",
+                },
+                run_config=request.run_config,
+                raise_on_error=False,
+            )
+            assert not result.success
+            last = inst.get_run_record_by_id(result.run_id)
+            assert last.dagster_run.status == dg.DagsterRunStatus.FAILURE
+            if attempt > 1:
+                assert [dict(c.params).get("ts_code") for c in calls] == ["B.TI"] * 4
+            calls.clear()
+            delay = 600 if attempt == 1 else 1800
+            before = last.end_time + delay - 1
+            # Use the isolated calendar day even when the test runs on a later date.
+            clock = AT + timedelta(days=1)
+            monkeypatch.setattr(assets, "time", lambda before=before: before + 1)
+            history = inst.get_run_records(
+                filters=dg.RunsFilter(job_name=guard.JOB), limit=3
+            )
+            assert not guard.recoverable(inst, DAY, history, before)
+            assert guard.recoverable(inst, DAY, history, before + 1) == (attempt < 3)
+
+            class Tick(datetime):
+                def timestamp(self, before=before):
+                    return before + 1
+
+            tick = evaluate_ths_member(
+                ctx, Tick.fromtimestamp(clock.timestamp(), tz=clock.tzinfo)
+            )
+            if attempt == 3:
+                assert not tick.run_requests
+            else:
+                assert tick.run_requests, tick.skip_reason
+                request = tick.run_requests[0]
+                assert request.partition_key == DAY
+                assert (
+                    request.run_config["ops"][contract.RAW_ASSET]["config"][
+                        "resume_run_id"
+                    ]
+                    == result.run_id
+                )
+
+
+def test_window_and_permission_errors_never_start_a_new_mode(member_lake, monkeypatch):
+    calls, _ = client(
+        monkeypatch,
+        lambda req, n: AttemptFailure(DownloadErrorCode.PERMISSION_OR_PARAMETER),
+    )
+    with DuckDBResource().connect() as db:
+        info = board_version(db, member_lake)
+        for at in (AT - timedelta(days=1), AT.replace(hour=9, minute=9)):
+            monkeypatch.setattr(download, "now", lambda at=at: at)
+            with pytest.raises(ValueError, match="未到采集时间"):
+                publish(db, member_lake, info)
+        assert not calls
+        monkeypatch.setattr(download, "now", lambda: AT.replace(hour=9, minute=10))
+        with pytest.raises(DownloadError) as error:
+            publish(db, member_lake, info)
+        assert len(calls) == 1 and not download.retryable(error.value)
+
+
+def test_exclude_inflight_manual_and_cancelled_runs():
+    from dagster._core.storage.tags import (
+        PARTITION_NAME_TAG,
+        RUN_KEY_TAG,
+        SENSOR_NAME_TAG,
+    )
+
+    from orchestrator.defs.asset_guards import ths_member_recovery as guard
+
+    tags = {
+        PARTITION_NAME_TAG: DAY,
+        RUN_KEY_TAG: f"raw_ths_member:{DAY}",
+        SENSOR_NAME_TAG: guard.JOB + "_sensor",
+    }
+    run = SimpleNamespace(
+        run_id="first",
+        job_name=guard.JOB,
+        tags=tags,
+        run_config={},
+        parent_run_id=None,
+        root_run_id=None,
+        status=dg.DagsterRunStatus.CANCELED,
+    )
+    history = [SimpleNamespace(dagster_run=run, end_time=100)]
+    assert not guard.recoverable(None, DAY, history, 700)
+    run.status = dg.DagsterRunStatus.FAILURE
+    run.tags = {}
+    assert not guard.recoverable(None, DAY, history, 700)
+    run.tags = tags
+    assert not guard.recoverable(None, "2026-12-14", history, 700)
+    instance = SimpleNamespace(get_run_records=lambda **kw: history)
+    assert not evaluate_ths_member(SimpleNamespace(instance=instance), AT).run_requests
