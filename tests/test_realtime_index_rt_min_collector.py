@@ -357,7 +357,9 @@ def test_real_thread_stop_shared_with_daily_and_bad_universe_isolated(monkeypatc
     active = Event()
     daily = Event()
     store = InMemoryRealtimeStateStore()
-    cfg = make_realtime_runtime_config(index_min=OPTIONS, index=ENABLED)
+    from src.app.dependencies.realtime import index_minute_universe
+    cfg = make_realtime_runtime_config(index_min=OPTIONS | {"universe_version": index_minute_universe()[0]},
+                                       index=ENABLED)
 
     def day_run(self, *args):
         daily.set()

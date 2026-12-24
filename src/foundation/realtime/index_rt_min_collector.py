@@ -19,7 +19,8 @@ from src.foundation.realtime.index_rt_min import (
     CLOSE, LUNCH, OPEN, STEP, fetch_minutes, lag_seconds, merge_series, missing_times, select_minutes,
     session_at, settlement_end,
 )
-from src.foundation.realtime.index_rt_min_base import needs_base, read_bases
+from src.foundation.realtime.index_rt_min_base import DAYS, needs_base, previous_dates, read_bases
+from src.foundation.realtime.index_rt_min_store import confirmed_record
 from src.foundation.realtime.market_clock import CN_TIMEZONE, RealtimeMarketClock
 from src.foundation.realtime.runtime_config import RealtimeIndexRtMinConfig
 from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
@@ -75,7 +76,11 @@ class IndexMinuteCollector:
         if self.health.get("last_error"):
             self.health.update(last_failure=self.health["last_error"], last_failure_at=now.isoformat())
         try:
-            self.parent.set_health(INDEX_RT_MIN_FEED_KEY, self.health)
+            report = dict(self.health)
+            if not self.confirmed and self.health.get("last_error"):
+                report.update(startup_at=self.started, startup_version=self.cfg.version,
+                              startup_error=self.health["last_error"])
+            self.parent.set_health(INDEX_RT_MIN_FEED_KEY, report)
         except RealtimeStateStoreUnavailable:
             _LOG.warning("指数分钟运行状态不可写")
 
@@ -88,7 +93,8 @@ class IndexMinuteCollector:
         self.apply_state()
 
     def _superseded(self, current):
-        if current and (current["version"] > self.cfg.version or current["started_at"] > self.started):
+        if current and ((type(current.get("version")) is int and current["version"] > self.cfg.version)
+                        or (isinstance(current.get("started_at"), str) and current["started_at"] > self.started)):
             self.retired = True
             self.confirmed = None
         return self.retired
@@ -107,6 +113,17 @@ class IndexMinuteCollector:
                                      status.get("missing_times"), status.get("conflicts"))
             self.confirmed = None
             identity = self.state.get("identity") if self.state else None
+            if (self.cfg.enabled and not self.config_error and
+                    (not self.cfg.universe_version or self.cfg.universe_version != self.universe_version
+                     or self.codes != self.cfg.ts_codes)):
+                self.config_error = "configuration_conflict"
+                self.codes = ()
+            if not self.cfg.enabled:
+                self.universe_version = None
+                self.codes = ()
+            self.calendar = None
+            self.base_retry = set()
+            self.health["base_error"] = None
             self.state = {
                 "day": day, "version": self.cfg.version, "universe_version": self.universe_version,
                 "started_at": self.started, "enabled": self.cfg.enabled, "codes": list(self.codes),
@@ -123,6 +140,12 @@ class IndexMinuteCollector:
             self.settling = None
             self.health["indices"] = {code: {"recovery_attempts": 0} for code in self.codes}
             self.inspect_all = True
+        # Settlement takes over before any fallible calendar, ownership or cache operation.
+        if self.cold:
+            for end in (LUNCH, CLOSE):
+                elapsed = (slot - datetime.combine(slot.date(), end, CN_TIMEZONE)).total_seconds()
+                if 0 <= elapsed <= self.cfg.settlement_seconds:
+                    self.cold.clear()
         if self.codes and self.state["is_open"] is None:
             try:
                 with self.session_factory() as session:
@@ -136,7 +159,8 @@ class IndexMinuteCollector:
         current = minutes.active()
         if self._superseded(current) or self.stop.is_set() or self.now().date() != slot.date():
             return None
-        if current != self.state:
+        valid = confirmed_record(current, day)
+        if current != self.state or (self.state["available"] and not valid):
             if self.confirmed and current is None:
                 self.recovering = True
                 self.inspect_all = True
@@ -145,12 +169,13 @@ class IndexMinuteCollector:
                 self.health.update(last_error="instance_unconfirmed", collection_status="unavailable")
                 return None
             # Even a failed start must retain the previous evidence for same-version conflicts.
-            if current and current["version"] == self.cfg.version:
+            if current and current.get("version") == self.cfg.version:
                 identity = current.get("identity") or {
                     k: current.get(k) for k in (*self.cfg.editable_config(), "codes", "universe_version")
                 }
-                if current.get("identity") or current.get("available") or current.get("pending"):
-                    if self.config_error or any(self.state[k] != v for k, v in identity.items()):
+                if current.get("identity") or valid or (current.get("pending") and not current.get("available")):
+                    if self.config_error or not isinstance(identity, dict) or any(
+                            self.state.get(k) != v for k, v in identity.items()):
                         self.config_error = self.config_error or "configuration_conflict"
                         self.state.update(available=False, codes=[], identity=identity)
             if self.config_error == "startup_failed" and "identity" not in self.state:
@@ -182,7 +207,8 @@ class IndexMinuteCollector:
             confirmed = self.confirmed
             if confirmed:
                 current = self.parent.index_minute_store().active()
-                if not self._superseded(current) and current == confirmed:
+                if (not self._superseded(current) and current == confirmed
+                        and confirmed_record(current, self.now().date().isoformat())):
                     return confirmed
         except _STORAGE_ERRORS:
             return None
@@ -190,8 +216,8 @@ class IndexMinuteCollector:
 
     def shared_apply_state(self):
         state = self.apply_state()
-        if self.retired:
-            raise RealtimeStateStoreUnavailable("当前实例已被替代")
+        if self.retired or (not state and not self.is_current()):
+            raise RealtimeStateStoreUnavailable("无法确认当前采集进程")
         return state
 
     def run(self):
@@ -223,7 +249,8 @@ class IndexMinuteCollector:
         bases = set()
         if elapsed % self.cfg.base_recheck_seconds == 0:
             bases = {code for code, status in self.health["indices"].items()
-                     if self.inspect_all or (status.get("count") and needs_base(status.get("base", {})))}
+                     if self.inspect_all or code in self.base_retry
+                     or (status.get("count") and needs_base(status.get("base", {})))}
         if phase == "trading":
             return self.codes, bases, None
         end = LUNCH if phase == "lunch" else CLOSE
@@ -275,7 +302,6 @@ class IndexMinuteCollector:
         end = LUNCH if phase == "lunch" else CLOSE
         elapsed = (slot - datetime.combine(slot.date(), end, CN_TIMEZONE)).total_seconds()
         if elapsed <= self.cfg.settlement_seconds:
-            self.cold.clear()
             if self.settling != phase:
                 self.settling = phase
                 self.queue = deque(self.codes)
@@ -295,7 +321,11 @@ class IndexMinuteCollector:
                     due = self.health["indices"][self.unserved[0]]["next_check"]
                     interval = 60 / self.cfg.daily_max_calls_per_minute
                     earliest = max(self.now().timestamp(), (self.daily_release or 0) + interval)
-                    if due and earliest + interval >= datetime.fromisoformat(due).timestamp() + STEP:
+                    # Ownership checks may consume the rest of this slot before release.
+                    # A release strictly before slot end must still leave the head a chance.
+                    deadline = datetime.fromisoformat(due).timestamp() + STEP if due else None
+                    latest_finish = slot.timestamp() + STEP + max(interval, self.cfg.source_timeout_seconds)
+                    if deadline and (latest_finish >= deadline or earliest + interval >= deadline):
                         status["last_result"] = "quota_reserved"
                         self.health["last_error"] = "quota_reserved"
                         if assigned not in self.unserved:
@@ -370,7 +400,10 @@ class IndexMinuteCollector:
         if self.stop.is_set() or self.now().date() != slot.date():
             return
         checked_at = self.now().isoformat()
+        inspecting = self.inspect_all
         self.inspect_all = False
+        for code in targets:
+            self.health["indices"][code].update(send_status="not_sent", last_result="cache_checked")
         api, codes, reason = self._choose(slot, phase, expected, docs, assigned)
         health = self.health["indices"]
         incoming, conflicts = {}, {}
@@ -398,18 +431,35 @@ class IndexMinuteCollector:
                                                self.health["last_error"] or "missing")
         if self.stop.is_set() or self.now().date() != slot.date():
             return
-        needed = {code: docs.get(code, {}).get("base", {}) for code in targets
-                  if (code in base_due and code in docs or not docs.get(code, {}).get("rows") and incoming.get(code))
-                  and needs_base(docs.get(code, {}).get("base", {}))}
+        needed = {}
+        for code in targets:
+            cached = docs.get(code, {})
+            base = cached.get("base", {})
+            if not cached.get("rows") and not incoming.get(code):
+                self.base_retry.discard(code)
+                continue
+            mismatch = self.calendar and (
+                (base.get("volume_sum") is not None and base.get("dates") != self.calendar[0])
+                or (base.get("pre_close") is not None and base.get("previous_date") != self.calendar[1])
+            )
+            if (inspecting or code in docs.corrected or (mismatch and code not in self.base_retry)
+                    or (code in base_due and (needs_base(base) or code in self.base_retry))
+                    or (not cached.get("rows") and needs_base(base))):
+                needed[code] = base
         bases = {}
         if needed:
             try:
                 with self.session_factory() as session:
-                    bases = read_bases(session, slot.date(), needed)
+                    calendar = self.calendar or previous_dates(session, slot.date())
+                    if len(calendar[0]) == DAYS:
+                        self.calendar = calendar
+                    bases = read_bases(session, slot.date(), needed, calendar=calendar)
             except SQLAlchemyError:
-                self.health["base_error"] = "base_unavailable"
+                # Even a complete-looking cached basis may still need calendar verification.
+                self.base_retry.update(needed)
             else:
-                self.health["base_error"] = None
+                self.base_retry.difference_update(needed)
+        self.health["base_error"] = "base_unavailable" if self.base_retry else None
         for code in targets:
             if self.stop.is_set() or self.now().date() != slot.date():
                 return
@@ -419,6 +469,8 @@ class IndexMinuteCollector:
                 incoming=incoming.get(code, {}), conflicts=conflicts.get(code, set()),
                 session=phase, expected=expected,
             )
+            if doc is None and code in docs.corrected:
+                doc = dict(prior, slot=slot.isoformat())
             invalid_raw = docs.invalid.get(code)
             if doc and (invalid_raw is None or (api == INDEX_RT_MIN_DAILY and incoming.get(code))):
                 if self.stop.is_set() or self.now().date() != slot.date():

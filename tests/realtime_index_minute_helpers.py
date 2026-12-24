@@ -71,7 +71,8 @@ def database():
 
 
 def collector(codes=CODES, *, parent=None, sessions=None, start=at(9, 30), **changes):
-    cfg = make_realtime_runtime_config(index_min={**OPTIONS, "ts_codes": list(codes), **changes}).index_rt_min
+    cfg = make_realtime_runtime_config(index_min={**OPTIONS, "universe_version": "v1",
+                                                   "ts_codes": list(codes), **changes}).index_rt_min
     return IndexMinuteCollector(cfg, parent or InMemoryRealtimeStateStore(), sessions or database(), Event(),
                                 codes=codes, universe_version="v1", client=Mock(), now=lambda: start)
 

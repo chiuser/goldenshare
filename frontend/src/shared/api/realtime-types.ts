@@ -4,6 +4,9 @@ export interface OpsIndexMinuteHealth {
   loaded_version: number | null;
   applied_version: number | null;
   universe_version: string | null;
+  startup_at: string | null;
+  startup_error: string | null;
+  startup_version: number | null;
   codes: string[];
   thread_running: boolean | null;
   collection_status: string;

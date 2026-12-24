@@ -121,11 +121,21 @@ def _calculate(rows, base):
         )
 
 
+def valid_verifications(flags, rows, conflicts):
+    verified = dict(flags)
+    for phase, required in (("lunch", MORNING), ("closed", MINUTES)):
+        if verified.get(phase):
+            times = set(required)
+            if not times.issubset(rows) or not times.isdisjoint(conflicts):
+                verified.pop(phase)
+    return verified
+
+
 def merge_series(prior, code, slot, *, base, api, received, incoming, conflicts, session, expected):
     """Build one replacement; a partial response can fill gaps but never certify a session."""
     rows = prior.get("rows", {})
     pending = set(prior.get("conflicts", ())) | conflicts
-    verified = dict(prior.get("verified", {}))
+    verified = valid_verifications(prior.get("verified", {}), rows, pending)
     daily = api == INDEX_RT_MIN_DAILY
     if daily:
         pending.difference_update(incoming)
@@ -134,10 +144,9 @@ def merge_series(prior, code, slot, *, base, api, received, incoming, conflicts,
     else:
         last = max(rows, default="")
         incoming = {k: v for k, v in incoming.items() if k >= last and k not in pending}
-    if pending and session in ("lunch", "closed"):
-        verified.pop(session, None)
     base = base or prior.get("base", {})
-    if not incoming and pending == set(prior.get("conflicts", ())) and base == prior.get("base", {}):
+    if (not incoming and pending == set(prior.get("conflicts", ())) and base == prior.get("base", {})
+            and verified == prior.get("verified", {})):
         return None
     changed = base != prior.get("base", {}) or any(
         key not in rows or any(rows[key][name] != value for name, value in values.items())

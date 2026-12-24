@@ -172,11 +172,11 @@ def test_broken_daily_does_not_hide_good_minutes(i, bad, monkeypatch):
             json.dumps(dict(thread_running=True, enabled=True, stale_after_seconds=8))]
     wire[i] = bad
     client = Mock()
-    client.mget.return_value = wire
+    client.execute_command.return_value = wire
     monkeypatch.setattr(o.parent, "index_minute_store", lambda: IndexMinuteStore(client))
     result = snapshot(o)
     assert result.coverage == "complete" and result.live_point is None
-    client.mget.assert_called_once()
+    client.execute_command.assert_called_once()
 
 
 def test_previous_close_survives_missing_sunday_relation_and_zero_base_is_not_ready():
@@ -212,7 +212,8 @@ def test_thread_creation_failure_isolated_from_shared_entry(failure, monkeypatch
     from src.foundation.realtime import InMemoryRealtimeStateStore
     from tests.realtime_runtime_config_helpers import make_realtime_runtime_config
 
-    cfg = make_realtime_runtime_config(index_min=OPTIONS)
+    from src.app.dependencies.realtime import index_minute_universe
+    cfg = make_realtime_runtime_config(index_min=OPTIONS | {"universe_version": index_minute_universe()[0]})
     parent = InMemoryRealtimeStateStore()
     target = realtime_handlers if failure == "create" else realtime_handlers.Thread
     monkeypatch.setattr(target, "Thread" if failure == "create" else "start", Mock(side_effect=RuntimeError("no thread")))
@@ -354,7 +355,7 @@ def test_one_bad_json_compare_and_replace_race(monkeypatch):
     batch = store.read(DAY_TEXT, CODES)
     assert set(batch) == {A, C} and batch.invalid == {B: "{bad"}
     wire = Mock()
-    wire.mget.return_value = [json.dumps(batch[A]), "{bad", json.dumps(batch[C])]
+    wire.execute_command.return_value = [json.dumps(batch[A]), "{bad", json.dumps(batch[C])]
     assert IndexMinuteStore(wire).read(DAY_TEXT, CODES) == batch
     run(o, at(15, 0, 45), [])
     assert store.docs[DAY_TEXT, B] == "{bad"
@@ -439,7 +440,9 @@ def test_quota_carryover_latest_and_close_boundary():
                      dict(daily_max_calls_per_minute=10, post_close_check_interval_seconds=15)):
         with pytest.raises(RealtimeRuntimeConfigError):
             _build_index_minute(OPTIONS | override, 1)
-    assert _build_index_minute(OPTIONS | dict(daily_max_calls_per_minute=10, settlement_seconds=10), 1).enabled
+    with pytest.raises(RealtimeRuntimeConfigError, match="399006.SZ"):
+        _build_index_minute(OPTIONS | dict(daily_max_calls_per_minute=10, settlement_seconds=10), 1)
+    assert _build_index_minute(OPTIONS | dict(daily_max_calls_per_minute=11, settlement_seconds=10), 1).enabled
     assert _build_index_minute(OPTIONS | dict(enabled=False, daily_max_calls_per_minute=None), 1).enabled is False
 
 

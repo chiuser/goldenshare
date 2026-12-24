@@ -186,10 +186,17 @@ class RealtimeIndexRtMinConfig:
     post_close_check_interval_seconds: int | None = None
     latest_max_calls_per_minute: int | None = None
     daily_max_calls_per_minute: int | None = None
+    universe_version: str | None = None
 
     def editable_config(self) -> dict[str, Any]:
         return {"enabled": self.enabled, "ts_codes": list(self.ts_codes),
                 **{key: getattr(self, key) for key in INDEX_RT_MIN_NUMERIC_FIELDS}}
+
+    def published_selection(self, version: str, universe: tuple[str, ...]) -> tuple[str, ...]:
+        selected = self.selected(universe)
+        if not isinstance(version, str) or not version.strip() or self.universe_version != version or self.ts_codes != selected:
+            raise RealtimeRuntimeConfigError("指数分钟名单版本缺失或选择不一致，请核对后重新发布")
+        return selected
 
     def selected(self, universe: tuple[str, ...]) -> tuple[str, ...]:
         missing = set(self.ts_codes).difference(universe)
@@ -213,50 +220,67 @@ def _check_index_minute_schedule(cfg, slots):
     # the next slot's boundary is too late. No transport latency is assumed here.
     step, codes = INDEX_RT_MIN_POLL_SECONDS, cfg.ts_codes
     q = cfg.daily_max_calls_per_minute
-    if cfg.latest_max_calls_per_minute * step < 60:
+    latest = cfg.latest_max_calls_per_minute
+    if latest * step < 60:
+        # At attempt i (zero based), the accumulated delay is i * (60 - step*Q).
+        drift = 60 - step * latest
+        i = (step * latest + drift - 1) // drift
         raise RealtimeRuntimeConfigError(
-            f"{INDEX_RT_MIN_LATEST} {','.join(codes)} 无法连续每 {step} 秒取最新分钟"
+            f"{INDEX_RT_MIN_LATEST} {','.join(codes)} 连续取最新时第 {i * step} 秒的请求"
+            f"最早在第 {i * 60 / latest:g} 秒放行，须早于第 {(i + 1) * step} 秒"
         )
 
     def admit(start, previous, code, phase):
         sent = max(start * q, previous + 60)
         if sent >= (start + step) * q:
-            raise RealtimeRuntimeConfigError(f"{INDEX_RT_MIN_DAILY} {code} 无法在{phase}第 {start} 秒的时刻发送")
+            raise RealtimeRuntimeConfigError(
+                f"{INDEX_RT_MIN_DAILY} {code} {phase}第 {start} 秒的请求最早在第 {sent / q:g} 秒放行，"
+                f"须早于第 {start + step} 秒"
+            )
         return sent
 
     last = -60
+    # For each cold prefix, shift its last release to the corresponding session boundary.
+    # Alternating gap/latest calls are at least two slots apart, so cannot add delay.
+    carry = [(0, -60), (step, -step * q), (2 * step, -2 * step * q)]
     for i, code in enumerate(codes):
         last = admit(i * step, last, code, "冷启动")
+        lead = (i + 1) * step
+        carry.append((lead, last - lead * q))
     # Each gap request alternates with one latest request. If the interval fits,
     # further alternating releases cannot accumulate more delay than the first.
-    admit((len(codes) + 1) * step, last, codes[0], "连续补缺")
-    if 2 * step * q < 60:
-        raise RealtimeRuntimeConfigError(f"{INDEX_RT_MIN_DAILY} {codes[0]} 无法持续每 {2 * step} 秒补缺")
+    last = admit((len(codes) + 1) * step, last, codes[0], "连续补缺")
+    drift = 60 - 2 * step * q
+    if drift > 0:
+        for i in range(1, 1 + (step * q + drift - 1) // drift):
+            last = admit((len(codes) + 1 + 2 * i) * step, last, codes[i % len(codes)], "连续补缺")
 
-    # Both settlement windows can follow a gap request in the preceding slot.
-    # A missed settlement attempt may use a later free slot within the same window.
-    last = -step * q
-    count = 0
-    for i in range(slots):
-        sent = max(i * step * q, last + 60)
-        if sent < (i + 1) * step * q:
-            last = sent
-            count += 1
-    if count < len(codes):
-        raise RealtimeRuntimeConfigError(
-            f"{INDEX_RT_MIN_DAILY} {codes[count]} 无法在午间或收盘收尾第 {(slots - 1) * step} 秒前排入计划"
-        )
     first = (slots + (cfg.lease_ttl_seconds + step - 1) // step) * step
     interval = cfg.post_close_check_interval_seconds
-    # With enough releases per interval the second round is the worst steady state.
-    if interval * q < len(codes) * 60:
-        raise RealtimeRuntimeConfigError(f"{INDEX_RT_MIN_DAILY} {codes[-1]} 无法每 {interval} 秒完成盘后检查")
-    for offset in (first, first + interval):
-        for i, code in enumerate(codes):
-            last = admit(offset + i * step, last, code, "收盘后")
+    drift = len(codes) * 60 - interval * q
+    # Two rounds bound steady operation. If overloaded, simulate up to the first
+    # guaranteed miss (one slot's accumulated delay) to identify the affected code.
+    rounds = 2 if drift <= 0 else 1 + (step * q + drift - 1) // drift
+
+    # Both sessions follow the same five-second grid. Only actual releases consume quota.
+    for lead, last in carry:
+        count = 0
+        for i in range(slots):
+            sent = max(i * step * q, last + 60)
+            if sent < (i + 1) * step * q:
+                last = sent
+                count += 1
+        if count < len(codes):
+            raise RealtimeRuntimeConfigError(
+                f"{INDEX_RT_MIN_DAILY} {codes[count]} 场末前 {lead} 秒开始，收尾第 {i * step} 秒的请求"
+                f"最早在第 {sent / q:g} 秒放行，须早于第 {slots * step} 秒"
+            )
+        for offset in range(first, first + rounds * interval, interval):
+            for i, code in enumerate(codes):
+                last = admit(offset + i * step, last, code, "收盘后")
 
 
-def _build_index_minute(raw: Mapping[str, Any], version: int) -> RealtimeIndexRtMinConfig:
+def _build_index_minute(raw: Mapping[str, Any], version: int, *, published=False) -> RealtimeIndexRtMinConfig:
     enabled, selected = raw.get("enabled"), raw.get("ts_codes")
     if type(enabled) is not bool or not isinstance(selected, list) or (enabled and not selected):
         raise RealtimeRuntimeConfigError("index_rt_min 需要布尔开关和指数代码数组，启用时至少选择一只")
@@ -270,7 +294,7 @@ def _build_index_minute(raw: Mapping[str, Any], version: int) -> RealtimeIndexRt
             if type(value) is not int or value < (0 if key == "settlement_seconds" else 1):
                 raise RealtimeRuntimeConfigError(f"index_rt_min.{key} 数值未填写或无效")
         params[key] = value
-    cfg = RealtimeIndexRtMinConfig(version, enabled, codes, **params)
+    cfg = RealtimeIndexRtMinConfig(version, enabled, codes, universe_version=raw.get("universe_version"), **params)
     if enabled:
         step = INDEX_RT_MIN_POLL_SECONDS
         if cfg.base_recheck_seconds % step or cfg.post_close_check_interval_seconds % step:
@@ -283,7 +307,10 @@ def _build_index_minute(raw: Mapping[str, Any], version: int) -> RealtimeIndexRt
             raise RealtimeRuntimeConfigError("收尾窗口无法覆盖名单或会占用下午交易时段")
         if cfg.source_timeout_seconds > cfg.lease_ttl_seconds:
             raise RealtimeRuntimeConfigError("采集权有效时间不能短于请求超时")
-        _check_index_minute_schedule(cfg, slots)
+        # A legacy selection cannot run (published_selection rejects it). Keep it readable
+        # for repair even if its quota no longer passes the stricter settlement check.
+        if not published or cfg.universe_version:
+            _check_index_minute_schedule(cfg, slots)
     return cfg
 
 
@@ -321,7 +348,7 @@ def load_realtime_runtime_config(
     index_min = _get_required_record(session, INDEX_RT_MIN_OBJECT_KEY, expected_kind=INDEX_RT_MIN_CATALOG.object_kind)
     index_record = _get_required_record(session, INDEX_RT_DAILY_OBJECT_KEY, expected_kind=INDEX_RT_DAILY_CATALOG.object_kind)
     return build_realtime_runtime_config_from_json(
-        index_min_config=index_min.runtime_config_json, index_min_version=index_min.version,
+        index_min_config=index_min.runtime_config_json, index_min_version=index_min.version, index_min_published=True,
         index_config=index_record.runtime_config_json,
         index_version=index_record.version,
         daily_config=daily_record.runtime_config_json,
@@ -383,6 +410,7 @@ def build_realtime_runtime_config_from_json(
     index_config: Mapping[str, Any],
     index_min_config: Mapping[str, Any],
     index_min_version: int = 0,
+    index_min_published: bool = False,
     index_version: int = 0,
     daily_version: int = 0,
     minute_version: int = 0,
@@ -399,7 +427,7 @@ def build_realtime_runtime_config_from_json(
         stock_rt_daily=stock_rt_daily,
         stock_rt_min=stock_rt_min,
         etf_rt_daily=etf_rt_daily,
-        index_rt_min=_build_index_minute(index_min_config, index_min_version),
+        index_rt_min=_build_index_minute(index_min_config, index_min_version, published=index_min_published),
         index_rt_daily=_build_index_rt_daily_config(index_config, version=index_version),
         etf_rt_min=_build_etf_rt_min_config(etf_min_config, version=etf_min_version),
     )

@@ -59,9 +59,11 @@ class RealtimeCollectorService:
         monotonic_provider: Callable[[], float] | None = None,
         collector_id: str | None = None,
         index_minute_state: Callable[[], dict | None] | None = None,
+        index_minute_instance: str | None = None,
     ) -> None:
         self._store = store
         self._index_minute_state = index_minute_state
+        self._index_minute_instance = index_minute_instance
         self._config = config or get_realtime_runtime_config()
         self._collector_id = collector_id or f"{socket.gethostname()}:{os.getpid()}"
         self._process_started_at = datetime.now(CN_TIMEZONE).isoformat()
@@ -153,16 +155,16 @@ class RealtimeCollectorService:
 
     def _record_config_apply_state(self) -> None:
         try:
-            self._store.set_health(
-                REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY,
-                build_realtime_config_apply_state(
-                    config=self._config,
-                    collector_id=self._collector_id,
-                    process_started_at=self._process_started_at,
-                    applied_at=datetime.now(CN_TIMEZONE),
-                    index_minute=self._index_minute_state() if self._index_minute_state else None,
-                ),
+            minute = self._index_minute_state() if self._index_minute_state else None
+            report = build_realtime_config_apply_state(
+                config=self._config,
+                collector_id=self._collector_id,
+                process_started_at=self._process_started_at,
+                applied_at=datetime.now(CN_TIMEZONE),
+                index_minute=minute,
             )
+            report["index_minute_instance"] = self._index_minute_instance or (minute or {}).get("instance")
+            self._store.set_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, report)
         except RealtimeStateStoreUnavailable:
             return
 

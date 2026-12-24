@@ -17,7 +17,7 @@ def needs_base(base):
     return base.get("pre_close") is None or base.get("volume_sum") is None
 
 
-def _previous_dates(session, day):
+def previous_dates(session, day):
     calendar = TradeCalendar
     exchange = INDEX_RT_MIN_CATALOG.exchange
     # Bound the calendar read by the last five open days, including holidays between them.
@@ -43,24 +43,24 @@ def _previous_dates(session, day):
     return dates, previous
 
 
-def read_bases(session, day, existing):
-    """Return only missing observations merged with each code's confirmed observations."""
-    dates = next((base["dates"] for base in existing.values() if len(base.get("dates", ())) == DAYS), None)
-    if dates is None:
-        dates, previous = _previous_dates(session, day)
-    else:
-        previous = dates[0]
+def volume_total(dates, volumes):
+    if len(dates) == DAYS and all(d in volumes for d in dates):
+        return str(sum(Decimal(volumes[d]) for d in dates) * 100)
+    return None
+
+
+def read_bases(session, day, existing, *, calendar=None):
+    """Only the SSE calendar supplies shared dates. Each index supplies its own observations."""
+    dates, previous = calendar if calendar is not None else previous_dates(session, day)
     pairs = set()
     result = {}
     for code, base in existing.items():
-        confirmed = dates if len(dates) >= len(base.get("dates", ())) else base["dates"]
-        volumes = dict(base.get("volumes", {}))
-        prior_day = previous or base.get("previous_date")
-        result[code] = {"dates": confirmed, "volumes": volumes, "pre_close": base.get("pre_close"),
-                        "previous_date": prior_day}
-        if prior_day and base.get("pre_close") is None:
-            pairs.add((code, date.fromisoformat(prior_day)))
-        for stamp in confirmed:
+        volumes = {d: v for d, v in base.get("volumes", {}).items() if d in dates}
+        close = base.get("pre_close") if previous and previous == base.get("previous_date") else None
+        result[code] = {"dates": dates, "volumes": volumes, "pre_close": close, "previous_date": previous}
+        if previous and close is None:
+            pairs.add((code, date.fromisoformat(previous)))
+        for stamp in dates:
             if stamp not in volumes:
                 pairs.add((code, date.fromisoformat(stamp)))
     table = IndexDailyServing
@@ -72,10 +72,8 @@ def read_bases(session, day, existing):
             current = result[code]
             if current["previous_date"] == stamp and close is not None and current["pre_close"] is None:
                 current["pre_close"] = str(close)
-            if volume is not None:
+            if volume is not None and stamp in dates:
                 current["volumes"].setdefault(stamp, str(volume))
     for base in result.values():
-        volumes = base["volumes"]
-        base["volume_sum"] = (str(sum(Decimal(volumes[d]) for d in base["dates"]) * 100)
-                              if len(base["dates"]) == DAYS and all(d in volumes for d in base["dates"]) else None)
+        base["volume_sum"] = volume_total(dates, base["volumes"])
     return result

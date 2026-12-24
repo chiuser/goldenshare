@@ -69,7 +69,7 @@ def _index_threads(config, store, session_local):
     if cfg.enabled:
         try:
             version, universe = index_minute_universe()
-            codes = cfg.selected(universe)
+            codes = cfg.published_selection(version, universe)
         except RealtimeRuntimeConfigError as exc:
             error = str(exc)
     minutes = IndexMinuteCollector(cfg, store, session_local, stop, codes=codes,
@@ -123,7 +123,8 @@ def run_realtime_collector_serve(
         config = get_realtime_runtime_config(session)
     store = build_realtime_state_store(config.redis_url)
     with _index_threads(config, store, session_local) as (stop, minutes):
-        collector = RealtimeCollectorService(store=store, config=config, index_minute_state=minutes.shared_apply_state)
+        collector = RealtimeCollectorService(store=store, config=config, index_minute_state=minutes.shared_apply_state,
+                                             index_minute_instance=minutes.instance)
         _run_collector_cycles(collector, session_local, max_cycles, echo_fn, stop)
 
 

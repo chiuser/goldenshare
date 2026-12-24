@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -97,21 +98,46 @@ class RealtimeStateStore(Protocol):
 
 
 _REPORT_MINUTE = """
-local raw = redis.call('GET', KEYS[1])
-if raw then
-    if cjson.decode(raw).instance ~= ARGV[1] then return 0 end
-elseif ARGV[3] == 'applied' then return 0 end
-redis.call('SET', KEYS[2], ARGV[2])
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1]
+    or (redis.call('GET', KEYS[2]) or '') ~= ARGV[2] then return 0 end
+redis.call('SET', KEYS[2], ARGV[3])
 return 1
 """
 
 
-def _minute_instance(feed_key, health):
-    if feed_key == INDEX_RT_MIN_FEED_KEY:
-        return health.get("instance")
+def _minute_report(feed_key, health, active, previous):
+    """Decide against one snapshot. Redis checks both original values again at write time."""
     if feed_key == REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY:
-        return health.get("objects", {}).get(INDEX_RT_MIN_OBJECT_KEY, {}).get("instance")
-    return None
+        instance = health.get("index_minute_instance")
+        minute = health.get("objects", {}).get(INDEX_RT_MIN_OBJECT_KEY)
+        if minute and (minute != active or minute.get("instance") != instance):
+            return None
+        if active is not None:
+            if not instance or instance != active.get("instance"):
+                return None
+        elif previous.get("index_minute_instance") and (
+                not instance or previous.get("process_started_at", "") > health.get("process_started_at", "")):
+            return None
+        return dict(health)
+
+    instance = health.get("instance")
+    if not instance:
+        return None
+    started = health["started_at"]
+    owner = (active or {}).get("instance")
+    if owner != instance:
+        # A failed challenger may append a diagnosis but never replace the owner's last activity.
+        if (not health.get("startup_error") or started < max((active or {}).get("started_at", ""),
+                previous.get("started_at", ""), previous.get("startup_at", ""))):
+            return None
+        if owner or previous.get("instance"):
+            return dict(previous, startup_at=started, startup_version=health["startup_version"],
+                        startup_error=health["startup_error"])
+    report = dict(health)
+    if previous.get("startup_at", "") > started:
+        for field in ("startup_at", "startup_version", "startup_error"):
+            report[field] = previous[field]
+    return report
 
 
 class RedisRealtimeStateStore:
@@ -274,13 +300,15 @@ class RedisRealtimeStateStore:
 
     def set_health(self, feed_key: str, health: Mapping[str, Any]) -> None:
         try:
-            instance = _minute_instance(feed_key, health)
-            key, value = RealtimeRedisKeys(feed_key).health(), _json_dump(dict(health))
-            if instance:
-                self._client.eval(_REPORT_MINUTE, 2, RealtimeRedisKeys(INDEX_RT_MIN_FEED_KEY).active(),
-                                  key, instance, value, "report" if feed_key == INDEX_RT_MIN_FEED_KEY else "applied")
-            else:
-                self._client.set(key, value)
+            key = RealtimeRedisKeys(feed_key).health()
+            if feed_key not in (INDEX_RT_MIN_FEED_KEY, REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY):
+                self._client.set(key, _json_dump(dict(health)))
+                return
+            active_key = RealtimeRedisKeys(INDEX_RT_MIN_FEED_KEY).active()
+            raw, prior = self._client.mget([active_key, key])
+            report = _minute_report(feed_key, health, _json_load(raw), _json_load(prior) or {})
+            if report is not None:
+                self._client.eval(_REPORT_MINUTE, 2, active_key, key, raw or "", prior or "", _json_dump(report))
         except Exception as exc:
             raise RealtimeStateStoreUnavailable(str(exc)) from exc
 
@@ -418,13 +446,13 @@ class InMemoryRealtimeStateStore:
         return dict(item) if item is not None else None
 
     def set_health(self, feed_key: str, health: Mapping[str, Any]) -> None:
-        instance = _minute_instance(feed_key, health)
-        if instance:
-            actual = self._index_minutes.state
-            if ((actual and actual.get("instance") != instance)
-                    or (not actual and feed_key != INDEX_RT_MIN_FEED_KEY)):
+        if feed_key in (INDEX_RT_MIN_FEED_KEY, REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY):
+            health = _minute_report(feed_key, health, self._index_minutes.state, self.health.get(feed_key, {}))
+            if health is None:
                 return
-        self.health[feed_key] = dict(health)
+            self.health[feed_key] = deepcopy(health)
+        else:
+            self.health[feed_key] = dict(health)
 
     def acquire_lease(self, feed_key: str, *, owner: str, ttl_seconds: int) -> bool:
         now = time.monotonic()

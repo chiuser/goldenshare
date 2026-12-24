@@ -355,14 +355,19 @@ describe("实时流配置中心页面", () => {
     apiRequest.mockImplementation(async (url: string) => {
       if (url.endsWith("/objects")) return { items: [index] };
       if (url.endsWith("/revisions")) return { total: 0, items: [] };
-      if (url.endsWith("/validate")) return validValidationResponse;
+      if (url.endsWith("/validate")) return { ...validValidationResponse,
+        diff: [{ field: "ts_codes", before: ["000001.SH"], after: ["000001.SH", "399001.SZ"] }] };
       if (url === base) return {
-        ...index, effective_config: draft, locked_config: { freq: "1MIN" },
+        ...index, effective_config: draft, locked_config: {
+          freq: "1MIN", universe_version: null, current_universe_version: "candidate-v2",
+        },
         fields: [
           { key: "enabled", label: "是否启用", control: "switch", editable: true, options: [] },
           { key: "ts_codes", label: "采集指数", control: "checkbox_group", editable: true, options },
           { key: "settlement_seconds", label: "收尾窗口秒数", control: "number_input", editable: true, options: [] },
           { key: "freq", label: "分钟频率", control: "locked_text", editable: false, options: [] },
+          { key: "universe_version", label: "已发布名单版本", control: "locked_text", editable: false, options: [] },
+          { key: "current_universe_version", label: "当前候选名单版本", control: "locked_text", editable: false, options: [] },
         ],
       };
       throw new Error(url);
@@ -370,12 +375,52 @@ describe("实时流配置中心页面", () => {
     renderPage();
     await screen.findByText("配置项明细");
     await user.click(screen.getByRole("button", { name: "进入编辑模式" }));
+    expect(screen.getAllByText("当前候选名单版本").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("candidate-v2").length).toBeGreaterThan(0);
     expect(screen.getByRole("checkbox", { name: "000001.SH" })).toBeChecked();
     await user.click(screen.getByRole("checkbox", { name: "399001.SZ" }));
     await user.click(screen.getByRole("button", { name: "校验草稿" }));
     await waitFor(() => expect(apiRequest).toHaveBeenCalledWith(base + "/validate", {
       method: "POST", body: { runtime_config: { ...draft, ts_codes: ["000001.SH", "399001.SZ"] } },
     }));
+  });
+
+  it("已启用的指数只有名单版本变化时，显示差异并允许按原草稿发布", async () => {
+    const user = userEvent.setup();
+    const index = { ...objectsResponse.items[2], object_key: "index_rt_min", display_name: "指数实时分钟" };
+    const base = "/api/v1/ops/realtime/config/objects/index_rt_min";
+    // LLD §13.1. The two server-controlled versions never belong in a draft.
+    const draft = { enabled: true, ts_codes: ["000001.SH"], source_timeout_seconds: 5, max_response_bytes: 65536,
+      lease_ttl_seconds: 10, settlement_seconds: 25, minute_lag_seconds: 15, base_recheck_seconds: 60,
+      post_close_check_interval_seconds: 60, daily_max_calls_per_minute: 30, latest_max_calls_per_minute: 45 };
+    const change = { field: "universe_version", before: "candidate-v1", after: "candidate-v2" };
+    apiRequest.mockImplementation(async (url: string) => {
+      if (url.endsWith("/objects")) return { items: [index] };
+      if (url.endsWith("/revisions")) return { total: 1, items: [{ ...revisionsResponse.items[0],
+        object_id: index.object_key, before_json: null, after_json: { object_key: index.object_key, version: 2,
+          runtime_config_json: { ...draft, universe_version: change.before } } }] };
+      if (url.endsWith("/validate")) return { ...validValidationResponse, diff: [change] };
+      if (url === base) return {
+        ...index, effective_config: draft,
+        locked_config: { universe_version: change.before, current_universe_version: change.after },
+        fields: [
+          ...Object.keys(draft).map(key => ({ key, label: key, editable: true, options: [],
+            control: key === "enabled" ? "switch" : key === "ts_codes" ? "checkbox_group" : "number_input" })),
+          { key: "universe_version", label: "已发布名单版本", control: "locked_text", editable: false, options: [] },
+          { key: "current_universe_version", label: "当前候选名单版本", control: "locked_text", editable: false, options: [] },
+        ],
+      };
+      throw new Error(url);
+    });
+    renderPage();
+    expect(await screen.findByText(/配置 v2 · 名单 candidate-v1 · 000001.SH/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "进入编辑模式" }));
+    await user.click(screen.getByRole("button", { name: "校验草稿" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "提交发布" })).toBeEnabled());
+    expect(apiRequest).toHaveBeenCalledWith(base + "/validate", { method: "POST", body: { runtime_config: draft } });
+    const diff = screen.getAllByRole("row").find(row => row.textContent?.includes("已发布名单版本")
+      && row.textContent.includes("candidate-v1") && row.textContent.includes("candidate-v2"));
+    expect(diff).toBeDefined();
   });
 
   it("点击对象后右侧切换到对应配置详情", async () => {

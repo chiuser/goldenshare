@@ -565,6 +565,10 @@ def test_index_minute_independent_config_activation_and_health(app_client, user_
                    {"daily_max_calls_per_minute": 1}, {"minute_lag_seconds": None}, {"freq": "1MIN"}, {"poll_interval_seconds": 1}):
         result = app_client.post(path + "/validate", headers=headers, json={"runtime_config": OPTIONS | change})
         assert not result.json()["valid"], change
+    from src.ops.services import realtime_config_service
+    monkeypatch.setattr(realtime_config_service, "datetime", type("Clock", (type(at(9)),), {
+        "now": staticmethod(lambda tz: at(9, 31, 1).astimezone(tz)),
+    }))
     minutes = collector(parent=store)
     minutes.cfg = load_realtime_runtime_config(db_session).index_rt_min
     minutes.codes = ()
@@ -606,3 +610,154 @@ def test_index_minute_independent_config_activation_and_health(app_client, user_
     assert app_client.get(health, headers=headers).json()["thread_running"] is False
     store.index_minute_store().state = None
     assert _get_detail(app_client, headers, key)["apply_state"]["status"] == "unknown"
+
+
+def test_index_version_only_revision_and_stop_without_candidates(db_session):
+    import pytest
+    from src.app.exceptions import WebAppError
+    from src.foundation.realtime import RealtimeRuntimeConfigError, load_realtime_runtime_config
+    from src.ops.services.realtime_config_service import RealtimeConfigCommandService
+    from tests.realtime_index_minute_helpers import CODES, OPTIONS
+
+    key = "index_rt_min"
+    def candidates():
+        if not version:
+            raise RealtimeRuntimeConfigError("unavailable")
+        return version, CODES
+
+    service = RealtimeConfigCommandService(index_universe=candidates)
+    def publish(v, draft):
+        return service.publish_object_config(db_session, key, version=v, runtime_config=draft, changed_by_user_id=1)
+
+    version = "v1"
+    record = db_session.get(RealtimeRuntimeConfigRecord, key)
+    def validate(draft):
+        return service.validate_object_config(db_session, key, runtime_config=draft)
+
+    for draft in (OPTIONS | {"universe_version": "forged"},
+                  OPTIONS | {"daily_max_calls_per_minute": 10, "settlement_seconds": 10}):
+        assert not validate(draft).valid
+        with pytest.raises(WebAppError) as error:
+            publish(1, draft)
+        assert error.value.status_code == 422
+    draft = OPTIONS | {"ts_codes": [" 399001.sz", "000001.SH "]}
+    result = publish(1, draft)
+    assert record.runtime_config_json["universe_version"] == "v1"
+    assert result.effective_config["ts_codes"] == list(CODES[:2])
+    assert "universe_version" not in result.effective_config
+    assert publish(2, draft).revision_id is None
+    version = "v2"
+    detail = service.get_object_detail(db_session, key)
+    assert detail.locked_config["universe_version"] == "v1"
+    assert detail.locked_config["current_universe_version"] == "v2"
+    assert [(d.field, d.before, d.after) for d in validate(draft).diff] == [("universe_version", "v1", "v2")]
+    assert record.version == 2
+    update = publish(2, draft)
+    assert update.version == 3
+    revision = db_session.get(ConfigRevision, update.revision_id)
+    assert revision.before_json["runtime_config_json"]["universe_version"] == "v1"
+    assert revision.after_json["runtime_config_json"] == record.runtime_config_json
+    assert load_realtime_runtime_config(db_session).index_rt_min.universe_version == "v2"
+    # Old rows without evidence need an explicit repair even if no editable field changed.
+    record.runtime_config_json = update.effective_config
+    db_session.flush()
+    assert [d.field for d in validate(draft).diff] == ["universe_version"]
+    assert publish(3, draft).version == 4
+    version = None
+    assert not validate(draft).valid
+    assert service.get_object_detail(db_session, key).locked_config["current_universe_version"] is None
+    assert publish(4, update.effective_config | {"enabled": False}).version == 5
+    assert record.runtime_config_json["universe_version"] is None
+
+
+def test_version_unchanged_when_commit_receipt_lost(db_session, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from tests.realtime_index_minute_helpers import OPTIONS, CODES
+    from src.ops.services.realtime_config_service import RealtimeConfigCommandService
+
+    service = RealtimeConfigCommandService(index_universe=lambda: ("v1", CODES))
+    commit = db_session.commit
+
+    def lost():
+        commit()
+        raise OperationalError("COMMIT", {}, Exception("lost acknowledgement"))
+
+    monkeypatch.setattr(db_session, "commit", lost)
+    result = service.publish_object_config(db_session, "index_rt_min", version=1,
+                                           runtime_config=OPTIONS, changed_by_user_id=1)
+    assert result.version == 2
+    assert db_session.scalars(select(ConfigRevision.id)).all() == [result.revision_id]
+
+
+def test_legacy_unschedulable_selection_does_not_lock_out_repair(db_session):
+    from tests.realtime_index_minute_helpers import OPTIONS, CODES
+    from src.ops.services.realtime_config_service import RealtimeConfigCommandService
+    from src.foundation.realtime import load_realtime_runtime_config
+
+    key = "index_rt_min"
+    # Accepted before §13.2 and persisted without the version required by §13.1.
+    legacy = OPTIONS | dict(daily_max_calls_per_minute=10, settlement_seconds=10)
+    db_session.get(RealtimeRuntimeConfigRecord, key).runtime_config_json = legacy
+    db_session.flush()
+    cfg = load_realtime_runtime_config(db_session)
+    assert cfg.index_rt_min.universe_version is None and cfg.stock_rt_daily.version == 1
+    service = RealtimeConfigCommandService(index_universe=lambda: ("v1", CODES))
+    assert service.get_object_detail(db_session, key).effective_config == legacy
+    assert not service.validate_object_config(db_session, key, runtime_config=legacy).valid
+    assert service.publish_object_config(db_session, key, version=1, runtime_config=legacy | {"enabled": False},
+                                         changed_by_user_id=1).version == 2
+
+
+def test_index_minute_pending_restart_recovery_and_day_change(db_session, monkeypatch):
+    from datetime import timedelta
+    from tests.realtime_index_minute_helpers import OPTIONS, CODES, at, collector, run, row, calls
+    from src.ops.services import realtime_config_service as config
+    from src.foundation.realtime import RealtimeCollectorService, load_realtime_runtime_config
+    from src.ops.queries.realtime_feed_health_query_service import RealtimeFeedHealthQueryService
+
+    today = at(10)
+    monkeypatch.setattr(config, "datetime", type("Clock", (type(today),), {
+        "now": staticmethod(lambda tz: today.astimezone(tz)),
+    }))
+    key = "index_rt_min"
+    service = config.RealtimeConfigCommandService(index_universe=lambda: ("v1", CODES))
+    store = InMemoryRealtimeStateStore()
+    service.publish_object_config(db_session, key, version=1, runtime_config=OPTIONS | {"ts_codes": [CODES[0]]},
+                                  changed_by_user_id=1)
+    cfg = load_realtime_runtime_config(db_session)
+    active = collector((CODES[0],), parent=store)
+    active.cfg = cfg.index_rt_min
+    active.health["loaded_version"] = 2
+    run(active, today, [row(today)])
+    driver = RealtimeCollectorService(store=store, config=cfg, index_minute_state=active.shared_apply_state,
+                                      index_minute_instance=active.instance)
+    driver._record_config_apply_state()
+    service.publish_object_config(db_session, key, version=2, runtime_config=OPTIONS, changed_by_user_id=1)
+    minutes = store.index_minute_store()
+    minutes.state = minutes.last = None
+    run(active, at(10, 0, 5))
+    assert len(calls(active)) == 1 and minutes.active()["codes"] == [CODES[0]]
+    driver._record_config_apply_state()
+
+    def statuses():
+        detail = service.get_object_detail(db_session, key, store=store).apply_state
+        listing = next(item for item in service.list_objects(db_session, store=store).items if item.object_key == key)
+        assert listing.apply_state == detail
+        report = RealtimeFeedHealthQueryService(store=store, now_provider=lambda: today).build_index_rt_min_health(db_session)
+        assert report.applied_version == detail.applied_version
+        return detail.status, report
+
+    status, report = statuses()
+    assert status == "pending_restart" and report.applied_version == 2 and report.published_version == 3
+    assert report.codes == [CODES[0]]
+    attempted = collector(parent=store, start=at(10, 0, 10))
+    attempted.cfg = load_realtime_runtime_config(db_session).index_rt_min
+    attempted.is_current = lambda: False
+    run(attempted, attempted.now())
+    today = at(10, 0, 15)
+    status, report = statuses()
+    assert status == "pending_restart" and report.startup_version == 3 and report.applied_version == 2
+    assert "另一次启动未确认" in service.get_object_detail(db_session, key, store=store).apply_state.message
+    today += timedelta(days=1)
+    status, report = statuses()
+    assert status == "unknown" and not report.indices and not report.codes

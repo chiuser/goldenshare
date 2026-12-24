@@ -8,6 +8,7 @@ from src.biz.services.wealth.market.index_detail.index_detail_universe import (
     IndexDetailRequestError, IndexDetailUniverseService,
 )
 from src.foundation.realtime.constants import INDEX_RT_MIN_FREQ
+from src.foundation.realtime.index_rt_min_store import confirmed_record
 from src.foundation.realtime.index_rt_min import missing_times, session_at, settlement_end
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.foundation.realtime.snapshot_reader import index_daily_stale
@@ -51,11 +52,7 @@ class RealtimeIndexRtMinQueryService:
         now = self.now().astimezone(CN_TIMEZONE)
         day = now.date().isoformat()
         active, doc, snapshot, health = self.store.index_minute_store().query(day, code)
-        if (not active or active.get("available") is not True or active.get("enabled") is not True
-                or not active.get("instance") or type(active.get("version")) is not int
-                or active.get("day") != day or type(active.get("is_open")) is not bool
-                or not isinstance(active.get("codes"), list)
-                or any(type(active.get(k)) is not int for k in ("lease_ttl_seconds", "settlement_seconds"))):
+        if not confirmed_record(active, day) or not active["enabled"] or type(active["is_open"]) is not bool:
             raise RealtimeFeedUnavailable("指数分钟采集范围或交易日尚未就绪")
         if code not in active["codes"]:
             raise IndexMinuteNotEnabled("该指数未启用实时分钟")

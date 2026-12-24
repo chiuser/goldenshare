@@ -9,6 +9,9 @@ class OpsRealtimeIndexMinuteHealthResponse(BaseModel):
     loaded_version: int | None = None
     applied_version: int | None = None
     universe_version: str | None = None
+    startup_at: str | None = None
+    startup_version: int | None = None
+    startup_error: str | None = None
     codes: list[str]
     enabled: bool
     thread_running: bool | None = None

@@ -167,3 +167,33 @@ def test_local_wire_to_authenticated_quote(app_client, auth_token, monkeypatch):
     from decimal import Decimal
     assert sum(int(p["vol"]) for p in points) == 38076557500
     assert sum(Decimal(p["amount"]) for p in points) == Decimal("540369178834.8")
+
+
+def test_removed_index_cannot_be_read_from_residual_minutes(app_client, auth_token, monkeypatch):
+    from dataclasses import replace
+    from tests.realtime_index_minute_helpers import series
+
+    b = CODES[1]
+    prior = collector((A, b))
+    run(prior, at(10), series(A, at(10)))
+    run(prior, at(10, 0, 5), series(b, at(10)))
+    current = collector((A,), start=at(10, 0, 10), parent=prior.parent)
+    current.cfg = replace(current.cfg, version=prior.cfg.version + 1)
+    run(current, current.now(), series(A, at(10)))
+    _clock(monkeypatch, current.now())
+    app.dependency_overrides[get_realtime_state_store] = lambda: current.parent
+    store = current.parent.index_minute_store()
+    assert len(store.docs["2026-12-24", b]["rows"]) == 31
+
+    def read(code):
+        return app_client.get(PATH, params={"ts_code": code}, headers={"Authorization": "Bearer " + auth_token})
+
+    assert read(b).status_code == 404
+    store.state["codes"].append(b)
+    assert read(b).status_code == read(A).status_code == 503
+    current.is_current = lambda: False
+    run(current, at(10, 0, 15))
+    assert read(b).status_code == 503
+    current.is_current = lambda: True
+    run(current, at(10, 0, 20))
+    assert read(b).status_code == 404 and read(A).status_code == 200

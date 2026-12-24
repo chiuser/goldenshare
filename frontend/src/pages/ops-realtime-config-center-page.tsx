@@ -1000,6 +1000,10 @@ function sortValue(value: unknown): unknown {
 
 function summarizeRevisionPayload(payload: Record<string, unknown> | null): string {
   if (!payload) return "—";
+  if (payload.object_key === "index_rt_min") {
+    const config = payload.runtime_config_json as { universe_version?: string; ts_codes?: string[] } | undefined;
+    return `配置 v${payload.version} · 名单 ${config?.universe_version ?? "—"} · ${config?.ts_codes?.join("、") || "未选择"}`;
+  }
   const keys = Object.keys(payload);
   if (keys.length === 0) return "空";
   return keys.slice(0, 4).join(" / ") + (keys.length > 4 ? ` 等 ${keys.length} 项` : "");

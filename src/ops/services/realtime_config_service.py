@@ -40,8 +40,9 @@ from src.foundation.realtime.config_catalog import (
 )
 from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS, ETF_RT_MIN_RETENTION_DAYS
 from src.foundation.realtime.market_clock import CN_TIMEZONE
+from src.foundation.realtime.index_rt_min_store import confirmed_record, startup_diagnosis
 from src.foundation.realtime.runtime_config import INDEX_RT_MIN_NUMERIC_FIELDS
-from src.foundation.realtime.constants import INDEX_RT_MIN_DAILY, INDEX_RT_MIN_FREQ
+from src.foundation.realtime.constants import INDEX_RT_MIN_DAILY, INDEX_RT_MIN_FREQ, INDEX_RT_MIN_FEED_KEY
 from src.ops.models.ops.config_revision import ConfigRevision
 from src.ops.schemas.realtime_config import (
     RealtimeConfigDiffItem,
@@ -189,7 +190,7 @@ _OBJECT_SPECS: dict[str, _RealtimeConfigObjectSpec] = {
               for key, label in INDEX_RT_MIN_NUMERIC_FIELDS.items()),
         ),
         locked_fields=("source_api_name", "daily_source_api_name", "exchange", "collection_sessions",
-                       "feed_key", "poll_interval_seconds", "freq"),
+                       "feed_key", "poll_interval_seconds", "freq", "universe_version", "current_universe_version"),
     ),
 }
 
@@ -204,8 +205,11 @@ class RealtimeConfigCommandService:
             return spec
         try:
             version, codes = self.index_universe()
-        except RealtimeRuntimeConfigError as exc:
-            raise WebAppError(status_code=503, code="universe_unavailable", message=str(exc)) from exc
+        except RealtimeRuntimeConfigError:
+            # A missing candidate list must not prevent the operator from stopping collection.
+            return spec
+        if not isinstance(version, str) or not version.strip():
+            return spec
         options = tuple(RealtimeConfigFieldOption(label=code, value=code) for code in codes)
         return replace(spec, universe_version=version, editable_fields=tuple(
             replace(field, options=options) if field.key == "ts_codes" else field for field in spec.editable_fields
@@ -215,11 +219,7 @@ class RealtimeConfigCommandService:
         records = _load_required_records(session)
         runtime = _build_valid_runtime_config(records)
         specs = _OBJECT_SPECS.copy()
-        try:
-            specs[INDEX_RT_MIN_OBJECT_KEY] = self._spec(INDEX_RT_MIN_OBJECT_KEY)
-        except WebAppError:
-            # The other objects remain accessible when the candidate list cannot be loaded.
-            pass
+        specs[INDEX_RT_MIN_OBJECT_KEY] = self._spec(INDEX_RT_MIN_OBJECT_KEY)
         return RealtimeConfigObjectListResponse(
             items=[
                 _object_summary(spec, records[spec.catalog.object_key], runtime, store=store)
@@ -282,12 +282,15 @@ class RealtimeConfigCommandService:
         revision_id: int | None = None
         try:
             if result.diff:
+                stored = dict(result.normalized_config)
+                if object_key == INDEX_RT_MIN_OBJECT_KEY:
+                    stored["universe_version"] = spec.universe_version if stored["enabled"] else None
                 updated = session.execute(
                     update(RealtimeRuntimeConfigRecord).where(
                         RealtimeRuntimeConfigRecord.object_key == object_key,
                         RealtimeRuntimeConfigRecord.version == version,
                     ).values(
-                        runtime_config_json=dict(result.normalized_config), version=version + 1,
+                        runtime_config_json=stored, version=version + 1,
                         requires_collector_restart=True, updated_by_user_id=changed_by_user_id,
                     ).execution_options(synchronize_session=False)
                 )
@@ -312,7 +315,16 @@ class RealtimeConfigCommandService:
             session.commit()
         except SQLAlchemyError:
             session.rollback()
-            raise
+            if object_key != INDEX_RT_MIN_OBJECT_KEY or revision_id is None:
+                raise
+            # COMMIT may have succeeded. Read both exact records, never replay the update.
+            saved = session.get(RealtimeRuntimeConfigRecord, object_key, populate_existing=True)
+            receipt = session.get(ConfigRevision, revision_id, populate_existing=True)
+            if (not saved or _record_snapshot(saved) != after or not receipt
+                    or receipt.object_type != REALTIME_RUNTIME_CONFIG_OBJECT_TYPE
+                    or receipt.object_id != object_key or receipt.action != "published"
+                    or receipt.before_json != before or receipt.after_json != after):
+                raise
         clear_realtime_runtime_config_cache()
         session.refresh(record)
         refreshed_records = _load_required_records(session)
@@ -442,6 +454,7 @@ def _build_valid_runtime_config(records: dict[str, RealtimeRuntimeConfigRecord])
             etf_config=records[ETF_RT_DAILY_OBJECT_KEY].runtime_config_json,
             index_min_config=records[INDEX_RT_MIN_OBJECT_KEY].runtime_config_json,
             index_min_version=records[INDEX_RT_MIN_OBJECT_KEY].version,
+            index_min_published=True,
             index_config=records[INDEX_RT_DAILY_OBJECT_KEY].runtime_config_json,
             index_version=records[INDEX_RT_DAILY_OBJECT_KEY].version,
             etf_min_config=records[ETF_RT_MIN_OBJECT_KEY].runtime_config_json,
@@ -481,15 +494,18 @@ def _validate_candidate(
             minute_config=configs[STOCK_RT_MIN_OBJECT_KEY],
             etf_config=configs[ETF_RT_DAILY_OBJECT_KEY],
             index_min_config=configs[INDEX_RT_MIN_OBJECT_KEY],
+            index_min_published=object_key != INDEX_RT_MIN_OBJECT_KEY,
             index_config=configs[INDEX_RT_DAILY_OBJECT_KEY],
             etf_min_config=configs[ETF_RT_MIN_OBJECT_KEY],
         )
         if object_key == INDEX_RT_MIN_OBJECT_KEY:
             options = next(field.options for field in spec.editable_fields if field.key == "ts_codes")
             cfg = runtime.index_rt_min
-            runtime = replace(runtime, index_rt_min=replace(
-                cfg, ts_codes=cfg.selected(tuple(item.value for item in options))
-            ))
+            if cfg.enabled and not spec.universe_version:
+                raise RealtimeRuntimeConfigError("指数候选名单不可用，无法启用采集")
+            if cfg.enabled or list(cfg.ts_codes) != records[object_key].runtime_config_json.get("ts_codes"):
+                selected = cfg.selected(tuple(item.value for item in options))
+                runtime = replace(runtime, index_rt_min=replace(cfg, ts_codes=selected))
     except RealtimeRuntimeConfigError as exc:
         return _CandidateValidationResult(
             normalized_config=candidate,
@@ -500,15 +516,17 @@ def _validate_candidate(
     normalized = _effective_config_for_object(spec, runtime)
     current_runtime = _build_valid_runtime_config(records)
     current = _effective_config_for_object(spec, current_runtime)
-    return _CandidateValidationResult(
-        normalized_config=normalized,
-        errors=[],
-        diff=[
-            RealtimeConfigDiffItem(field=field.key, before=current.get(field.key), after=normalized.get(field.key))
-            for field in spec.editable_fields
-            if current.get(field.key) != normalized.get(field.key)
-        ],
-    )
+    diff = [
+        RealtimeConfigDiffItem(field=field.key, before=current.get(field.key), after=normalized.get(field.key))
+        for field in spec.editable_fields
+        if current.get(field.key) != normalized.get(field.key)
+    ]
+    if object_key == INDEX_RT_MIN_OBJECT_KEY:
+        before = current_runtime.index_rt_min.universe_version
+        after = spec.universe_version if normalized["enabled"] else None
+        if before != after:
+            diff.append(RealtimeConfigDiffItem(field="universe_version", before=before, after=after))
+    return _CandidateValidationResult(normalized_config=normalized, errors=[], diff=diff)
 
 
 def _field_errors(
@@ -583,7 +601,7 @@ def _object_detail(
         requires_collector_restart=record.requires_collector_restart,
         apply_state=_apply_state_for_record(record, store, spec, runtime),
         effective_config=_effective_config_for_object(spec, runtime),
-        locked_config=_locked_config_for_spec(spec),
+        locked_config=_locked_config_for_spec(spec, runtime),
         fields=[
             RealtimeConfigField(
                 key=field.key,
@@ -640,18 +658,30 @@ def _apply_state_for_record(
             process_started_at=process_started_at,
             message="collector 应用状态缺少该对象版本",
         )
+    diagnostic = ""
     if record.object_key == INDEX_RT_MIN_OBJECT_KEY:
         try:
             active = store.index_minute_store().active()
         except RealtimeStateStoreUnavailable:
             active = None
-        if not active or not active.get("available") or active != object_state or applied_version > published_version:
+        day = datetime.now(CN_TIMEZONE).date().isoformat()
+        if (not confirmed_record(active, day) or active != object_state or applied_version > published_version
+                or health.get("index_minute_instance") != active["instance"]):
             return _unknown_apply_state(published_version=published_version, message="指数分钟实际名单或版本尚未确认")
+        try:
+            attempt = startup_diagnosis(store.get_health(INDEX_RT_MIN_FEED_KEY) or {}, active, day)
+        except RealtimeStateStoreUnavailable:
+            attempt = {}
+        if attempt:
+            diagnostic = (f"。另一次启动未确认，加载版本 {attempt['startup_version']}，"
+                          f"启动时间 {attempt['startup_at']}，详见指数分钟监控")
         if applied_version == published_version:
             cfg = runtime.index_rt_min
             options = next(field.options for field in spec.editable_fields if field.key == "ts_codes")
             try:
-                codes = list(cfg.selected(tuple(item.value for item in options))) if cfg.enabled else []
+                codes = list(cfg.published_selection(
+                    spec.universe_version, tuple(item.value for item in options),
+                )) if cfg.enabled else []
             except RealtimeRuntimeConfigError:
                 return _unknown_apply_state(published_version=published_version, message="无法核对指数候选名单")
             expected = cfg.editable_config()
@@ -668,7 +698,7 @@ def _apply_state_for_record(
             collector_id=collector_id,
             applied_at=applied_at,
             process_started_at=process_started_at,
-            message="collector 已应用当前配置版本",
+            message="collector 已应用当前配置版本" + diagnostic,
         )
     return RealtimeConfigApplyState(
         status="pending_restart",
@@ -678,7 +708,7 @@ def _apply_state_for_record(
         collector_id=collector_id,
         applied_at=applied_at,
         process_started_at=process_started_at,
-        message="配置已发布，collector 尚未应用当前版本",
+        message="配置已发布，collector 尚未应用当前版本" + diagnostic,
     )
 
 
@@ -747,7 +777,7 @@ def _effective_config_for_object(
     }
 
 
-def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
+def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec, runtime) -> dict[str, Any]:
     catalog = spec.catalog
     payload: dict[str, Any] = {
         "source_api_name": catalog.source_api_name,
@@ -758,7 +788,8 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
     if catalog.object_key == INDEX_RT_MIN_OBJECT_KEY:
         payload.pop("ts_code_pattern")
         payload.update(daily_source_api_name=INDEX_RT_MIN_DAILY, freq=INDEX_RT_MIN_FREQ,
-                       poll_interval_seconds=INDEX_RT_MIN_POLL_SECONDS)
+                       poll_interval_seconds=INDEX_RT_MIN_POLL_SECONDS, universe_version=runtime.index_rt_min.universe_version,
+                       current_universe_version=spec.universe_version)
     if catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
         payload.pop("ts_code_pattern")
         payload.update(
@@ -797,6 +828,8 @@ def _locked_field_label(key: str) -> str:
         "feed_key_pattern": "Redis Feed Key 规则",
         "request_segments": "源站请求段",
         "universe_source": "指数名单来源",
+        "universe_version": "已发布名单版本",
+        "current_universe_version": "当前候选名单版本",
         "poll_interval_seconds": "采集间隔秒数",
         "snapshot_ttl_seconds": "行情有效秒数",
         "max_calls_per_minute": "每分钟最大请求数",

@@ -9,22 +9,26 @@ from src.foundation.realtime.index_rt_min_store import IndexMinuteStore
 from src.foundation.realtime.market_clock import CN_TIMEZONE
 from src.foundation.realtime.state_store import RealtimeStateStoreUnavailable
 from tests.realtime_index_minute_helpers import CODES, DAY, at, collector, row, run
-from tests.realtime_index_redis import redis_client, redis_process_client  # noqa: F401
+from tests import realtime_index_redis
+
+redis_process_client = realtime_index_redis.redis_process_client
+redis_client = realtime_index_redis.redis_client
 
 A, B, C = CODES
 
 
 def test_four_keys_one_read_no_query_side_effects():
     client = Mock()
-    client.mget.return_value = ['{"enabled":true}', None, '{"close":"3583.5"}', None]
+    client.execute_command.return_value = ['{"enabled":true}', None, '{"close":"3583.5"}', None]
     result = IndexMinuteStore(client).query("2026-12-24", A)
     assert result == ({"enabled": True}, None, {"close": "3583.5"}, None)
-    client.mget.assert_called_once_with([
+    client.execute_command.assert_called_once_with("MGET",
         "rt:feed:tushare_rt_idx_min:1MIN:active", "rt:feed:tushare_rt_idx_min:1MIN:series:2026-12-24:000001.SH",
         "rt:feed:tushare_rt_idx_k:snapshot:000001.SH", "rt:feed:tushare_rt_idx_k:health",
-    ])
+        NEVER_DECODE=True,
+    )
     assert len(client.mock_calls) == 1
-    client.mget.side_effect = ConnectionError("private")
+    client.execute_command.side_effect = ConnectionError("private")
     with pytest.raises(RealtimeStateStoreUnavailable):
         IndexMinuteStore(client).query("2026-12-24", A)
 
@@ -44,10 +48,10 @@ def test_lost_ack_readback_no_replay():
     doc = _document(at(10))
     active = dict(codes=[A], day=doc["trade_date"])
     client.eval.side_effect = ConnectionError("reply lost")
-    client.mget.return_value = [json.dumps(doc)]
+    client.execute_command.return_value = [json.dumps(doc)]
     assert store.write(active, "one", at(10), {}, doc)
     client.eval.assert_called_once()
-    client.mget.return_value = [None]
+    client.execute_command.return_value = [None]
     with pytest.raises(ConnectionError):
         store.write(active, "one", at(10), {}, doc)
     assert client.eval.call_count == 2
@@ -76,7 +80,11 @@ def test_real_redis_expiry_ownership_and_cas(redis_client):
     today = datetime.fromtimestamp(redis_client.time()[0], CN_TIMEZONE)
     day = today.date().isoformat()
     stamp = today.replace(hour=9, minute=30, second=0, microsecond=0)
-    state = dict(available=True, version=1, day=day, started_at=stamp.isoformat(), lease_ttl_seconds=30, codes=[A, B])
+    from src.foundation.realtime import REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY
+    from src.foundation.realtime.state_store import RedisRealtimeStateStore
+    from tests.realtime_index_minute_helpers import OPTIONS
+    state = dict(OPTIONS, available=True, version=1, instance="one", day=day, is_open=True,
+                 started_at=stamp.isoformat(), lease_ttl_seconds=30, codes=[A, B], ts_codes=[A, B], universe_version="v1")
     store = IndexMinuteStore(redis_client)
     assert store.activate(state)
     assert store.claim(state, stamp, "one")
@@ -101,7 +109,7 @@ def test_real_redis_expiry_ownership_and_cas(redis_client):
     key = f"{prefix}:series:{day}:{A}"
     redis_client.set(key, "{bad")
     batch = store.read(day, (A, B))
-    assert not batch and batch.invalid == {A: "{bad"}
+    assert not batch and batch.invalid == {A: b"{bad"}
     redis_client.set(key, "{different")
     assert not store.write(state, "two", later, {}, doc, invalid_raw=batch.invalid[A])
     assert redis_client.get(key) == "{different"
@@ -109,6 +117,16 @@ def test_real_redis_expiry_ownership_and_cas(redis_client):
     assert store.write(state, "two", later, {}, repaired, invalid_raw="{different")
     assert store.read(day, (A,)) == {A: repaired}
     assert redis_client.expiretime(key) == int(expiry.timestamp())
-    assert store.activate(dict(state, version=2, codes=[B]))
+    redis_client.set(key, b"\xff")
+    assert store.read(day, (A, B)).invalid == {A: b"\xff"}
+    assert store.write(state, "two", later, {}, repaired, invalid_raw=b"\xff")
+    assert store.read(day, (A,)) == {A: repaired}
+    newer = dict(state, version=2, codes=[B], ts_codes=[B], instance="new")
+    assert store.activate(newer)
+    shared = RedisRealtimeStateStore(redis_client)
+    report = dict(index_minute_instance="new", objects={"index_rt_min": newer})
+    shared.set_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, report)
+    shared.set_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY, dict(index_minute_instance="one", objects={}))
+    assert shared.get_health(REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY) == report
     assert not store.activate(state)
     assert not store.write(state, "two", later, {}, dict(doc, ts_code=B))
