@@ -21,6 +21,8 @@ _RESPONSE_PREFIXES = {
     'daily_basic/v1': 'daily_basic',
     'rt_etf_min/v1': 'rt_etf_min',
     'rt_idx_k/v1': 'rt_idx_k',
+    'rt_idx_min/v1': 'rt_idx_min',
+    'rt_idx_min_daily/v1': 'rt_idx_min_daily',
 }
 
 
@@ -107,10 +109,27 @@ class BoundedTushareError(RuntimeError):
         super().__init__(message)
 
 
+def is_index_minute(api_name, contract):
+    from src.foundation.realtime.constants import INDEX_RT_MIN_CONTRACTS
+    return api_name in INDEX_RT_MIN_CONTRACTS or contract in INDEX_RT_MIN_CONTRACTS.values()
+
+
 def validate_index_request(payload, response_contract, codes):
     from src.foundation.realtime.constants import (
         INDEX_RT_DAILY_COUNT, INDEX_RT_DAILY_FIELDS, INDEX_RT_DAILY_SOURCE_API_NAME, INDEX_RT_DAILY_RESPONSE_CONTRACT,
     )
+    api = payload.get("api_name")
+    if is_index_minute(api, response_contract):
+        from src.foundation.realtime.constants import (
+            INDEX_RT_MIN_CONTRACTS, INDEX_RT_MIN_DAILY, INDEX_RT_MIN_FIELDS, INDEX_RT_MIN_FREQ,
+        )
+        if (api not in INDEX_RT_MIN_CONTRACTS or response_contract != INDEX_RT_MIN_CONTRACTS[api]
+                or payload.get("fields") != ",".join(INDEX_RT_MIN_FIELDS)
+                or not codes or len(set(codes)) != len(codes) or (api == INDEX_RT_MIN_DAILY and len(codes) != 1)
+                or any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ)", code) for code in codes)
+                or payload.get("params") != {"ts_code": ",".join(codes), "freq": INDEX_RT_MIN_FREQ}):
+            raise BoundedTushareError("rt_idx_min.delivery_contract_mismatch", "指数实时分钟请求合同不符")
+        return
     if (payload.get("api_name") != INDEX_RT_DAILY_SOURCE_API_NAME
             or response_contract != INDEX_RT_DAILY_RESPONSE_CONTRACT
             or payload.get("fields") != ",".join(INDEX_RT_DAILY_FIELDS)
@@ -120,17 +139,21 @@ def validate_index_request(payload, response_contract, codes):
         raise BoundedTushareError("rt_idx_k.delivery_contract_mismatch", "指数实时日线请求合同不符")
 
 
-def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, send_before=None):
+def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, send_before=None, authorize=False):
     prefix = _RESPONSE_PREFIXES.get(response_contract, 'anns_d')
+    index_request = prefix in ("rt_idx_k", "rt_idx_min", "rt_idx_min_daily")
     started, stage, status = time.monotonic(), 'request', None
     try:
         with requests.Session() as session:
             # Exactly one real attempt: neither adapter retries nor redirects are permitted.
             session.mount('http://', HTTPAdapter(max_retries=0))
             session.mount('https://', HTTPAdapter(max_retries=0))
-            if prefix == "rt_idx_k":
+            if index_request:
+                if authorize:
+                    send.send(("index_ready",))
+                    send.recv()
                 if send_before is not None and time.time() >= send_before:
-                    raise BoundedTushareError("rt_idx_k.slot_missed", "错过指数请求时刻")
+                    raise BoundedTushareError(f"{prefix}.slot_missed", "错过指数请求时刻")
                 send.send(("index_timing", {"http_start": time.time(), "http_start_mono": time.monotonic()}))
             with session.post(base_url, json=payload, stream=True, allow_redirects=False,
                               headers={'Accept-Encoding': 'identity'}, timeout=(min(5,timeout), min(5,timeout))) as response:
@@ -147,7 +170,7 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, 
                         raise BoundedTushareError(f'{prefix}.response_size_exceeded', '源响应超过字节预算',
                             {'actual_bytes': len(data) + len(block), 'limit_bytes': maximum})
                     data.extend(block)
-                if prefix == "rt_idx_k":
+                if index_request:
                     send.send(("index_timing", {"http_end": time.time(), "http_end_mono": time.monotonic(),
                                                 "response_bytes": len(data)}))
                 try:
@@ -157,8 +180,9 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, 
                     stage = 'validate'
                     envelope = TushareEnvelope.model_validate(original)
                 except (ValueError, TypeError):
-                    if prefix == "rt_idx_k":
-                        raise BoundedTushareError("rt_idx_k.source_payload_invalid", "指数实时日线响应结构无效") from None
+                    if index_request:
+                        message = "指数实时日线响应结构无效" if prefix == "rt_idx_k" else "指数实时分钟响应结构无效"
+                        raise BoundedTushareError(f"{prefix}.source_payload_invalid", message) from None
                     if prefix == 'rt_etf_min':
                         raise BoundedTushareError('rt_etf_min.source_payload_invalid', 'ETF 分钟响应 JSON 或结构无效') from None
                     if response_contract in {'stock_period_adj/v1','stock_period_adj_readiness/v1'}:
@@ -171,8 +195,8 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, 
                 if envelope.code != 0:
                     message = str(envelope.msg or '')
                     limited = '频率超限' in message or '次/分钟' in message
-                    if prefix == "rt_idx_k":
-                        message = "指数实时日线请求失败"
+                    if index_request:
+                        message = "指数实时日线请求失败" if prefix == "rt_idx_k" else "指数实时分钟请求失败"
                     send.send(('rate_limit' if limited else 'api_error', envelope.code, message))
                 else:
                     if response_contract in {'stock_period_adj/v1', 'stock_period_adj_readiness/v1'}:
@@ -199,18 +223,20 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, 
                             or set(envelope.data.fields) != set(ETF_RT_MIN_FIELDS)
                         ):
                             raise BoundedTushareError('rt_etf_min.source_payload_invalid', 'ETF 分钟响应表头不符')
-                    if prefix == "rt_idx_k":
-                        from src.foundation.realtime.constants import INDEX_RT_DAILY_FIELDS
+                    if index_request:
+                        from src.foundation.realtime.constants import INDEX_RT_DAILY_FIELDS, INDEX_RT_MIN_FIELDS
 
-                        if envelope.data is None or set(envelope.data.fields) != set(INDEX_RT_DAILY_FIELDS):
-                            raise BoundedTushareError("rt_idx_k.source_payload_invalid", "指数实时日线响应表头不符")
+                        expected = INDEX_RT_DAILY_FIELDS if prefix == "rt_idx_k" else INDEX_RT_MIN_FIELDS
+                        if envelope.data is None or set(envelope.data.fields) != set(expected):
+                            message = "指数实时日线响应表头不符" if prefix == "rt_idx_k" else "指数实时分钟响应表头不符"
+                            raise BoundedTushareError(f"{prefix}.source_payload_invalid", message)
                     rows = []
                     if envelope.data is not None:
                         fields = envelope.data.fields
                         if len(fields) != len(set(fields)) or any(len(item) != len(fields) for item in envelope.data.items):
                             raise BoundedTushareError(f'{prefix}.source_payload_invalid', '源字段重复或字段值数量不匹配')
                         rows = [dict(zip(fields, item, strict=True)) for item in envelope.data.items]
-                    if prefix == "rt_idx_k":
+                    if index_request:
                         send.send(("index_timing", {"decoded_mono": time.monotonic()}))
                     send.send(('rows', rows))
     except BoundedTushareError as exc:
@@ -225,8 +251,9 @@ def _attempt(send, base_url, payload, maximum, timeout, response_contract=None, 
 
 
 def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_contract=None,
-                 child_pid_changed=None, index_codes=None, timing=None, send_before=None):
-    if response_contract == "rt_idx_k/v1" or payload.get("api_name") == "rt_idx_k":
+                 child_pid_changed=None, index_codes=None, timing=None, send_before=None, authorize_send=None):
+    if (response_contract == "rt_idx_k/v1" or payload.get("api_name") == "rt_idx_k"
+            or is_index_minute(payload.get("api_name"), response_contract)):
         validate_index_request(payload, response_contract, index_codes)
     if response_contract is not None and response_contract not in _RESPONSE_PREFIXES:
         raise BoundedTushareError('weekly_adj.delivery_contract_mismatch', '未知有界响应合同')
@@ -238,9 +265,12 @@ def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_c
             raise BoundedTushareError('daily_basic.delivery_contract_mismatch', '每日指标只支持完整19字段或收盘涨跌状态补录三字段')
     prefix = _RESPONSE_PREFIXES.get(response_contract, 'anns_d')
     ctx = multiprocessing.get_context('spawn')
-    receive, send = ctx.Pipe(duplex=False)
+    authorize = authorize_send is not None and is_index_minute(payload.get("api_name"), response_contract)
+    receive, send = ctx.Pipe(duplex=authorize)
     args = (send, base_url, payload, maximum, timeout, response_contract)
-    if send_before is not None:
+    if authorize:
+        args += (send_before, True)
+    elif send_before is not None:
         args += (send_before,)
     worker = ctx.Process(target=_attempt, args=args, daemon=True)
     started_at = time.monotonic()
@@ -250,6 +280,9 @@ def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_c
     def receive_result():
         try:
             result = receive.recv()
+            if result[0] == "index_ready":
+                results.put(result)
+                result = receive.recv()
             while result[0] == "index_timing":
                 if timing is not None:
                     timing.update(result[1])
@@ -264,6 +297,8 @@ def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_c
     try:
         if timing is not None:
             timing["spawn_mono"] = started_at
+            if authorize:
+                timing["authorized"] = False
         worker.start()
         started = True
         if child_pid_changed is not None:
@@ -288,6 +323,16 @@ def call_bounded(*, base_url, payload, maximum, timeout, check, tick, response_c
                     raise BoundedTushareError(f'{prefix}.source_deadline_exceeded', '源响应解码超过总期限',
                         _failure_details(TimeoutError(), stage='ipc_receive', started=started_at, timeout=timeout))
                 check()
+                if result[0] == "index_ready":
+                    # The worker has initialized its HTTP session. Recheck the lease and
+                    # cancellation here, after spawn and before authorizing the single POST.
+                    authorize_send()
+                    if time.monotonic() >= deadline:
+                        raise BoundedTushareError(f"{prefix}.source_deadline_exceeded", "发送前已超过总期限")
+                    receive.send(True)
+                    if timing is not None:
+                        timing["authorized"] = True
+                    continue
                 if timing is not None:
                     timing["received_mono"] = time.monotonic()
                 return result

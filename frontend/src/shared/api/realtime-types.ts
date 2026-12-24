@@ -1,3 +1,54 @@
+export interface OpsIndexMinuteHealth {
+  enabled: boolean;
+  published_version: number | null;
+  loaded_version: number | null;
+  applied_version: number | null;
+  universe_version: string | null;
+  codes: string[];
+  thread_running: boolean | null;
+  collection_status: string;
+  activity_at: string | null;
+  activity_age_seconds: number | null;
+  last_slot: string | null;
+  last_api: string | null;
+  last_request_slot: string | null;
+  last_request_at: string | null;
+  last_success_at: string | null;
+  last_failure: string | null;
+  last_failure_at: string | null;
+  last_error: string | null;
+  base_error: string | null;
+  response_bytes: number | null;
+  cycle_ms: number | null;
+  skipped_slots: number;
+  unknown_attempts: number;
+  unknown_by_api: Record<string, number>;
+  calls_last_minute: Record<string, number>;
+  recommended_poll_interval_seconds: number;
+  indices: Record<string, {
+    count?: number;
+    expected?: number;
+    last_minute?: string | null;
+    received_at?: string | null;
+    missing_times?: string[];
+    conflicts?: string[];
+    lag_seconds?: number;
+    verified?: { lunch?: boolean; closed?: boolean };
+    base?: { pre_close?: string | null; volume_sum?: string | null; dates?: string[]; volumes?: Record<string, string> };
+    checked_at?: string;
+    last_attempt?: string;
+    last_release?: string;
+    send_status?: "sent" | "not_sent" | "send_unknown";
+    last_sent?: string;
+    last_received?: string;
+    last_published?: string;
+    recovery_attempts: number;
+    recovery_reason?: string;
+    next_check?: string | null;
+    last_result?: string;
+  }>;
+}
+
 export interface OpsRealtimeStockRtDailyHealthResponse {
   feed_key: string;
   display_name: string;

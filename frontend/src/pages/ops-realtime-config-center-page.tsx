@@ -66,6 +66,7 @@ function objectRevisionsPath(objectKey: string): string {
 export function OpsRealtimeConfigCenterPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [draftOrigin, setDraftOrigin] = useState<{ key: string; version: number } | null>(null);
   const [selectedObjectKey, setSelectedObjectKey] = useState<string | null>(null);
   const [mode, setMode] = useState<PageMode>("view");
   const [draftConfig, setDraftConfig] = useState<DraftConfig>({});
@@ -100,7 +101,7 @@ export function OpsRealtimeConfigCenterPage() {
 
   const detail = detailQuery.data;
   const draftSignature = useMemo(() => stableStringify(draftConfig), [draftConfig]);
-  const canPublish = Boolean(validation?.valid && validatedDraftSignature === draftSignature);
+  const canPublish = Boolean(draftOrigin?.key === selectedObjectKey && validation?.valid && validatedDraftSignature === draftSignature);
 
   const validateMutation = useMutation({
     mutationFn: async () => {
@@ -121,13 +122,13 @@ export function OpsRealtimeConfigCenterPage() {
 
   const publishMutation = useMutation({
     mutationFn: async () => {
-      if (!selectedObjectKey || !detail) {
+      if (!selectedObjectKey || draftOrigin?.key !== selectedObjectKey) {
         throw new Error("请先选择实时流对象");
       }
       return apiRequest(objectDetailPath(selectedObjectKey), {
         method: "PUT",
         body: {
-          version: detail.version,
+          version: draftOrigin.version,
           runtime_config: draftConfig,
         },
       });
@@ -139,6 +140,7 @@ export function OpsRealtimeConfigCenterPage() {
         message: "发布成功，需要重启 collector 生效。",
       });
       setMode("view");
+      setDraftOrigin(null);
       setValidation(null);
       setValidatedDraftSignature(null);
       setPublishConflictMessage(null);
@@ -187,6 +189,7 @@ export function OpsRealtimeConfigCenterPage() {
 
   function enterEditMode(): void {
     if (!detail) return;
+    setDraftOrigin({ key: detail.object_key, version: detail.version });
     setDraftConfig(buildDraftFromDetail(detail));
     setValidation(null);
     setValidatedDraftSignature(null);
@@ -196,6 +199,7 @@ export function OpsRealtimeConfigCenterPage() {
 
   function resetEditor(): void {
     setMode("view");
+    setDraftOrigin(null);
     setDraftConfig({});
     setValidation(null);
     setValidatedDraftSignature(null);

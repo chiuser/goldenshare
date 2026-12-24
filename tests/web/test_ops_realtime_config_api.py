@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from subprocess import CompletedProcess
 
 from sqlalchemy import delete, func, select
@@ -53,7 +53,7 @@ def test_realtime_config_list_and_detail_return_field_metadata(app_client, user_
     list_response = app_client.get("/api/v1/ops/realtime/config/objects", headers=headers)
     assert list_response.status_code == 200
     list_payload = list_response.json()
-    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min", "index_rt_daily"]
+    assert [item["object_key"] for item in list_payload["items"]] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min", "index_rt_daily", "index_rt_min"]
     assert list_payload["items"][0]["apply_state"]["status"] == "unknown"
     assert list_payload["items"][0]["apply_state"]["restart_pending"] is None
 
@@ -89,7 +89,9 @@ def test_etf_min_offsets_and_initial_disabled_configuration(app_client, user_fac
     detail = _get_detail(app_client, headers, "etf_rt_min")
     draft = detail["effective_config"]
     assert draft["enabled"] is False and draft["retry_offsets_seconds"] is None
-    assert len(detail["locked_config"]["ts_codes"]) == 14
+    # major-etf-realtime-monitor.json activates the two 科创50 funds on 2026-12-14.
+    expected_count = 16 if datetime.now(CN_TIMEZONE).date() >= date(2026, 12, 14) else 14
+    assert len(detail["locked_config"]["ts_codes"]) == expected_count
     assert detail["locked_config"]["periods"] == ["1min"]
     assert next(field for field in detail["fields"] if field["key"] == "retry_offsets_seconds")["control"] == "number_list"
     for change in (
@@ -500,3 +502,107 @@ def test_index_health_today_versus_last_response(app_client, user_factory, trade
     assert not closed["page_polling_enabled"] and all(i["stale"] is None for i in closed["items"])
     app.dependency_overrides[get_realtime_state_store] = lambda: UnavailableRealtimeStateStore("sensitive")
     assert app_client.get(path, headers=headers).status_code == 503
+
+
+def test_republish_no_change_and_rollback_on_revision_failure(db_session):
+    import pytest
+    from sqlalchemy import event
+    from tests.realtime_index_minute_helpers import CODES, OPTIONS
+    from sqlalchemy.exc import IntegrityError
+    from src.ops.services.realtime_config_service import RealtimeConfigCommandService
+
+    service = RealtimeConfigCommandService(index_universe=lambda: ("v1", CODES))
+    record = db_session.get(RealtimeRuntimeConfigRecord, "index_rt_min")
+    args = dict(version=record.version, changed_by_user_id=1)
+    original = record.runtime_config_json
+    result = service.publish_object_config(db_session, "index_rt_min", runtime_config=original, **args)
+    assert result.version == 1 and result.revision_id is None
+
+    def fail(*_):
+        raise IntegrityError("revision", {}, Exception())
+
+    event.listen(ConfigRevision, "before_insert", fail)
+    try:
+        with pytest.raises(IntegrityError):
+            service.publish_object_config(db_session, "index_rt_min", runtime_config=OPTIONS, **args)
+    finally:
+        event.remove(ConfigRevision, "before_insert", fail)
+    assert record.version == 1 and record.runtime_config_json == original
+    assert not db_session.scalars(select(ConfigRevision)).all()
+    assert service.publish_object_config(db_session, "index_rt_min", runtime_config=OPTIONS, **args).version == 2
+    result = service.publish_object_config(db_session, "index_rt_min", version=2, runtime_config=original,
+                                           changed_by_user_id=1)
+    assert result.version == 3 and len(db_session.scalars(select(ConfigRevision)).all()) == 2
+
+
+def test_index_minute_independent_config_activation_and_health(app_client, user_factory, db_session, monkeypatch):
+    from src.app.dependencies.realtime import index_minute_universe
+    from src.ops.queries import realtime_feed_health_query_service as health_service
+    from src.foundation.realtime import RealtimeCollectorService, load_realtime_runtime_config
+    from tests.realtime_index_minute_helpers import CODES, OPTIONS, at, collector, run, row
+
+    headers = _login_headers(app_client, user_factory)
+    store = InMemoryRealtimeStateStore()
+    app.dependency_overrides[get_realtime_state_store] = lambda: store
+    key = "index_rt_min"
+    path = "/api/v1/ops/realtime/config/objects/" + key
+    health = "/api/v1/ops/realtime/index-rt-min/health"
+    assert app_client.get(health).status_code == 401
+    detail = _get_detail(app_client, headers, key)
+    draft = detail["effective_config"]
+    assert not draft["enabled"] and draft["ts_codes"] == ["000001.SH"]
+    locked = detail["locked_config"]
+    assert locked["freq"] == "1MIN" and locked["poll_interval_seconds"] == 5
+    assert locked["daily_source_api_name"] == "rt_idx_min_daily"
+    fields = {f["key"]: f for f in detail["fields"]}
+    assert fields["ts_codes"]["control"] == "checkbox_group"
+    options = [v["value"] for v in fields["ts_codes"]["options"]]
+    assert options[:3] == list(CODES) and "899050.BJ" not in options
+    for change in ({"ts_codes": []}, {"ts_codes": ["999999.SH"]}, {"ts_codes": ["899050.BJ"]},
+                   {"ts_codes": ["000001.sh", "000001.SH"]}, {"ts_codes": ["*.SH"]},
+                   {"ts_codes": "000001.SH"}, {"post_close_check_interval_seconds": 5},
+                   {"base_recheck_seconds": 7}, {"settlement_seconds": 5}, {"lease_ttl_seconds": True},
+                   {"daily_max_calls_per_minute": 1}, {"minute_lag_seconds": None}, {"freq": "1MIN"}, {"poll_interval_seconds": 1}):
+        result = app_client.post(path + "/validate", headers=headers, json={"runtime_config": OPTIONS | change})
+        assert not result.json()["valid"], change
+    minutes = collector(parent=store)
+    minutes.cfg = load_realtime_runtime_config(db_session).index_rt_min
+    minutes.codes = ()
+    driver = RealtimeCollectorService(store=store, config=load_realtime_runtime_config(db_session),
+                                      index_minute_state=minutes.apply_state)
+    driver._record_config_apply_state()
+    assert _get_detail(app_client, headers, key)["apply_state"]["status"] == "applied"
+    body = {"version": 1, "runtime_config": OPTIONS | {"ts_codes": list(reversed(CODES))}}
+    result = app_client.put(path, headers=headers, json=body)
+    assert result.json()["apply_state"]["status"] == "pending_restart"
+    assert result.json()["effective_config"]["ts_codes"] == list(CODES)
+    assert not store.index_minute_store().active()["enabled"]
+    cfg = load_realtime_runtime_config(db_session)
+    active = collector(parent=store, start=at(9, 31))
+    active.cfg = cfg.index_rt_min
+    active.universe_version, _ = index_minute_universe()
+    monkeypatch.setattr(health_service, "datetime", type("Clock", (type(at(9)),), {
+        "now": staticmethod(lambda tz: at(9, 31, 1)),
+    }))
+    active.health.update(loaded_version=2, thread_running=True)
+    run(active, at(9, 31), [row(at(9, 30))])
+    driver = RealtimeCollectorService(store=store, config=cfg, index_minute_state=active.apply_state)
+    driver._record_config_apply_state()
+    assert _get_detail(app_client, headers, key)["apply_state"]["status"] == "applied"
+    record = db_session.get(RealtimeRuntimeConfigRecord, key)
+    saved = record.runtime_config_json
+    for change in ({"ts_codes": [CODES[1]]}, {"daily_max_calls_per_minute": 50}):
+        record.runtime_config_json = saved | change
+        db_session.flush()
+        assert _get_detail(app_client, headers, key)["apply_state"]["status"] == "unknown"
+    record.runtime_config_json = saved
+    db_session.flush()
+    data = app_client.get(health, headers=headers).json()
+    assert data["applied_version"] == data["published_version"] == 2
+    assert data["last_request_slot"] == data["indices"][CODES[0]]["checked_at"] == at(9, 31).isoformat()
+    assert data["last_api"] == "rt_idx_min_daily"
+    assert data["codes"] == list(CODES) and data["indices"][CODES[0]]["missing_times"] == ["09:31:00"]
+    active.report(thread_running=False)
+    assert app_client.get(health, headers=headers).json()["thread_running"] is False
+    store.index_minute_store().state = None
+    assert _get_detail(app_client, headers, key)["apply_state"]["status"] == "unknown"

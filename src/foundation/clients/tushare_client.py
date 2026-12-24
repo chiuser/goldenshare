@@ -74,12 +74,15 @@ _rate_limiters: dict[str, _RateLimiter] = {}
 _rate_limiters_lock = Lock()
 
 
-def _get_rate_limiter(api_name: str | None = None) -> _RateLimiter:
+def _get_rate_limiter(api_name: str | None = None, *, index_min_config=None) -> _RateLimiter:
     from src.foundation.realtime.runtime_config import get_realtime_tushare_max_calls_per_minute
 
     settings = get_settings()
     key = api_name or "__default__"
-    realtime_limit = get_realtime_tushare_max_calls_per_minute(api_name or "")
+    if index_min_config is not None:
+        realtime_limit = get_realtime_tushare_max_calls_per_minute(api_name or "", index_min_config=index_min_config)
+    else:
+        realtime_limit = get_realtime_tushare_max_calls_per_minute(api_name or "")
     max_calls_per_minute = realtime_limit or _API_RATE_LIMITS.get(api_name or "", settings.tushare_max_calls_per_minute)
     with _rate_limiters_lock:
         if key not in _rate_limiters or _rate_limiters[key].max_calls != max_calls_per_minute:
@@ -120,7 +123,7 @@ class TushareHttpClient:
 
     def call_bounded(self, *, api_name, params, fields, maximum, timeout, check, tick, before_request,
                      response_contract=None, child_pid_changed=None, etf_trade_date=None,
-                     index_codes=None, timing=None, send_before=None):
+                     index_codes=None, timing=None, send_before=None, index_min_config=None):
         from src.foundation.clients.bounded_tushare_call import (
             call_bounded, BoundedTushareError, request_diagnostics, source_failure_message,
         )
@@ -128,8 +131,10 @@ class TushareHttpClient:
             ETF_RT_MIN_FIELDS, ETF_RT_MIN_PERIODS, ETF_RT_MIN_RESPONSE_CONTRACT, ETF_RT_MIN_SOURCE_API_NAME,
         )
 
+        from src.foundation.clients.bounded_tushare_call import is_index_minute
+
         index_options = {}
-        if api_name == "rt_idx_k" or response_contract == "rt_idx_k/v1":
+        if api_name == "rt_idx_k" or response_contract == "rt_idx_k/v1" or is_index_minute(api_name, response_contract):
             from src.foundation.clients.bounded_tushare_call import validate_index_request
 
             fields = tuple(fields)
@@ -170,9 +175,21 @@ class TushareHttpClient:
             if (response_contract != 'stock_weekly_adj/v1' or api_name != 'stk_week_month_adj'
                     or params.get('freq') != 'week' or tuple(fields) != SOURCE_FIELDS):
                 raise BoundedTushareError('weekly_adj.delivery_contract_mismatch', '周线响应合同只能绑定对应接口、频率和21列')
-        _get_rate_limiter(api_name).acquire(check=check, tick=tick)
+        if index_min_config is not None:
+            if (not is_index_minute(api_name, response_contract) or not index_min_config.enabled
+                    or not set(index_codes).issubset(index_min_config.ts_codes)):
+                raise BoundedTushareError("rt_idx_min.delivery_contract_mismatch", "指数分钟实际名单不符")
+            limiter = _get_rate_limiter(api_name, index_min_config=index_min_config)
+        else:
+            limiter = _get_rate_limiter(api_name)
+        limiter.acquire(check=check, tick=tick)
+        if index_min_config is not None and timing is not None:
+            timing["released_at"] = time.time()
         check()
-        before_request()
+        if index_min_config is not None:
+            index_options["authorize_send"] = before_request
+        else:
+            before_request()
         if callable(timeout):
             timeout = timeout()
         child_observer = {"child_pid_changed": child_pid_changed} if child_pid_changed is not None else {}

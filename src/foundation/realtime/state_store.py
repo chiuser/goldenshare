@@ -6,9 +6,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from src.foundation.realtime.config_apply_state import REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY
+from src.foundation.realtime.config_catalog import INDEX_RT_MIN_OBJECT_KEY
+from src.foundation.realtime.constants import INDEX_RT_MIN_FEED_KEY
 from src.foundation.realtime.redis_keys import RealtimeRedisKeys
 
 if TYPE_CHECKING:
+    from src.foundation.realtime.index_rt_min_store import IndexMinuteStore, MemoryIndexMinuteStore
     from src.foundation.realtime.index_rt_daily_store import IndexDailyStore, MemoryIndexDailyStore
     from src.foundation.realtime.etf_rt_min_store import EtfMinuteStore
 
@@ -28,6 +32,9 @@ class RealtimePublishResult:
 
 
 class RealtimeStateStore(Protocol):
+    def index_minute_store(self) -> IndexMinuteStore | MemoryIndexMinuteStore:
+        ...
+
     def index_daily_store(self) -> IndexDailyStore | MemoryIndexDailyStore:
         ...
 
@@ -89,9 +96,32 @@ class RealtimeStateStore(Protocol):
         ...
 
 
+_REPORT_MINUTE = """
+local raw = redis.call('GET', KEYS[1])
+if raw then
+    if cjson.decode(raw).instance ~= ARGV[1] then return 0 end
+elseif ARGV[3] == 'applied' then return 0 end
+redis.call('SET', KEYS[2], ARGV[2])
+return 1
+"""
+
+
+def _minute_instance(feed_key, health):
+    if feed_key == INDEX_RT_MIN_FEED_KEY:
+        return health.get("instance")
+    if feed_key == REALTIME_CONFIG_APPLY_STATE_HEALTH_KEY:
+        return health.get("objects", {}).get(INDEX_RT_MIN_OBJECT_KEY, {}).get("instance")
+    return None
+
+
 class RedisRealtimeStateStore:
     def __init__(self, client: Any) -> None:
         self._client = client
+
+    def index_minute_store(self) -> IndexMinuteStore:
+        from src.foundation.realtime.index_rt_min_store import IndexMinuteStore
+
+        return IndexMinuteStore(self._client)
 
     def index_daily_store(self) -> IndexDailyStore:
         from src.foundation.realtime.index_rt_daily_store import IndexDailyStore
@@ -244,7 +274,13 @@ class RedisRealtimeStateStore:
 
     def set_health(self, feed_key: str, health: Mapping[str, Any]) -> None:
         try:
-            self._client.set(RealtimeRedisKeys(feed_key).health(), _json_dump(dict(health)))
+            instance = _minute_instance(feed_key, health)
+            key, value = RealtimeRedisKeys(feed_key).health(), _json_dump(dict(health))
+            if instance:
+                self._client.eval(_REPORT_MINUTE, 2, RealtimeRedisKeys(INDEX_RT_MIN_FEED_KEY).active(),
+                                  key, instance, value, "report" if feed_key == INDEX_RT_MIN_FEED_KEY else "applied")
+            else:
+                self._client.set(key, value)
         except Exception as exc:
             raise RealtimeStateStoreUnavailable(str(exc)) from exc
 
@@ -292,7 +328,13 @@ class InMemoryRealtimeStateStore:
         self._event_index = 0
         from src.foundation.realtime.index_rt_daily_store import MemoryIndexDailyStore
 
+        from src.foundation.realtime.index_rt_min_store import MemoryIndexMinuteStore
+
         self._index_store = MemoryIndexDailyStore()
+        self._index_minutes = MemoryIndexMinuteStore(self)
+
+    def index_minute_store(self) -> MemoryIndexMinuteStore:
+        return self._index_minutes
 
     def index_daily_store(self) -> MemoryIndexDailyStore:
         return self._index_store
@@ -376,6 +418,12 @@ class InMemoryRealtimeStateStore:
         return dict(item) if item is not None else None
 
     def set_health(self, feed_key: str, health: Mapping[str, Any]) -> None:
+        instance = _minute_instance(feed_key, health)
+        if instance:
+            actual = self._index_minutes.state
+            if ((actual and actual.get("instance") != instance)
+                    or (not actual and feed_key != INDEX_RT_MIN_FEED_KEY)):
+                return
         self.health[feed_key] = dict(health)
 
     def acquire_lease(self, feed_key: str, *, owner: str, ttl_seconds: int) -> bool:
@@ -409,6 +457,9 @@ class InMemoryRealtimeStateStore:
 class UnavailableRealtimeStateStore:
     def __init__(self, reason: str) -> None:
         self.reason = reason
+
+    def index_minute_store(self) -> IndexMinuteStore:
+        raise RealtimeStateStoreUnavailable(self.reason)
 
     def index_daily_store(self) -> IndexDailyStore:
         raise RealtimeStateStoreUnavailable(self.reason)

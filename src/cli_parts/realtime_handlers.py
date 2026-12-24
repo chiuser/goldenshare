@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
 import signal
+import subprocess
 from threading import Event, Thread, current_thread, main_thread
-import time
 from datetime import date, datetime, time as datetime_time, timedelta
 from typing import Callable
 
@@ -13,13 +14,12 @@ from src.foundation.realtime import RealtimeCollectorService, build_realtime_sta
 
 
 @contextmanager
-def _index_daily_thread(config, store, session_local):
+def _index_daily_thread(config, store, session_local, stop):
     from src.biz.services.wealth.market.index_detail.index_detail_universe import (
         IndexDetailQueryError, IndexDetailUniverseService,
     )
     from src.foundation.realtime.index_rt_daily_collector import IndexDailyCollector
 
-    stop = Event()
     index = IndexDailyCollector(config, store, session_local, stop)
     try:
         universe = IndexDetailUniverseService().load_universe()
@@ -34,16 +34,80 @@ def _index_daily_thread(config, store, session_local):
         return
 
     thread = Thread(name="index-rt-daily", target=index.run, args=(codes, universe.config_version))
-    previous = {}
-    if current_thread() is main_thread():
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            previous[sig] = signal.signal(sig, lambda *_: stop.set())
     try:
         thread.start()
         yield stop
     finally:
         stop.set()
         if thread.ident is not None:
+            thread.join()
+
+
+def _is_collector_main():
+    from src.foundation.realtime.config_catalog import INDEX_RT_MIN_POLL_SECONDS
+
+    try:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", "--property=MainPID", "--value", "goldenshare-realtime-collector.service"],
+            capture_output=True, text=True, timeout=INDEX_RT_MIN_POLL_SECONDS, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == str(os.getpid())
+
+
+@contextmanager
+def _index_threads(config, store, session_local):
+    from src.app.dependencies.realtime import index_minute_universe
+    from src.foundation.realtime.index_rt_min_collector import IndexMinuteCollector
+    from src.foundation.realtime.runtime_config import RealtimeRuntimeConfigError
+    from src.foundation.realtime.state_store import RedisRealtimeStateStore
+
+    stop = Event()
+    cfg = config.index_rt_min
+    version, codes, error = None, (), None
+    if cfg.enabled:
+        try:
+            version, universe = index_minute_universe()
+            codes = cfg.selected(universe)
+        except RealtimeRuntimeConfigError as exc:
+            error = str(exc)
+    minutes = IndexMinuteCollector(cfg, store, session_local, stop, codes=codes,
+                                   universe_version=version, config_error=error)
+    if isinstance(store, RedisRealtimeStateStore):
+        minutes.is_current = _is_collector_main
+    thread = None
+    started = Event()
+
+    def run_minutes():
+        started.wait()
+        if not minutes.config_error:
+            minutes.run()
+
+    previous = {}
+    if current_thread() is main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous[sig] = signal.signal(sig, lambda *_: stop.set())
+    try:
+        with _index_daily_thread(config.index_rt_daily, store, session_local, stop):
+            if codes:
+                try:
+                    thread = Thread(name="index-rt-min", target=run_minutes)
+                    thread.start()
+                except (RuntimeError, OSError):
+                    minutes.startup_failed()
+                    started.set()
+                    if thread and thread.ident is not None:
+                        thread.join()
+                    thread = None
+                else:
+                    started.set()
+            else:
+                minutes.apply_state()
+            yield stop, minutes
+    finally:
+        stop.set()
+        if thread and thread.ident is not None:
             thread.join()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -58,14 +122,14 @@ def run_realtime_collector_serve(
     with session_local() as session:
         config = get_realtime_runtime_config(session)
     store = build_realtime_state_store(config.redis_url)
-    collector = RealtimeCollectorService(store=store, config=config)
-    with _index_daily_thread(config.index_rt_daily, store, session_local) as stop:
+    with _index_threads(config, store, session_local) as (stop, minutes):
+        collector = RealtimeCollectorService(store=store, config=config, index_minute_state=minutes.shared_apply_state)
         _run_collector_cycles(collector, session_local, max_cycles, echo_fn, stop)
 
 
 def _run_collector_cycles(collector, session_local, max_cycles, echo_fn, stop):
     cycle = 0
-    while stop is None or not stop.is_set():
+    while not stop.is_set():
         cycle += 1
         with session_local() as session:
             cycle_result = collector.run_due_cycle(session)
@@ -84,10 +148,7 @@ def _run_collector_cycles(collector, session_local, max_cycles, echo_fn, stop):
                 echo_fn(f"realtime-collector-serve: feed_key={result.feed_key}{freq} message={result.message}")
         if max_cycles is not None and cycle >= max_cycles:
             return
-        if stop is not None:
-            stop.wait(cycle_result.next_sleep_seconds)
-        else:
-            time.sleep(cycle_result.next_sleep_seconds)
+        stop.wait(cycle_result.next_sleep_seconds)
 
 
 def run_etf_minute_monitor_live(

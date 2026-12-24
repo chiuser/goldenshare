@@ -150,12 +150,12 @@ def test_cli_concurrent_and_bounded_exit(monkeypatch):
 
 def test_disabled_and_bad_universe_are_isolated(monkeypatch):
     store = InMemoryRealtimeStateStore()
-    with realtime_handlers._index_daily_thread(make_realtime_runtime_config().index_rt_daily, store, nullcontext) as stop:
+    with realtime_handlers._index_daily_thread(make_realtime_runtime_config().index_rt_daily, store, nullcontext, Event()) as stop:
         assert stop is None
     assert store.get_health("tushare_rt_idx_k")["collection_status"] == "disabled"
     from src.biz.services.wealth.market.index_detail.index_detail_universe import IndexDetailQueryError, IndexDetailUniverseService
     monkeypatch.setattr(IndexDetailUniverseService, "load_universe", Mock(side_effect=IndexDetailQueryError()))
-    with realtime_handlers._index_daily_thread(make_realtime_runtime_config(index=ENABLED).index_rt_daily, store, nullcontext) as stop:
+    with realtime_handlers._index_daily_thread(make_realtime_runtime_config(index=ENABLED).index_rt_daily, store, nullcontext, Event()) as stop:
         assert stop is None
     assert store.get_health("tushare_rt_idx_k")["last_error"] == "universe_unavailable"
 

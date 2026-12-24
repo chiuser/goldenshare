@@ -71,6 +71,7 @@ docs/
 - [数据集日期模型消费指南 v1](/Users/congming/github/goldenshare/docs/architecture/dataset-date-model-consumer-guide-v1.md)
 - [实时行情流维护说明（合并两份 HTML；公共链路、股票日线/分钟与历史验收）](/Users/congming/github/goldenshare/docs/architecture/realtime-market-data-stream-technical-plan-v1.md)
 - [财势乾坤首页十大指数实时日线接入方案 v1（已部署，采集关闭）](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md) · [低层设计 v1（3 秒采集、Redis 当日行情、查询 API 与验收）](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-low-level-design-v1.md)
+- [Prod 指数实时分钟采集、Redis 缓存与查询接口方案 v1（本地已实现，未部署，首期上证指数）](/Users/congming/github/goldenshare/docs/architecture/realtime-index-minute-stream-plan-v1.md) · [低层设计 v1（5 秒采集、按代码扩展、分时查询与验收）](/Users/congming/github/goldenshare/docs/architecture/realtime-index-minute-stream-low-level-design-v1.md)
 - [A股实时分钟 M3 开市真实验证记录（历史验收记录）](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-minute-m3-open-market-validation-2026-06-01.md)
 - [股票当日分时按需方案（未开发；配置合同待拍板、补充时段待验证）](/Users/congming/github/goldenshare/docs/architecture/realtime-stock-intraday-minutes-on-demand-plan-v1.md)
 - [ETF 实时日线维护说明（生产已暂停，含恢复流程和历史验收）](/Users/congming/github/goldenshare/docs/architecture/realtime-etf-daily-stream-plan-v1.md)

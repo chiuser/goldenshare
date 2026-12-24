@@ -57,7 +57,8 @@ from src.foundation.config.local_minute_capability import (
 )
 from src.foundation.config.settings import Settings, get_settings
 from src.foundation.config.weekly_review import weekly_review_enabled
-from src.ops.api.router import router as ops_router
+from src.app.dependencies.realtime import index_minute_universe
+from src.ops.api.router import build_router as build_ops_router
 
 
 def _xxm_local_environment_enabled(settings: Settings) -> bool:
@@ -105,7 +106,7 @@ router.include_router(auth.router)
 router.include_router(users.router)
 router.include_router(admin.router)
 router.include_router(admin_users.router)
-router.include_router(ops_router)
+router.include_router(build_ops_router(index_minute_universe=index_minute_universe))
 router.include_router(biz_quote.router)
 router.include_router(biz_market.router)
 router.include_router(biz_realtime.router)

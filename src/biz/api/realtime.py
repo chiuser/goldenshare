@@ -7,6 +7,10 @@ from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
 from src.app.dependencies import get_db_session, get_realtime_state_store
 from src.app.exceptions import WebAppError
+from src.biz.queries.realtime_index_rt_min_query_service import (
+    IndexMinuteNotEnabled, RealtimeIndexRtMinQueryService,
+)
+from src.biz.schemas.realtime import IndexRtMinResponse
 from src.biz.queries.realtime_index_rt_daily_query_service import RealtimeIndexRtDailyQueryService
 from src.biz.queries.realtime_stock_rt_daily_query_service import (
     RealtimeQueryValidationError,
@@ -61,6 +65,31 @@ def get_stock_rt_min_snapshot(
         raise WebAppError(status_code=503, code="REALTIME_FEED_UNAVAILABLE", message=str(exc)) from exc
     except RealtimeStateStoreUnavailable as exc:
         raise WebAppError(status_code=503, code="REALTIME_STATE_UNAVAILABLE", message=str(exc)) from exc
+
+
+@router.get("/index-rt-min", response_model=IndexRtMinResponse)
+def get_index_rt_min_snapshot(
+    request: Request,
+    response: Response,
+    ts_code: str | None = Query(default=None),
+    _user: AuthenticatedUser | None = Depends(require_quote_access),
+    store: RealtimeStateStore = Depends(get_realtime_state_store),
+) -> IndexRtMinResponse:
+    response.headers["Cache-Control"] = "no-store"
+    if set(request.query_params) - {"ts_code"}:
+        raise WebAppError(status_code=400, code="UNSUPPORTED_QUERY_PARAM", message="仅支持 ts_code")
+    if len(request.query_params.getlist("ts_code")) > 1:
+        raise WebAppError(status_code=400, code="INVALID_TS_CODE", message="一次只能查询一只指数")
+    try:
+        return RealtimeIndexRtMinQueryService(store=store).build_snapshot(ts_code)
+    except RealtimeQueryValidationError as exc:
+        raise WebAppError(status_code=400, code=exc.code, message=exc.message) from exc
+    except IndexMinuteNotEnabled as exc:
+        raise WebAppError(status_code=404, code="INDEX_MINUTE_NOT_ENABLED", message=str(exc)) from exc
+    except RealtimeFeedUnavailable as exc:
+        raise WebAppError(status_code=503, code="REALTIME_FEED_UNAVAILABLE", message=str(exc)) from exc
+    except RealtimeStateStoreUnavailable as exc:
+        raise WebAppError(status_code=503, code="REALTIME_STATE_UNAVAILABLE", message="指数分钟行情暂不可用") from exc
 
 
 @router.get("/index-rt-daily", response_model=IndexRtDailyResponse)

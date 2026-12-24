@@ -11,6 +11,7 @@ import type {
 import { formatDateTimeLabel } from "../shared/date-format";
 import { AlertBar } from "../shared/ui/alert-bar";
 import { OpsTable, OpsTableCell, OpsTableCellText, OpsTableHeaderCell } from "../shared/ui/ops-table";
+import { RealtimeIndexMinuteHealthSection } from "./realtime-index-minute-health-section";
 import { RealtimeIndexHealthSection } from "./realtime-index-health-section";
 import { SectionCard } from "../shared/ui/section-card";
 import { StatCard } from "../shared/ui/stat-card";
@@ -102,6 +103,7 @@ export function OpsRealtimeMonitorPage() {
       {minuteHealth ? <MinuteFeedSection health={minuteHealth} /> : null}
       {etfHealth ? <EtfFeedSection health={etfHealth} /> : null}
       <RealtimeIndexHealthSection />
+      <RealtimeIndexMinuteHealthSection />
     </Stack>
   );
 }

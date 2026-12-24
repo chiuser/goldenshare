@@ -55,6 +55,16 @@ class IndexSnapshotRead:
     market_status: str
 
 
+def index_daily_stale(row, health, now):
+    if health.get("enabled") is False or health.get("thread_running") is False:
+        return True
+    threshold = health.get("stale_after_seconds")
+    if threshold is None:
+        return None
+    stamp = datetime.fromisoformat(row["trade_time"]).replace(tzinfo=CN_TIMEZONE)
+    return (now - stamp).total_seconds() > threshold
+
+
 class RealtimeSnapshotReader:
     def __init__(
         self,
@@ -80,19 +90,12 @@ class RealtimeSnapshotReader:
             session, exchange=INDEX_RT_DAILY_CATALOG.exchange,
             collection_sessions=INDEX_RT_DAILY_CATALOG.collection_sessions, now=now,
         )
-        threshold = health.get("stale_after_seconds")
         items = {}
         for code in codes:
             row = rows.get(code)
             if not row or row["trade_date"] != now.date().isoformat():
                 continue
-            stale = None
-            if market.collection_status == "open":
-                if health.get("enabled") is False or health.get("thread_running") is False:
-                    stale = True
-                elif threshold is not None:
-                    stamp = datetime.fromisoformat(row["trade_time"]).replace(tzinfo=CN_TIMEZONE)
-                    stale = (now - stamp).total_seconds() > threshold
+            stale = index_daily_stale(row, health, now) if market.collection_status == "open" else None
             items[code] = {**row, "stale": stale}
         return IndexSnapshotRead(items, health, market.collection_status)
 

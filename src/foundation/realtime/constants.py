@@ -1,3 +1,10 @@
+INDEX_RT_MIN_LATEST = "rt_idx_min"
+INDEX_RT_MIN_DAILY = "rt_idx_min_daily"
+INDEX_RT_MIN_FREQ = "1MIN"
+INDEX_RT_MIN_FEED_KEY = f"tushare_rt_idx_min:{INDEX_RT_MIN_FREQ}"
+INDEX_RT_MIN_CONTRACTS = {api: f"{api}/v1" for api in (INDEX_RT_MIN_LATEST, INDEX_RT_MIN_DAILY)}
+INDEX_RT_MIN_FIELDS = ("ts_code", "freq", "time", "open", "close", "high", "low", "vol", "amount")
+
 INDEX_RT_DAILY_COUNT = 10
 INDEX_RT_DAILY_FEED_KEY = "tushare_rt_idx_k"
 INDEX_RT_DAILY_SOURCE_API_NAME = "rt_idx_k"

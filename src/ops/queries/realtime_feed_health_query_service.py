@@ -18,9 +18,11 @@ from src.foundation.realtime import (
     get_realtime_stock_rt_min_config,
     normalize_stock_rt_min_freq,
 )
-from src.foundation.realtime.config_catalog import INDEX_RT_DAILY_MAX_CALLS
+from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
+from src.foundation.realtime.config_catalog import INDEX_RT_DAILY_MAX_CALLS, INDEX_RT_MIN_OBJECT_KEY
+from src.foundation.realtime.constants import INDEX_RT_MIN_FEED_KEY
 from src.ops.schemas.realtime import (
-    OpsRealtimeIndexHealthResponse,
+    OpsRealtimeIndexHealthResponse, OpsRealtimeIndexMinuteHealthResponse,
     OpsRealtimeIndexItem,
     OpsRealtimeEtfRtDailyHealthResponse,
     OpsRealtimeStockRtDailyHealthResponse,
@@ -49,6 +51,36 @@ class RealtimeFeedHealthQueryService:
     ) -> None:
         self._store = store
         self._now_provider = now_provider or (lambda: datetime.now(CN_TIMEZONE))
+
+    def build_index_rt_min_health(self, session: Session) -> OpsRealtimeIndexMinuteHealthResponse:
+        record = session.get(RealtimeRuntimeConfigRecord, INDEX_RT_MIN_OBJECT_KEY)
+        actual = self._store.index_minute_store().active() or {}
+        report = self._store.get_health(INDEX_RT_MIN_FEED_KEY) or {}
+        now = self._now_provider().astimezone(CN_TIMEZONE)
+        if actual.get("day") != now.date().isoformat():
+            actual = {}
+        stamp = report.get("activity_at")
+        age = (now - datetime.fromisoformat(stamp)).total_seconds() if stamp else None
+        if (not actual and stamp and datetime.fromisoformat(stamp).date() == now.date()
+                and report.get("last_error") in ("instance_unconfirmed", "active_not_confirmed", "startup_failed")):
+            report = dict(activity_at=stamp, last_error=report["last_error"], collection_status="unavailable")
+        elif (not actual or not stamp or datetime.fromisoformat(stamp).date() != now.date()
+              or report.get("instance") != actual.get("instance")
+              or report.get("loaded_version") != actual.get("version")):
+            report = {}
+            age = None
+        elif not actual.get("available"):
+            report.update(indices={}, thread_running=False if report.get("thread_running") is False else None,
+                          collection_status="unavailable")
+        report.update(
+            feed_key=INDEX_RT_MIN_FEED_KEY, published_version=record.version if record else None,
+            recommended_poll_interval_seconds=OPS_HEALTH_POLL_INTERVAL_SECONDS,
+            applied_version=actual.get("version") if actual.get("available") else None,
+            enabled=actual.get("enabled", False), codes=actual.get("codes", []) if actual.get("available") else [],
+            universe_version=actual.get("universe_version"), activity_age_seconds=age,
+        )
+        report.setdefault("collection_status", "unknown")
+        return OpsRealtimeIndexMinuteHealthResponse.model_validate(report)
 
     def build_index_rt_daily_health(self, session: Session) -> OpsRealtimeIndexHealthResponse:
         snapshot = RealtimeSnapshotReader(store=self._store, now_provider=self._now_provider).read_index_rt_daily_snapshot(

@@ -14,6 +14,7 @@ from sqlalchemy.pool import StaticPool
 
 from src.cli_parts.realtime_handlers import run_realtime_collector_serve
 from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeConfigRecord
+from src.foundation.realtime import InMemoryRealtimeStateStore
 from src.foundation.realtime.collector_service import RealtimeCollectorCycleResult, RealtimeCollectorFeedRun
 from src.foundation.realtime.config_catalog import ETF_RT_DAILY_FEED_KEY
 from tests.realtime_runtime_config_helpers import make_realtime_runtime_config, seed_realtime_runtime_config
@@ -77,7 +78,8 @@ def test_realtime_collector_cli_loads_runtime_config_from_database(mocker) -> No
     collector = mocker.Mock()
     collector.run_due_cycle.return_value = SimpleNamespace(feed_runs=(), next_sleep_seconds=0.1)
     collector_cls = mocker.patch("src.cli_parts.realtime_handlers.RealtimeCollectorService", return_value=collector)
-    mocker.patch("src.cli_parts.realtime_handlers.build_realtime_state_store", return_value=mocker.Mock())
+    store = InMemoryRealtimeStateStore()
+    mocker.patch("src.cli_parts.realtime_handlers.build_realtime_state_store", return_value=store)
 
     run_realtime_collector_serve(
         session_local=testing_session_local,
@@ -87,6 +89,7 @@ def test_realtime_collector_cli_loads_runtime_config_from_database(mocker) -> No
 
     passed_config = collector_cls.call_args.kwargs["config"]
     assert passed_config.stock_rt_daily.lease_ttl_seconds == 55
+    assert store.index_minute_store().active()["enabled"] is False
     collector.run_due_cycle.assert_called_once()
 
 
@@ -96,7 +99,7 @@ def test_realtime_collector_cli_finishes_successful_etf_batch_without_alert_sess
     session_local = mocker.Mock(side_effect=[nullcontext(config_session), nullcontext(cycle_session)])
     config = make_realtime_runtime_config(etf={"enabled": True})
     mocker.patch("src.cli_parts.realtime_handlers.get_realtime_runtime_config", return_value=config)
-    mocker.patch("src.cli_parts.realtime_handlers.build_realtime_state_store", return_value=mocker.Mock())
+    mocker.patch("src.cli_parts.realtime_handlers.build_realtime_state_store", return_value=InMemoryRealtimeStateStore())
 
     collector = mocker.Mock()
     collector.run_due_cycle.return_value = RealtimeCollectorCycleResult(

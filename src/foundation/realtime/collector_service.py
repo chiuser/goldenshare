@@ -58,8 +58,10 @@ class RealtimeCollectorService:
         etf_rt_min_collector: EtfRtMinCollector | None = None,
         monotonic_provider: Callable[[], float] | None = None,
         collector_id: str | None = None,
+        index_minute_state: Callable[[], dict | None] | None = None,
     ) -> None:
         self._store = store
+        self._index_minute_state = index_minute_state
         self._config = config or get_realtime_runtime_config()
         self._collector_id = collector_id or f"{socket.gethostname()}:{os.getpid()}"
         self._process_started_at = datetime.now(CN_TIMEZONE).isoformat()
@@ -158,6 +160,7 @@ class RealtimeCollectorService:
                     collector_id=self._collector_id,
                     process_started_at=self._process_started_at,
                     applied_at=datetime.now(CN_TIMEZONE),
+                    index_minute=self._index_minute_state() if self._index_minute_state else None,
                 ),
             )
         except RealtimeStateStoreUnavailable:

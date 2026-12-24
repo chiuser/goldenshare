@@ -14,6 +14,12 @@ class RealtimeRedisKeys:
     def index_snapshot(self, ts_code: str) -> str:
         return f"{self.prefix}:snapshot:{ts_code}"
 
+    def index_minute_series(self, day: str, code: str) -> str:
+        return f"{self.prefix}:series:{day}:{code}"
+
+    def active(self) -> str:
+        return f"{self.prefix}:active"
+
     def last_slot(self) -> str:
         return f"{self.prefix}:last_slot"
 

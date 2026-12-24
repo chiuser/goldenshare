@@ -8,7 +8,7 @@ from src.foundation.models.meta.realtime_runtime_config import RealtimeRuntimeCo
 from src.foundation.realtime import build_realtime_runtime_config_from_json, load_realtime_runtime_config
 from src.foundation.realtime.runtime_config_seed_service import (
     DEFAULT_ETF_RT_DAILY_RUNTIME_CONFIG,
-    DEFAULT_INDEX_RT_DAILY_RUNTIME_CONFIG,
+    DEFAULT_INDEX_RT_DAILY_RUNTIME_CONFIG, DEFAULT_INDEX_RT_MIN_RUNTIME_CONFIG,
     DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG,
     DEFAULT_STOCK_RT_DAILY_RUNTIME_CONFIG,
     DEFAULT_STOCK_RT_MIN_RUNTIME_CONFIG,
@@ -28,6 +28,7 @@ def seed_realtime_runtime_config(
     etf: dict | None = None,
     etf_min: dict | None = None,
     index: dict | None = None,
+    index_min: dict | None = None,
 ) -> None:
     daily_config = _merged_config(DEFAULT_DAILY_RUNTIME_CONFIG, daily)
     minute_config = _merged_config(DEFAULT_MIN_RUNTIME_CONFIG, minute)
@@ -73,6 +74,13 @@ def seed_realtime_runtime_config(
             version=1, requires_collector_restart=True,
         )
     )
+    session.merge(
+        RealtimeRuntimeConfigRecord(
+            object_key="index_rt_min", object_kind="collector_feed",
+            runtime_config_json=_merged_config(DEFAULT_INDEX_RT_MIN_RUNTIME_CONFIG, index_min),
+            version=1, requires_collector_restart=True,
+        )
+    )
     session.commit()
 
 
@@ -94,6 +102,7 @@ def make_realtime_runtime_config(
     etf: dict | None = None,
     etf_min: dict | None = None,
     index: dict | None = None,
+    index_min: dict | None = None,
     index_version: int = 0,
     daily_version: int = 0,
     minute_version: int = 0,
@@ -106,6 +115,7 @@ def make_realtime_runtime_config(
         etf_config=_merged_config(DEFAULT_ETF_RUNTIME_CONFIG, etf),
         etf_min_config=_merged_config(DEFAULT_ETF_RT_MIN_RUNTIME_CONFIG, etf_min),
         index_config=_merged_config(DEFAULT_INDEX_RT_DAILY_RUNTIME_CONFIG, index),
+        index_min_config=_merged_config(DEFAULT_INDEX_RT_MIN_RUNTIME_CONFIG, index_min),
         index_version=index_version,
         daily_version=daily_version,
         minute_version=minute_version,

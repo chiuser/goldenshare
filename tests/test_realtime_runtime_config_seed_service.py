@@ -12,7 +12,7 @@ from src.foundation.realtime.runtime_config import (
     RealtimeFeedStorageConfig,
     RealtimeEtfRtDailyConfig,
     RealtimeEtfRtDailyRequestSegment,
-    RealtimeEtfRtMinConfig, RealtimeIndexRtDailyConfig,
+    RealtimeEtfRtMinConfig, RealtimeIndexRtDailyConfig, RealtimeIndexRtMinConfig,
     RealtimeRuntimeConfig,
     RealtimeStockRtDailyConfig,
     RealtimeStockRtMinConfig,
@@ -47,6 +47,7 @@ def _runtime_config() -> RealtimeRuntimeConfig:
     )
     return RealtimeRuntimeConfig(
         redis_url="redis://example/0",
+        index_rt_min=RealtimeIndexRtMinConfig(version=0),
         index_rt_daily=RealtimeIndexRtDailyConfig(version=0, enabled=False),
         etf_rt_min=RealtimeEtfRtMinConfig(version=0, enabled=False),
         stock_rt_daily=RealtimeStockRtDailyConfig(
@@ -113,9 +114,9 @@ def test_realtime_runtime_config_seed_dry_run_does_not_write() -> None:
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=True, runtime_config=_runtime_config())
 
     assert report.dry_run is True
-    assert report.created_count == 5
+    assert report.created_count == 6
     assert report.skipped_count == 0
-    assert [item.object_key for item in report.items] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min", "index_rt_daily"]
+    assert [item.object_key for item in report.items] == ["stock_rt_daily", "stock_rt_min", "etf_rt_daily", "etf_rt_min", "index_rt_daily", "index_rt_min"]
     assert _row_count(session) == 0
 
 
@@ -124,7 +125,7 @@ def test_realtime_runtime_config_seed_apply_creates_required_rows() -> None:
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False, runtime_config=_runtime_config())
 
-    assert report.created_count == 5
+    assert report.created_count == 6
     assert report.skipped_count == 0
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")
@@ -138,7 +139,7 @@ def test_realtime_runtime_config_seed_apply_creates_required_rows() -> None:
     assert daily.version == 1
     assert minute.requires_collector_restart is True
     assert etf.requires_collector_restart is True
-    assert _row_count(session) == 5
+    assert _row_count(session) == 6
 
 
 def test_realtime_runtime_config_seed_default_template_creates_required_rows() -> None:
@@ -146,7 +147,7 @@ def test_realtime_runtime_config_seed_default_template_creates_required_rows() -
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False)
 
-    assert report.created_count == 5
+    assert report.created_count == 6
     assert report.skipped_count == 0
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")
@@ -209,10 +210,10 @@ def test_etf_min_initialization_only_adds_the_disabled_fourth_row() -> None:
     session.commit()
 
     assert service.run(session).created_count == 1
-    assert _row_count(session) == 4
+    assert _row_count(session) == 5
     assert service.run(session, dry_run=False).created_count == 1
     assert service.run(session, dry_run=False).created_count == 0
-    assert _row_count(session) == 5
+    assert _row_count(session) == 6
     assert daily.version == 7
     minute = session.get(RealtimeRuntimeConfigRecord, "etf_rt_min")
     assert minute.runtime_config_json == {
@@ -241,7 +242,7 @@ def test_realtime_runtime_config_seed_skips_existing_rows_without_overwrite() ->
 
     report = RealtimeRuntimeConfigSeedService().run(session, dry_run=False, runtime_config=_runtime_config())
 
-    assert report.created_count == 4
+    assert report.created_count == 5
     assert report.skipped_count == 1
     daily = session.get(RealtimeRuntimeConfigRecord, "stock_rt_daily")
     minute = session.get(RealtimeRuntimeConfigRecord, "stock_rt_min")
@@ -269,23 +270,29 @@ def test_realtime_runtime_config_seed_rejects_invalid_explicit_runtime_config_wi
     assert _row_count(session) == 0
 
 
-def test_disabled_index_only_upgrade_existing_four():
+@pytest.mark.parametrize("missing", ["index_rt_daily", "index_rt_min"])
+def test_disabled_index_only_upgrade_existing_five(missing):
     from src.foundation.realtime.runtime_config import RealtimeRuntimeConfigError, load_realtime_runtime_config
 
     session = _session()
     service = RealtimeRuntimeConfigSeedService()
     service.run(session, dry_run=False)
-    session.delete(session.get(RealtimeRuntimeConfigRecord, "index_rt_daily"))
+    session.delete(session.get(RealtimeRuntimeConfigRecord, missing))
     session.commit()
     before = {r.object_key: (r.version, r.runtime_config_json) for r in session.scalars(select(RealtimeRuntimeConfigRecord))}
-    with pytest.raises(RealtimeRuntimeConfigError, match="missing: index_rt_daily"):
+    with pytest.raises(RealtimeRuntimeConfigError, match=f"missing: {missing}"):
         load_realtime_runtime_config(session)
-    assert service.run(session).created_count == 1 and _row_count(session) == 4
+    assert service.run(session).created_count == 1 and _row_count(session) == 5
     assert service.run(session, dry_run=False).created_count == 1
     assert service.run(session, dry_run=False).created_count == 0
     for key, prior in before.items():
         row = session.get(RealtimeRuntimeConfigRecord, key)
         assert (row.version, row.runtime_config_json) == prior
+    if missing == "index_rt_min":
+        cfg = load_realtime_runtime_config(session).index_rt_min
+        assert cfg.version == 1 and cfg.enabled is False and cfg.ts_codes == ("000001.SH",)
+        assert all(value is None for key, value in cfg.editable_config().items() if key not in ("enabled", "ts_codes"))
+        return
     cfg = load_realtime_runtime_config(session).index_rt_daily
     assert cfg.version == 1 and cfg.editable_config() == {
         "enabled": False, "source_timeout_seconds": None, "max_response_bytes": None,

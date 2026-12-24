@@ -3,6 +3,38 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 
+class OpsRealtimeIndexMinuteHealthResponse(BaseModel):
+    feed_key: str
+    published_version: int | None
+    loaded_version: int | None = None
+    applied_version: int | None = None
+    universe_version: str | None = None
+    codes: list[str]
+    enabled: bool
+    thread_running: bool | None = None
+    activity_at: str | None = None
+    activity_age_seconds: float | None = None
+    collection_status: str
+    recommended_poll_interval_seconds: int
+    calls_last_minute: dict[str, int] = {}
+    skipped_slots: int = 0
+    unknown_attempts: int = 0
+    unknown_by_api: dict[str, int] = {}
+    last_slot: str | None = None
+    last_api: str | None = None
+    last_request_slot: str | None = None
+    last_request_at: str | None = None
+    response_bytes: int | None = None
+    cycle_ms: float | None = None
+    last_error: str | None = None
+    last_failure: str | None = None
+    last_failure_at: str | None = None
+    last_success_at: str | None = None
+    base_error: str | None = None
+    invalid_rows: int = 0
+    indices: dict[str, dict] = {}
+
+
 class OpsRealtimeStockRtDailyHealthResponse(BaseModel):
     feed_key: str
     display_name: str

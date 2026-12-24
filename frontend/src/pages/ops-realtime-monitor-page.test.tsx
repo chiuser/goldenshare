@@ -211,8 +211,33 @@ describe("实时流监控页", () => {
       if (path === "/api/v1/ops/realtime/stock-rt-min/health") return minuteHealth;
       if (path === "/api/v1/ops/realtime/etf-rt-daily/health") return etfHealth;
       if (path === "/api/v1/ops/realtime/index-rt-daily/health") return indexHealth;
+      if (path === "/api/v1/ops/realtime/index-rt-min/health") return {
+        enabled: true, thread_running: true, collection_status: "closed", codes: ["399006.SZ"],
+        published_version: 3, loaded_version: 2, applied_version: 2, calls_last_minute: { rt_idx_min_daily: 1 },
+        activity_at: "2026-12-24T15:01:00+08:00", activity_age_seconds: 72, last_request_at: null,
+        last_slot: null, last_success_at: null, skipped_slots: 1, unknown_attempts: 1,
+        unknown_by_api: { rt_idx_min_daily: 1 },
+        indices: { "399006.SZ": { count: 239, expected: 241, last_minute: "14:59:00",
+          missing_times: ["14:58:00", "15:00:00"], lag_seconds: 120, recovery_attempts: 1,
+          recovery_reason: "gap", last_result: "publish_unknown", base: { dates: ["2026-12-23"], volumes: {} } } },
+        recommended_poll_interval_seconds: 60,
+      };
       throw new Error(`unexpected api path: ${path}`);
     });
+  });
+
+  it("展示指数分钟实际应用版本、单只缺口及盘后恢复次数", async () => {
+    renderPage();
+    expect(await screen.findByText("指数实时分钟")).toBeInTheDocument();
+    expect(screen.getByText(/3 \/ 2 \/ 2/)).toBeInTheDocument();
+    expect(screen.getByText(/缺少 2 个点，最早 14:58:00/)).toBeInTheDocument();
+    expect(screen.getByText("14:58:00、15:00:00")).toBeInTheDocument();
+    expect(screen.getByText(/盘后恢复 1 次（分钟缺失）/)).toBeInTheDocument();
+    expect(screen.getByText(/最近发送.*发布结果未知/)).toBeInTheDocument();
+    expect(screen.getByText(/距今 72 秒/)).toBeInTheDocument();
+    expect(screen.getByText(/上次上报运行中/)).toBeInTheDocument();
+    expect(screen.getByText(/发送未确认 1 次（最新 0 \/ 当日 1）/)).toBeInTheDocument();
+    expect(screen.getByText(/缺少成交量 2026-12-23/)).toBeInTheDocument();
   });
 
   it("按指数区分今日可读数、当次漏回与延迟", async () => {
@@ -229,12 +254,13 @@ describe("实时流监控页", () => {
 
   it("指数监控异常不影响原有区块", async () => {
     apiRequest.mockImplementation(async (path: string) => {
-      if (path.includes("/index-rt-daily/")) throw new Error("offline");
+      if (path.includes("/index-rt-daily/") || path.includes("/index-rt-min/")) throw new Error("offline");
       if (path.includes("/stock-rt-min/")) return minuteHealth;
       return path.includes("/etf-rt-daily/") ? etfHealth : dailyHealth;
     });
     renderPage();
     expect(await screen.findByText("读取指数实时日线监控失败")).toBeInTheDocument();
+    expect(await screen.findByText("读取指数实时分钟监控失败")).toBeInTheDocument();
     expect(screen.getByText("ETF 实时日线")).toBeInTheDocument();
   });
 
@@ -301,6 +327,7 @@ describe("实时流监控页", () => {
       expect(paths).toContain("/api/v1/ops/realtime/stock-rt-min/health");
       expect(paths).toContain("/api/v1/ops/realtime/etf-rt-daily/health");
       expect(paths).toContain("/api/v1/ops/realtime/index-rt-daily/health");
+      expect(paths).toContain("/api/v1/ops/realtime/index-rt-min/health");
       expect(paths.some((path) => path.startsWith("/api/v1/realtime/"))).toBe(false);
       expect(paths.some((path) => path.startsWith("/api/v1/realtime/stock-rt-min"))).toBe(false);
       expect(paths.some((path) => path.includes("/stock-rt-min/health?freq="))).toBe(false);

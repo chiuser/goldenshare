@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import logging
 import subprocess
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased
 
 from src.app.exceptions import WebAppError
@@ -25,6 +26,7 @@ from src.foundation.realtime.config_apply_state import REALTIME_CONFIG_APPLY_STA
 from src.foundation.realtime.config_catalog import (
     ETF_RT_DAILY_CATALOG,
     ETF_RT_DAILY_OBJECT_KEY,
+    INDEX_RT_MIN_CATALOG, INDEX_RT_MIN_OBJECT_KEY, INDEX_RT_MIN_POLL_SECONDS,
     INDEX_RT_DAILY_CATALOG, INDEX_RT_DAILY_OBJECT_KEY, INDEX_RT_DAILY_MAX_CALLS,
     INDEX_RT_DAILY_POLL_SECONDS, INDEX_RT_DAILY_TTL_SECONDS,
     ETF_RT_MIN_CATALOG,
@@ -38,6 +40,8 @@ from src.foundation.realtime.config_catalog import (
 )
 from src.foundation.realtime.constants import ETF_RT_MIN_COLLECTION_PERIODS, ETF_RT_MIN_RETENTION_DAYS
 from src.foundation.realtime.market_clock import CN_TIMEZONE
+from src.foundation.realtime.runtime_config import INDEX_RT_MIN_NUMERIC_FIELDS
+from src.foundation.realtime.constants import INDEX_RT_MIN_DAILY, INDEX_RT_MIN_FREQ
 from src.ops.models.ops.config_revision import ConfigRevision
 from src.ops.schemas.realtime_config import (
     RealtimeConfigDiffItem,
@@ -80,6 +84,7 @@ class _RealtimeConfigObjectSpec:
     catalog: RealtimeConfigCatalogEntry
     editable_fields: tuple[_EditableFieldSpec, ...]
     locked_fields: tuple[str, ...]
+    universe_version: str | None = None
 
     @property
     def editable_keys(self) -> set[str]:
@@ -175,17 +180,50 @@ _OBJECT_SPECS: dict[str, _RealtimeConfigObjectSpec] = {
         locked_fields=("source_api_name", "exchange", "collection_sessions", "universe_source", "feed_key",
                        "poll_interval_seconds", "snapshot_ttl_seconds", "max_calls_per_minute"),
     ),
+    INDEX_RT_MIN_OBJECT_KEY: _RealtimeConfigObjectSpec(
+        catalog=INDEX_RT_MIN_CATALOG,
+        editable_fields=(
+            _EditableFieldSpec("enabled", "是否启用", "switch", _BOOLEAN_FIELD),
+            _EditableFieldSpec("ts_codes", "采集指数", "checkbox_group", _STRING_LIST_FIELD),
+            *(_EditableFieldSpec(key, label, "number_input", _INTEGER_FIELD)
+              for key, label in INDEX_RT_MIN_NUMERIC_FIELDS.items()),
+        ),
+        locked_fields=("source_api_name", "daily_source_api_name", "exchange", "collection_sessions",
+                       "feed_key", "poll_interval_seconds", "freq"),
+    ),
 }
 
 
 class RealtimeConfigCommandService:
+    def __init__(self, *, index_universe):
+        self.index_universe = index_universe
+
+    def _spec(self, object_key: str) -> _RealtimeConfigObjectSpec:
+        spec = _get_object_spec(object_key)
+        if object_key != INDEX_RT_MIN_OBJECT_KEY:
+            return spec
+        try:
+            version, codes = self.index_universe()
+        except RealtimeRuntimeConfigError as exc:
+            raise WebAppError(status_code=503, code="universe_unavailable", message=str(exc)) from exc
+        options = tuple(RealtimeConfigFieldOption(label=code, value=code) for code in codes)
+        return replace(spec, universe_version=version, editable_fields=tuple(
+            replace(field, options=options) if field.key == "ts_codes" else field for field in spec.editable_fields
+        ))
+
     def list_objects(self, session: Session, *, store: RealtimeStateStore | None = None) -> RealtimeConfigObjectListResponse:
         records = _load_required_records(session)
         runtime = _build_valid_runtime_config(records)
+        specs = _OBJECT_SPECS.copy()
+        try:
+            specs[INDEX_RT_MIN_OBJECT_KEY] = self._spec(INDEX_RT_MIN_OBJECT_KEY)
+        except WebAppError:
+            # The other objects remain accessible when the candidate list cannot be loaded.
+            pass
         return RealtimeConfigObjectListResponse(
             items=[
                 _object_summary(spec, records[spec.catalog.object_key], runtime, store=store)
-                for spec in _OBJECT_SPECS.values()
+                for spec in specs.values()
             ]
         )
 
@@ -196,7 +234,7 @@ class RealtimeConfigCommandService:
         *,
         store: RealtimeStateStore | None = None,
     ) -> RealtimeConfigObjectDetailResponse:
-        spec = _get_object_spec(object_key)
+        spec = self._spec(object_key)
         records = _load_required_records(session)
         runtime = _build_valid_runtime_config(records)
         return _object_detail(spec, records[object_key], runtime, store=store)
@@ -208,7 +246,7 @@ class RealtimeConfigCommandService:
         *,
         runtime_config: dict[str, Any],
     ) -> RealtimeConfigValidateResponse:
-        spec = _get_object_spec(object_key)
+        spec = self._spec(object_key)
         records = _load_required_records(session)
         result = _validate_candidate(spec, records, runtime_config)
         return RealtimeConfigValidateResponse(
@@ -229,7 +267,7 @@ class RealtimeConfigCommandService:
         changed_by_user_id: int,
         store: RealtimeStateStore | None = None,
     ) -> RealtimeConfigPublishResponse:
-        spec = _get_object_spec(object_key)
+        spec = self._spec(object_key)
         records = _load_required_records(session)
         record = records[object_key]
         if int(record.version) != int(version):
@@ -242,27 +280,39 @@ class RealtimeConfigCommandService:
 
         before = _record_snapshot(record)
         revision_id: int | None = None
-        if result.diff:
-            record.runtime_config_json = dict(result.normalized_config)
-            record.version = int(record.version) + 1
-            record.requires_collector_restart = True
-            record.updated_by_user_id = changed_by_user_id
-            session.flush()
-            after = _record_snapshot(record)
-            revision = ConfigRevision(
-                object_type=REALTIME_RUNTIME_CONFIG_OBJECT_TYPE,
-                object_id=object_key,
-                action="published",
-                before_json=before,
-                after_json=after,
-                changed_by_user_id=changed_by_user_id,
-                changed_at=datetime.now(timezone.utc),
-            )
-            session.add(revision)
-            session.flush()
-            revision_id = revision.id
+        try:
+            if result.diff:
+                updated = session.execute(
+                    update(RealtimeRuntimeConfigRecord).where(
+                        RealtimeRuntimeConfigRecord.object_key == object_key,
+                        RealtimeRuntimeConfigRecord.version == version,
+                    ).values(
+                        runtime_config_json=dict(result.normalized_config), version=version + 1,
+                        requires_collector_restart=True, updated_by_user_id=changed_by_user_id,
+                    ).execution_options(synchronize_session=False)
+                )
+                if updated.rowcount != 1:
+                    session.rollback()
+                    raise WebAppError(status_code=409, code="conflict", message="实时流配置已被更新，请刷新后重试")
+                session.refresh(record)
+                after = _record_snapshot(record)
+                revision = ConfigRevision(
+                    object_type=REALTIME_RUNTIME_CONFIG_OBJECT_TYPE,
+                    object_id=object_key,
+                    action="published",
+                    before_json=before,
+                    after_json=after,
+                    changed_by_user_id=changed_by_user_id,
+                    changed_at=datetime.now(timezone.utc),
+                )
+                session.add(revision)
+                session.flush()
+                revision_id = revision.id
 
-        session.commit()
+            session.commit()
+        except SQLAlchemyError:
+            session.rollback()
+            raise
         clear_realtime_runtime_config_cache()
         session.refresh(record)
         refreshed_records = _load_required_records(session)
@@ -390,6 +440,8 @@ def _build_valid_runtime_config(records: dict[str, RealtimeRuntimeConfigRecord])
             daily_config=records[STOCK_RT_DAILY_OBJECT_KEY].runtime_config_json,
             minute_config=records[STOCK_RT_MIN_OBJECT_KEY].runtime_config_json,
             etf_config=records[ETF_RT_DAILY_OBJECT_KEY].runtime_config_json,
+            index_min_config=records[INDEX_RT_MIN_OBJECT_KEY].runtime_config_json,
+            index_min_version=records[INDEX_RT_MIN_OBJECT_KEY].version,
             index_config=records[INDEX_RT_DAILY_OBJECT_KEY].runtime_config_json,
             index_version=records[INDEX_RT_DAILY_OBJECT_KEY].version,
             etf_min_config=records[ETF_RT_MIN_OBJECT_KEY].runtime_config_json,
@@ -428,9 +480,16 @@ def _validate_candidate(
             daily_config=configs[STOCK_RT_DAILY_OBJECT_KEY],
             minute_config=configs[STOCK_RT_MIN_OBJECT_KEY],
             etf_config=configs[ETF_RT_DAILY_OBJECT_KEY],
+            index_min_config=configs[INDEX_RT_MIN_OBJECT_KEY],
             index_config=configs[INDEX_RT_DAILY_OBJECT_KEY],
             etf_min_config=configs[ETF_RT_MIN_OBJECT_KEY],
         )
+        if object_key == INDEX_RT_MIN_OBJECT_KEY:
+            options = next(field.options for field in spec.editable_fields if field.key == "ts_codes")
+            cfg = runtime.index_rt_min
+            runtime = replace(runtime, index_rt_min=replace(
+                cfg, ts_codes=cfg.selected(tuple(item.value for item in options))
+            ))
     except RealtimeRuntimeConfigError as exc:
         return _CandidateValidationResult(
             normalized_config=candidate,
@@ -505,7 +564,7 @@ def _object_summary(
         enabled=bool(config.get("enabled")),
         version=record.version,
         requires_collector_restart=record.requires_collector_restart,
-        apply_state=_apply_state_for_record(record, store),
+        apply_state=_apply_state_for_record(record, store, spec, runtime),
     )
 
 
@@ -522,7 +581,7 @@ def _object_detail(
         object_kind=record.object_kind,
         version=record.version,
         requires_collector_restart=record.requires_collector_restart,
-        apply_state=_apply_state_for_record(record, store),
+        apply_state=_apply_state_for_record(record, store, spec, runtime),
         effective_config=_effective_config_for_object(spec, runtime),
         locked_config=_locked_config_for_spec(spec),
         fields=[
@@ -552,6 +611,8 @@ def _object_detail(
 def _apply_state_for_record(
     record: RealtimeRuntimeConfigRecord,
     store: RealtimeStateStore | None,
+    spec: _RealtimeConfigObjectSpec,
+    runtime: Any,
 ) -> RealtimeConfigApplyState:
     published_version = int(record.version)
     if store is None:
@@ -579,6 +640,25 @@ def _apply_state_for_record(
             process_started_at=process_started_at,
             message="collector 应用状态缺少该对象版本",
         )
+    if record.object_key == INDEX_RT_MIN_OBJECT_KEY:
+        try:
+            active = store.index_minute_store().active()
+        except RealtimeStateStoreUnavailable:
+            active = None
+        if not active or not active.get("available") or active != object_state or applied_version > published_version:
+            return _unknown_apply_state(published_version=published_version, message="指数分钟实际名单或版本尚未确认")
+        if applied_version == published_version:
+            cfg = runtime.index_rt_min
+            options = next(field.options for field in spec.editable_fields if field.key == "ts_codes")
+            try:
+                codes = list(cfg.selected(tuple(item.value for item in options))) if cfg.enabled else []
+            except RealtimeRuntimeConfigError:
+                return _unknown_apply_state(published_version=published_version, message="无法核对指数候选名单")
+            expected = cfg.editable_config()
+            if cfg.enabled:
+                expected.update(universe_version=spec.universe_version, ts_codes=codes)
+            if active.get("codes") != codes or any(active.get(k) != v for k, v in expected.items()):
+                return _unknown_apply_state(published_version=published_version, message="指数分钟实际名单或参数不一致")
     if applied_version >= published_version:
         return RealtimeConfigApplyState(
             status="applied",
@@ -615,6 +695,8 @@ def _effective_config_for_object(
     spec: _RealtimeConfigObjectSpec,
     runtime: Any,
 ) -> dict[str, Any]:
+    if spec.catalog.object_key == INDEX_RT_MIN_OBJECT_KEY:
+        return runtime.index_rt_min.editable_config()
     if spec.catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
         return runtime.index_rt_daily.editable_config()
     if spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:
@@ -673,6 +755,10 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
         "collection_sessions": catalog.collection_sessions,
         "ts_code_pattern": catalog.ts_code_pattern,
     }
+    if catalog.object_key == INDEX_RT_MIN_OBJECT_KEY:
+        payload.pop("ts_code_pattern")
+        payload.update(daily_source_api_name=INDEX_RT_MIN_DAILY, freq=INDEX_RT_MIN_FREQ,
+                       poll_interval_seconds=INDEX_RT_MIN_POLL_SECONDS)
     if catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
         payload.pop("ts_code_pattern")
         payload.update(
@@ -703,6 +789,7 @@ def _locked_config_for_spec(spec: _RealtimeConfigObjectSpec) -> dict[str, Any]:
 def _locked_field_label(key: str) -> str:
     return {
         "source_api_name": "源接口",
+        "daily_source_api_name": "当日序列接口", "freq": "分钟频率",
         "exchange": "交易所",
         "collection_sessions": "采集时段",
         "ts_code_pattern": "源站请求范围",
@@ -724,6 +811,8 @@ def _impact_for_spec(spec: _RealtimeConfigObjectSpec) -> RealtimeConfigImpact:
         affected_feeds = [STOCK_RT_DAILY_CATALOG.feed_key or ""]
     elif spec.catalog.object_key == STOCK_RT_MIN_OBJECT_KEY:
         affected_feeds = [f"{STOCK_RT_MIN_FEED_KEY_PREFIX}_{freq.lower()}" for freq in STOCK_RT_MIN_ALLOWED_FREQS]
+    elif spec.catalog.object_key == INDEX_RT_MIN_OBJECT_KEY:
+        affected_feeds = [INDEX_RT_MIN_CATALOG.feed_key]
     elif spec.catalog.object_key == INDEX_RT_DAILY_OBJECT_KEY:
         affected_feeds = [INDEX_RT_DAILY_CATALOG.feed_key]
     elif spec.catalog.object_key == ETF_RT_MIN_OBJECT_KEY:

@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -272,6 +272,7 @@ function renderPage() {
       </QueryClientProvider>
     </MantineProvider>,
   );
+  return queryClient;
 }
 
 function installDefaultApiMock() {
@@ -342,6 +343,38 @@ describe("实时流配置中心页面", () => {
     await user.click(screen.getByRole("button", { name: "校验草稿" }));
     await waitFor(() => expect(apiRequest).toHaveBeenCalledWith(path + "/validate", {
       method: "POST", body: { runtime_config: draft },
+    }));
+  });
+
+  it("指数分钟仅提交所选代码和编辑项，保留未核定的空参数", async () => {
+    const user = userEvent.setup();
+    const index = { ...objectsResponse.items[2], object_key: "index_rt_min", display_name: "指数实时分钟" };
+    const base = "/api/v1/ops/realtime/config/objects/index_rt_min";
+    const draft = { enabled: false, ts_codes: ["000001.SH"], settlement_seconds: null };
+    const options = ["000001.SH", "399001.SZ"].map(value => ({ value, label: value }));
+    apiRequest.mockImplementation(async (url: string) => {
+      if (url.endsWith("/objects")) return { items: [index] };
+      if (url.endsWith("/revisions")) return { total: 0, items: [] };
+      if (url.endsWith("/validate")) return validValidationResponse;
+      if (url === base) return {
+        ...index, effective_config: draft, locked_config: { freq: "1MIN" },
+        fields: [
+          { key: "enabled", label: "是否启用", control: "switch", editable: true, options: [] },
+          { key: "ts_codes", label: "采集指数", control: "checkbox_group", editable: true, options },
+          { key: "settlement_seconds", label: "收尾窗口秒数", control: "number_input", editable: true, options: [] },
+          { key: "freq", label: "分钟频率", control: "locked_text", editable: false, options: [] },
+        ],
+      };
+      throw new Error(url);
+    });
+    renderPage();
+    await screen.findByText("配置项明细");
+    await user.click(screen.getByRole("button", { name: "进入编辑模式" }));
+    expect(screen.getByRole("checkbox", { name: "000001.SH" })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "399001.SZ" }));
+    await user.click(screen.getByRole("button", { name: "校验草稿" }));
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith(base + "/validate", {
+      method: "POST", body: { runtime_config: { ...draft, ts_codes: ["000001.SH", "399001.SZ"] } },
     }));
   });
 
@@ -481,6 +514,25 @@ describe("实时流配置中心页面", () => {
     expect(await screen.findByText("校验失败")).toBeInTheDocument();
     expect(await screen.findByText("至少选择一个分钟频率")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "提交发布" })).toBeDisabled();
+  });
+
+  it("编辑中详情后台刷新不改变草稿的起始版本", async () => {
+    const user = userEvent.setup();
+    const queryClient = renderPage();
+    await screen.findByText("股票实时分钟");
+    await user.click(screen.getByRole("button", { name: "进入编辑模式" }));
+    await user.click(screen.getByRole("checkbox", { name: "5MIN" }));
+    await user.click(screen.getByRole("button", { name: "校验草稿" }));
+    await screen.findByText("校验通过");
+    act(() => {
+      queryClient.setQueryData(["ops", "realtime-config", "detail", "stock_rt_min"], { ...stockRtMinDetail, version: 8 });
+    });
+    await screen.findAllByText("v8");
+    await user.click(screen.getByRole("button", { name: "提交发布" }));
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith(
+      "/api/v1/ops/realtime/config/objects/stock_rt_min",
+      expect.objectContaining({ method: "PUT", body: expect.objectContaining({ version: 7 }) }),
+    ));
   });
 
   it("publish 成功后刷新对象、详情、修订记录并回到查看态", async () => {
