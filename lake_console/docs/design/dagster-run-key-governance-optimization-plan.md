@@ -597,3 +597,7 @@ key 不含评价日期、时间戳、UUID、源指纹或事件 id；跨日、重
 ### 同花顺板块成分按日恢复（2026-12-24）
 
 按[成分方案](dagster-ths-member-onboarding-plan-v1.md)保留首次交易日键。相同分区、相同自动尝试只提交一次。仅凭失败事件确认可恢复，手动历史补采独立执行。
+
+### ETF 分钟线加载失败恢复（2026-12-24）
+
+原键保持不变。只有在作业定义加载失败且本层未开始交付时，按[ETF 分钟线方案 §22](dagster-etf-market-data-prod-db-onboarding-plan-v1.md#etf-mins-dec23)允许有限次数的自动恢复。

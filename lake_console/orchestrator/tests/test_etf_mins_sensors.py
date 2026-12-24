@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from contextlib import contextmanager
 from datetime import date, datetime
 from inspect import getsource, signature
@@ -9,7 +10,11 @@ from zoneinfo import ZoneInfo
 
 import dagster as dg
 import pytest
+from dagster._core.events import EngineEventData
+from dagster._core.storage.tags import PARTITION_NAME_TAG, RUN_KEY_TAG, SENSOR_NAME_TAG
+from dagster._utils.error import serializable_error_info_from_exc_info
 
+from orchestrator.defs import paths
 from orchestrator.defs.asset_guards.bounded_continuity import (
     ContinuityBatchReadiness,
     ContinuityDateReadiness,
@@ -22,6 +27,7 @@ from orchestrator.defs.asset_guards.etf_mins_lake_readiness import (
 from orchestrator.defs.asset_guards.etf_mins_prod_readiness import (
     EtfMinsProdSourceReadiness,
 )
+from orchestrator.defs.asset_guards.etf_mins_recovery import select_etf_mins_attempt
 from orchestrator.defs.run_contracts.etf_basic import (
     build_etf_basic_silver_snapshot_reference,
 )
@@ -207,12 +213,71 @@ def test_partition_sensor_enters_calendar_path_at_window_start(monkeypatch) -> N
     assert result is expected
 
 
+def _failed_attempt(layer: str, attempt: int, elapsed: int) -> SimpleNamespace:
+    # 23 日实际运行标签和结束时间语义。恢复键按已确认的日键加尝试编号。
+    name = f"{layer}_etf_mins_update"
+    key = f"{name}:{TRADE_DATE}"
+    return SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id=f"auto-{attempt}",
+            job_name=name + "_job",
+            tags={
+                PARTITION_NAME_TAG: TRADE_DATE,
+                SENSOR_NAME_TAG: name + "_job_sensor",
+                RUN_KEY_TAG: key if attempt == 1 else f"{key}:{attempt}",
+            },
+            status=dg.DagsterRunStatus.FAILURE,
+            is_finished=True,
+            parent_run_id=None,
+            root_run_id=None,
+        ),
+        end_time=NOW.timestamp() - elapsed,
+    )
+
+
+def _failed_context(monkeypatch, tmp_path, layer, attempts, elapsed):
+    context = _context()
+    context.resources.lake_root.root = lambda: tmp_path / "lake"
+    monkeypatch.setattr(paths, "DEFAULT_LAKE_STAGING_ROOT", str(tmp_path / "stage"))
+    records = [
+        _failed_attempt(layer, i, elapsed + (attempts - i) * 600)
+        for i in range(attempts, 0, -1)
+    ]
+    context.instance.get_run_records = lambda **kwargs: records
+    # Mirror the engine error from dagster/_grpc/impl.py, before RUN_START.
+    event = SimpleNamespace(
+        message="Could not load job definition.",
+        event_specific_data=SimpleNamespace(error=ImportError()),
+    )
+    error = SimpleNamespace(event_log_entry=SimpleNamespace(dagster_event=event))
+
+    def events(run_id, *, of_type, limit, ascending=True):
+        assert run_id == f"auto-{attempts}"
+        if of_type == dg.DagsterEventType.ENGINE_EVENT:
+            assert limit == 3 and not ascending
+            return SimpleNamespace(records=[error])
+        assert limit == 1
+        assert dg.DagsterEventType.RUN_START in of_type
+        assert dg.DagsterEventType.STEP_START in of_type
+        assert dg.DagsterEventType.ASSET_MATERIALIZATION in of_type
+        assert dg.DagsterEventType.ASSET_CHECK_EVALUATION in of_type
+        return SimpleNamespace(records=[])
+
+    context.engine_error = event
+    context.instance.get_records_for_run = events
+    return context
+
+
+@pytest.mark.parametrize("attempts,source_ready", [(0, True), (1, True), (1, False)])
 @pytest.mark.parametrize("later_listing", [False, True])
 def test_raw_sensor_uses_one_coverage_result_after_batch_readiness(
     monkeypatch,
+    tmp_path: Path,
+    attempts: int,
+    source_ready: bool,
     later_listing: bool,
 ) -> None:  # type: ignore[no-untyped-def]
-    context = _context()
+    context = _failed_context(monkeypatch, tmp_path, "raw", attempts, 600)
     window = _window()
     gap = build_registered_gap_status(
         expected_trade_dates=(TRADE_DATE,),
@@ -264,6 +329,13 @@ def test_raw_sensor_uses_one_coverage_result_after_batch_readiness(
     def ready_source(**kwargs):  # type: ignore[no-untyped-def]
         nonlocal coverage_calls
         coverage_calls += 1
+        if not source_ready:
+            return EtfMinsProdSourceReadiness(
+                ready=False,
+                reason_code="prod_etf_mins_code_coverage_incomplete",
+                coverage_status=None,
+                coverage_reference=None,
+            )
         return EtfMinsProdSourceReadiness(
             ready=True,
             reason_code="prod_etf_mins_source_ready",
@@ -280,7 +352,16 @@ def test_raw_sensor_uses_one_coverage_result_after_batch_readiness(
     result = evaluate_raw_etf_mins_sensor(context, evaluated_at=NOW)  # type: ignore[arg-type]
 
     assert coverage_calls == 1
+    if not source_ready:
+        assert not result.run_requests
+        assert "prod_etf_mins_code_coverage_incomplete" in result.cursor
+        return
     assert len(result.run_requests or []) == 1
+    assert result.run_requests[0].run_key == (
+        "raw_etf_mins_update:2026-08-28:2"
+        if attempts
+        else "raw_etf_mins_update:2026-08-28"
+    )
     assert result.run_requests[0].partition_key == TRADE_DATE
     assert len(result.run_requests[0].run_config["ops"]) == 5
     for op in result.run_requests[0].run_config["ops"].values():
@@ -367,3 +448,208 @@ def test_minute_readiness_contract_has_no_check_history_or_instance_dependency()
     )
     assert "prod_postgres" not in silver_source
     assert "etf_mins_prod_source_ready_for_trade_date" not in silver_source
+
+
+def test_load_failure_uses_native_dagster_history(monkeypatch, tmp_path):
+    """Reproduce dagster/_grpc/impl.py's worker events without running the job."""
+    monkeypatch.setattr(paths, "DEFAULT_LAKE_STAGING_ROOT", str(tmp_path / "stage"))
+
+    @dg.job(name="raw_etf_mins_update_job")
+    def job():
+        pass
+
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance:
+        run = instance.create_run_for_job(
+            job,
+            tags={
+                PARTITION_NAME_TAG: "2026-12-23",
+                SENSOR_NAME_TAG: "raw_etf_mins_update_job_sensor",
+                RUN_KEY_TAG: "raw_etf_mins_update:2026-12-23",
+            },
+        )
+        instance.report_engine_event("Started process for run (pid: 1).", run)
+        try:
+            raise ImportError("cannot import name 'request_failure_facts'")
+        except ImportError:
+            instance.report_engine_event(
+                "Could not load job definition.",
+                run,
+                EngineEventData.engine_error(
+                    serializable_error_info_from_exc_info(sys.exc_info())
+                ),
+            )
+        instance.report_run_failed(run)
+        instance.report_engine_event("Process for run exited (pid: 1).", run)
+        end = instance.get_run_record_by_id(run.run_id).end_time
+        for elapsed, attempt in [(599, None), (600, 2), (601, 2)]:
+            decision = select_etf_mins_attempt(
+                instance=instance,
+                lake_root=tmp_path / "lake",
+                layer="raw",
+                trade_date="2026-12-23",
+                now=datetime.fromtimestamp(end + elapsed, tz=NOW.tzinfo),
+            )
+            assert decision.attempt == attempt
+
+
+def _missing_layer(monkeypatch, layer, lineage=None):
+    gap = build_registered_gap_status(
+        expected_trade_dates=(TRADE_DATE,), registered_trade_dates=(TRADE_DATE,)
+    )
+    monkeypatch.setattr(
+        etf_mins_sensor,
+        "_load_window_and_lineage",
+        lambda *args, **kwargs: (_window(), (TRADE_DATE,), gap, lineage or _lineage()),
+    )
+    monkeypatch.setattr(
+        etf_mins_sensor,
+        "batch_etf_mins_raw_lake_readiness",
+        lambda **kwargs: _batch(
+            ready=layer == "silver", materialized=layer == "silver"
+        ),
+    )
+    monkeypatch.setattr(
+        etf_mins_sensor,
+        "batch_etf_mins_silver_lake_readiness",
+        lambda **kwargs: _batch(ready=False, materialized=False),
+    )
+    for name in (
+        "select_latest_etf_basic_snapshot_reference",
+        "etf_mins_prod_source_ready_for_trade_date",
+    ):
+        monkeypatch.setattr(
+            etf_mins_sensor,
+            name,
+            lambda **kwargs: pytest.fail("unexpected upstream query"),
+        )
+
+
+@pytest.mark.parametrize(
+    "attempts,elapsed,expected",
+    [
+        (0, 0, "silver_etf_mins_update:2026-08-28"),
+        (1, 599, "etf_mins_retry_cooldown"),
+        (1, 600, "silver_etf_mins_update:2026-08-28:2"),
+        (2, 1799, "etf_mins_retry_cooldown"),
+        (2, 1800, "silver_etf_mins_update:2026-08-28:3"),
+        (3, 1800, "etf_mins_attempts_exhausted"),
+        (4, 1800, "etf_mins_history_conflict"),
+    ],
+)
+def test_silver_requests_one_stable_key_or_waits(
+    monkeypatch, tmp_path, attempts, elapsed, expected
+):
+    _missing_layer(monkeypatch, "silver")
+    context = _failed_context(monkeypatch, tmp_path, "silver", attempts, elapsed)
+    history = context.instance.get_run_records()
+
+    def records(*, filters, limit):
+        assert filters.job_name == "silver_etf_mins_update_job"
+        assert filters.tags == {PARTITION_NAME_TAG: TRADE_DATE}
+        assert limit == 4
+        return history
+
+    context.instance.get_run_records = records
+    for _ in range(2):
+        result = evaluate_silver_etf_mins_sensor(context, evaluated_at=NOW)
+        if expected.startswith("silver_"):
+            (request,) = result.run_requests
+            assert request.partition_key == TRADE_DATE
+            assert request.run_key == expected and not request.run_config
+            assert (
+                "retry_load_failure" if attempts else "request_run"
+            ) in result.cursor
+        else:
+            assert not result.run_requests and expected in result.cursor
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("active", "etf_mins_run_active"),
+        ("success", "etf_mins_history_conflict"),
+        ("canceled", "etf_mins_history_conflict"),
+        ("manual", "etf_mins_history_conflict"),
+        ("other_sensor", "etf_mins_history_conflict"),
+        ("reexecution", "etf_mins_history_conflict"),
+        ("wrong_key", "etf_mins_history_conflict"),
+        ("missing_end", "etf_mins_history_conflict"),
+        ("missing_first", "etf_mins_history_conflict"),
+        ("running_step", "etf_mins_failure_requires_review"),
+        ("other_failure", "etf_mins_failure_requires_review"),
+        ("no_error", "etf_mins_failure_requires_review"),
+        ("no_event", "etf_mins_failure_requires_review"),
+        ("raw_file", "etf_mins_partial_files"),
+        ("silver_file", "etf_mins_partial_files"),
+        ("candidate", "etf_mins_candidate_exists"),
+        ("materialized", "etf_mins_partial_materialization"),
+        ("cooldown", "etf_mins_retry_cooldown"),
+    ],
+)
+def test_no_automatic_takeover_or_prod_query(monkeypatch, tmp_path, case, reason):
+    layer = "silver" if case == "silver_file" else "raw"
+    context = _failed_context(
+        monkeypatch, tmp_path, layer, 1, 599 if case == "cooldown" else 600
+    )
+    (record,) = context.instance.get_run_records()
+    run = record.dagster_run
+    lineage = _lineage()
+    if case == "active":
+        run.status = dg.DagsterRunStatus.STARTED
+        run.is_finished = False
+    elif case == "success":
+        run.status = dg.DagsterRunStatus.SUCCESS
+    elif case == "canceled":
+        run.status = dg.DagsterRunStatus.CANCELED
+    elif case == "manual":
+        del run.tags[SENSOR_NAME_TAG]
+        del run.tags[RUN_KEY_TAG]
+    elif case == "other_sensor":
+        run.tags[SENSOR_NAME_TAG] = "another_sensor"
+    elif case == "reexecution":
+        run.parent_run_id = "parent"
+    elif case == "wrong_key":
+        run.tags[RUN_KEY_TAG] = "raw_etf_mins_update:2026-08-27"
+    elif case == "missing_first":
+        run.tags[RUN_KEY_TAG] = "raw_etf_mins_update:2026-08-28:2"
+    elif case == "missing_end":
+        record.end_time = None
+    elif case == "running_step":
+        context.instance.get_records_for_run = lambda *args, **kwargs: SimpleNamespace(
+            records=[object()]
+        )
+    elif case == "no_event":
+        context.instance.get_records_for_run = lambda *args, **kwargs: SimpleNamespace(
+            records=[]
+        )
+    elif case == "other_failure":
+        context.engine_error.message = "Error while loading environment variables."
+    elif case == "no_error":
+        context.engine_error.event_specific_data.error = None
+    elif case == "materialized":
+        lineage.evidences_by_partition_and_freq[(TRADE_DATE, "5min")] = object()
+    elif case in {"candidate", "raw_file", "silver_file"}:
+        if case == "candidate":
+            path = paths.etf_mins_staging_path(
+                tmp_path / "stage", run.run_id, layer, 60, TRADE_DATE
+            )
+        else:
+            target = (
+                paths.silver_etf_mins_path
+                if layer == "silver"
+                else paths.raw_etf_mins_path
+            )
+            path = target(tmp_path / "lake", 60, TRADE_DATE)
+        path.parent.mkdir(parents=True)
+        path.touch()
+
+    _missing_layer(monkeypatch, layer, lineage)
+    evaluate = (
+        evaluate_raw_etf_mins_sensor
+        if layer == "raw"
+        else evaluate_silver_etf_mins_sensor
+    )
+    result = evaluate(context, evaluated_at=NOW)
+    assert not result.run_requests and reason in result.cursor

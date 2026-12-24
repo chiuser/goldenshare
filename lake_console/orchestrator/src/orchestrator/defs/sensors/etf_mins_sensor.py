@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
 import dagster as dg
 
@@ -22,6 +24,7 @@ from orchestrator.defs.asset_guards.etf_mins_lake_readiness import (
 from orchestrator.defs.asset_guards.etf_mins_prod_readiness import (
     etf_mins_prod_source_ready_for_trade_date,
 )
+from orchestrator.defs.asset_guards.etf_mins_recovery import select_etf_mins_attempt
 from orchestrator.defs.assets.etf_mins import (
     RAW_ETF_MINS_ASSETS,
     revalidate_etf_mins_basic_reference,
@@ -45,7 +48,10 @@ from orchestrator.defs.run_contracts.etf_mins import (
     normalize_etf_sensor_evaluated_at,
 )
 from orchestrator.defs.run_contracts.requests import build_run_request
-from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
+from orchestrator.defs.run_contracts.run_keys import (
+    build_asset_update_run_key,
+    build_repair_attempt_run_key,
+)
 from orchestrator.defs.run_contracts.sensor_tags import (
     SensorDomain,
     SensorRole,
@@ -153,6 +159,27 @@ def _load_window_and_lineage(context, *, connection, evaluated_at):  # type: ign
     return expected_window, registered, gap_status, lineage
 
 
+def _update_request(
+    subject: str,
+    trade_date: str,
+    attempt: int,
+    run_config: Mapping[str, Any] | None = None,
+) -> dg.RunRequest:
+    if attempt == 1:
+        return build_run_request(
+            run_key=build_asset_update_run_key(subject=subject, unit_id=trade_date),
+            partition_key=trade_date,
+            run_config=run_config,
+        )
+    return build_run_request(
+        run_key=build_repair_attempt_run_key(
+            subject=subject, repair_scope_id=trade_date, attempt=attempt
+        ),
+        partition_key=trade_date,
+        run_config=run_config,
+    )
+
+
 def evaluate_raw_etf_mins_sensor(
     context: dg.SensorEvaluationContext,
     *,
@@ -221,6 +248,36 @@ def evaluate_raw_etf_mins_sensor(
                 raw_elapsed_ms=raw_batch.elapsed_ms,
             )
         target_date = selection.selected_trade_date
+        if any(
+            lineage.evidence_for(target_date, freq) is not None
+            for freq in ETF_MINS_SOURCE_FREQS
+        ):
+            return _skip(
+                evaluated_at=now,
+                sensor_name=sensor_name,
+                target_date=target_date,
+                reason_code="etf_mins_partial_materialization",
+                message="ETF 分钟 Raw 已有物化记录，请先核对当日五个频率的交付。",
+                lineage_query_count=lineage.materialization_query_count,
+                raw_elapsed_ms=raw_batch.elapsed_ms,
+            )
+        decision = select_etf_mins_attempt(
+            instance=context.instance,
+            lake_root=context.resources.lake_root.root(),
+            layer="raw",
+            trade_date=target_date,
+            now=now,
+        )
+        if decision.attempt is None:
+            return _skip(
+                evaluated_at=now,
+                sensor_name=sensor_name,
+                target_date=target_date,
+                reason_code=decision.reason_code,
+                message=decision.message,
+                lineage_query_count=lineage.materialization_query_count,
+                raw_elapsed_ms=raw_batch.elapsed_ms,
+            )
         basic_reference = select_latest_etf_basic_snapshot_reference(
             instance=context.instance,
             lake_root_path=context.resources.lake_root.root(),
@@ -252,12 +309,10 @@ def evaluate_raw_etf_mins_sensor(
             )
         return dg.SensorResult(
             run_requests=[
-                build_run_request(
-                    run_key=build_asset_update_run_key(
-                        subject="raw_etf_mins_update",
-                        unit_id=target_date,
-                    ),
-                    partition_key=target_date,
+                _update_request(
+                    "raw_etf_mins_update",
+                    target_date,
+                    decision.attempt,
                     run_config=build_etf_mins_raw_run_config(
                         partition_key=target_date,
                         basic_reference=basic_reference,
@@ -271,7 +326,7 @@ def evaluate_raw_etf_mins_sensor(
                 sensor_name=sensor_name,
                 decision=SensorCursorDecision.REQUEST_RUNS,
                 target_date=target_date,
-                reason_code="request_run",
+                reason_code=decision.reason_code,
                 lineage_query_count=lineage.materialization_query_count,
                 raw_elapsed_ms=raw_batch.elapsed_ms,
             ),
@@ -363,14 +418,28 @@ def evaluate_silver_etf_mins_sensor(
                     raw_elapsed_ms=raw_batch.elapsed_ms,
                     silver_elapsed_ms=silver_batch.elapsed_ms,
                 )
+            decision = select_etf_mins_attempt(
+                instance=context.instance,
+                lake_root=context.resources.lake_root.root(),
+                layer="silver",
+                trade_date=trade_date,
+                now=now,
+            )
+            if decision.attempt is None:
+                return _skip(
+                    evaluated_at=now,
+                    sensor_name=sensor_name,
+                    target_date=trade_date,
+                    reason_code=decision.reason_code,
+                    message=decision.message,
+                    lineage_query_count=lineage.materialization_query_count,
+                    raw_elapsed_ms=raw_batch.elapsed_ms,
+                    silver_elapsed_ms=silver_batch.elapsed_ms,
+                )
             return dg.SensorResult(
                 run_requests=[
-                    build_run_request(
-                        run_key=build_asset_update_run_key(
-                            subject="silver_etf_mins_update",
-                            unit_id=trade_date,
-                        ),
-                        partition_key=trade_date,
+                    _update_request(
+                        "silver_etf_mins_update", trade_date, decision.attempt
                     )
                 ],
                 cursor=_cursor(
@@ -378,7 +447,7 @@ def evaluate_silver_etf_mins_sensor(
                     sensor_name=sensor_name,
                     decision=SensorCursorDecision.REQUEST_RUNS,
                     target_date=trade_date,
-                    reason_code="request_run",
+                    reason_code=decision.reason_code,
                     lineage_query_count=lineage.materialization_query_count,
                     raw_elapsed_ms=raw_batch.elapsed_ms,
                     silver_elapsed_ms=silver_batch.elapsed_ms,
@@ -416,7 +485,7 @@ def evaluate_silver_etf_mins_sensor(
     ),
     description=(
         "上海时间 21:00 后按最早 Raw 缺口、当天 Basic 和一次 Prod 五频覆盖"
-        "触发 ETF 分钟 Raw。"
+        "触发 ETF 分钟 Raw。仅在启动前加载作业定义失败时自动重试，最多两次。"
     ),
 )
 def raw_etf_mins_update_job_sensor(
@@ -437,6 +506,7 @@ def raw_etf_mins_update_job_sensor(
     ),
     description=(
         "上海时间 21:00 后只读本地 Raw/Silver，按最早缺口触发 ETF 分钟 Silver。"
+        "仅在启动前加载作业定义失败时自动重试，最多两次。"
     ),
 )
 def silver_etf_mins_update_job_sensor(

@@ -1012,3 +1012,7 @@ subject 固定为 `raw_tushare_dc_index_update`、`raw_tushare_dc_member_update`
 ### 同花顺板块成分按日恢复（2026-12-24）
 
 raw_ths_member_update_job_sensor 用原 build_asset_update_run_key 发起首次采集。build_repair_attempt_run_key 的 subject 为 raw_ths_member，repair_scope_id 为交易日，attempt 为本次自动尝试序号。Raw 配置传入前序运行编号，工作进程重新核对该分区的原生失败记录、首次编号和序号。禁止从运行键反推身份。范围、开销、冷却和测试见[成分详细设计](dagster-ths-member-onboarding-low-level-design-v1.md)。
+
+### ETF 分钟线加载失败恢复（2026-12-24）
+
+按[ETF 分钟线 LLD §31](dagster-etf-market-data-prod-db-onboarding-low-level-design-v1.md#etf-mins-dec23-lld)，Raw 和 Silver 各自按交易日核对运行。首次沿用原键，恢复由 build_repair_attempt_run_key 在对应 subject 和交易日后加自动尝试序号 2 或 3，不用时间戳、运行编号或 cursor 生成键。
