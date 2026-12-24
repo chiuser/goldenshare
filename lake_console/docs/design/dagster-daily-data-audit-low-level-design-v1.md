@@ -1871,3 +1871,9 @@ CodeGraph explore、callers、impact 定位 jobs._report_refresh_request → evi
 最初新增的 12 个针对性用例在修改前 9 个失败、3 个通过。修改后全部通过。进一步发现单资产计划退化后，在[日报查询测试](../../orchestrator/tests/test_daily_data_audit_evidence.py)增加 PostgreSQL 检查清单的编译断言，验证先失败再通过。临时 DG 实例验证有分区和无分区混查只发一条 SQL，包含绑定旧发布且在替换后才到达的检查反例。SQLite 只验证结果和语法，实际索引选择见第 32.5 节。
 
 最终使用 orchestrator 现有环境执行 tests/test_daily_data_audit_*.py 以及飞书运行状态、同花顺板块成分、涨跌停榜单、板块日线和板块指数相关测试，510 项全部通过，耗时 178.60 秒。包含隔离定义加载、回执分类、38 项账本成员留存和[飞书卡片验收](./dagster-daily-data-audit-feishu-notification-low-level-design-v1.md#audit-card-acceptance)。修改的 6 个 Python 文件 Ruff 默认规则和 src、tests 的致命错误检查均通过。未启动正式任务、重载代码位置、修改正式账本或试发飞书。
+
+## 33. 覆盖检查引用去重（2026-12-24）
+
+summary.py 的通用行生成已为 ETF 日线 Silver 收录覆盖检查，基金日线共用判断再次附带资产名加入，比较整条字典会重复。按证据类型和记录编号识别同一条，Raw 仍保留指向 Silver 的引用。财势 DataAuditPage 对旧报告同一条检查只展示一次，输入列表按实际版本及范围区分，保留不同检查、不同范围。固定单行证据一次遍历，不增加查询。回归覆盖同编号有无资产名、不同编号、历史详情和输入列表。正式刷新中断和三天逐行核对按[日线 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-1224)办理。
+
+**正式记录。** 12 月 21 至 23 日原日报每份 ETF 日线 Silver 各重复一次，基金日线 Raw 各显示一次。修复后按两项资产刷新的三份日报和财势详情都只引用同日新检查一次，原更新状态、输入版本、其他 178 行未变。每日齐备 161、待核实 2、确认缺口 0、不适用 17。检查告警保留的依据见[三日正式验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-results-1224)。

@@ -307,7 +307,16 @@ function Details({ day, assetKey, name, run, onClose, onBoardStandard }: {
   useEffect(() => {
     const controller = new AbortController();
     dataAuditApi.detail(day, assetKey, run, controller.signal).then((value) => {
-      if (!controller.signal.aborted) setDetail(value);
+      if (controller.signal.aborted) return;
+      // Earlier reports included the same coverage check with and without its asset name.
+      const seen = new Set<number>();
+      const evidence = value.completeness.evidence.filter((item) => {
+        if (item.type !== "check") return true;
+        if (seen.has(item.record_id)) return false;
+        seen.add(item.record_id);
+        return true;
+      });
+      setDetail({ ...value, completeness: { ...value.completeness, evidence } });
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(failure));
     });
@@ -340,7 +349,9 @@ function Details({ day, assetKey, name, run, onClose, onBoardStandard }: {
         <dt>产出版本</dt><dd>{detail.version.target_version ?? "—"}</dd>
         <dt>规则版本</dt><dd>{detail.version.rule_version}</dd>
         {detail.version.inputs.length > 0 && <><dt>输入版本</dt><dd>{detail.version.inputs.map((input) =>
-          <div key={input.asset_key}>{input.asset_key} · {input.target_version}</div>)}</dd></>}
+          <div key={JSON.stringify([input.asset_key, input.target_version, input.scope])}>
+            {input.asset_key} · {input.target_version}
+          </div>)}</dd></>}
       </dl>
       {detail.completeness.components.map((component) => <p key={component.name}>
         {component.name} · {displayLabels[displayStatus(component)]} · {component.reason.message}

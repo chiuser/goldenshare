@@ -601,3 +601,7 @@ key 不含评价日期、时间戳、UUID、源指纹或事件 id；跨日、重
 ### ETF 分钟线加载失败恢复（2026-12-24）
 
 原键保持不变。只有在作业定义加载失败且本层未开始交付时，按[ETF 分钟线方案 §22](dagster-etf-market-data-prod-db-onboarding-plan-v1.md#etf-mins-dec23)允许有限次数的自动恢复。
+
+### 2026-12-24 基金日线成交证据
+
+[ETF 日线专项](dagster-etf-daily-data-onboarding-plan-v1.md#fund-auto-1224)新增三步作业，分别按交易日及行情、冻结名单内容去重，覆盖检查编号变化不再触发取证。

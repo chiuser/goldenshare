@@ -172,3 +172,7 @@ ETF 日线覆盖检查增加 `fund_full_day_suspension`。只登记公告确认�
 ## 2026-12-10 基金日线交易所成交证据
 
 拟复用登记库保存单只 ETF 或 LOF 在指定交易日已核实的交易所收市证据，供 ETF 日线覆盖 Check 复核并引用。获准的运营人员从验收过的单日报告登记、按版本更正或撤销。Check 只读，当日证据不足仍显示待核实。现有登记表、连接角色、公告类事实和 ETF 基础信息状态查询继续沿用现行合同。先验收只读证据合同，再审计和开发正式接入。 [登记和修订设计](dagster-confirmed-business-facts-low-level-design-v1.md#fund-daily-trade-observation-registry) · [Check 和日审计接入](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-daily-formal-coverage-check)
+
+## 2026-12-24 基金日线成交事实的自动登记范围
+
+按[基金日线和 ETF 日线方案](dagster-etf-daily-data-onboarding-plan-v1.md#fund-auto-1224)办理三日历史首次登记，另启用收市后同日自动首次登记。只接收两层共同缺少、经官网原件核实的证券。维持更正和撤销的人工权限。不得写入停牌、清算或退市事实。

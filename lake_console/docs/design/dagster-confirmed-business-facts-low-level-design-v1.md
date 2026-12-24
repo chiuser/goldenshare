@@ -299,3 +299,11 @@ ETF 复权因子的正式覆盖检查和日常 sensor 文件核验都已接入�
 - 使用现有专用写入身份和 `SERIALIZABLE` 逐代码提交，`recorded_by` 和 `recorded_at` 继续由库生成。首轮核验整份报告再逐项写。重提同一报告复用未变的版本，不隐式恢复已撤销事实。若该代码发生并发冲突或提交后回执丢失，先读回最新版本，再按相同结果复用或向运营报告冲突。持久化结果以库中提交版本为准，继续执行仅处理本报告还未提交的代码。覆盖 Check 复用现有只读连接。
 
 隔离数据库验收包括 ETF 与 LOF、同一代码的相邻日、报告部分已提交后恢复、并发版本冲突、撤销后显式恢复，以及用原编号与版本读回历史证据。全日停牌、清算与退市的旧登记、查询结果及 ETF 复权因子消费者须通过回归。正式登记仍按实际批准的业务日和报告执行。 [现有事实读写实现](../../orchestrator/src/orchestrator/defs/confirmed_business_facts.py) · [现有登记 CLI](../../orchestrator/src/orchestrator/defs/confirmed_business_facts_cli.py)
+
+## 2026-12-24 首次登记的范围与恢复
+
+[日线 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-1224)给出计划、执行边界、事务预算与验收。历史使用原 CLI。自动任务只从固定分区、版本和目录复核完整在线报告，调用 record_fund_trade_fact 时不传预期版本，限定 listed_fund 的 fund_daily_exchange_trade。相同有效事实复用，不得变更旧版本。普通 DG 配置保持仅有读连接。独立登记步骤复用本机维护账号，权限约束在该步骤的程序中，不新增数据库对象、授权或全局写连接。
+
+**本次结果。** 21 至 23 日三份报告中没有能证明目标日精确成交的原件组合。正式入口三次均返回空列表。独立只读查询确认 148 个目标编号未登记。自动登记的首版写入在隔离 PostgreSQL 验证，正式身份及任务状态已核对。[执行记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-results-1224)
+
+**12 月 24 日自动登记验收。** 首轮自动登记 58 条当日场内基金零成交事实，全部为 confirm 第 1 版。按原件逐条复核并用只读角色核对 58 个版本，覆盖检查 2176463 全部采用。未对前三日进行推定登记。[任务与证据](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-live-1224)

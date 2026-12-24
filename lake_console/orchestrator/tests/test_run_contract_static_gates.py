@@ -169,6 +169,7 @@ EXPECTED_SENSOR_DEFINITION_IDS = frozenset(
         "sensors/etf_daily_sensor.py:raw_fund_daily_update_job_sensor",
         "sensors/etf_daily_sensor.py:silver_etf_adj_factor_update_job_sensor",
         "sensors/etf_daily_sensor.py:silver_etf_daily_update_job_sensor",
+        "sensors/fund_daily_trade_sensor.py:silver_etf_daily_trade_evidence_job_sensor",
         "sensors/etf_mins_partition_sensor.py:etf_mins_trade_day_sensor",
         "sensors/etf_mins_sensor.py:raw_etf_mins_update_job_sensor",
         "sensors/etf_mins_sensor.py:silver_etf_mins_update_job_sensor",

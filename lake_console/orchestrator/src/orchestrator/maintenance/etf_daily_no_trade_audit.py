@@ -375,6 +375,7 @@ def run_audit(
     lookback: int = 0,
     resume: bool = False,
     fetch=fetch_exchange,
+    defer_failed_requests: bool = False,
 ) -> dict:
     """The CLI owns the directory lock. Tests use separate isolated directories."""
     mode = "replay" if replay else "online"
@@ -468,6 +469,12 @@ def run_audit(
             else type(error).__name__
         )
         return _finish(output, report, "input_unverified", reason)
+    if defer_failed_requests and any(
+        attempt["status"] == "failed"
+        for attempt in journal.attempts[report["requests"]["runs"][-1]["previous_attempts"]:]
+    ):
+        _write_json(output / PARTIAL, report)
+        return report
     return _finish(output, report, "complete")
 
 

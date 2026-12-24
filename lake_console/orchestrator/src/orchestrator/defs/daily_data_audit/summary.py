@@ -917,7 +917,10 @@ def _fund_daily(key, evidence, rows, recalculated):
         if asset_key not in recalculated or result["status"] == "not_applicable":
             continue
         proof = {**_check_ref(name, check, silver_version), "asset_key": key}
-        if proof not in result["evidence"]:
+        if not any(
+            ref["type"] == "check" and ref["record_id"] == check.id
+            for ref in result["evidence"]
+        ):
             result["evidence"].append(proof)
         result["checked_at"] = _timestamp(check.event.timestamp)
         if groups is None:

@@ -476,6 +476,29 @@ describe("local data audit", () => {
     expect(within(table).queryByText("东方财富板块分类")).toBeNull();
   });
 
+  it("shows the same coverage check once and retains separate records and input versions", async () => {
+    const fund = row("ETF 日线 Silver", "pending", "updated");
+    const check = { type: "check", run_id: RUN, record_id: 2156635, check_name: "基金覆盖检查" };
+    vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [fund] });
+    vi.spyOn(dataAuditApi, "detail").mockResolvedValue({
+      ...fund,
+      version: { target_version: "silver", rule_version: "v1",
+        inputs: ["first", "second"].map((target_version) => ({
+          asset_key: "基金全日停牌事实", target_version, scope: fund.scope,
+        })) },
+      completeness: { ...fund.completeness, expected_count: 2136, actual_count: 2079,
+        missing_count: 0, extra_count: 0, samples: [], exceptions: [],
+        evidence: [check, { ...check }, { ...check, record_id: 2156636, check_name: "一致性检查" },
+          { type: "materialization", record_id: 2156635, run_id: RUN }] },
+    });
+    render(<DataAuditPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看ETF 日线 Silver" }));
+    expect(await screen.findByRole("link", { name: "一致性检查" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "基金覆盖检查" })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "DG 产出记录" })).toBeInTheDocument();
+    expect(screen.getAllByText(/基金全日停牌事实 · /)).toHaveLength(2);
+  });
+
   it("shows the DG independent audit evidence in the existing result detail", async () => {
     const minute = row("通用指数 1 分钟 Raw", "complete", "updated");
     vi.spyOn(dataAuditApi, "day").mockResolvedValue({ ...ready, rows: [minute] });

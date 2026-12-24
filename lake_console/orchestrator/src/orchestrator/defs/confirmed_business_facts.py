@@ -145,6 +145,12 @@ def connect_confirmed_facts(*, writable: bool = False) -> Iterator[connection]:
     dsn = os.environ.get(env_name)
     if not dsn:
         raise ConfirmedFactsError(f"请配置 {env_name}。")
+    with _local_transaction(dsn, writable=writable, env_name=env_name) as db:
+        yield db
+
+
+@contextmanager
+def _local_transaction(dsn: str, *, writable: bool, env_name: str) -> Iterator[connection]:
     try:
         settings = psycopg2.extensions.parse_dsn(dsn)
     except psycopg2.Error:
@@ -518,6 +524,28 @@ def record_fund_trade_fact(
             reason="已核实的交易所收市行情",
         )
     return fact, action
+
+
+def _fund_trade_writer_dsn() -> str:
+    settings = psycopg2.extensions.parse_dsn(os.environ[READ_URL])
+    if settings.get("host") != "/tmp" or settings.get("user") != "dg_confirmed_facts_reader":
+        raise ConfirmedFactsError("自动登记须使用本机事实登记库的套接字和独立身份。")
+    return psycopg2.extensions.make_dsn(
+        host=settings["host"], port=settings["port"], dbname=settings["dbname"],
+        user="dg_confirmed_facts_maint_congming",
+        passfile=str(Path(os.environ["DAGSTER_HOME"]) / "confirmed-facts-maintenance.pgpass"),
+    )
+
+
+def record_today_fund_trade(
+    *, day: date, code: str, evidence: tuple[dict, ...],
+) -> FactRevision:
+    """Use the local maintenance passfile only for a validated first observation."""
+    if day != datetime.now(SHANGHAI).date():
+        raise ConfirmedFactsError("自动首次登记只适用于上海时间当日。")
+    with _local_transaction(_fund_trade_writer_dsn(), writable=True, env_name="基金成交首次登记") as db:
+        fact, _ = record_fund_trade_fact(db, day=day, code=code, evidence=evidence)
+    return fact
 
 
 def read_matching_fund_trade_fact(

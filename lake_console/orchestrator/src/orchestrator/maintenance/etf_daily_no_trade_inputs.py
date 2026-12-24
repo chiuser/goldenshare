@@ -130,7 +130,7 @@ def _file_versions(paths: tuple[Path, ...]) -> dict:
     return versions
 
 
-def _selected_publications(instance, day: date):
+def selected_publications(instance, day: date):
     targets = tuple(
         item
         for item in targets_for_day(day, {})
@@ -147,7 +147,7 @@ def _selected_publications(instance, day: date):
 
 
 def load_input_identity(instance, day: date, lake_root: Path) -> tuple[dict, dict]:
-    raw, silver, check = _selected_publications(instance, day)
+    raw, silver, check = selected_publications(instance, day)
     raw_record, silver_record = raw.materialization, silver.materialization
     silver_event = silver_record.asset_materialization
     if (silver_event.tags or {}).get(f"dagster/input_event_pointer/{RAW}") != str(

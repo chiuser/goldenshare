@@ -629,7 +629,16 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
         for key, version in ((raw_key, raw_hash), (silver_key, silver_hash))
     }
 
+    # The generic summary row already includes Silver's own check, without an asset_key.
+    rows[silver_key]["completeness"]["evidence"].append({
+        "type": "check", "record_id": 41, "check_name": coverage_key,
+        "run_id": "coverage-recheck", "target_version": silver_hash,
+    })
     _etf_daily(silver_key, evidence, rows, set(rows))
+    for key in (raw_key, silver_key):
+        refs = rows[key]["completeness"]["evidence"]
+        assert [(ref["type"], ref["record_id"]) for ref in refs] == [("check", 41)]
+    assert rows[raw_key]["completeness"]["evidence"][0]["asset_key"] == silver_key
 
     for row, expected in zip(rows.values(), expected_rows, strict=True):
         outcome = row["completeness"]

@@ -1016,3 +1016,7 @@ raw_ths_member_update_job_sensor 用原 build_asset_update_run_key 发起首次�
 ### ETF 分钟线加载失败恢复（2026-12-24）
 
 按[ETF 分钟线 LLD §31](dagster-etf-market-data-prod-db-onboarding-low-level-design-v1.md#etf-mins-dec23-lld)，Raw 和 Silver 各自按交易日核对运行。首次沿用原键，恢复由 build_repair_attempt_run_key 在对应 subject 和交易日后加自动尝试序号 2 或 3，不用时间戳、运行编号或 cursor 生成键。
+
+### 2026-12-24 基金日线取证、首次登记与覆盖复查
+
+[任务清单及预算](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-1224)。每步使用 build_repair_attempt_run_key，由作业名、交易日及两份行情内容摘要和冻结名单指纹、从 1 开始的尝试序号组成。重发只限同日失败，复查检查、游标、运行 ID 和物化编号均不进键。配置显式传递所核对的内容标识，不解析运行键。

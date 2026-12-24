@@ -434,3 +434,7 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 按[日报 LLD 第 32 节](./dagster-daily-data-audit-low-level-design-v1.md#audit-change-index)对照变更资产及时间，验证历史检查不会被误选，正式范围只读计时。与[飞书提醒](./dagster-daily-data-audit-feishu-notification-plan-v1.md#audit-card-capacity)同期验收，不启动正式作业或补发通知。
 
 **开发及正式数据只读验收通过。** 12 月 18 日同一范围的执行计划实测从原来的 10 秒内未完成，降至 2.605 秒，直接调用用时 0.653 秒。没有新增刷新请求。无变化、发布、晚到检查三个小范围样本与旧版一致。详见[日报 LLD 第 32.5 节](./dagster-daily-data-audit-low-level-design-v1.md#audit-change-index-acceptance)。本步未重载正式 DG 或触发刷新。
+
+## 23. 基金日线 Raw 和 ETF 日线 Silver 的检查详情（2026-12-24）
+
+两层分别显示一次所依据的 ETF 日线覆盖检查。保留来自另一资产的来源说明、确实不同的检查和所有输入范围。兼顾已有历史日报与新生成日报，不修改 API 字段和计数规则。[历史核验与每日取证](dagster-etf-daily-data-onboarding-plan-v1.md#fund-auto-1224)
