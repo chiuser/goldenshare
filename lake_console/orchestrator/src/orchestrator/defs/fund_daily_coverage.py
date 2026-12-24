@@ -13,8 +13,7 @@ from orchestrator.defs.confirmed_business_facts import (
 )
 from orchestrator.defs.fund_daily_exchange_evidence import registered_trade_status
 from orchestrator.defs.fund_daily_minute_evidence import (
-    MINUTE_SOURCE,
-    closes_at_three,
+    minute_source,
     valid_minute_receipt,
 )
 from orchestrator.defs.io.etf_daily_silver_writer import EtfDailyCoverageAudit
@@ -101,7 +100,7 @@ def evaluate_fund_daily_coverage(
                 }
             )
             if fact.fact_type == FactType.FUND_DAILY_MINUTE_ZERO:
-                references[-1]["evidence_source"] = MINUTE_SOURCE
+                references[-1]["evidence_source"] = fact.evidence[0]["source"]
             if status == "no_trade":
                 zero_count += 1
             else:
@@ -203,8 +202,8 @@ def valid_fund_daily_groups(value: dict, fields: dict, day: date) -> bool:
                 or ref["revision"] <= 0
                 or ref["trade_status"] not in {"traded", "no_trade"}
                 or ("evidence_source" in ref and (
-                    ref["evidence_source"] != MINUTE_SOURCE
-                    or ref["trade_status"] != "no_trade" or not closes_at_three(day, code)
+                    not ref["evidence_source"] or ref["evidence_source"] != minute_source(day, code)
+                    or ref["trade_status"] != "no_trade"
                 ))
             ):
                 return False

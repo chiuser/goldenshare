@@ -179,3 +179,73 @@ def test_registration_resume_coverage_and_exchange_correction(registry):
             db, subject_type="listed_fund", fact_types=(FactType.FUND_DAILY_MINUTE_ZERO,),
             window_start=DAY, window_end_exclusive=date(2026, 12, 22),
         )
+
+
+def test_operator_decision_is_bound_to_ten_specific_fund_days():
+    from orchestrator.defs.fund_daily_minute_evidence import minute_source
+
+    # The unresolved rows in the three accepted coverage checks 2183369 to 2183371.
+    approved = {
+        21: {"511670.SH"},
+        22: {"511670.SH", "511920.SH", "511950.SH", "511970.SH"},
+        23: {"511830.SH", "511910.SH", "511930.SH", "511960.SH", "511980.SH"},
+    }
+    for number in (21, 22, 23, 24):
+        for code in set.union(*approved.values()) | {"511990.SH", "159895.SZ"}:
+            source = minute_source(date(2026, 12, number), code)
+            assert source == ("etf_mins_operator_decision" if code in approved.get(number, ()) else None)
+    wrong = receipt()
+    wrong[0]["source"] = "etf_mins_operator_decision"
+    assert not valid_minute_receipt(wrong, DAY, CODE)
+    other = receipt()
+    other[0]["ts_code"] = "511670.SH"
+    assert not valid_minute_receipt(other, DAY, "511670.SH")
+
+
+def test_suspension_removes_only_159895_from_both_sides_on_dec21():
+    original = {
+        "source_parity_check": {"passed": True}, "confirmed_business_fact_versions": [],
+        "coverage_check_record_id": 10, "coverage_check_run_id": "original",
+    }
+    report = {
+        "inputs": original, "raw_missing_codes": ["159895.SZ", "511670.SH"],
+        "silver_missing_codes": ["159895.SZ", "511670.SH"],
+        "candidates": [
+            {"ts_code": "159895.SZ", "reason_code": "snapshot_unavailable", "status": "unverified"},
+            {"ts_code": "511670.SH", "reason_code": "target_day_missing", "status": "unverified"},
+        ],
+    }
+    # The upstream read_coverage validates the actual suspension revision.
+    current = dict(original, coverage_check_record_id=11,
+                   confirmed_business_fact_versions=[{"ts_code": "159895.SZ"}])
+    coverage = SimpleNamespace(raw_missing_codes=["511670.SH"], silver_missing_codes=["511670.SH"])
+    inputs = SimpleNamespace(identity=current, coverage=coverage)
+    assert history._match_candidates(DAY, inputs, report) == {"511670.SH"}
+    with pytest.raises(history.CoverageInputError):
+        history._match_candidates(date(2026, 12, 22), inputs, report)
+    coverage.raw_missing_codes.append("159895.SZ")
+    with pytest.raises(history.CoverageInputError):
+        history._match_candidates(DAY, inputs, report)
+    coverage.raw_missing_codes.pop()
+    current["confirmed_business_fact_versions"].append({"ts_code": "511670.SH"})
+    with pytest.raises(history.CoverageInputError):
+        history._match_candidates(DAY, inputs, report)
+
+
+def test_operator_receipt_is_distinct_idempotent_and_excluded_from_automation(registry):
+    code = "511670.SH"
+    evidence = receipt()
+    evidence[0].update(ts_code=code, source="etf_mins_operator_decision")
+    with pytest.raises(ConfirmedFactsError, match="只接受交易所"):
+        record_today_fund_trade(day=DAY, code=code, evidence=evidence)
+    assert history._write_trade_observation(DAY, code, evidence)["status"] == "confirm"
+    assert history._write_trade_observation(DAY, code, evidence)["status"] == "reused"
+    with connect_confirmed_facts() as db:
+        facts = read_latest_fund_trade_facts(db, DAY, [code])
+        assert facts[code].reason == "按管理员决定作零成交处理，盘后成交未核实"
+        result = evaluate_fund_daily_coverage(
+            EtfDailyCoverageAudit(2, 1, 1, 1, 0, 0, (), (code,), (code,)), DAY, 7, 8,
+            lambda day, codes: facts, basic_reference_fingerprint="d" * 64,
+        )
+    assert result["silver"]["expected_count"] == 1
+    assert result["evidence_refs"][0]["evidence_source"] == "etf_mins_operator_decision"

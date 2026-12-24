@@ -551,7 +551,7 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
             "pending": (1742, 1742, 0, 0, 1),
             "mixed": (1741, 1741, 1, 1, 1),
         }.get(status_case, (1743, 1743, 0, 0, 0))
-        zero = int(status_case in {"zero", "bad_refs"}) + 2 * (status_case == "minute")
+        zero = int(status_case in {"zero", "bad_refs"}) + 3 * (status_case == "minute")
         traded = status_case == "mixed"
         refs = []
         if zero or traded:
@@ -564,6 +564,10 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
             refs.append({
                 "ts_code": "160135.SZ", "fact_id": fund_trade_fact_id(audit_day, "160135.SZ"),
                 "revision": 1, "trade_status": "no_trade", "evidence_source": "etf_mins_history",
+            })
+            refs.append({
+                "ts_code": "511670.SH", "fact_id": fund_trade_fact_id(audit_day, "511670.SH"),
+                "revision": 1, "trade_status": "no_trade", "evidence_source": "etf_mins_operator_decision",
             })
         if status_case == "bad_refs":
             refs *= 2
@@ -658,6 +662,8 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
                 assert "交易所确认零成交 1 只" in outcome["reason"]["message"]
                 assert "依据历史分钟线判定零成交 1 只" in outcome["reason"]["message"]
                 assert row["version"]["inputs"][3]["asset_key"] == "基金日线历史分钟线证据"
+                assert "按管理员决定作零成交处理 1 只（盘后成交未核实）" in outcome["reason"]["message"]
+                assert row["version"]["inputs"][4]["asset_key"] == "基金日线管理员决定（盘后成交未核实）"
             if status_case in {"mixed", "pending"}:
                 assert outcome["missing_count"] == (1 if status_case == "mixed" else 0)
                 assert "待核实 1 只" in outcome["reason"]["message"]

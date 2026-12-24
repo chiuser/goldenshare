@@ -1884,3 +1884,10 @@ summary.py 的通用行生成已为 ETF 日线 Silver 收录覆盖检查，基�
 按[三日步骤和验收预算](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history)实施。fund_daily_coverage 对分钟线引用增加来源，校验日期、类型、代码和零成交状态。原交易所记录沿用既有格式。summary._fund_daily 使用同版检查的引用分组计数，分别显示原因和输入来源，沿用事实编号与版本。无效元数据仍待核实，缺少不与待核实混计。沿用现有接口和页面，不新增逐只查询。每个交易日定向重算两行，检查其余 178 行和上节检查去重规则，失败只续跑未完成阶段。
 
 正式验收从 DG 读回[三个新版本](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)。逐日对比 180 行，每次仅基金日线 Raw 和 ETF 日线 Silver 两行变化，原更新状态和行情版本未变。三日各有 161 项齐备、17 项不适用、2 项待核实、0 项已确认缺口。逐日核对例外引用、剩余代码和原因，两层显示相同的 55、41、41 条历史分钟线判断。隔离进程使用财势真实读取逻辑连接正式 DG，替代登录依赖，三份列表均为 ready，六份指定版本详情的齐备性与版本字段逐项吻合，覆盖检查各出现一次。本轮没有浏览器登录态验收。
+
+<a id="fund-dec-remaining"></a>
+## 35. 管理员决定和停牌的展示
+
+按[补充设计](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining)执行和验收。fund_daily_coverage 仅传递已核实来源的引用，summary._fund_daily 依据引用分别显示数量和输入，盘后未核实的决定不得标成交易所确认。全日停牌继续使用 confirmed_business_fact_versions。两层只扣一次。接口和页面沿用已有原因及例外明细，不触发新查询。
+
+三份日报分别只更新目标两行，逐日其余 178 行完全一致。每份均为 163 项齐备、17 项不适用、缺口及待核实各 0。两层分别列出分钟线判定 55、41、41 只，以及管理员决定 1、4、5 只，明确盘后成交未核实。21 日按停牌引用 159895.SZ 一次。通过财势真实读取逻辑连接正式 DG，隔离进程仅替代登录依赖，三份列表就绪，六份指定版本详情的齐备性和版本逐项吻合，每份只引用一次该日覆盖检查。[运行编号](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining-results)

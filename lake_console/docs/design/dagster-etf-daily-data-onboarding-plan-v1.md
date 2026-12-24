@@ -1237,3 +1237,14 @@ ETF 日线覆盖检查按当次物化绑定的 ETF 基础信息判断应有代�
 - 先做只读预演，符合条件才逐条登记。预计分别扣除 43+12、34+7、31+10 条。若本次无法再核实盘后，三日报应余 2、4、5 条。按两层计数、代码、事实版本和页面读回验收。
 
 本次执行已完成。137 条依据历史分钟线判定零成交，11 条盘后证据不足。三日日报保留这些待核实项。[逐日数量、代码和正式验收记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)
+
+<a id="fund-dec-remaining"></a>
+## 2026-12-24 处理三日剩余 11 条
+
+管理员要求只查一轮，无确证的按零成交处理。本节修正[上一次验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)遗漏的全日停牌，并仅在该表列明的 10 条沪市记录上采用管理员决定。
+
+- [易方达终止上市公告第 1、2 页](https://static.cninfo.com.cn/finalpage/2026-12-17/1225729732.PDF#page=2)确认 159895.SZ 从 12 月 15 日起停牌且不再复牌，22 日终止上市。21 日是权益登记日。原核对遗漏该公告。这一条按原全日停牌规则办理，只处理 21 日，不跨日期补录，不再扣一次零成交。
+- 同一轮按日期与代码检索公开行情、基金公告并核对腾讯证券日线。沪市 9 只基金合计 10 条未取得精确的盘后成交证据，目标日日线缺行不能证明零成交。仅按本次管理员指定处理，保留盘后未核实说明。不能推断它们 15:00 已结束交易，不得扩大到同一证券其他日期、其他货币 ETF 或每日自动任务。
+- 三日分别消除 2、4、5 条待核实，原 137 条不变，日线文件不变。[实现及验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining)。
+
+已完成[三日正式验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining-results)。148 条分别为 137 条历史分钟线判定、10 条管理员决定和 1 条公告停牌，三日均无待核实。

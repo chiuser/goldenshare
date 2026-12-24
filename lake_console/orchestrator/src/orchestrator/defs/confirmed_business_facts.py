@@ -19,7 +19,9 @@ from psycopg2.extensions import connection
 from psycopg2.extras import Json, RealDictCursor
 
 from orchestrator.defs.fund_daily_minute_evidence import (
-    MINUTE_SOURCE,
+    MINUTE_SOURCES,
+    OPERATOR_REASON,
+    OPERATOR_SOURCE,
     valid_minute_receipt,
 )
 
@@ -504,7 +506,7 @@ def record_fund_trade_fact(
     expected_revision: int | None = None,
 ) -> tuple[FactRevision, str]:
     """Commit one already validated observation or return its identical revision."""
-    minute = any(entry.get("source") == MINUTE_SOURCE for entry in evidence)
+    minute = any(entry.get("source") in MINUTE_SOURCES for entry in evidence)
     if minute and (expected_revision is not None or not valid_minute_receipt(evidence, day, code)):
         raise ConfirmedFactsError("历史分钟线只能凭完整的同日证据首次登记。")
     fact_id = fund_trade_fact_id(day, code)
@@ -519,6 +521,9 @@ def record_fund_trade_fact(
         raise ConfirmedFactsError("找不到待更正的成交证据。")
 
     action = "confirm" if current is None else "correct"
+    reason = "已核实的交易所收市行情"
+    if minute:
+        reason = OPERATOR_REASON if evidence[0]["source"] == OPERATOR_SOURCE else "依据历史分钟线判定零成交"
     with db.cursor(cursor_factory=RealDictCursor) as cursor:
         fact = _append_revision(
             cursor,
@@ -531,7 +536,7 @@ def record_fund_trade_fact(
             effective_from=_start_of_day(day),
             effective_until=_start_of_day(day + timedelta(days=1)),
             evidence=evidence,
-            reason="依据历史分钟线判定零成交" if minute else "已核实的交易所收市行情",
+            reason=reason,
         )
     return fact, action
 
@@ -551,7 +556,7 @@ def record_today_fund_trade(
     *, day: date, code: str, evidence: tuple[dict, ...],
 ) -> FactRevision:
     """Use the local maintenance passfile only for a validated first observation."""
-    if any(entry.get("source") == MINUTE_SOURCE for entry in evidence):
+    if any(entry.get("source") in MINUTE_SOURCES for entry in evidence):
         raise ConfirmedFactsError("每日自动登记只接受交易所证据。")
     if day != datetime.now(SHANGHAI).date():
         raise ConfirmedFactsError("自动首次登记只适用于上海时间当日。")

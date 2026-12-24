@@ -445,3 +445,9 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 对[本批三日](dagster-etf-daily-data-onboarding-plan-v1.md#fund-min-history)的基金日线 Raw 和 ETF 日线 Silver，分别说明交易所确认和历史分钟线判定的零成交数量。只从应有扣除，保留实际数和未核实明细。见[日报 LLD](dagster-daily-data-audit-low-level-design-v1.md#fund-min-history)。
 
 三日报已刷新。两层各保留 2、4、5 只待核实，六份详情各引用一次对应覆盖检查。[验收记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)
+
+## 25. 显示本次管理员处理依据
+
+[三日补充处理](dagster-etf-daily-data-onboarding-plan-v1.md#fund-dec-remaining)后，两层分别展示分钟线判定数量与按管理员决定处理数量，说明后者未核实盘后成交。159895.SZ 列为全日停牌。保留当时待核实的旧版本。
+
+三份日报及六份详情已核对，缺口及待核实均为 0。[验收依据](dagster-daily-data-audit-low-level-design-v1.md#fund-dec-remaining)

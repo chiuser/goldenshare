@@ -23,10 +23,9 @@ from orchestrator.defs.daily_data_audit.evidence import load_evidence, metadata
 from orchestrator.defs.daily_data_audit.registry import targets_for_day
 from orchestrator.defs.fund_daily_minute_evidence import (
     CLOCKS,
-    MINUTE_SOURCE,
     POLICY,
     REPORT_SHA256,
-    closes_at_three,
+    minute_source,
 )
 from orchestrator.defs.run_contracts.etf_mins import (
     raw_etf_mins_check_names,
@@ -52,21 +51,34 @@ def _archived_candidates(day, inputs):
     if read_fund_trade_report(report_file, day, lake_root=ROOT):
         raise CoverageInputError("已有交易所结论，不能按分钟线登记。")
     report = json.loads(body)
+    return _match_candidates(day, inputs, report)
+
+
+def _match_candidates(day, inputs, report):
+    original = report["inputs"].copy()
     # A later coverage-only check changes these two identifiers and no file inputs.
-    original = report["inputs"]
     for field in ("coverage_check_record_id", "coverage_check_run_id"):
         original[field] = inputs.identity[field]
+    # read_coverage has verified every referenced suspension against its registry revision.
+    suspended = set()
+    refs = inputs.identity["confirmed_business_fact_versions"]
+    if day == date(2026, 12, 21) and any(r["ts_code"] == "159895.SZ" for r in refs):
+        suspended.add("159895.SZ")
+        previous = original["confirmed_business_fact_versions"]
+        if [r for r in refs if r["ts_code"] not in suspended] != previous or len(refs) != len(previous) + 1:
+            raise CoverageInputError("除公告确认的 159895.SZ 外还有停牌变动。")
+        original["confirmed_business_fact_versions"] = refs
     if (
         original != inputs.identity
         or not original["source_parity_check"]["passed"]
-        or sorted(report["raw_missing_codes"]) != sorted(inputs.coverage.raw_missing_codes)
-        or sorted(report["silver_missing_codes"]) != sorted(inputs.coverage.silver_missing_codes)
+        or set(report["raw_missing_codes"]) - suspended != set(inputs.coverage.raw_missing_codes)
+        or set(report["silver_missing_codes"]) - suspended != set(inputs.coverage.silver_missing_codes)
     ):
         raise CoverageInputError("日线、名单、停牌或共同缺码与原报告不一致。")
     return {
         item["ts_code"] for item in report["candidates"]
         if item["status"] == "unverified" and item["reason_code"] == "target_day_missing"
-        and closes_at_three(day, item["ts_code"])
+        and minute_source(day, item["ts_code"])
     }
 
 
@@ -143,7 +155,7 @@ def observations(instance, day: date, temp: Path) -> tuple[dict, list[str]]:
 
     entries = {
         code: ({
-            "source": MINUTE_SOURCE, "ts_code": code, "trade_date": day.isoformat(),
+            "source": minute_source(day, code), "ts_code": code, "trade_date": day.isoformat(),
             "trade_status": "no_trade", "report_sha256": REPORT_SHA256[day],
             "basic_reference_fingerprint": fingerprint,
             "raw_materialization_id": inputs.identity["raw_materialization_id"],
