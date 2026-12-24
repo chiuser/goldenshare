@@ -1877,3 +1877,10 @@ CodeGraph explore、callers、impact 定位 jobs._report_refresh_request → evi
 summary.py 的通用行生成已为 ETF 日线 Silver 收录覆盖检查，基金日线共用判断再次附带资产名加入，比较整条字典会重复。按证据类型和记录编号识别同一条，Raw 仍保留指向 Silver 的引用。财势 DataAuditPage 对旧报告同一条检查只展示一次，输入列表按实际版本及范围区分，保留不同检查、不同范围。固定单行证据一次遍历，不增加查询。回归覆盖同编号有无资产名、不同编号、历史详情和输入列表。正式刷新中断和三天逐行核对按[日线 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-1224)办理。
 
 **正式记录。** 12 月 21 至 23 日原日报每份 ETF 日线 Silver 各重复一次，基金日线 Raw 各显示一次。修复后按两项资产刷新的三份日报和财势详情都只引用同日新检查一次，原更新状态、输入版本、其他 178 行未变。每日齐备 161、待核实 2、确认缺口 0、不适用 17。检查告警保留的依据见[三日正式验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-results-1224)。
+
+<a id="fund-min-history"></a>
+## 34. 区分历史分钟线和交易所证据
+
+按[三日步骤和验收预算](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history)实施。fund_daily_coverage 对分钟线引用增加来源，校验日期、类型、代码和零成交状态。原交易所记录沿用既有格式。summary._fund_daily 使用同版检查的引用分组计数，分别显示原因和输入来源，沿用事实编号与版本。无效元数据仍待核实，缺少不与待核实混计。沿用现有接口和页面，不新增逐只查询。每个交易日定向重算两行，检查其余 178 行和上节检查去重规则，失败只续跑未完成阶段。
+
+正式验收从 DG 读回[三个新版本](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)。逐日对比 180 行，每次仅基金日线 Raw 和 ETF 日线 Silver 两行变化，原更新状态和行情版本未变。三日各有 161 项齐备、17 项不适用、2 项待核实、0 项已确认缺口。逐日核对例外引用、剩余代码和原因，两层显示相同的 55、41、41 条历史分钟线判断。隔离进程使用财势真实读取逻辑连接正式 DG，替代登录依赖，三份列表均为 ready，六份指定版本详情的齐备性与版本字段逐项吻合，覆盖检查各出现一次。本轮没有浏览器登录态验收。

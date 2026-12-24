@@ -5,17 +5,25 @@ from datetime import date, datetime, time, timedelta
 from orchestrator.defs.confirmed_business_facts import (
     LISTED_FUND,
     SHANGHAI,
+    TRADE_FACT_TYPES,
     ConfirmedFactsError,
     FactType,
     fund_trade_fact_id,
     validate_etf_code,
 )
 from orchestrator.defs.fund_daily_exchange_evidence import registered_trade_status
+from orchestrator.defs.fund_daily_minute_evidence import (
+    MINUTE_SOURCE,
+    closes_at_three,
+    valid_minute_receipt,
+)
 from orchestrator.defs.io.etf_daily_silver_writer import EtfDailyCoverageAudit
 from orchestrator.defs.run_contracts.etf_daily import ETF_DAILY_DIAGNOSTIC_SAMPLE_LIMIT
 
 
-def _classify_trade_fact(day, code, fact, basic_reference_fingerprint) -> tuple[str | None, str]:
+def _classify_trade_fact(
+    day, code, fact, basic_reference_fingerprint, raw_id, silver_id,
+) -> tuple[str | None, str]:
     if fact is None:
         return None, "no_trade_evidence"
     midnight = datetime.combine(day, time.min, tzinfo=SHANGHAI)
@@ -23,7 +31,7 @@ def _classify_trade_fact(day, code, fact, basic_reference_fingerprint) -> tuple[
         fact.fact_id != fund_trade_fact_id(day, code)
         or fact.subject_key != code
         or fact.subject_type != LISTED_FUND
-        or fact.fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE
+        or fact.fact_type not in TRADE_FACT_TYPES
         or fact.time_precision != "day"
         or fact.effective_from != midnight
         or fact.effective_until != midnight + timedelta(days=1)
@@ -31,6 +39,17 @@ def _classify_trade_fact(day, code, fact, basic_reference_fingerprint) -> tuple[
         return None, "invalid_trade_evidence"
     if fact.action == "revoke":
         return None, "trade_evidence_revoked"
+    if fact.fact_type == FactType.FUND_DAILY_MINUTE_ZERO:
+        if not valid_minute_receipt(fact.evidence, day, code):
+            return None, "invalid_trade_evidence"
+        receipt = fact.evidence[0]
+        if (
+            receipt["basic_reference_fingerprint"] != basic_reference_fingerprint
+            or receipt["raw_materialization_id"] != raw_id
+            or receipt["silver_materialization_id"] != silver_id
+        ):
+            return None, "invalid_trade_evidence"
+        return "no_trade", ""
     status = registered_trade_status(
         fact.evidence, day, code, basic_reference_fingerprint=basic_reference_fingerprint,
     )
@@ -60,7 +79,9 @@ def evaluate_fund_daily_coverage(
     zero_count = 0
     for code in candidates:
         fact = facts.get(code)
-        status, reason = _classify_trade_fact(day, code, fact, basic_reference_fingerprint)
+        status, reason = _classify_trade_fact(
+            day, code, fact, basic_reference_fingerprint, raw_id, silver_id,
+        )
         if status is None:
             pending.append(
                 (
@@ -79,6 +100,8 @@ def evaluate_fund_daily_coverage(
                     "revision": fact.revision,
                 }
             )
+            if fact.fact_type == FactType.FUND_DAILY_MINUTE_ZERO:
+                references[-1]["evidence_source"] = MINUTE_SOURCE
             if status == "no_trade":
                 zero_count += 1
             else:
@@ -179,6 +202,10 @@ def valid_fund_daily_groups(value: dict, fields: dict, day: date) -> bool:
                 or type(ref["revision"]) is not int
                 or ref["revision"] <= 0
                 or ref["trade_status"] not in {"traded", "no_trade"}
+                or ("evidence_source" in ref and (
+                    ref["evidence_source"] != MINUTE_SOURCE
+                    or ref["trade_status"] != "no_trade" or not closes_at_three(day, code)
+                ))
             ):
                 return False
             seen.add(code)

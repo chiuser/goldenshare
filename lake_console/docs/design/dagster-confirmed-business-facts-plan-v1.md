@@ -176,3 +176,10 @@ ETF 日线覆盖检查增加 `fund_full_day_suspension`。只登记公告确认�
 ## 2026-12-24 基金日线成交事实的自动登记范围
 
 按[基金日线和 ETF 日线方案](dagster-etf-daily-data-onboarding-plan-v1.md#fund-auto-1224)办理三日历史首次登记，另启用收市后同日自动首次登记。只接收两层共同缺少、经官网原件核实的证券。维持更正和撤销的人工权限。不得写入停牌、清算或退市事实。
+
+<a id="fund-min-history"></a>
+## 2026-12-24 将历史分钟线判断与交易所确认分开
+
+仅对[三日共同缺码](dagster-etf-daily-data-onboarding-plan-v1.md#fund-min-history)增加独立事实类型。不开放日常自动登记历史分钟线结论。按日期和代码保留同一修订历史，防止重复扣减。后到交易所证据通过原专用更正命令复核登记，撤销后不再抵扣。见[登记与恢复](dagster-confirmed-business-facts-low-level-design-v1.md#fund-min-history)。
+
+本次已登记并查回 137 条，交易所自动登记范围保持原状。[三日实际结果](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)

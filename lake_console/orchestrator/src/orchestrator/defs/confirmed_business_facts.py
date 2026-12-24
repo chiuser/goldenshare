@@ -18,6 +18,11 @@ import psycopg2
 from psycopg2.extensions import connection
 from psycopg2.extras import Json, RealDictCursor
 
+from orchestrator.defs.fund_daily_minute_evidence import (
+    MINUTE_SOURCE,
+    valid_minute_receipt,
+)
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 READ_URL = "LAKE_META_POSTGRES_URL"
 WRITE_URL = "LAKE_META_POSTGRES_WRITE_URL"
@@ -29,11 +34,11 @@ class FactType(StrEnum):
     FUND_DELISTED = "fund_delisted"
     FUND_FULL_DAY_SUSPENSION = "fund_full_day_suspension"
     FUND_DAILY_EXCHANGE_TRADE = "fund_daily_exchange_trade"
+    FUND_DAILY_MINUTE_ZERO = "fund_daily_minute_zero"
 
 
-ANNOUNCEMENT_FACT_TYPES = tuple(
-    fact_type for fact_type in FactType if fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE
-)
+TRADE_FACT_TYPES = (FactType.FUND_DAILY_EXCHANGE_TRADE, FactType.FUND_DAILY_MINUTE_ZERO)
+ANNOUNCEMENT_FACT_TYPES = tuple(kind for kind in FactType if kind not in TRADE_FACT_TYPES)
 LISTED_FUND = "listed_fund"
 
 
@@ -131,7 +136,7 @@ def _revision(row: dict) -> FactRevision:
             "fact_type": fact_type,
             "evidence": (
                 tuple(row["evidence"])
-                if fact_type == FactType.FUND_DAILY_EXCHANGE_TRADE
+                if fact_type in TRADE_FACT_TYPES
                 else tuple(Evidence(**entry) for entry in row["evidence"])
             ),
         }
@@ -196,17 +201,17 @@ def _effective_facts(
         WITH latest AS (
             SELECT DISTINCT ON (facts.fact_id) {_COLUMNS}
             FROM {_TABLE} AS facts
-            WHERE subject_type = %s AND fact_type = ANY(%s)
+            WHERE subject_type = %s
               AND (%s::text[] IS NULL OR subject_key = ANY(%s::text[]))
             ORDER BY facts.fact_id, revision DESC
         )
         SELECT * FROM latest
-        WHERE action <> 'revoke'
+        WHERE fact_type = ANY(%s) AND action <> 'revoke'
           AND (%s::timestamptz IS NULL OR effective_from < %s)
           AND (effective_until IS NULL OR effective_until > %s)
         ORDER BY subject_key, fact_type, fact_id
         """,
-        (subject_type, list(fact_types), subject_keys, subject_keys, end, end, start),
+        (subject_type, subject_keys, subject_keys, list(fact_types), end, end, start),
     )
     return [_revision(row) for row in cursor.fetchall()]
 
@@ -475,6 +480,8 @@ def _same_trade_evidence(current: FactRevision, entries: tuple[dict, ...]) -> bo
     fields = ("source", "trade_status", "official_date_or_time", "source_fields")
     if current.action == "revoke" or len(current.evidence) != len(entries):
         return False
+    if current.fact_type == FactType.FUND_DAILY_MINUTE_ZERO:
+        return current.evidence == entries
     for previous, incoming in zip(current.evidence, entries, strict=True):
         if not isinstance(previous, dict) or any(
             previous.get(field) != incoming.get(field) for field in fields
@@ -497,6 +504,9 @@ def record_fund_trade_fact(
     expected_revision: int | None = None,
 ) -> tuple[FactRevision, str]:
     """Commit one already validated observation or return its identical revision."""
+    minute = any(entry.get("source") == MINUTE_SOURCE for entry in evidence)
+    if minute and (expected_revision is not None or not valid_minute_receipt(evidence, day, code)):
+        raise ConfirmedFactsError("历史分钟线只能凭完整的同日证据首次登记。")
     fact_id = fund_trade_fact_id(day, code)
     current = read_latest_fund_trade_facts(db, day, (code,)).get(code)
     if current is not None:
@@ -517,11 +527,11 @@ def record_fund_trade_fact(
             action=action,
             subject_type=LISTED_FUND,
             subject_key=code,
-            fact_type=FactType.FUND_DAILY_EXCHANGE_TRADE,
+            fact_type=FactType.FUND_DAILY_MINUTE_ZERO if minute else FactType.FUND_DAILY_EXCHANGE_TRADE,
             effective_from=_start_of_day(day),
             effective_until=_start_of_day(day + timedelta(days=1)),
             evidence=evidence,
-            reason="已核实的交易所收市行情",
+            reason="依据历史分钟线判定零成交" if minute else "已核实的交易所收市行情",
         )
     return fact, action
 
@@ -541,6 +551,8 @@ def record_today_fund_trade(
     *, day: date, code: str, evidence: tuple[dict, ...],
 ) -> FactRevision:
     """Use the local maintenance passfile only for a validated first observation."""
+    if any(entry.get("source") == MINUTE_SOURCE for entry in evidence):
+        raise ConfirmedFactsError("每日自动登记只接受交易所证据。")
     if day != datetime.now(SHANGHAI).date():
         raise ConfirmedFactsError("自动首次登记只适用于上海时间当日。")
     with _local_transaction(_fund_trade_writer_dsn(), writable=True, env_name="基金成交首次登记") as db:
@@ -559,7 +571,7 @@ def read_matching_fund_trade_fact(
 
 
 def _require_fund_trade_fact(fact: FactRevision) -> None:
-    if fact.subject_type != LISTED_FUND or fact.fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE:
+    if fact.subject_type != LISTED_FUND or fact.fact_type not in TRADE_FACT_TYPES:
         raise ConfirmedFactsError("事实编号不是基金日线成交证据。")
 
 

@@ -14,6 +14,7 @@ import psycopg2
 from orchestrator.defs.confirmed_business_facts import (
     ANNOUNCEMENT_FACT_TYPES,
     SHANGHAI,
+    TRADE_FACT_TYPES,
     ConfirmedFactsError,
     Evidence,
     FactDetails,
@@ -253,7 +254,7 @@ def _change_trade(args, lake_root: Path) -> dict:
         return {"ts_code": fact.subject_key, "fact_id": fact.fact_id, "revision": fact.revision, "status": status}
     with connect_confirmed_facts() as db:
         (current,) = list_fact_history(db, fact_id=fact_id, limit=1) or (None,)
-    if current is None or current.fact_type != FactType.FUND_DAILY_EXCHANGE_TRADE:
+    if current is None or current.fact_type not in TRADE_FACT_TYPES:
         raise ConfirmedFactsError("找不到待更正的成交证据。")
     day = current.effective_from.astimezone(SHANGHAI).date()
     code = current.subject_key

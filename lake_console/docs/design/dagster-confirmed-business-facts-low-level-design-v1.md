@@ -307,3 +307,12 @@ ETF 复权因子的正式覆盖检查和日常 sensor 文件核验都已接入�
 **本次结果。** 21 至 23 日三份报告中没有能证明目标日精确成交的原件组合。正式入口三次均返回空列表。独立只读查询确认 148 个目标编号未登记。自动登记的首版写入在隔离 PostgreSQL 验证，正式身份及任务状态已核对。[执行记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-results-1224)
 
 **12 月 24 日自动登记验收。** 首轮自动登记 58 条当日场内基金零成交事实，全部为 confirm 第 1 版。按原件逐条复核并用只读角色核对 58 个版本，覆盖检查 2176463 全部采用。未对前三日进行推定登记。[任务与证据](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-auto-live-1224)
+
+<a id="fund-min-history"></a>
+## 2026-12-24 三日历史分钟线登记和恢复
+
+按[三日核验步骤、限额与验收](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history)生成记录。confirmed_business_facts 新增 fund_daily_minute_zero，仅适用 listed_fund 和上海自然日。原表 fact_type 为文本，无需迁移。沿用 fund_trade_fact_id，先取最新修订再区分来源，防止更正后仍命中旧证据。两个成交类型均排除在公告命令之外。每日首次登记入口只收交易所证据。
+
+独立来源记录报告摘要、日期、证券、日线发布编号、冻结名单指纹、分钟线时点规则版本、各频两层物化编号、文件摘要、检查编号、核对行数和零量额。登记时和覆盖检查分别验证。每代码一次现有维护事务，只新增首次确认。重复仅复用同一记录，断连回读，冲突及撤销停止。更正须带原版本与同日同代码有效交易所报告，撤销须带原版本与原因，均追加修订并复查覆盖。隔离数据库核对更正、撤销及幂等。
+
+正式执行三日共 137 条 confirm，登记前均无旧版本。正式库回读逐项比对编号、日期、代码、独立类型、修订、说明和完整证据，结果与只读预演一致。另 11 条无登记。重复、冲突、撤销后拒绝重登及改用交易所证据的修订链在隔离 PostgreSQL 验证，未在正式库执行更正或撤销。[验收记录](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-min-history-results)

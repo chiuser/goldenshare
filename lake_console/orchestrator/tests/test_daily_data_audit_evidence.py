@@ -510,7 +510,7 @@ def test_concept_mapping_refreshes_on_directory_and_mapping_changes_only(tmp_pat
 
 
 @pytest.mark.parametrize("different_input", [None, "raw_content_hash", "silver_content_hash"])
-@pytest.mark.parametrize("status_case", ["legacy", "legacy_gap", "zero", "raw_only", "silver_only", "pending", "mixed", "bad_refs", "parity_failed", "other_check_failed"])
+@pytest.mark.parametrize("status_case", ["legacy", "legacy_gap", "zero", "minute", "raw_only", "silver_only", "pending", "mixed", "bad_refs", "parity_failed", "other_check_failed"])
 def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(different_input, status_case):
     from orchestrator.defs.confirmed_business_facts import fund_trade_fact_id
     from orchestrator.defs.run_contracts.etf_daily import (
@@ -537,7 +537,8 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
         "silver_content_hash": silver_hash,
         "confirmed_business_fact_versions": facts,
     }
-    day = DAY.isoformat()
+    audit_day = date(2026, 12, 21) if status_case == "minute" else DAY
+    day = audit_day.isoformat()
     expected_rows = ("complete", "complete")
     parity_ok = status_case not in {"raw_only", "silver_only", "parity_failed"}
     if status_case == "legacy_gap":
@@ -550,14 +551,19 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
             "pending": (1742, 1742, 0, 0, 1),
             "mixed": (1741, 1741, 1, 1, 1),
         }.get(status_case, (1743, 1743, 0, 0, 0))
-        zero = int(status_case in {"zero", "bad_refs"})
+        zero = int(status_case in {"zero", "bad_refs"}) + 2 * (status_case == "minute")
         traded = status_case == "mixed"
         refs = []
         if zero or traded:
             code = "159999.SZ"
             refs.append({
-                "ts_code": code, "fact_id": fund_trade_fact_id(DAY, code),
+                "ts_code": code, "fact_id": fund_trade_fact_id(audit_day, code),
                 "revision": 1, "trade_status": "traded" if traded else "no_trade",
+            })
+        if status_case == "minute":
+            refs.append({
+                "ts_code": "160135.SZ", "fact_id": fund_trade_fact_id(audit_day, "160135.SZ"),
+                "revision": 1, "trade_status": "no_trade", "evidence_source": "etf_mins_history",
             })
         if status_case == "bad_refs":
             refs *= 2
@@ -648,6 +654,10 @@ def test_etf_daily_audit_accepts_later_coverage_only_for_the_original_files(diff
             assert row["version"]["inputs"][1]["asset_key"] == "基金全日停牌事实"
             if status_case == "zero":
                 assert outcome["exceptions"][1]["trade_status"] == "no_trade"
+            if status_case == "minute":
+                assert "交易所确认零成交 1 只" in outcome["reason"]["message"]
+                assert "依据历史分钟线判定零成交 1 只" in outcome["reason"]["message"]
+                assert row["version"]["inputs"][3]["asset_key"] == "基金日线历史分钟线证据"
             if status_case in {"mixed", "pending"}:
                 assert outcome["missing_count"] == (1 if status_case == "mixed" else 0)
                 assert "待核实 1 只" in outcome["reason"]["message"]

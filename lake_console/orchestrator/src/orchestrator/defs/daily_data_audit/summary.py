@@ -39,6 +39,7 @@ from orchestrator.defs.daily_data_audit.registry import (
     index_weight_audit_partitions,
 )
 from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
+from orchestrator.defs.fund_daily_minute_evidence import MINUTE_SOURCE
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
 from orchestrator.defs.run_contracts import cctv_news, limit_list_ths, major_news, news
 from orchestrator.defs.run_contracts import dc_board_strength as strength
@@ -891,10 +892,18 @@ def _fund_daily(key, evidence, rows, recalculated):
         "scope": {"reference_fingerprint": frozen_reference},
     }]
     references = groups.get("evidence_refs", []) if groups else []
+    minute_zero = exchange_zero = 0
     for fact in (*facts, *references):
         status = fact.get("trade_status")
+        label = "基金全日停牌事实"
+        if fact.get("evidence_source") == MINUTE_SOURCE:
+            label = "基金日线历史分钟线证据"
+            minute_zero += 1
+        elif status:
+            label = "基金日线交易所成交证据"
+            exchange_zero += status == "no_trade"
         inputs.append({
-            "asset_key": "基金日线交易所成交证据" if status else "基金全日停牌事实",
+            "asset_key": label,
             "target_version": f"{fact['fact_id']}:{fact['revision']}",
             "scope": {"ts_code": fact["ts_code"], **({"trade_status": status} if status else {})},
         })
@@ -936,6 +945,10 @@ def _fund_daily(key, evidence, rows, recalculated):
         extra = group["extra_count"] if layer == "silver" else 0
         confirmed = f"至少 {missing}" if value is None and missing else str(missing)
         message = f"按当日沪深上市基金名单核对，已确认缺少 {confirmed} 只，待核实 {waiting} 只"
+        if minute_zero:
+            message += f"。依据历史分钟线判定零成交 {minute_zero} 只"
+        if exchange_zero:
+            message += f"。交易所确认零成交 {exchange_zero} 只"
         if not ready:
             message += "。原物化同版适用检查尚未通过或缺少记录"
         if missing or extra:
