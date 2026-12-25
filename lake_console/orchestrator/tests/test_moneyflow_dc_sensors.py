@@ -195,6 +195,29 @@ def test_real_transient_failure_metadata_allows_retry_but_fatal_does_not(env):
     )
 
 
+@pytest.mark.parametrize("failures", [1, 4])
+def test_second_round_rss_timeout_retries_page_then_reports_location(env, failures):
+    # Transport tests cover ps and process cleanup. Here the fixture substitutes
+    # only that boundary, retaining the real request policy, jobs and event store.
+    ctx = context(env)
+    page = support.sample(day=DAY)
+    timeout = TimeoutError("source_worker_rss_unavailable:timeout:state=running:elapsed_ms=1000")
+    env.source.responses = iter([page, *([timeout] * failures), page])
+    result = run(env, sensors.RAW_JOB, day=DAY, raise_on_error=False)
+    assert [p["offset"] for _, p, _ in env.source.calls] == [0] * (3 if failures == 1 else 5)
+    if failures == 1:
+        assert result.success
+        assert decision(sensors.evaluate_stock_moneyflow_dc(ctx, NOW)) == "all_ready"
+    else:
+        assert not result.success
+        assert not raw_moneyflow_path(env.lake, "moneyflow_dc", DAY).exists()
+        assert selection.moneyflow_failure_retryable(env.instance, env.instance.get_run_by_id(result.run_id))
+        reason = result.get_step_failure_events()[0].step_failure_data.user_failure_data.metadata["goldenshare/reason_code"].value
+        assert "moneyflow_dc:2:all@offset=0" in reason
+        assert "source_worker_rss_unavailable:timeout" in reason
+        assert decision(sensors.evaluate_stock_moneyflow_dc(ctx, NOW)) == "request_run"
+
+
 def test_six_persistent_keys_limit_survives_cursor_loss(env, monkeypatch):
     ctx = context(env)
     monkeypatch.setattr(selection, "moneyflow_failure_retryable", lambda *_: True)

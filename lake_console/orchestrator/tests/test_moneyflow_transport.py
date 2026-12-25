@@ -243,13 +243,140 @@ def test_installed_sdk_single_page_capacity_cost(workers, caplog, record_propert
 
 
 def test_rss_observation_failure_ends_owned_request(workers, monkeypatch):
-    def unavailable(_, *, include_parent):
+    def unavailable(_, *, include_parent, deadline):
         assert include_parent
         raise MoneyflowContractError("source_worker_rss_unavailable")
 
     monkeypatch.setattr(transport, "_check_request_rss", unavailable)
     with pytest.raises(MoneyflowContractError, match="rss_unavailable"):
         call([sys.executable, "-B", "-c", "import time;time.sleep(10)"])
+
+
+def test_rss_slow_sample_can_use_one_sampling_interval(workers, monkeypatch):
+    # Model a 200 ms ps, slower than IPC polling but within the 1 s sample.
+    def slow(command, *, timeout, **kwargs):
+        if timeout < 0.2:
+            raise subprocess.TimeoutExpired(command, timeout)
+        assert timeout <= 1
+        return SimpleNamespace(stdout="".join(f"{pid} 42\n" for pid in command[4].split(",")))
+
+    monkeypatch.setattr(transport.subprocess, "run", slow)
+    assert call(memory_result_command(1)).rows == []
+
+
+def test_live_rss_timeout_restarts_only_current_dc_page(workers, monkeypatch):
+    from orchestrator.defs.source_readiness import moneyflow_daily
+    from tests.test_moneyflow_moneyflow_dc import FIELDS as DC_FIELDS
+    from tests.test_moneyflow_moneyflow_dc import Clock
+    from tests.test_moneyflow_moneyflow_dc import row as dc_row
+
+    # Real transport, page policy and cleanup. Replace only ps for one page,
+    # SDK data with the independent 15-field fixture and the 60 s wait clock.
+    offsets, consumed = [], []
+    clock = Clock()
+    clock.now = time.perf_counter()
+    original_ps = subprocess.run
+
+    def sample(command, **kwargs):
+        if len(offsets) == 4:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return original_ps(command, **kwargs)
+
+    def request(source, api, params, fields, **kwargs):
+        assert api == "moneyflow_dc" and fields == DC_FIELDS
+        offsets.append(params["offset"])
+        # First page 2,000 rows, final page one row, no network requests.
+        script = f"""import json,struct,sys
+p=json.loads(sys.stdin.buffer.readline())['params']
+rows=[dict({dc_row()!r},ts_code=f'{{i:06d}}.SZ') for i in range(p['offset']+1,min(p['offset']+2000,2001)+1)]
+body=json.dumps(dict(ok=True,columns={DC_FIELDS!r},rows=rows,metadata={{}})).encode()
+sys.stdout.buffer.write(struct.pack('!Q',len(body))+body+struct.pack('!Q',1))"""
+        return transport.call_moneyflow_source(
+            source, api, params, fields, **kwargs, _command=[sys.executable, "-B", "-c", script],
+        )
+
+    monkeypatch.setattr(transport.subprocess, "run", sample)
+    monkeypatch.setattr(moneyflow_daily, "call_moneyflow_source", request)
+    result = moneyflow_daily.collect_daily_moneyflow(
+        tushare=SimpleNamespace(token=TOKEN), dataset="moneyflow_dc", trade_date="2026-09-30",
+        consume_page=lambda n, _, offset, rows: consumed.append((n, offset, len(rows))),
+        complete_round=lambda n, count: count, clock=clock, sleep_fn=clock.sleep,
+    )
+    assert offsets == [0, 2000, 0, 2000, 2000]
+    assert consumed == [(1, 0, 2000), (1, 2000, 1), (2, 0, 2000), (2, 2000, 1)]
+    assert (result.request_count, result.retry_count, result.row_count) == (5, 1, 2001)
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_rss_exit_during_ps_still_requires_successful_complete_frame(workers, monkeypatch, status):
+    # Let the worker consume the request, then exit during the next ps.
+    first = True
+
+    def exited(command, **kwargs):
+        nonlocal first
+        if first:
+            first = False
+            return SimpleNamespace(stdout="".join(f"{pid} 42\n" for pid in command[4].split(",")))
+        workers[-1].wait(timeout=5)
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(transport, "MONEYFLOW_WORKER_RSS_SAMPLE_SECONDS", 0.001)
+    monkeypatch.setattr(transport.subprocess, "run", exited)
+    body = json.dumps({"ok": True, "columns": list(FIELDS), "rows": [], "metadata": {}}).encode()
+    frame = struct.pack("!Q", len(body)) + body + struct.pack("!Q", 1)
+    command = [sys.executable, "-B", "-c", f"import sys,time;sys.stdin.buffer.readline();time.sleep(.15);sys.stdout.buffer.write({frame!r});sys.exit({status})"]
+    if status:
+        with pytest.raises(MoneyflowContractError, match="source_worker_failed"):
+            call(command)
+    else:
+        assert call(command).rows == []
+
+
+@pytest.mark.parametrize("error,reason,transient", [
+    (subprocess.TimeoutExpired("ps", 1), "timeout", True),
+    (PermissionError("denied"), "permission", False),
+    (subprocess.CalledProcessError(1, "ps"), "ps_exit", False),
+    (None, "missing_pid", False),
+    (b"bad rss", "invalid", False),
+])
+def test_rss_live_worker_classification_and_cleanup(workers, monkeypatch, error, reason, transient):
+    def sample(command, **kwargs):
+        if isinstance(error, Exception):
+            raise error
+        return SimpleNamespace(stdout=error or b"")
+
+    monkeypatch.setattr(transport.subprocess, "run", sample)
+    with pytest.raises((MoneyflowContractError, TimeoutError)) as caught:
+        call([sys.executable, "-B", "-c", "import time;time.sleep(10)"])
+    assert classify_tushare_error(caught.value)[1] is transient
+    message = str(caught.value)
+    assert f"source_worker_rss_unavailable:{reason}" in message
+    assert "elapsed_ms=" in message and "state=running" in message and TOKEN not in message
+
+
+@pytest.mark.parametrize("stop", ["deadline", "cancel", "probe"])
+def test_rss_timeout_respects_deadline_cancel_and_probe(workers, monkeypatch, stop):
+    # Only the transport clock and ps observation are replaced. The child is real.
+    now = [100.0]
+    monkeypatch.setattr(transport, "perf_counter", lambda: now[0])
+
+    def timeout(command, **kwargs):
+        assert kwargs["timeout"] == 0.5  # 2.5 s less the 2 s cleanup reservation
+        now[0] += 0.5 if stop == "deadline" else 0.25
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    def check_cancel():
+        if stop == "cancel" and now[0] > 100:
+            raise MoneyflowContractError("cancelled")
+
+    monkeypatch.setattr(transport.subprocess, "run", timeout)
+    reason = {"deadline": "source_total_deadline", "cancel": "cancelled", "probe": "rss_unavailable:timeout"}
+    with pytest.raises(MoneyflowContractError, match=reason[stop]):
+        transport.call_moneyflow_source(
+            SimpleNamespace(token=TOKEN), "moneyflow_ths", PARAMS, ("ts_code", "trade_date"),
+            deadline=102.5, check_cancel=check_cancel,
+            _command=[sys.executable, "-B", "-c", "import time;time.sleep(10)"],
+        )
 
 
 @pytest.mark.parametrize("include_parent,parent_kib,child_kib,accepted", [
@@ -273,10 +400,10 @@ def test_request_rss_checks_only_owned_processes(monkeypatch, include_parent, pa
 
     monkeypatch.setattr(transport.subprocess, "run", rss)
     if accepted:
-        transport._check_request_rss(process, include_parent=include_parent)
+        transport._check_request_rss(process, include_parent=include_parent, deadline=time.perf_counter() + 30)
     else:
         with pytest.raises(MoneyflowContractError, match="memory_budget_exceeded"):
-            transport._check_request_rss(process, include_parent=include_parent)
+            transport._check_request_rss(process, include_parent=include_parent, deadline=time.perf_counter() + 30)
     assert observed == [[os.getpid(), 999999] if include_parent else [999999]]
 
 

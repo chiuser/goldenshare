@@ -23,7 +23,7 @@ from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
 
 
 def late_stock_daily_coverage_request(context, now, root, day, asset_key):
-    daily = verified_stock_daily(context.instance, root, day)
+    daily = verified_stock_daily(context.instance, root, day, consumer=asset_key)
     if not daily:
         return None
     target_day = date.fromisoformat(day)

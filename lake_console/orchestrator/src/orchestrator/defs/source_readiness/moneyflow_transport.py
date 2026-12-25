@@ -33,7 +33,24 @@ from orchestrator.defs.run_contracts.moneyflow_daily import (
 )
 from orchestrator.defs.source_readiness import moneyflow_request_worker
 from orchestrator.defs.tushare_errors import TushareResponseError
-from orchestrator.defs.tushare_request_policy import classify_tushare_error
+from orchestrator.defs.tushare_request_policy import (
+    BoundedPageRequestResult,
+    classify_tushare_error,
+)
+
+
+def moneyflow_page_error(result: BoundedPageRequestResult, dataset: str) -> MoneyflowContractError:
+    reason = result.blocked_reason or "source_request_failed"
+    failure = result.failed_pages[0] if result.failed_pages else None
+    if failure and failure.message.startswith("source_worker_rss_unavailable:"):
+        # The session already identifies the dataset, round, scope and offset.
+        reason += f":{failure.message}:{failure.code}"
+    elif dataset != "moneyflow_mkt_dc":
+        reason += ":" + (failure.message if failure else "budget")
+    return MoneyflowContractError(
+        reason,
+        retryable=bool(failure) and not result.budget_exceeded and all(f.retryable for f in result.failed_pages),
+    )
 
 
 def validate_source_input(api_name, params, fields):
@@ -116,25 +133,49 @@ def _environment():
     return {key: value for key, value in os.environ.items() if key in names}
 
 
-def _check_request_rss(process, *, include_parent):
+def _check_request_rss(process, *, include_parent, deadline):
+    if process.poll() is not None:
+        return
+    started = perf_counter()
+    if started >= deadline:
+        raise MoneyflowContractError("source_total_deadline")
     pids = (os.getpid(), process.pid) if include_parent else (process.pid,)
     try:
         result = subprocess.run(
             ["/bin/ps", "-o", "pid=,rss=", "-p", ",".join(map(str, pids))],
             capture_output=True,
-            timeout=MONEYFLOW_WORKER_POLL_SECONDS,
+            timeout=min(MONEYFLOW_WORKER_RSS_SAMPLE_SECONDS, deadline - started),
             check=True,
         )
         values = {
             int(pid): int(rss) * 1024
             for pid, rss in (line.split() for line in result.stdout.splitlines())
         }
-        if process.poll() is not None:
-            return  # The complete frame's peak is required before accepting a page.
-        if set(values) != set(pids) or min(values.values()) <= 0:
+        if set(values) != set(pids):
             raise ValueError("missing_pid")
+        if min(values.values()) <= 0:
+            raise ValueError("invalid_rss")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise MoneyflowContractError("source_worker_rss_unavailable") from error
+        if process.poll() is not None:
+            # The main loop still requires exit 0, EOF, a complete frame and its peak.
+            return
+        if isinstance(error, subprocess.TimeoutExpired):
+            reason = "timeout"
+        elif isinstance(error, PermissionError):
+            reason = "permission"
+        elif isinstance(error, subprocess.CalledProcessError):
+            reason = f"ps_exit={error.returncode}"
+        elif isinstance(error, OSError):
+            reason = f"os_error={error.errno}"
+        else:
+            reason = "missing_pid" if str(error) == "missing_pid" else "invalid"
+        elapsed = (perf_counter() - started) * 1000
+        message = f"source_worker_rss_unavailable:{reason}:state=running:elapsed_ms={elapsed:.3f}"
+        # Only full downloads have a bounded page retry policy. The THS probe
+        # returns its readiness reason and waits for the next sensor evaluation.
+        if include_parent and isinstance(error, subprocess.TimeoutExpired):
+            raise TimeoutError(message) from error
+        raise MoneyflowContractError(message) from error
     if sum(values.values()) > MONEYFLOW_MAX_RSS_BYTES:
         raise MoneyflowContractError("memory_budget_exceeded")
 
@@ -248,9 +289,13 @@ def call_moneyflow_source(
                     raise MoneyflowContractError("source_total_deadline")
                 if now - last_rss >= MONEYFLOW_WORKER_RSS_SAMPLE_SECONDS:
                     # The two-field probe runs in the shared Dagster code process.
-                    _check_request_rss(process, include_parent=not projection)
+                    try:
+                        _check_request_rss(process, include_parent=not projection, deadline=work_deadline)
+                    finally:
+                        check_cancel()
+                        if perf_counter() >= work_deadline:
+                            raise MoneyflowContractError("source_total_deadline") from None
                     last_rss = now
-                    check_cancel()
                 status = process.poll()
                 if status is not None and eof:
                     if status != 0:

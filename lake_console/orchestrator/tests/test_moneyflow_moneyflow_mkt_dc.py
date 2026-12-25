@@ -132,6 +132,18 @@ def test_bad_source_not_ready(tmp_path, responses):
     assert not list(tmp_path.rglob("silver.parquet"))
 
 
+def test_market_failure_exposes_only_local_rss_diagnostics(tmp_path):
+    reason = "source_worker_rss_unavailable:timeout:state=running:elapsed_ms=1000"
+    with pytest.raises(MoneyflowContractError) as failed:
+        build(tmp_path / "rss", [[row()], *([TimeoutError(reason)] * 4)])
+    assert str(failed.value) == f"page_request_failed:{reason}:moneyflow_mkt_dc:2@offset=0"
+    assert failed.value.retryable
+    with pytest.raises(MoneyflowContractError) as denied:
+        build(tmp_path / "other", [PermissionError("private source message")])
+    assert str(denied.value) == "page_request_failed"
+    assert not denied.value.retryable
+
+
 def test_unstable_keeps_first_candidate_unready(tmp_path):
     with pytest.raises(MoneyflowContractError, match="source_unstable"):
         build(tmp_path, [[row()], [{**row(), "net_amount": 1}]])

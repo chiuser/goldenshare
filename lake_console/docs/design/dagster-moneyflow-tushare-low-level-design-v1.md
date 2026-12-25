@@ -8188,3 +8188,95 @@ curl --fail-with-body -sS http://127.0.0.1:3000/graphql -H 'Content-Type: applic
 ## 93. 同花顺个股资金流向日更发布与日报核对（2026-12-20）
 
 沿用现有两轮取数、允许的全天停牌范围和逐字段保留非空值规则。按[日报低层设计第 29 节](dagster-daily-data-audit-low-level-design-v1.md#ths-flow-audit)在原两条 SQL 内分别统计本次源端三列空值和合并后应有股票的八个资金流向字段。保留原缺码、含空值代码两份明细。新增名单摘要、数量和字段统计与当日最终文件摘要一同发布，续跑按原检查点重算，不写入下载回执。Silver 标准化仍按全部字段双向核对，日报核对输入版本后复用 Raw 的结论。入口、计算口径、预算、失败处理、隔离回归和 12 月 18 日验收均以该节为准。
+
+<a id="moneyflow-dc-dec24"></a>
+
+## 94. 2026 年 12 月 24 日东方财富个股资金流向补采与采集进程内存检查
+
+### 94.1 优先补数和日报验收
+
+本节落实[原方案第 98 节](dagster-moneyflow-tushare-onboarding-plan-v1.md#moneyflow-dc-dec24)。CodeGraph explore、impact 与当前调用点交叉核对了采集、写入、检查、传感器、日报及测试。12 月 24 日原运行 `7f0b0279-7a0a-4b07-9c13-ef35fed4936e` 的回执为 collecting，第一轮 2,000 + 2,000 + 2,000 + 44 行，第二轮无落页。22:19:02 报 page_request_failed:source_worker_rss_unavailable，retryable=false。按现行 batch_moneyflow_readiness，至 24 日的十个开市日前九日两层均就绪，24 日无正式文件和物化。只使用前五日作为原任务行数基线。正式依赖图中 Raw 直接下游只有同日 Silver。日报还核对 Raw 覆盖及 Silver 的输入版本。
+
+1. 按第 92 节复用 defs/jobs/moneyflow_dc.py 原单分区作业。每次提交前只读查位置、登记分区、已有运行与文件。只在该层仍缺且没有冲突运行时提交，遇自动接续则跟踪已有运行。由本机 GraphQL launchRun 选择 orchestrator/__repository__ 的 raw_tushare_moneyflow_dc_update_job、silver_moneyflow_dc_update_job，空配置，仅 dagster/partition=2026-12-24。实例 DAGSTER_HOME 为 `/Users/congming/.goldenshare/dagster_home`。下列命令逐条按条件执行，HTTP 等待按既有 30 秒单请求时限，失联先查运行，不自动重发。
+
+```bash
+cd /Users/congming/github/goldenshare/lake_console/orchestrator
+curl --noproxy '*' --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-moneyflow-20261224.QRWoJw4s/raw.json http://127.0.0.1:3000/graphql
+curl --noproxy '*' --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-moneyflow-20261224.QRWoJw4s/silver.json http://127.0.0.1:3000/graphql
+curl --noproxy '*' --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-moneyflow-20261224.QRWoJw4s/summary.json http://127.0.0.1:3000/graphql
+curl --noproxy '*' --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-moneyflow-20261224.QRWoJw4s/reload.json http://127.0.0.1:3000/graphql
+```
+
+2. 原任务按 run_id 在 `/Volumes/datasource/data_lake_staging/moneyflow` 写候选和检查点。完整验证后同卷原子发布至 `/Volumes/datasource/data_lake` 下 raw/tushare/moneyflow_dc、silver/moneyflow/moneyflow_dc 各自的 trade_date=2026-12-24/part-000.parquet。不得搬用旧候选、改原记录或覆盖未知文件。正常两轮约 8 次，预算按原方案 §98。逐层运行成功，核对阻断检查对应物化编号、原运行与时间戳、文件摘要、实际日期、主键、字段和行数。Raw 以已验证股票日线当日 vol>0 的代码为准，核实覆盖和名单外数量，不能因名单外代码删源行。Silver 必须关联同版 Raw，日期标准化后全部字段双向差集为空。
+3. 优先验收已有日报自动刷新。仅仍未纳入且无在途汇总时，按 daily_data_audit/jobs.py 单次提交 daily_data_audit_summary_job，audit/business_date 和 generate_data_audit_summary 的 business_date 均为 2026-12-24，changed_asset_keys 仅这两项。只更新日报原生记录，核对财势读取的最新成功汇总，不手工发消息。按原 4 MiB 每份文件的就绪限制，五日基线一次最多 20 MiB、目标两层一轮最多 8 MiB 逻辑文件，核摘要和逐字段 SQL 分别计次，沿用 512 MB、单线程 DuckDB。中断后按运行号和原检查点读回已发布层，核对同一日文件和事件，已成功层不再提交。失败或未知结果先查明原因，额外正式重采须按授权范围处理。重载只在 §94.2 通过后，无在途冲突时对 orchestrator 执行 reloadRepositoryLocation，确认 LOADED、原传感器状态及最新评估。队列、汇总及重载耗时以实测为准。
+
+### 94.2 采样失败处理、费用与自检清单
+
+本节替换 §70.25.4 中 ps 超时复用轮询时间及采样失败一律拒绝重试的部分。原实现先执行 ps，命令失败时未复核进程是否已结束。MoneyflowContractError 继承 ValueError，tushare_request_policy.classify_tushare_error 会在外层读取 retryable 前把它当合同错误。只在资金流向传输和采集处修正，保留原全局策略、定义、事件字段和数据湖合同。
+
+| 约束 | 具体实现 | 隔离验证 |
+| --- | --- | --- |
+| 必须区分正常退出和采样失败 | source_readiness/moneyflow_transport.py 在采样前、命令返回及出错时核对进程状态。已退出时继续原退出码、完整帧、峰值及结果校验。仍存活但没有有效观测时结束本页，finally 回收 | 正常退出前后、采样与退出重合、异常退出、坏帧或缺尾均分别验证 |
+| 分开超时，禁止拖过工作截止 | 原 0.1 秒只控制通信轮询。用本机隔离进程按 24 日正常 8 页、每页首次采样一次测量 ps，另模拟延迟和卡住。以原 1 秒采样周期为单次观测可用窗口，受剩余工作时间裁剪，实测核实后启用。保持 30 秒请求含 2 秒清理、取消和原总预算 | 验证跨过原轮询时限、截止优先、取消和清理。没有额外采样循环、新进程种类或默认依赖 |
+| 临时失败只重试原页 | 活进程 ps 超时用原分类器识别的 TimeoutError，保留本地采样原因。分页原 offset 最多重试 3 次，原退避 1、2、4 秒。连续失败无合格结果，未耗尽总预算才随原 goldenshare/retryable 进入 sensors/moneyflow_update_selection.py 的原调度。传感器每个目标日每天至多 6 次尝试，沿用持久化运行键 | 故障后同页恢复不重写前页，连续失败无产出，验证重试标记、重复调度和尝试上限。每次重试计入原 64 次和 300 秒，原传感器 600 秒间隔及十日窗口不变 |
+| 禁止把其他异常认作暂时超时 | 权限、命令错误、缺 PID 或读数无效、真实超限、取消、工作截止、坏帧仍拒绝。七类完整下载仍核父子合计 768 MiB，同花顺两字段预检只核子进程，失败交原预检返回 | 真实限值及超限、权限、错误输出、预检与七类全字段回归 |
+| 记录定位依据，禁止泄露凭据 | 在 moneyflow_transport.py 区分原因、耗时和进程状态，在 moneyflow_daily.py 和 moneyflow.py 复用失败页的作用域、轮次及 offset。保留原错误和检查语义，不写请求正文、令牌或行数据 | 验证最终原因、页码偏移、状态和耗时，非采样错误不改变。只读核对自动化、日报和消费者，不改 API 或前端 |
+
+隔离使用 orchestrator 既有 .venv，清除正式凭据与实例环境，仅用临时目录、测试进程和本机回环假源，先在旧实现复现再修改。覆盖 tests/test_moneyflow_transport.py、test_moneyflow_dc_sensors.py、市场资金流向及同花顺预检、现有七类相关回归。执行工程致命规则、改动文件完整 Ruff、文档及空白检查。隔离中断只重跑未完成的用例组，不增加正式取数。真实补采证明当前交付，重载后核对正式生效和不重复运行，不在正式环境制造采样失败。
+
+### 94.3 执行前复核与独立验收范围
+
+12 月 25 日 17:52 发现当日股票日线参考文件的设备号变动。正式记录为 16777244，本机为 16777240。文件编号 56874123、长度 269,225 字节和两个纳秒时间均未变，原六项检查通过。daily_data_audit/evidence.py 的 verified_stock_daily 仍返回空。按现有 checks/moneyflow_dc.py、checks/moneyflow_daily.py，这只影响附带的覆盖证据，不影响原始层采集、文件阻断检查或标准化对账。按原授权独立补齐并直接按日期、代码、成交量核实覆盖，未获同版证明前不宣称日报齐备。另行确认上游判定范围，不改写股票日线或历史检查。
+
+**采样预算核实。** 隔离父进程和一个等待输入的子进程上连续执行与正式任务相同的双 PID 采样。8 次各为 25.685、24.690、23.563、24.203、24.231、24.090、24.638、23.774 毫秒。正常样本均小于原 100 毫秒轮询值，不能据此断定 24 日的失败原因。允许单次采样用完已有 1 秒观测周期，仍受工作剩余时间约束，不跨到下一周期另行等待。此值来自采样间隔，不是把样本随意放大。
+
+### 94.4 12 月 25 日正式补采结果
+
+北京时间，按 §94.1 分别提交一次。两层对应日期的动态分区已登记，均无同表在途任务，两根目录同卷，执行前剩余 2.4 TiB。原失败记录保留。
+
+| 项目 | 东方财富个股资金流向 Raw | 东方财富个股资金流向 Silver |
+| --- | --- | --- |
+| 运行编号 | `c7458614-dc03-4eb6-aada-d4145c2347ab` | `50e3d93a-8b5b-4b54-9eb3-82861fb5e2e1` |
+| 物化时间和编号 | 17:53:58，9202473 | 17:54:51，9202622 |
+| 正式运行耗时，不计排队 | 80.44 秒 | 5.90 秒 |
+| 文件字节数 | 401,038 | 401,014 |
+| 正式文件 SHA-256 | `85c440834da83d3a6ed67d46294bfeff0f378251d158cb44df2b52b5deb355fe` | `6c8989593c3dfb3b043966569d0b69d4982b0d8f610ec986bfe761a2d6e019ce` |
+
+原始层采集 72.956 秒，两轮间隔 60.012 秒，8 次请求，重试 0 次，采集回执进程峰值 390,823,936 字节，前五日基线 6,042 行。两个任务均成功，当次阻断检查通过、匹配各自原始物化，文件摘要和 Silver 输入引用均匹配。两份文件各 15 列，6,044 个唯一代码，日期全部正确，统一交易日期类型后全字段双向差集均为 0 行。独立对照股票日线均覆盖 5,573/5,573，只在资金流向中出现的 471 个代码按合同保留，不计入应有成交股票。原始层文件合同检查的覆盖字段为空，需和上述核对结果区分。
+
+24 日股票日线生产运行 `839a3b50-198e-4fb5-bd5e-fab9fd80d94f` 成功。按 io/stock_silver_publication.py 的 stock_silver_directory 精确定位该目标、该运行的原发布回执。状态 promoted，候选文件前四项与物化版本匹配，当前正式文件的 SHA-256 与原回执均为 `d3cc7b4ffaf8eb7727b5ef44fd3775c70e8abd4f72d446ca185064ca96dcddec`。仅把回执用于核实正式文件内容，没有从暂存路径读取行情代替正式文件。
+
+<a id="moneyflow-dc-remount"></a>
+
+### 94.5 股票日线设备号变化后的同版核实和原检查补跑
+
+**目标与限制。** 管理员追加授权以 §94.3、§94.4 实际证据修复资金流向的股票日线引用。CodeGraph explore、impact 及直接引用核实到 daily_data_audit/evidence.py 的 verified_stock_daily 同时服务神奇九转及晚到检查。只让 checks/moneyflow_daily.py 的东方财富个股分支及 sensors/stock_daily_audit_coverage.py 传入本次消费者身份。其他消费者保持原判断。日报 summary.py 的 _production_coverage 核对目标 Raw 版本，_moneyflow_source 用同版 Raw 及标准化检查确认 Silver，财势 DataAuditReader 读最新成功结果，均不改变。禁止修改 stat_version、覆盖旧证据、替换股票日线、删源行或新增全局开关。
+
+1. 按原六项检查与物化绑定核对。五项文件属性相同时直接返回。不相同仅当设备号一项不同、当前消费者为 raw_tushare_moneyflow_dc 时查该次成功生产运行。按 assets/stock_daily.py 的 root_run_id 或 run_id、正式目标绝对路径，经 io/stock_silver_publication.py 的 stock_silver_directory 定位单份原发布回执，禁止扫描目录或使用别的运行回执。使用原发布模块的路径和摘要算法，隔离验证使用临时根。
+2. 只接受 promoted、目标匹配、候选标识前四项与原物化一致的回执。原子替换可能改变 ctime，因此候选只核前四项，当前正式文件和原物化仍核除设备号外全部四项。校验正式 Parquet 的 SHA-256 并复核读取前后属性。原校验通过后继续返回当前实际版本，消费端查询交易日期和成交量后再次核对。缺失、内容变化、原检查失败或未能证明为同版均不提供覆盖，不回写回执或物化。
+3. 仅此分支每次判定增读一条运行、单份回执和一份同日股票日线，按 24 日实际大小为 1,861 + 269,225 = 271,086 字节。重试或再次验收各自重复同样范围。无全历史读取、额外源请求或写湖。原传感器每次只为最新日判断。测试用临时实例和临时文件模拟仅设备号变化、无有效回执、内容改变、检查失败、其他属性改变、其他消费者及原正常路径，先复现后修改。真实只读复核 §94.4 的同版判定。
+4. 沿用 §94.1 工作目录、实例和单次重载。正式补查前核对原始层文件仍匹配 9202473，查无在途或已匹配的覆盖检查。使用原 raw_tushare_moneyflow_dc_update_job、空配置、dagster/partition=2026-12-24、audit/target_file_version 绑定原始层当前已发布版本。assetSelection 为空列表，assetCheckSelection 只选 raw_tushare_moneyflow_dc_file_contract_check。先以 executionPlanOrError 只读核对仅一个检查步骤，随后按下列命令提交一次。响应不明先查原运行和事件，禁止盲重发。
+
+```bash
+curl --noproxy '*' --fail-with-body -sS --max-time 30 -H 'Content-Type: application/json' --data-binary @/private/tmp/dg-moneyflow-20261224.QRWoJw4s/coverage.json http://127.0.0.1:3000/graphql
+```
+
+5. 补查只产生原检查记录，验证无新物化、检查绑定原运行及物化、应有 5,573 只全部覆盖、缺少和多出各 0。按 §94.1 优先用已刷新的汇总，必要时仅刷新两项。核原始层及标准层审核结果、输入版本、其余项及财势读取结果。保持两个资金流向文件和股票日线内容不变。
+
+### 94.6 隔离验证与覆盖检查准备
+
+旧版传输回归首次 8 个采样断言失败。改用子进程已收到请求再退出、更贴近真实时序的样本后，旧实现仍误报正常退出和异常退出，并丢掉失败页的轮次、偏移。新实现把超时和出错原因分开，先检查退出、取消与工作截止。完整下载的采样超时使用原分类器支持的 TimeoutError，同花顺预检继续返回不可用原因。页面错误复用原失败记录中的位置。对市场资金流向只补本地采样失败信息，其他源错误保留原有脱敏口径。
+
+- test_moneyflow_transport.py 的自有进程试验中，两轮各为 2,000 + 1 行，第二轮第二页采样超时，实际尝试偏移依次为 0、2,000、0、2,000、2,000，只有四页交给写入端。此例用人工字段、时钟和指定采样故障替代真实行情、等待及该次 ps，进程、协议、分页和回收走实际代码。补测含市场错误分类的 22 项通过。
+- test_moneyflow_dc_sensors.py 以临时实例和替代传输验证第二轮重试成功及四次尝试仍超时，无合格结果时不发文件，失败事件带位置且能触发原自动接续。全局请求分类、尝试上限、旧运行状态均未更改。没有把 24 日的未知底层故障追认为已证实的超时。
+- 股票日线同版用例在旧版按设备号差异返回空，在新版按原发布器回执、物化和六项隔离检查确认覆盖。使用临时 Parquet 和临时 Dagster 实例，模拟设备号变化与检查结果。补测其他属性变化、摘要不符、缺回执、错误目标、未完成发布、读取时版本变动和检查失败，以及已发布 Raw 只选原覆盖检查。tests/test_daily_data_audit_evidence.py、test_stock_daily_history.py、test_stock_silver_publication.py、test_stk_nineturn_sensors.py 和东方财富个股资金流向的传感器、定义测试共 226 项通过，132.95 秒。新增的读取期间变化和延迟复查断言另在最终用例通过。
+- 正式只读核对新版本代码已能确认 §94.4 的股票日线，未指定资金流向消费者时仍拒绝设备号不同的文件。18:04:16 的自动日报 `e1cd9b20-2aad-4126-b327-27d3f232e6d5` 把两条记录更新为已更新、待确认。原 Raw 检查 2183683 未含覆盖证据，Silver 待 Raw 通过覆盖判断。检查预览只含 `raw_tushare_moneyflow_dc_raw_tushare_moneyflow_dc_file_contract_check`。
+
+### 94.7 重载、正式单项补查及日报验收
+
+- 资金流向、请求策略和传输回归 34 份测试文件共 1,450 项通过，用时 816.21 秒。覆盖七类全字段任务、同花顺两字段预检、本机回环 HTTP、两轮等待、原超时／取消、内存限值及传感器。与 §94.6 的几组测试有重复，不相加。主回归在补充股票日线判定之前启动，涉及该变动的东方财富个股任务与传感器已在 §94.6 另行回归。工程致命规则、11 份修改 Python 默认 Ruff、文档完整性及差异空白检查通过。原依赖的测试警告仍在。
+- 12 月 25 日北京时间 18:10:48，在途任务为零时重载 orchestrator 一次，读回 LOADED，Raw、Silver 及日报自动刷新传感器均保持 RUNNING，各 600 秒。未启停传感器、修改游标或重启服务。重载前后预览均只有一个检查步骤。
+- 18:11:05 单项检查运行 `2f378160-440f-46c4-88c1-ce12b6c88257` 成功，检查记录 2183796 关联原始物化 9202473 的运行、时间和正式文件。应有 5,573 只、实际覆盖 5,573 只、缺少和多出均为 0。只产生检查，物化事件数为 0，无下载。两层各自仍只有 §94.4 中的一条物化，哈希与原记录一致，股票日线内容摘要也未变。
+- 当时无在途汇总，按 §94.1 提交仅指定两项的任务 `b1a61865-e0cb-4c56-a7c9-8bf83a6297e5` 并成功。财势 DataAuditReader.read 读到 18:11:24 生成的最新成功汇总。原始层复用检查 2183796，标准层复用检查 2183696 并确认同版输入，两项均已更新、齐备。标准层显示 6,044 行。与上一次自动汇总按资产逐条比对，178 项不变，只有两项发生变化。共 180 项，齐备 163、缺口 0、待确认 0、不适用 17。正式验收覆盖补采、标准化、重载、单项检查及财势查询。实际补采发生在修复之前，使用原作业。未在正式环境制造内存采样失败。
+
+重载后的自然评估分别为 18:13:20 标准层、18:13:56 日报刷新、18:14:28 原始层。两层均因尚未到 22:00 正确跳过，日报确认无晚到产出或检查，三者均未提交任务。最新日报仍为上述成功运行。此处只验证当时的实际窗口及无重复提交，未提前验证当晚 22 点后的自然取数。执行后临时请求、测试目录和过程日志已清理。

@@ -100,7 +100,7 @@ def audit_moneyflow_coverage(connection, instance, root, day, dataset, actual):
         expected = set(source.decode().splitlines())
         inputs[f"{dataset} 生效名单"] = sha256(source).hexdigest()
     elif dataset == "moneyflow_dc":
-        daily = verified_stock_daily(instance, root, day)
+        daily = verified_stock_daily(instance, root, day, consumer="raw_tushare_moneyflow_dc")
         if daily is None:
             return None
         path, version = daily

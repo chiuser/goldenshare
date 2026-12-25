@@ -15,7 +15,10 @@ from orchestrator.defs.run_contracts.moneyflow import (
     market_moneyflow_row_hash,
     normalize_market_moneyflow_row,
 )
-from orchestrator.defs.source_readiness.moneyflow_transport import call_moneyflow_source
+from orchestrator.defs.source_readiness.moneyflow_transport import (
+    call_moneyflow_source,
+    moneyflow_page_error,
+)
 from orchestrator.defs.tushare_request_policy import BoundedCodePageRequestSession
 
 
@@ -106,12 +109,7 @@ def collect_market_moneyflow(
         )
         guard()
         if not result.completed:
-            raise MoneyflowContractError(
-                result.blocked_reason or "source_request_failed",
-                retryable=bool(result.failed_pages)
-                and not result.budget_exceeded
-                and all(f.retryable for f in result.failed_pages),
-            )
+            raise moneyflow_page_error(result, "moneyflow_mkt_dc")
         if len(collected) != 1:
             raise MoneyflowContractError("source_pending", retryable=True)
         if round_number == 1:

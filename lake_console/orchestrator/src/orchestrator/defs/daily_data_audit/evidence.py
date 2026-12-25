@@ -35,6 +35,7 @@ from orchestrator.defs.daily_data_audit.registry import (
     AuditTarget,
     targets_for_day,
 )
+from orchestrator.defs.io.stock_silver_publication import stock_daily_receipt_matches
 from orchestrator.defs.paths import silver_stock_daily_path
 from orchestrator.defs.run_contracts.stock_basic import (
     AFTERNOON,
@@ -537,7 +538,7 @@ def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_
         }
 
 
-def verified_stock_daily(instance, root, day):
+def verified_stock_daily(instance, root, day, *, consumer=None):
     """Return the published daily quote file only when its own Checks passed."""
     path = silver_stock_daily_path(root, day)
     version = stat_version(path)
@@ -553,11 +554,24 @@ def verified_stock_daily(instance, root, day):
     except SQLAlchemyError:
         logger.warning("暂无法读取 %s 股票日线的齐备证据", day, exc_info=True)
         return None
+    if not bundle or not bundle.materialization or not all(
+        name in bundle.checks and bundle.checks[name].evaluation.passed for name in SILVER_STOCK_DAILY_CHECKS
+    ):
+        return None
+    published = metadata(bundle.materialization.asset_materialization).get("audit_file_version")
+    if published == version:
+        return path, version
+    if consumer != "raw_tushare_moneyflow_dc" or not isinstance(published, list) or published[1:] != version[1:]:
+        return None
+    try:
+        producer = instance.get_run_by_id(bundle.materialization.run_id)
+    except SQLAlchemyError:
+        logger.warning("暂无法核实 %s 股票日线生产运行", day, exc_info=True)
+        return None
     if (
-        bundle
-        and bundle.materialization
-        and metadata(bundle.materialization.asset_materialization).get("audit_file_version") == version
-        and all(name in bundle.checks and bundle.checks[name].evaluation.passed for name in SILVER_STOCK_DAILY_CHECKS)
+        producer and producer.status == dg.DagsterRunStatus.SUCCESS
+        and stock_daily_receipt_matches(root, path, producer.root_run_id or producer.run_id, published)
+        and stat_version(path) == version
     ):
         return path, version
     return None

@@ -1024,6 +1024,112 @@ def test_stock_daily_qfq_requires_daily_checks_file_and_successful_producer(
         assert upstream_failed["completeness"]["reason"]["code"] == "upstream_pending"
 
 
+def test_dc_coverage_after_device_change_requires_original_publication(tmp_path, monkeypatch):
+    from orchestrator.defs.checks import moneyflow_daily
+    from orchestrator.defs.daily_data_audit import evidence
+    from orchestrator.defs.io import stock_silver_publication as publication
+
+    # Use the real publisher and its promoted receipt. Only the volume number,
+    # stock check outcomes and upstream business rows are simulated.
+    lake, staging = tmp_path / "lake", tmp_path / "staging"
+    lake.mkdir()
+    staging.mkdir()
+    monkeypatch.setattr(publication, "DEFAULT_LAKE_ROOT", str(lake))
+    monkeypatch.setattr(publication, "DEFAULT_LAKE_STAGING_ROOT", str(staging))
+    source = lake / "input"
+    source.write_bytes(b"fixture")
+    path = silver_stock_daily_path(lake, PARTITION)
+
+    def build(candidate):
+        # SILVER_STOCK_DAILY_SCHEMA, including the day and positive-volume filter.
+        with duckdb.connect() as db:
+            db.execute(
+                "COPY (SELECT ts_code, DATE '2026-11-20' trade_date, 10::DOUBLE open,"
+                " 10::DOUBLE high,10::DOUBLE low,10::DOUBLE AS close,10::DOUBLE pre_close,"
+                " 0::DOUBLE change_amount,0::DOUBLE pct_chg,vol::DOUBLE vol,vol*10::DOUBLE amount"
+                " FROM (VALUES ('600000.SH',1),('000001.SZ',0)) t(ts_code,vol)) TO ? (FORMAT PARQUET)",
+                [str(candidate)],
+            )
+        return {"row_count": 2}
+
+    @dg.asset(name="silver_stock_daily", partitions_def=dg.StaticPartitionsDefinition([PARTITION]))
+    def daily(context):
+        publication.publish_stock_silver_file(
+            lake_root=lake, asset="silver_stock_daily", partition=PARTITION,
+            operation_id=context.run.run_id, source_paths=(source,), build=build,
+            validate=validate,
+        )
+        return dg.MaterializeResult(metadata={"goldenshare/audit_file_version": stat_version(path)})
+
+    def validate(candidate):
+        with duckdb.connect() as db:
+            assert db.execute(
+                "SELECT ts_code, trade_date, vol FROM read_parquet(?, hive_partitioning=false) ORDER BY ts_code",
+                [str(candidate)],
+            ).fetchall() == [("000001.SZ", DAY, 0), ("600000.SH", DAY, 1)]
+
+    def make_check(name):
+        @dg.asset_check(asset=daily, name=name, partitions_def=daily.partitions_def, blocking=True)
+        def check():
+            return dg.AssetCheckResult(passed=True)
+        return check
+
+    with dg.DagsterInstance.local_temp(
+        str(tmp_path), overrides={"telemetry": {"enabled": False}}
+    ) as instance, duckdb.connect() as db:
+        result = dg.materialize(
+            [daily, *(make_check(name) for name in SILVER_STOCK_DAILY_CHECKS)],
+            partition_key=PARTITION, instance=instance,
+        )
+        receipt = publication.stock_silver_directory(staging, "silver_stock_daily", path, result.run_id) / "receipt.json"
+        original = json.loads(receipt.read_bytes())
+        assert original["status"] == "promoted"
+        version = stat_version(path)
+        current = [version[0] + 1, *version[1:]]
+        monkeypatch.setattr(evidence, "stat_version", lambda _: current)
+        monkeypatch.setattr(moneyflow_daily, "stat_version", lambda _: current)
+
+        def coverage():
+            return moneyflow_daily.audit_moneyflow_coverage(
+                db, instance, lake, PARTITION, "moneyflow_dc", {"600000.SH", "920080.BJ"}
+            )
+
+        proof = coverage()
+        assert proof and proof["status"] == "complete"
+        assert (proof["expected_count"], proof["actual_count"], proof["extra_count"]) == (1, 1, 0)
+        assert evidence.verified_stock_daily(instance, lake, PARTITION) is None
+        asset = "raw_tushare_moneyflow_dc"
+        check = registry.LATE_STOCK_DAILY_COVERAGE_CHECKS[asset]
+        _materialize(
+            instance, key=asset, checks=[(check, True)],
+            published={"goldenshare/audit_file_version": [1, 2, 3, 4, 5]},
+        )
+        request = late_stock_daily_coverage_request(
+            SimpleNamespace(instance=instance), datetime.now(SHANGHAI), lake, PARTITION, asset
+        )
+        assert request.asset_selection == []
+        assert request.asset_check_keys == [dg.AssetCheckKey(dg.AssetKey(asset), check)]
+        with monkeypatch.context() as changed:
+            versions = iter([current, [*current[:-1], current[-1] + 1]])
+            changed.setattr(evidence, "stat_version", lambda _: next(versions))
+            assert coverage() is None
+        for field in range(1, 5):
+            current[field] += 1
+            assert coverage() is None
+            current[field] -= 1
+        for override in ({"sha256": "0" * 64}, {"status": "promoting"}, {"target": "other"},
+                         {"candidate_identity": [0] * 5}):
+            receipt.write_text(json.dumps({**original, **override}))
+            assert coverage() is None
+        receipt.unlink()
+        assert coverage() is None
+        current[0] = version[0]
+        assert coverage()["status"] == "complete"
+        _materialize(instance, key="silver_stock_daily", checks=[(name, False) for name in SILVER_STOCK_DAILY_CHECKS],
+                     published={"goldenshare/audit_file_version": version})
+        assert coverage() is None
+
+
 def test_moneyflow_coverage_uses_the_check_for_the_published_file_version(tmp_path):
     key = "raw_tushare_moneyflow"
     target = _targets()[key]

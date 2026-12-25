@@ -19,7 +19,10 @@ from orchestrator.defs.run_contracts.moneyflow_daily import (
     daily_fields,
     daily_request_scopes,
 )
-from orchestrator.defs.source_readiness.moneyflow_transport import call_moneyflow_source
+from orchestrator.defs.source_readiness.moneyflow_transport import (
+    call_moneyflow_source,
+    moneyflow_page_error,
+)
 from orchestrator.defs.tushare_request_policy import BoundedCodePageRequestSession
 
 
@@ -139,13 +142,7 @@ def collect_daily_moneyflow(
             )
             guard()
             if not result.completed:
-                raise MoneyflowContractError(
-                    f"{result.blocked_reason or 'source_request_failed'}:"
-                    f"{result.failed_pages[0].message if result.failed_pages else 'budget'}",
-                    retryable=bool(result.failed_pages)
-                    and not result.budget_exceeded
-                    and all(f.retryable for f in result.failed_pages),
-                )
+                raise moneyflow_page_error(result, dataset)
             if scope_count[0] == 0:
                 raise MoneyflowContractError(
                     f"source_pending:{content_type or 'all'}", retryable=True
