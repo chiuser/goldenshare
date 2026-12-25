@@ -25,7 +25,11 @@ from orchestrator.defs.jobs.silver_index_daily_update import (
     silver_index_daily_update_job,
 )
 from orchestrator.defs.partitions import cn_a_index_trade_days, cn_a_index_ts_codes
-from orchestrator.defs.paths import raw_index_daily_path, silver_index_daily_path
+from orchestrator.defs.paths import (
+    raw_index_daily_path,
+    silver_index_daily_path,
+    silver_index_weekly_path,
+)
 from orchestrator.defs.run_contracts.index_period import (
     INDEX_MONTHLY,
     INDEX_WEEKLY,
@@ -56,7 +60,9 @@ def emit_delivery(instance, asset, *, day=None, metadata=None, bad=None, inspect
         mat = readiness.latest_index_period_materialization(instance, asset, day)
         for name in names[:-1] if bad == "missing" else names:
             context.log_event(dg.AssetCheckEvaluation(
-                asset_key=dg.AssetKey(asset), check_name=name, partition=None,
+                # index_period_silver_check_spec 按周／月分区，日线四项检查不带分区。
+                asset_key=dg.AssetKey(asset), check_name=name,
+                partition=day if asset in ("silver_index_weekly", "silver_index_monthly") else None,
                 passed=bad != "red", blocking=bad != "nonblocking",
                 target_materialization_data=AssetCheckEvaluationTargetMaterializationData(
                     storage_id=mat.storage_id + int(bad == "other_materialization"),
@@ -87,8 +93,8 @@ def isolated(tmp_path, monkeypatch):
     with dg.DagsterInstance.ephemeral(tempdir=str(tmp_path / "instance")) as instance:
         emit_delivery(instance, "silver_trade_calendar")
         emit_delivery(instance, "silver_index_basic")
-        context = dg.build_sensor_context(instance=instance, resources=defs.resources)
-        yield defs, context, instance, tmp_path / "lake"
+        with dg.build_sensor_context(instance=instance, resources=defs.resources) as context:
+            yield defs, context, instance, tmp_path / "lake"
 
 
 def tick(context, *, period=INDEX_WEEKLY, layer="silver", day="2026-07-02", hour=19):
@@ -129,14 +135,172 @@ def test_sensor_definitions_match_four_jobs_and_config_contract():
 
 
 @pytest.mark.parametrize("hour", [0, 18])
-@pytest.mark.parametrize("layer", ["raw", "silver"])
-def test_outside_window_has_no_resource_or_event_reads(hour, layer):
+def test_raw_outside_window_has_no_resource_or_event_reads(hour):
     class NeverRead:
         def __getattr__(self, name):
             pytest.fail("窗口外不应读取：" + name)
     context = dg.build_sensor_context()
     context._instance = NeverRead()
-    assert reason(tick(context, layer=layer, hour=hour)) == "outside_window"
+    assert reason(tick(context, layer="raw", hour=hour)) == "outside_window"
+
+
+@pytest.mark.parametrize("period,key,start", [
+    (INDEX_WEEKLY, "2026-07-03", "2026-06-29"),
+    (INDEX_MONTHLY, "2026-07", "2026-07-01"),
+])
+def test_late_daily_after_midnight_then_no_duplicate(isolated, period, key, start):
+    # 与 12 月 24 日一样，周四日线周五上午发布。同周期文件原先只到周三。
+    defs, context, instance, root = isolated
+    seed_silver(root, period, start=start, day="2026-07-01")
+    emit_delivery(instance, period.silver_asset, day=key, metadata={"goldenshare/trade_date": "2026-07-01"})
+    waiting = tick(context, period=period)
+    assert reason(waiting) == "daily_materialization_missing"
+    context.update_cursor(waiting.cursor)
+    emit_delivery(instance, "silver_index_daily", day="2026-07-02")
+    emit_delivery(instance, "silver_index_daily", day="2026-07-03")
+    late = tick(context, period=period, day="2026-07-03", hour=9)
+    request = late.run_requests[0]
+    assert request.partition_key == key
+    assert request.run_config["ops"][period.silver_asset]["config"] == {"mode": "daily", "trade_date": "2026-07-02"}
+    assert request.run_key == f"{period.silver_asset}_update_job:{key}:2026-07-02"
+    assert json.loads(late.cursor)["details"]["frontier"]["trade_date"] == "2026-07-02"
+    assert execute_request(defs, instance, late, period.silver_asset).success
+    context.update_cursor(late.cursor)
+    done = tick(context, period=period, day="2026-07-03", hour=10)
+    assert not done.run_requests
+    context.update_cursor(done.cursor)
+    assert not tick(context, period=period, day="2026-07-03", hour=18).run_requests
+    now = tick(context, period=period, day="2026-07-03")
+    assert now.run_requests[0].run_key == f"{period.silver_asset}_update_job:{key}:2026-07-03"
+
+
+@pytest.mark.parametrize("period,key,start,prior,target,next_day", [
+    (INDEX_WEEKLY, "2026-07-03", "2026-06-29", "2026-07-02", "2026-07-03", "2026-07-06"),
+    (INDEX_MONTHLY, "2026-06", "2026-06-01", "2026-06-29", "2026-06-30", "2026-07-01"),
+])
+def test_late_daily_uses_original_period_after_rollover(isolated, period, key, start, prior, target, next_day):
+    _, context, instance, root = isolated
+    seed_silver(root, period, start=start, day=prior)
+    emit_delivery(instance, period.silver_asset, day=key, metadata={"goldenshare/trade_date": prior})
+    emit_delivery(instance, "silver_index_daily", day=target)
+    result = tick(context, period=period, day=next_day, hour=9)
+    assert result.run_requests[0].partition_key == key
+    assert result.run_requests[0].run_config["ops"][period.silver_asset]["config"]["trade_date"] == target
+
+
+def test_late_daily_catches_up_in_order_even_with_newer_raw(isolated, monkeypatch):
+    defs, context, instance, root = isolated
+    key = "2026-07-03"
+    seed_silver(root, INDEX_WEEKLY, day="2026-07-01")
+    emit_delivery(instance, "silver_index_weekly", day=key, metadata={"goldenshare/trade_date": "2026-07-01"})
+    fake_source(monkeypatch, INDEX_WEEKLY)
+    instance.add_dynamic_partitions(INDEX_WEEKLY.partition_set, [key])
+    assert defs.resolve_job_def("raw_index_weekly_update_job").execute_in_process(
+        instance=instance, partition_key=key,
+    ).success
+    emit_delivery(instance, "silver_index_daily", day="2026-07-03")
+    blocked = tick(context, day="2026-07-03")
+    assert reason(blocked) == "daily_materialization_missing"
+    context.update_cursor(blocked.cursor)
+    emit_delivery(instance, "silver_index_daily", day="2026-07-02")
+    for target in ("2026-07-02", "2026-07-03"):
+        late = tick(context, day="2026-07-04", hour=10)
+        assert late.run_requests[0].run_key == f"silver_index_weekly_update_job:{key}:{target}"
+        assert execute_request(defs, instance, late, "silver_index_weekly").success
+        with duckdb.connect() as con:
+            assert con.execute(
+                "SELECT CAST(trade_date AS VARCHAR),count(*) FROM read_parquet(?) GROUP BY 1",
+                [str(silver_index_weekly_path(root))],
+            ).fetchall() == [(target, 11)]
+        context.update_cursor(late.cursor)
+        if target == "2026-07-02":
+            seen = tick(context, day="2026-07-04", hour=10)
+            assert not seen.run_requests and reason(seen) == "daily_already_handled"
+            context.update_cursor(seen.cursor)
+    # 周末接续完毕，周一仍能消费同一批期末 Raw，期间不应提前推进批次游标。
+    done = tick(context, day="2026-07-04", hour=11)
+    assert reason(done) == "daily_already_handled"
+    context.update_cursor(done.cursor)
+    original = tick(context, day="2026-07-06")
+    assert reason(original) == "period_requested"
+    assert original.run_requests[0].partition_key == key
+
+
+def test_catchup_preserves_failed_attempt_and_raw_position(isolated):
+    defs, context, instance, _ = isolated
+    emit_delivery(instance, "silver_index_daily", day="2026-07-02")
+    initial = tick(context)
+    payload = json.loads(initial.cursor)
+    payload["details"]["runtime_state"]["raw_after_storage_id"] = 25
+    context.update_cursor(json.dumps(payload))
+    instance.create_run_for_job(defs.resolve_job_def("silver_index_weekly_update_job"),
+        status=dg.DagsterRunStatus.CANCELED, run_config=initial.run_requests[0].run_config,
+        tags={"dagster/run_key": initial.run_requests[0].run_key})
+    blocked = tick(context, day="2026-07-06", hour=10)
+    assert not blocked.run_requests and reason(blocked) == "daily_attempt_failed"
+    assert json.loads(blocked.cursor)["details"]["runtime_state"] == {
+        "raw_after_storage_id": 25, "daily_from": "2026-07-02"
+    }
+
+
+def test_late_daily_rejects_red_check_and_skips_closed_days(isolated):
+    _, context, instance, _ = isolated
+    emit_delivery(instance, "silver_index_weekly", day="2026-07-03",
+                  metadata={"goldenshare/trade_date": "2026-07-03"})
+    emit_delivery(instance, "silver_index_daily", day="2026-07-06", bad="red")
+    failed = tick(context, day="2026-07-07", hour=8)
+    assert not failed.run_requests and reason(failed) == "daily_checks_not_ready"
+    assert json.loads(failed.cursor)["details"]["frontier"]["trade_date"] == "2026-07-06"
+
+
+def test_current_day_does_not_read_again_before_window(isolated, monkeypatch):
+    _, context, instance, _ = isolated
+    emit_delivery(instance, "silver_index_weekly", day="2026-07-03",
+                  metadata={"goldenshare/trade_date": "2026-07-01"})
+    result = tick(context, hour=8)
+    assert reason(result) == "outside_window"
+    context.update_cursor(result.cursor)
+    monkeypatch.setattr(instance, "get_runs", lambda **kw: pytest.fail("已确认没有漏日，不重复读任务"))
+    assert reason(tick(context, hour=18)) == "outside_window"
+
+
+def test_older_raw_independent_of_missing_day_in_new_week(isolated, monkeypatch):
+    defs, context, instance, root = isolated
+    seed_silver(root, INDEX_WEEKLY, start="2026-06-22", day="2026-06-26")
+    emit_delivery(instance, "silver_index_weekly", day="2026-06-26",
+                  metadata={"goldenshare/trade_date": "2026-06-26"})
+    fake_source(monkeypatch, INDEX_WEEKLY)
+    instance.add_dynamic_partitions(INDEX_WEEKLY.partition_set, ["2026-06-26"])
+    assert defs.resolve_job_def("raw_index_weekly_update_job").execute_in_process(
+        instance=instance, partition_key="2026-06-26",
+    ).success
+    result = tick(context, day="2026-07-02")
+    assert reason(result) == "period_requested"
+    assert result.run_requests[0].partition_key == "2026-06-26"
+    assert json.loads(result.cursor)["details"]["runtime_state"]["daily_from"] == "2026-06-29"
+
+
+def test_late_daily_is_bounded_and_will_not_cross_missing_calendar(isolated, monkeypatch):
+    from orchestrator.defs.paths import silver_trade_calendar_path
+    _, context, instance, root = isolated
+    emit_delivery(instance, "silver_index_weekly", day="2026-07-03",
+                  metadata={"goldenshare/trade_date": "2026-07-03"})
+    path = silver_trade_calendar_path(root)
+    with duckdb.connect() as con:
+        con.execute("CREATE TABLE cal AS SELECT * FROM read_parquet(?) WHERE trade_date != DATE '2026-07-04'", [str(path)])
+        con.execute(f"COPY cal TO '{path}' (FORMAT PARQUET)")
+    calls = []
+    original = instance.fetch_materializations
+
+    def recorded(records_filter, **kwargs):
+        calls.append((records_filter.asset_key.to_user_string(), kwargs["limit"]))
+        return original(records_filter, **kwargs)
+
+    monkeypatch.setattr(instance, "fetch_materializations", recorded)
+    result = tick(context, day="2026-08-03")
+    assert not result.run_requests and reason(result) == "calendar_incomplete"
+    assert calls == [("silver_trade_calendar", 1), ("silver_index_basic", 1),
+                     ("silver_index_weekly", 1), ("silver_index_weekly", 1)]
 
 
 @pytest.mark.parametrize("bad", [None, "red", "missing", "other_materialization", "other_run", "nonblocking", "failed_run"])

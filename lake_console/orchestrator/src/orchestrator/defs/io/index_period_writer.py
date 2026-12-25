@@ -584,7 +584,8 @@ def write_index_period_silver(
     raw_empty = ",".join(
         f'CAST(NULL AS {c.type}) AS "{c.name}"' for c in RAW_INDEX_WEEKLY_SCHEMA
     )
-    raw_exists = raw_path.exists()
+    # 跨日接续时本周期可能已经发布期末值，不能提前用于更早的交易日。
+    raw_exists = as_of == last and raw_path.exists()
     raw_sql = (
         f"SELECT * FROM {read_parquet(raw_path)} WHERE trade_date={duckdb_string(last.strftime('%Y%m%d'))}"
         if raw_exists
