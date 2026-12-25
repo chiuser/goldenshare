@@ -10,7 +10,7 @@ from .nine_turn import NineTurnDataStatus, NineTurnDataStatusDto, NineTurnMarker
 
 IndexDetailDataStatusValue = Literal["READY", "DELAYED", "PARTIAL", "EMPTY"]
 IndexDetailDirection = Literal["UP", "DOWN", "FLAT", "UNKNOWN"]
-IndexDetailPeriod = Literal["day", "week", "month", "m1", "m5", "m15", "m30", "m60", "m90", "m120"]
+IndexDetailPeriod = Literal["day", "week", "month", "m1", "m5", "m15", "m30", "m60", "m90", "m120", "timeShare"]
 IndexDetailMinuteFrequency = Literal[1, 5, 15, 30, 60, 90, 120]
 IndexDetailNineTurnPeriod = Literal["day", "5", "15", "30", "60", "90", "120"]
 
@@ -109,7 +109,7 @@ class IndexDetailChartDefaultsDto(BaseModel):
 class IndexDetailCapabilitiesDto(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    supportsTimeShare: Literal[False]
+    supportsTimeShare: bool
     supportsWeeklyMonthly: bool
     supportsMinute: bool
     minuteFrequencies: list[IndexDetailMinuteFrequency]

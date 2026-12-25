@@ -1,5 +1,7 @@
 # 指数详情页低层设计（LLD）v1
 
+> 2026-12-25 · [上证指数分时图专项 LLD](index-detail-time-share-low-level-design-v1.md)对应的页面与接口变更已在本地实现，未部署。最新入口及状态按[专项实现方案](index-detail-time-share-implementation-design-v1.md)执行。原历史分钟 K 线验收不覆盖分时。
+
 > 2026-12-02｜本地指数详情的指数每日指标、首屏成分统计及成分股页签已接入 DG，隔离和正式 DG 样本只读验收通过。见 [§31.5](#local-index-detail-dg-facts-stage-1-audit)、[§31.6](#local-index-detail-dg-facts-stage-2-audit)及 [实施方案 §19](index-detail-implementation-design-v1.md#local-index-detail-dg-facts-plan)。
 
 > 2026-11-30｜主要指数日线趋势通道扩展已完成阶段 1 后端及阶段 2 页面隔离验收。页面的十指数范围、图层默认值、同页四轨和失败重试见[扩展 LLD 阶段 2](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage2)。原上证接入和旧接口的阶段规定作为历史记录。

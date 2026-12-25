@@ -4,7 +4,7 @@ import type { NineTurnDataStatusDto, NineTurnMarkerDto, NineTurnSeriesDto } from
 export type IndexDetailDataStatusValue = "READY" | "DELAYED" | "PARTIAL" | "EMPTY";
 export type IndexLongPeriod = "week" | "month";
 export type IndexKlinePeriod = "day" | IndexLongPeriod;
-export type IndexDetailPeriod = IndexKlinePeriod | "m1" | "m5" | "m15" | "m30" | "m60" | "m90" | "m120";
+export type IndexDetailPeriod = IndexKlinePeriod | "timeShare" | "m1" | "m5" | "m15" | "m30" | "m60" | "m90" | "m120";
 export type IndexDetailMinuteFrequency = 1 | 5 | 15 | 30 | 60 | 90 | 120;
 export type IndexDetailNineTurnPeriod = "day" | "5" | "15" | "30" | "60" | "90" | "120";
 
@@ -94,7 +94,7 @@ export interface IndexDetailPageInitResponseDto {
     availableIndicatorTabs: Array<"VOL" | "amount" | "MA" | "MACD" | "KDJ" | "BOLL">;
   };
   capabilities: {
-    supportsTimeShare: false;
+    supportsTimeShare: boolean;
     supportsWeeklyMonthly: boolean;
     supportsMinute: boolean;
     minuteFrequencies: IndexDetailMinuteFrequency[];

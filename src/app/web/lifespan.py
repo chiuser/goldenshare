@@ -9,6 +9,7 @@ from src.app.runtime.trading_assistant_lifespan import trading_assistant_lifespa
 from src.app.runtime.announcement_archive_lifespan import announcement_archive_lifespan
 from src.app.dependencies.stock_daily_technical_indicators import stock_daily_technical_indicators_lifespan
 from src.app.runtime.reference_data import build_reference_data
+from src.app.dependencies.realtime import close_index_minute_reader
 
 
 @asynccontextmanager
@@ -30,5 +31,8 @@ async def web_lifespan(_app):  # type: ignore[no-untyped-def]
         announcement_archive_lifespan(_app),
         stock_daily_technical_indicators_lifespan(_app),
     ):
-        yield
+        try:
+            yield
+        finally:
+            await close_index_minute_reader(_app)
     logger.info("stopping goldenshare web")

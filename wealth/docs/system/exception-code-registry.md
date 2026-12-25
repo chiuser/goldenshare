@@ -493,3 +493,16 @@ HTTP异常仍复用已登记XXMF_*，没有新增HTTP异常码。200响应的rea
 | code | module | severity | userVisible | debugOnly | meaning | trigger | frontendAction | owner | phase | status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `WEALTH_WEEKLY_REVIEW_SOURCE_UNAVAILABLE` | `weeklyReview` | error | false | false | HTTP 503，本机 DG 主要指数周走势暂不可读取 | 正式根无效、名单配置失效、日历或目标文件读取异常、源合同破坏或读取超时 | 显示「主要指数周走势暂不可读取」与「重试」 | biz-api | Phase-1 | active |
+
+## 指数详情当日分时
+
+仅消费 `GET /api/v1/realtime/index-rt-min` 已有的 `WebAppError.code`，不写入日线诊断。来源及恢复条件见[分时 LLD §4](../pages/index-detail/index-detail-time-share-low-level-design-v1.md)。
+
+| HTTP 与原码 | 用户提示与行为 |
+|---|---|
+| 400 `MISSING_TS_CODE / INVALID_TS_CODE / UNSUPPORTED_QUERY_PARAM` | 分时请求参数有误，停止 |
+| 404 `INDEX_MINUTE_NOT_ENABLED` | 该指数尚未启用分时，停止 |
+| 503 `REALTIME_FEED_UNAVAILABLE` | 分时行情暂未就绪，清空旧图，可见时重试 |
+| 503 `REALTIME_STATE_UNAVAILABLE` | 分时行情暂不可用，可保留同会话同日同指数的截至值，可见时重试 |
+
+最终 401 和 403 沿用登录或无权限提示，停止请求。其他路径错误或合同错误不可视为名单移除。

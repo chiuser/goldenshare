@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { IndexDetailWeightsResponseDto } from "../../features/index-detail/api/indexDetailApiTypes";
+import type { IndexDailyHistory } from "../../features/index-detail/controller/useIndexDailyHistory";
 import type { IndexPeriodSeries } from "../../features/index-detail/controller/useIndexPeriodSeries";
+import { partialQuote } from "../../features/index-detail/testing/indexTimeShareFixture";
 import { makeOrdinaryKline, makePageInit } from "../../features/index-detail/testing/indexDetailTestFixtures";
 import * as forecastHook from "../../features/index-detail/xxm-forecast/useXxmForecast";
 import type { NineTurnDisplayControl } from "../../features/nine-turn/controller/useNineTurnDisplayControl";
@@ -12,19 +14,21 @@ import type { DetailChartIndicatorControls } from "../../shared/charts/detail-wo
 import { IndexDetailPage } from "./IndexDetailPage";
 import { IndexDetailDebugPage } from "./IndexDetailDebugPage";
 
-const p4View = vi.hoisted(() => ({ recognitionEnabled: false }));
+const p4View = vi.hoisted(() => ({ recognitionEnabled: false, history: undefined as IndexDailyHistory | undefined }));
 
 vi.mock("../../features/index-detail/chart/IndexChartWorkspace", () => ({
   IndexPeriodChartWorkspace: ({ period, series }: { period: "week" | "month"; series: IndexPeriodSeries }) => (
     <div aria-label={period === "week" ? "指数周线图表区" : "指数月线图表区"} data-phase={series.phase} />
   ),
-  IndexChartWorkspace: ({ nineTurnControl, nineTurnLayer, recognitionEnabled, indicatorControls, onOpenPriceTarget }: {
+  IndexChartWorkspace: ({ history, nineTurnControl, nineTurnLayer, recognitionEnabled, indicatorControls, onOpenPriceTarget }: {
+    history?: IndexDailyHistory;
     nineTurnControl: NineTurnDisplayControl;
     nineTurnLayer: { phase: string };
     recognitionEnabled: boolean;
     indicatorControls: DetailChartIndicatorControls;
     onOpenPriceTarget?: (trigger: HTMLButtonElement) => void;
   }) => {
+    p4View.history = history;
     p4View.recognitionEnabled = recognitionEnabled;
     return <div aria-label="指数日线图表区" data-nine-turn-phase={nineTurnLayer.phase}>
       <DetailChartIndicatorToggles indicatorControls={indicatorControls} />
@@ -57,6 +61,99 @@ describe("IndexDetailPage", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     window.history.replaceState({}, "", "/wealth/market/overview");
+  });
+
+  it("enters 分时 only on click, keeps the same right rail and restores the seeded day without refetch", async () => {
+    const code = "000001.SH";
+    const init = makePageInit(code);
+    init.capabilities.supportsTimeShare = true;
+    init.chartDefaults.availablePeriods.push("timeShare");
+    const now = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+    const fetchMock = mockFetch(code, {
+      pageInit: () => response(init),
+      timeShare: () => response({ ...partialQuote, as_of: now + "T09:32:20+08:00", trade_date: now }),
+    });
+    render(<IndexDetailPage tsCode={code} search="" />);
+    const daily = await screen.findByLabelText("指数日线图表区");
+    fireEvent.click(screen.getByRole("button", { name: "MACD", pressed: true }));
+    const rail = screen.getByLabelText("指数右侧信息栏");
+    const before = rail.textContent;
+    const count = (s: string) => fetchMock.mock.calls.filter(([url]) => String(url).includes(s)).length;
+    expect(count("index-rt-min")).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "分时" }));
+    const chart = await screen.findByLabelText("分时点位、成交量和量比");
+    expect(count("index-rt-min")).toBe(1);
+    expect(daily).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("指数分钟图表区")).toBeNull();
+    expect(screen.queryByRole("button", { name: "单阳测顶" })).toBeNull();
+    fireEvent.mouseMove(chart, { clientX: 75, clientY: 200 });
+    expect(screen.getByRole("tooltip")).toHaveTextContent("326.28 万手");
+    expect(rail.textContent).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "日K" }));
+    expect(await screen.findByLabelText("指数日线图表区")).toBeInTheDocument();
+    expect(screen.getByLabelText("指数右侧信息栏")).toBe(rail);
+    expect(screen.getByRole("button", { name: "MACD", pressed: false })).toBeInTheDocument();
+    expect(count("index-detail/page-init")).toBe(1);
+    expect(count("index-detail/kline")).toBe(1);
+    expect(count("index-detail/minute")).toBe(0);
+    expect(count("index-rt-min")).toBe(1);
+  });
+
+  it.each([false, true])("drops previous day history on a time-share round trip (delayed=%s)", async delayed => {
+    const code = "000001.SH";
+    const init = makePageInit(code);
+    init.capabilities.supportsTimeShare = true;
+    init.chartDefaults.availablePeriods.push("timeShare");
+    // Synthetic weekday calendar. The daily endpoint only issues a cursor after a full 500-bar page.
+    const daily = makeOrdinaryKline();
+    const dates: string[] = [];
+    for (let date = Date.UTC(2026, 6, 31); dates.length < 501; date -= 86400000) {
+      const day = new Date(date);
+      if (![0, 6].includes(day.getUTCDay())) dates.unshift(day.toISOString().slice(0, 10));
+    }
+    const end = dates[0];
+    const seed = { ...daily, bars: dates.slice(1).map(tradeDate => ({ ...daily.bars[0], tradeDate })),
+      meta: { ...daily.meta, count: 500, nextEndDate: end } };
+    const history = { ...daily, bars: [{ ...daily.bars[0], tradeDate: end }],
+      dataStatus: { ...daily.dataStatus, expectedTradeDate: end, observedTradeDate: end },
+      meta: { ...daily.meta, count: 1, endDate: end },
+      nineTurnDataStatus: { ...daily.nineTurnDataStatus, expectedEndDate: end, observedEndDate: end } };
+    let finish!: () => void;
+    let signal: AbortSignal | null | undefined;
+    const fetchMock = mockFetch(code, {
+      pageInit: () => response(init),
+      kline: (url, request) => {
+        if (url.searchParams.get("endDate") !== end) return response(seed);
+        signal = request?.signal;
+        return delayed ? new Promise(resolve => { finish = () => resolve(response(history)); }) : response(history);
+      },
+      timeShare: () => response({ code: "INDEX_MINUTE_NOT_ENABLED" }, 404),
+    });
+    render(<IndexDetailPage tsCode={code} search="" />);
+    await screen.findByLabelText("指数日线图表区");
+    act(() => p4View.history!.onViewport({ firstDate: dates[1], leftDate: dates[1], direction: "history",
+      remaining: 0, beyondLeft: true, gesture: Symbol() }));
+    await waitFor(() => expect(signal).toBeDefined());
+    if (!delayed) await waitFor(() => expect(p4View.history?.visible?.candles).toHaveLength(501));
+    fireEvent.click(screen.getByRole("button", { name: "分时" }));
+    await screen.findByText("该指数尚未启用分时");
+    expect(signal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "日K" }));
+    await screen.findByLabelText("指数日线图表区");
+    if (delayed) await act(async () => finish());
+    expect(p4View.history?.visible).toBeNull();
+    expect(p4View.history?.phase).toBe("idle");
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/index-detail/kline"))).toHaveLength(2);
+  });
+
+  it.each([[true,false], [false,true]])("rejects inconsistent intraday eligibility %s/%s", async (flag, period) => {
+    const init = makePageInit("000001.SH");
+    init.capabilities.supportsTimeShare = flag;
+    if (period) init.chartDefaults.availablePeriods.push("timeShare");
+    mockFetch("000001.SH", { pageInit: () => response(init) });
+    render(<IndexDetailPage tsCode="000001.SH" search="" />);
+    await screen.findByLabelText("指数日线图表区");
+    expect(screen.getByRole("button", { name: "分时" })).toBeDisabled();
   });
 
   it("opens the current index measurement only on the daily chart and clears it on symbol change", async () => {
@@ -125,7 +222,13 @@ describe("IndexDetailPage", () => {
   });
 
   it("renders the Loaded skeleton, fixed basic fields, three tabs, and lazily cached full weights", async () => {
-    const fetchMock = mockFetch("000001.SH");
+    const init = makePageInit();
+    init.capabilities.supportsTimeShare = true;
+    init.chartDefaults.availablePeriods.push("timeShare");
+    const fetchMock = mockFetch("000001.SH", {
+      pageInit: () => response(init),
+      timeShare: () => response({ code: "INDEX_MINUTE_NOT_ENABLED" }, 404),
+    });
     render(<IndexDetailPage search="" tsCode="000001.SH" />);
 
     expect(await screen.findByText("上证指数 000001.SH")).toBeInTheDocument();
@@ -151,6 +254,14 @@ describe("IndexDetailPage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "权重股贡献" }));
     expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/weights"))).toHaveLength(1);
     expect(screen.getByLabelText("权重股滚动列表")).toHaveProperty("scrollTop", 320);
+    const list = screen.getByLabelText("权重股滚动列表");
+    fireEvent.click(screen.getByRole("button", { name: "分时" }));
+    await screen.findByText("该指数尚未启用分时");
+    expect(screen.getByLabelText("权重股滚动列表")).toBe(list);
+    fireEvent.click(screen.getByRole("button", { name: "日K" }));
+    expect(screen.getByLabelText("权重股滚动列表")).toBe(list);
+    expect(list.scrollTop).toBe(320);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/weights"))).toHaveLength(1);
   });
 
   it.each([false, true])("uses the current page's own K-line endpoint for week and month (debug=%s)", async (debug) => {
@@ -745,9 +856,10 @@ describe("IndexDetailPage", () => {
 
 interface MockFetchOptions {
   minuteNineTurn?: (url: URL) => Response | Promise<Response>;
-  kline?: (url: URL) => Response | Promise<Response>;
+  kline?: (url: URL, request?: RequestInit) => Response | Promise<Response>;
   minuteIndicators?: (url: URL) => Response | Promise<Response>;
   minutes?: (url: URL) => Response | Promise<Response>;
+  timeShare?: () => Response | Promise<Response>;
   pageInit?: () => Response | Promise<Response>;
   weights?: () => Response | Promise<Response>;
 }
@@ -757,11 +869,12 @@ function mockFetch(tsCode: string, options: MockFetchOptions = {}) {
   const kline = makeOrdinaryKline(tsCode);
   const weights = makeWeights(pageInit, "READY");
   const majorIndices = makeMajorIndices(tsCode, pageInit);
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, request?: RequestInit) => {
     const url = String(input);
     if (url.includes("/major-indices")) return response(majorIndices);
+    if (url.includes("/realtime/index-rt-min")) return options.timeShare?.() ?? response({}, 404);
     if (url.includes("/index-detail/page-init") || url.includes("/index-detail/debug/page-init")) return options.pageInit?.() ?? response(pageInit);
-    if (url.includes("/index-detail/kline") || url.includes("/index-detail/debug/kline")) return options.kline?.(new URL(url)) ?? response(kline);
+    if (url.includes("/index-detail/kline") || url.includes("/index-detail/debug/kline")) return options.kline?.(new URL(url), request) ?? response(kline);
     if (url.includes("/index-detail/minute-indicators")) return options.minuteIndicators?.(new URL(url)) ?? response({}, 404);
     if (url.includes("/index-detail/minutes")) return options.minutes?.(new URL(url)) ?? response({}, 404);
     if (url.includes("/index-detail/minute-nine-turn")) {

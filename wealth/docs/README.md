@@ -184,6 +184,7 @@ docs/
 - [指数详情页技术实施方案 v1（原版本已验收；成分缺行情修订 11 月 4 日用户验收通过）](./pages/index-detail/index-detail-implementation-design-v1.md)
 - [指数详情页低层设计（LLD）v1（原版本已验收；成分缺行情修订见 §25，11 月 4 日用户验收通过）](./pages/index-detail/index-detail-low-level-design-v1.md)
 - [指数详情页正式 API / DTO 合同 v1（1.3.2 成分缺行情状态修订用户验收通过）](./pages/index-detail/index-detail-api-contract-v1.md)
+- [上证指数当日分时图实现方案 v1](./pages/index-detail/index-detail-time-share-implementation-design-v1.md) · [低层设计与编码门禁 v1](./pages/index-detail/index-detail-time-share-low-level-design-v1.md)（本地已实现，真实联调待验，未部署。消费 Prod 实时分钟，独立于本地分钟 K 线）
 - [指数详情页普通请求与核验请求拆分 LLD v1（开发设计）](./pages/index-detail/index-detail-debug-separation-low-level-design-v1.md)
 - [上证指数详情页日线接入方案 v1（四组指标、500根分页和图层日期对齐，待评审）](./pages/index-detail/index-detail-daily-kline-integration-implementation-design-v1.md)
 - [指数详情页周线、月线实施方案 v1（阶段三本机真实页面验收通过）](./pages/index-detail/index-detail-weekly-monthly-implementation-design-v1.md)

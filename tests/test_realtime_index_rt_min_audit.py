@@ -193,6 +193,7 @@ def test_previous_close_survives_missing_sunday_relation_and_zero_base_is_not_re
     o = start(sessions=sessions)
     run(o, at(9, 31), series(A, at(9, 31)))
     assert not snapshot(o).volume_base_ready and snapshot(o).points[-1].volume_ratio is None
+    assert snapshot(o).base_pending is False
 
 
 def test_conflicted_latest_stays_frozen_until_unique_daily_value():

@@ -1,8 +1,8 @@
 # Prod 指数实时分钟采集、Redis 缓存与查询接口低层设计 v1
 
-2026-12-24 · **独立复审的 4 项 P1、5 项 P2 已在本地修正，真实 Redis 待验，未部署、未启用** · [方案与样本依据](/Users/congming/github/goldenshare/docs/architecture/realtime-index-minute-stream-plan-v1.md) · [子系统边界](/Users/congming/github/goldenshare/docs/architecture/subsystem-boundary-plan.md)
+2026-12-25 · **第二轮修正和分时查询合同已在本地实现。真实 Redis 待验，未部署、未启用** · [方案与样本依据](/Users/congming/github/goldenshare/docs/architecture/realtime-index-minute-stream-plan-v1.md) · [子系统边界](/Users/congming/github/goldenshare/docs/architecture/subsystem-boundary-plan.md)
 
-目标是让 Prod 统一采集已选沪深指数的当日 1 分钟行情，支持逐只查询和按配置扩展。首期只启用 `000001.SH`。管理员已确认，当天收盘后缓存丢失或数据未齐，由后台自动恢复。本文记录已确认的开发前审计结论和本地实现。§7 分列实测、推算和待核定参数，§10 保留首版本地验证结果，§11 记录开发后审计证据、修正要求和验收条件。§1–§9 描述交付目标，§12 记录第一轮修正与验证范围。§13 记录针对 `4dbc3921c` 的独立复审反例、已获确认的设计与第二轮验收条件，涉及同一问题时以 §13 为准。§14 记录本轮实现、验证结果及未验边界。部署和生产操作另行授权。
+目标是让 Prod 统一采集已选沪深指数的当日 1 分钟行情，支持逐只查询和按配置扩展。首期只启用 `000001.SH`。管理员已确认，当天收盘后缓存丢失或数据未齐，由后台自动恢复。本文记录已确认的开发前审计结论和本地实现。§7 分列实测、推算和待核定参数，§10 保留首版本地验证结果，§11 记录开发后审计证据、修正要求和验收条件。§1–§9 描述交付目标，§12 记录第一轮修正与验证范围。§13 记录针对 `4dbc3921c` 的独立复审反例、已获确认的设计与第二轮验收条件，原采集和名单修正以 §13 为准。§14 保留第二轮本地实现和未验边界。财势乾坤开发前审计后，查询合同及读取依赖以 §6、§15 为准，历史测试不覆盖新增内容。部署和生产操作另行授权。
 
 ## 1. 开发前基线与改动位置
 
@@ -18,7 +18,7 @@
 | [行情路由](/Users/congming/github/goldenshare/src/biz/api/realtime.py)已由 [v1 路由](/Users/congming/github/goldenshare/src/app/api/v1/router.py)挂载。[日线查询](/Users/congming/github/goldenshare/src/biz/queries/realtime_index_rt_daily_query_service.py)返回单点，[现有读者](/Users/congming/github/goldenshare/src/foundation/realtime/snapshot_reader.py)还会读取交易日历。 | 同一路由下新增 `/index-rt-min`，在 `src/biz/schemas/realtime.py` 定义响应，`src/biz/queries/realtime_index_rt_min_query_service.py` 按 §6 组装。通过 Foundation 直接读缓存好的交易日、分钟和日线快照，避免每个用户再查行情库。 |
 | [运营接口](/Users/congming/github/goldenshare/src/ops/api/realtime.py)和[健康查询](/Users/congming/github/goldenshare/src/ops/queries/realtime_feed_health_query_service.py)已有指数日线入口。 | 新增只供运营的 `GET /api/v1/ops/realtime/index-rt-min/health`，对应 `src/ops/schemas/realtime.py`。复用既有配置和监控入口，日线健康响应不加分钟字段。 |
 
-不改 [指数详情初始化](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py)、[后端能力类型](/Users/congming/github/goldenshare/src/biz/schemas/wealth/market/index_detail.py)、[财势乾坤类型](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailApiTypes.ts) 和[详情页视图](/Users/congming/github/goldenshare/wealth/src/pages/index-detail/IndexDetailPageView.tsx)。目前两端 `supportsTimeShare` 都限定为 `false`，以后接入时另行批准并同步更新[原契约](/Users/congming/github/goldenshare/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md)、夹具和消费者。已有历史分钟 K 线、首页数据、右栏不依赖新接口。
+原 Prod 采集阶段未改 [指数详情初始化](/Users/congming/github/goldenshare/src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py)、[后端能力类型](/Users/congming/github/goldenshare/src/biz/schemas/wealth/market/index_detail.py)、[财势乾坤类型](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailApiTypes.ts) 和[详情页视图](/Users/congming/github/goldenshare/wealth/src/pages/index-detail/IndexDetailPageView.tsx)。当时两端 `supportsTimeShare` 都限定为 `false`。本次已按[分时 LLD §1](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md#time-share-audit)及 §15 同步更新[原契约](/Users/congming/github/goldenshare/wealth/docs/pages/index-detail/index-detail-api-contract-v1.md)、夹具和消费者。已有历史分钟 K 线、首页数据、右栏不依赖新接口。
 
 本次属于实时行情流。除现有运行配置与修订记录外，新增的行情数据只存 Redis。无新建表、迁移、`DatasetDefinition`、`DatasetExecutionPlan`、TaskRun 或历史数据集操作。源合同只在 Prod 接入。开发前未发现 Prod 指数实时分钟实现，不改 DG 和财势乾坤的源合同，不让它们读取 Prod 工程文件。
 
@@ -42,7 +42,7 @@
 | `post_close_check_interval_seconds` | 关闭时 `null`，启用值 R 依据盘后源可用性、账号余量和可接受的恢复等待时间核定 | 采集器按 §4.4 分轮检查当日缓存。R 为 5 的正整数倍，启用 N 只时每轮至少留出 N 个时刻，即 `R ≥ 5N` 秒。健康代码只读 Redis。 |
 | 两个源接口各自可用调用额度 | 关闭时 `null`。字段名为 `latest_max_calls_per_minute`、`daily_max_calls_per_minute` | 由运营根据 Prod 实际账号及其他程序用量填写。接入 `get_realtime_tushare_max_calls_per_minute`。若共享额度还须按两者合计核算，不能把日线额度当分钟额度。 |
 | `poll_interval_seconds=5`、`freq=1MIN`、`exchange=SSE`、两段交易时间、源接口名和 Redis 前缀 | 只读，来自配置目录和合同。5 秒由管理员指定，时段见 §4 | 由同一目录提供给调度、请求、存储和运营展示。财势乾坤将来只使用 §6 查询约定，不传这些控制参数。 |
-| 连接、凭据和行情鉴权 | 沿用现有 Settings 和 [存储依赖](/Users/congming/github/goldenshare/src/app/dependencies/realtime.py) | 不新增环境变量，不从客户端传 Token，不在健康响应中回传连接信息。 |
+| 连接、凭据和行情鉴权 | 沿用现有 Settings。指数分钟两处只读路径按 §15 在 [App 存储依赖](/Users/congming/github/goldenshare/src/app/dependencies/realtime.py)中独立装配 | 不新增环境变量，不从客户端传 Token，不在健康响应中回传连接信息。 |
 
 表中可编辑字段均通过现有配置中心持久化。启用前须填齐实测参数，并按 §11.2 和 §13.2 连续验证额度和各阶段衔接。配置详情、校验和发布由 App 向 Ops 的 `RealtimeConfigCommandService` 提供候选名单，保留原有对象的装配。复用 [配置中心页面](/Users/congming/github/goldenshare/frontend/src/pages/ops-realtime-config-center-page.tsx) 已支持的 `checkbox_group` 和 `number_input`。选项从后端 `fields.options` 生成。运行配置只存选中代码，候选名单不复制入库。
 
@@ -172,15 +172,17 @@
 - 单只发布原子，三只无需同一事务。进程在第二只写完后退出，前两只已提交，第三只仍是旧值。丢失写入回执时按代码和发布轮次读回核对，不能确认则记为未知，禁止盲目重发。重启按 §4 恢复。Redis 不可用时不转写本地或数据库。只有健康写失败时不撤回行情。
 - 只有统一入口能更新实际名单。重连后先按 §11.1 核实进程资格、当前有效配置与名单版本，再领取新时刻。如果最近领取时刻也丢失，跳过可能已发送的当前时刻，从下一次对齐时刻恢复。不能把本地空状态理解为所有代码都要重新下载。
 
+<a id="time-share-contract"></a>
+
 ## 6. 提供给财势乾坤的查询合同
 
 ### 6.1 单指数请求
 
-新增 `GET /api/v1/realtime/index-rt-min?ts_code=000001.SH`，沿用 [require_quote_access](/Users/congming/github/goldenshare/src/app/auth/dependencies.py) 和 `Cache-Control: no-store`。只接收一个 `ts_code`，去空格转大写后按生效名单查询。无日期、频率、批量、通配符、分页、强制刷新或启动采集参数。财势乾坤的调用时机和环境见 §6.4。
+沿用 `GET /api/v1/realtime/index-rt-min?ts_code=000001.SH`，沿用 [require_quote_access](/Users/congming/github/goldenshare/src/app/auth/dependencies.py) 和 `Cache-Control: no-store`。只接收一个 `ts_code`，去空格转大写后按生效名单查询。无日期、频率、批量、通配符、分页、强制刷新或启动采集参数。财势乾坤的调用时机和环境见 §6.4。
 
-业务读取用同一次 Redis 多键读取拿到 `active`、指定代码当天序列、该代码日线快照和日线健康，共四个键。按 §13.5 分键解码，依 §13.4 核对实际记录内部一致性，先按生效名单判定可见范围，再解释数据。鉴权和存储连接初始化仍走现有依赖。查询不读取行情数据库或 Lake，不回源，不发布缓存。页面收到整份序列后按代码和日期替换，不能把相邻两次响应直接追加。
+业务读取用同一次 Redis 多键读取拿到 `active`、指定代码当天序列、该代码日线快照和日线健康，共四个键。按 §13.5 分键解码，依 §13.4 核对实际记录内部一致性，先按生效名单判定可见范围，再解释数据。保持原鉴权。读取依赖已改为 §15.1 的指数分钟只读依赖，冷启动也不为取得 Redis 地址加载运营配置。查询不读取行情数据库或 Lake，不回源，不发布缓存。页面收到整份序列后按代码和日期替换，不能把相邻两次响应直接追加。
 
-下例用上证 09:30 实测源行和上一交易日收盘构造，假设 09:30:05 查询且无有效临时点。用于评审字段，尚无上线接口。
+**开发前合同，仅供对照。** 本地 `65005786e` 的[路由测试](../../tests/web/test_realtime_index_min_api.py)使用上证 09:30 源行和上一交易日收盘构造，假设 09:30:05 查询且无有效临时点。下例保留变更前的报文。当前测试按下方新增三项后的响应断言。
 
 ```json
 {
@@ -210,24 +212,46 @@
 }
 ```
 
-| 字段 | 约定 |
+**现行本地合同（2026-12-25），未部署。** 以相同输入核对响应。顶层增加 `base_pending`，正式分钟增加 `change` 和 `volume_direction`。新增键均必返，只有后两项可空。此例与[财势乾坤分时 LLD §2.3](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md)一致。
+
+```json
+{
+  "ts_code": "000001.SH", "trade_date": "2026-12-24", "freq": "1MIN",
+  "as_of": "2026-12-24T09:30:05+08:00", "session": "trading",
+  "coverage": "complete", "settlement": "not_due",
+  "expected_through": "09:30:00", "last_minute": "09:30:00", "missing_times": [],
+  "pre_close": "3578.6268", "volume_base_ready": true, "base_pending": false,
+  "live_point": null,
+  "points": [
+    {"time": "09:30:00", "point": "3578.349", "change": "-0.2778", "change_pct": "-0.0078",
+     "vol": "326283600", "volume_direction": "DOWN", "amount": "3170146288.1", "volume_ratio": null}
+  ]
+}
+```
+
+| 目标字段 | 约定 |
 | --- | --- |
 | `trade_date, as_of, session` | 开市日给当天日期，休市日 `trade_date=null`。查询时间带东八区偏移。盘前、交易中、午休、收盘、休市分别为 `pre_open, trading, lunch, closed, non_trading_day`。11:30、15:00 起分别进入午休和收盘。 |
 | `expected_through, last_minute, missing_times` | 分别是 §4 截至查询时的预期末点、实际末点及预期时间集合与实际集合的差。按升序返回北京时间 `HH:MM:SS`。没有末点时为 `null`，无缺失时用空数组。 |
 | `coverage` | 无应有时间点为 `empty`，应有但无一条为 `waiting`，有点且存在缺口为 `partial`，截至当前全齐为 `complete`。只描述时间覆盖，不能据此推断源以后不修订。 |
 | `settlement` | 交易中、盘前及休市为 `not_due`。午休和收盘分别按对应场次判断。单次当日序列核齐且数据仍完整为 `verified`。其余在收尾最迟提交时间前为 `pending`，到时仍未核齐为 `unverified`。盘后可随 §4.4 恢复结果改变。 |
 | `pre_close, volume_base_ready` | 上一交易日收盘点位和五日成交量基准是否可用于计算。两者独立确认。昨收无法确认时为 `null`，五日成交量不足或合计为零时后者为 `false`。 |
-| `points` | 时间升序、每个时间唯一。`point` 为该分钟 `close`，`change_pct` 为百分数，`vol` 为该分钟股数、`amount` 为元，`volume_ratio` 为倍数。值均以十进制字符串传输，无法计算或源为空时传 `null`。空序列为 `[]`。 |
+| `base_pending` | 必返布尔值。正式点已存在且昨收或五日成交量合计尚缺，见 §6.2。与 `volume_base_ready`、分钟覆盖和场次核对独立。 |
+| `points` | 时间升序、每个时间唯一。`point` 为该分钟 `close`，`change` 为涨跌点数，`change_pct` 为百分数，`vol` 为该分钟股数、`amount` 为元，`volume_ratio` 为倍数。上述数值均以十进制字符串传输，无法计算或源为空时传 `null`。空序列为 `[]`。 |
+| `points[].volume_direction` | 量柱方向为 `UP / DOWN / FLAT / null`，按 §6.2 比较正式点位。不表示相对昨收的涨跌方向。 |
 | `live_point` | 可空对象，非空时仅含 `time` 和 `point`，分别取实时日线的北京时间 `HH:MM:SS` 和 `close`。不计入点数、覆盖、量比或成交量。 |
 
 最后一个正常收尾时刻为 `S = T + 5 × floor(W/5)` 秒。该轮必须在 `S + 5 秒` 前领取，领取后最多持有 `lease_ttl_seconds` 秒。查询侧以 `E = S + 5 秒 + lease_ttl_seconds` 为正常收尾最迟提交时间。等待已发出请求的结果不增加源调用。E 之后的恢复不延长 `pending`。
 
-举例，收盘核齐后当日键丢失，若仍能确认生效范围和开市状态，返回 200、`waiting`、`unverified`、空点列及全部缺失时间。只恢复到 14:59 则为 `partial`，`last_minute=14:59:00`，缺失 15:00。单次完整响应核齐且写入后变为 `complete`、`verified`。缺基准不改变上述两项。已发布的确认结果须和当前序列一起读取，不能引用丢失前的健康记录。
+举例，收盘核齐后当日键丢失，若仍能确认生效范围和开市状态，返回 200、`waiting`、`unverified`、空点列、`base_pending=false` 及全部缺失时间。只恢复到 14:59 则为 `partial`，`last_minute=14:59:00`，缺失 15:00。单次完整响应核齐且写入后变为 `complete`、`verified`。缺基准不改变上述两项。已发布的确认结果须和当前序列一起读取，不能引用丢失前的健康记录。
 
 仅交易中、同指数同日、日线线程正常且按其实际 `stale_after_seconds` 判定未过期时才提供临时点。日线时间须晚于已有分钟末点，并位于当前正在形成的分钟内。13:00 开始用下午的时间判断，不能沿用上午末点充当午后实时报价。无已存分钟、快照缺失、健康信息无法判断、新分钟已覆盖该时间、午休或收盘时均为 `null`。复用原日线时效规则，不复制当前生产值 8 秒作分钟阈值。 15:00 收盘点位只能取当天 15:00 分钟的 `close`，不得用日线快照、最后一条非零成交量记录或前一分钟填补。实测差异见 §7.4。
 
 ### 6.2 计算口径
 
+- **新增 `change`。** 使用同一有效分钟文档中未舍入的十进制 `point − pre_close`，直接以十进制字符串返回。昨收缺失或为零返回 `null`。不能由四位百分数逆推。样例 `3578.349 − 3578.6268 = −0.2778`。
+- **新增 `volume_direction`。** 当本分钟 `vol` 为空，直接返回 `null`。零量正常参与。09:30 以非空非零昨收为参照。随后按 `session_at` 的 `expected` 顺序取紧邻的上一应有时刻，13:01 的前点是 11:30。参照缺失时返回 `null`，不回跳到更早的实有点。否则用当前点位与参照的未舍入数值比较，大于、小于、相等依次输出 `UP / DOWN / FLAT`。昨收 100、前点 97、当前 98 时涨跌点数为 -2、量柱向上。前点的量缺失不妨碍用它的有效点位比较。
+- **新增 `base_pending = bool(points) and needs_base(base)`。** `points` 只含已校验的本日、本代码、应到正式点。`base` 取同一文档经 [_check_base](../../src/foundation/realtime/index_rt_min_store.py)校验后的结果，缺整份基准按空对象。复用 [needs_base](../../src/foundation/realtime/index_rt_min_base.py) 的缺项语义，即 `pre_close` 或 `volume_sum` 为 `None`。与[采集器](../../src/foundation/realtime/index_rt_min_collector.py)没有缓存行也没有新行时不附着基准的行为对应。该值不反映线程存活、实际复查时间或内部重试队列。空与零的对照见 §15.2。
 - `change_pct = (point − pre_close) × 100 ÷ pre_close`。昨收为空或零时该指标为空。百分数沿用[日线查询](/Users/congming/github/goldenshare/src/biz/queries/realtime_index_rt_daily_query_service.py)的十进制四位、四舍五入。量比沿用相同的响应精度，只在最终输出舍入。
 - 上午已交易分钟数为距 09:30 的整分钟数，下午为 `120 + 距 13:00 的整分钟数`。11:30、13:01、15:00 分别为 120、121、240。累计成交量从 09:30 起逐行相加。五日平均每分钟成交量为 `五个交易日成交量合计（手）× 100 ÷ (5 × 240)`，包含小数手，逐日不取整。
 - `volume_ratio = 截至该点累计成交量（股）÷ 已交易分钟数 ÷ 五日平均每分钟成交量（股）`。09:30、基准不足或分母为零时为空。遇到缺分钟或成交量为空，从缺失处起量比为空，补齐后恢复计算，不影响前面结果及已知点位。真实零成交量参与计算。
@@ -244,17 +268,19 @@
 | 当前环境要求登录而用户未登录 | 沿用行情鉴权 401 |
 | 分钟功能已开，但该代码未选中或已移除 | 404 `INDEX_MINUTE_NOT_ENABLED`，不创建临时采集任务 |
 | 关闭、实际名单未完成确认、内部矛盾、日期失效或开市标志未知 | 503 `REALTIME_FEED_UNAVAILABLE` |
-| Redis 不可读 | 503 `REALTIME_STATE_UNAVAILABLE`，不泄露内部连接错误 |
+| 只读存储无法创建、Redis 连接或读取失败、超时 | 503 `REALTIME_STATE_UNAVAILABLE`，不泄露地址、凭据和内部异常。不得在依赖解析阶段先抛出未处理的 500 |
 | 已确认启用但尚未采到、休市、盘前、缺点或辅助日线缺失或损坏 | 200，根据上述字段明确表达状态。无分钟时不展示昨日数据或合成行情。 |
 
-### 6.4 财势乾坤后续调用与验收边界
+### 6.4 财势乾坤调用与验收边界
 
 [现有详情客户端](/Users/congming/github/goldenshare/wealth/src/features/index-detail/api/indexDetailApiClient.ts)把请求拼在 `/api/v1/wealth/market/index-detail/` 下。[本地开发代理](/Users/congming/github/goldenshare/wealth/vite.config.ts)把 `/api` 发往 `http://127.0.0.1:8000`。直接传一个新端点名会走错路径，本机查询成功也不能证明请求到了 Prod。
 
-- 后续另行获准接入时，分时查询单独构造 §6.1 路径，复用 [wealthFetch](/Users/congming/github/goldenshare/wealth/src/shared/api/wealthApiClient.ts) 的登录凭据、刷新与取消请求流程。上线核对同源路由实际转至 Prod。本地联调显式指定获准的代理目标并使用对应环境的登录身份，不能默默改投其他环境。页面不接触 Tushare 凭据或 Redis。
-- 适配层将 `ts_code`、`trade_date`、`live_point` 等按页面约定转成 `tsCode`、`tradeDate`、`livePoint`，保留精度、空值、实际时间和两个状态。错误按 §6.3 及[异常码登记](/Users/congming/github/goldenshare/wealth/docs/system/exception-code-registry.md)处理，接入时同步登记。切换代码或日期后丢弃旧响应。
-- 进入分时或重新可见时立即查询，交易中可见时每 5 秒查一次。收尾仍在进行时继续查询，午休收尾后暂停，下午开盘恢复。收盘后若仍缺分钟或等待基准补齐，可见页面继续按 5 秒读取，补齐或换日停止。仅 `complete` 且 `unverified`、基准已齐时展示未核对状态，无需等源端再修订。隐藏、切换或离开即停止旧轮询。页面查询次数不参与后台恢复判断。
-- 本期验收截至 Prod 的登录查询。后续页面验收需从浏览器请求、实际路由和 Prod 同一请求的返回核对对应代码、日期、末点和缺口。另验登录失效、切换、隐藏、恢复后刷新、右栏不变。此次不修改 `supportsTimeShare`、现有页面和代理。
+- [分时客户端](../../wealth/src/features/index-detail/api/indexTimeShareApi.ts)单独构造 §6.1 路径，复用 [wealthFetch](/Users/congming/github/goldenshare/wealth/src/shared/api/wealthApiClient.ts) 的登录凭据、刷新与取消请求流程。上线核对同源路由实际转至 Prod。本地联调显式指定获准的代理目标并使用对应环境的登录身份，不能默默改投其他环境。页面不接触 Tushare 凭据或 Redis。
+- 适配层将 `ts_code`、`trade_date`、`live_point` 等按页面约定转成 `tsCode`、`tradeDate`、`livePoint`，新增 `base_pending → basePending`、`change → change`、`volume_direction → volumeDirection`。保留精度、空值、实际时间和全部状态。错误按 §6.3 及[异常码登记](/Users/congming/github/goldenshare/wealth/docs/system/exception-code-registry.md)处理，已同步登记。切换代码或日期后丢弃旧响应。
+- 进入可见分时、恢复可见、北京时间 09:30、13:00、跨日及手动重试都先启动可续查状态，再立即查询。首轮超时、断网、两类 503 和其他临时故障在可见期间按 5 秒自动重试。`REALTIME_FEED_UNAVAILABLE` 也可能是当日名单待确认，不能当作代码已移除。明确移除、最终鉴权失败或合同错误停止。隐藏、切换、离开即取消，换日撤销旧请求，单页不重叠、不补发。
+- 成功后按 `session` 决定。盘前等开盘，休市不轮询，交易中可见每 5 秒查一次。午休仅 `settlement=pending` 继续，13:00 恢复。收盘后仅 `settlement=pending`、`coverage=waiting / partial` 或 `base_pending=true` 至少一项成立时继续。`complete + unverified + base_pending=false` 停查并提示未核对。`verified` 仍缺基准则继续。`volume_base_ready=false` 或量比空值本身不要求续查。查询频率不控制后台补数。
+- `missing_times` 仍返回完整差集。页面按 `last_minute` 区分走势中间缺失和末尾未到。§7.3 的 14:59 样本不能补成 15:00，也不能据此设定固定延迟。
+- Prod 验收覆盖鉴权、读取与目标响应。页面另按[分时 LLD §4、§7](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md)从浏览器请求、实际路由和 Prod 同一请求核对代码、日期、三个新增字段、末点和缺口。另验登录失效、切换、隐藏、恢复和右栏不变。已在本地接入页面，未改代理或生效配置。
 
 ## 7. 请求量、恢复成本与验收预算
 
@@ -378,9 +404,9 @@ N 为实际启用代码数，首期为 1，扩展示例为 3。W 为每场收尾
 | 配置与运行 | 发布未重启时旧名单仍可查。模拟版本已读但启动失败、实际名单写入或读回失败、旧进程迟写、关闭无需线程及生效后线程退出。分别核对配置中心、实际范围、健康信息、行情可读性及旧采集任务。 |
 | 单只停更 | 回放一只始终缺报或反复返回旧时间，其他两只正常。达到 L 时即使没有后一个点也能补取，其他两只仍能合并更新。另验正常迟到、修订后仍有缺口、午休不计时、补齐后退出队列。 |
 | 基准迟到 | 分别缺上一交易日收盘、五日中某日成交量、历史日历关系。模拟没有分钟请求也能按 B 补齐，重算后对照 §6.2。检查原始分钟、收尾结论和接收时间不变，额外分钟取源为零。与新分钟同轮、重启后和跨日均不得覆盖较新数据。 |
-| 财势乾坤调用 | 本期验证 Prod 鉴权与 §6 的只读合同。以后接入时另验实际目标、路由前缀、字段转换、异常码、旧响应退出和页面显示。仅本机 8000 端口返回成功不能算 Prod 已接通。 |
+| 财势乾坤调用 | 验证 Prod 鉴权、§6 的只读合同及 §15 的新增用例。前端联调另验实际目标、路由前缀、字段转换、异常码、旧响应退出和页面显示。仅本机 8000 端口返回成功不能算 Prod 已接通。 |
 
-真实验收须按 §7 对照同一交易日、同一代码、同一时间点的源行、Redis 及 HTTP 返回，核对量额、昨收、缺失时间和量比。先验上证，再单独验扩展。模拟时钟、替身和 MCP 样本不能代替正式账号与实际运行结果。
+真实验收须按 §7 对照同一交易日、同一代码、同一时间点的源行、Redis 及 HTTP 返回，核对量额、昨收、缺失时间、量比、涨跌点数、量柱方向及基准缺项。先验上证，再单独验扩展。模拟时钟、替身和 MCP 样本不能代替正式账号与实际运行结果。
 
 ## 10. 2026-12-24 首版本地实现与隔离验收记录
 
@@ -638,3 +664,63 @@ N 为实际启用代码数，首期为 1，扩展示例为 3。W 为每场收尾
 **验证结果。** 本轮后端实时流、共用有界调用、每日指标涨跌停状态传输、相关 Web 接口和架构回归合计 356 项通过，9 项依赖真实 Redis 跳过，含指数分钟存储 1 项。覆盖全天 2,880 个正常计划时刻和本机模拟 HTTP 到登录查询的链路。运营前端类型检查、构建和 44 个文件共 176 项测试通过。使用本地构建、模拟登录及隔离数据库和采集器生成的接口响应，在 1440、1024、390 像素宽度检查运营监控与实时流配置中心。核对启动诊断、缓存已齐但本轮未发送、14:59 和 15:00 的区别，以及仅名单版本变化时的草稿校验和发布按钮状态。未实际点击发布，未发现页面横向溢出、控制台报错或失败请求。上述次数已包括既有回归，不与 §12 或 §13.6 相加。
 
 **未验边界。** 真实 Redis 的 Lua 原子比较、二进制原值替换、过期与并发交接仍待隔离验证。生产服务主进程识别和权限、共享账号额度、盘中与收盘最后一分钟到达时间及同日登录查询仍按 §7 另验。本轮未新增外部取源，未安装依赖、未写入生产配置、未部署、未启用，未改财势乾坤。
+
+<a id="time-share-read"></a>
+
+## 15. 财势乾坤分时开发前审计后的查询设计（2026-12-24，次日本地实现）
+
+目标是在不增加取源、缓存写入或查询键数的前提下，让分时入口和正式查询独立于无关运行配置，并给页面提供可直接使用的字段。对应[原方案 §8](realtime-index-minute-stream-plan-v1.md#time-share-contract)和[财势乾坤的审计编号](../../wealth/docs/pages/index-detail/index-detail-time-share-implementation-design-v1.md#time-share-audit)。§10、§12、§14 的测试结果仅适用于原版本。
+
+### 15.1 读取路径和错误边界（P1-01、P1-02）
+
+开发前的[分钟路由](../../src/biz/api/realtime.py) 通过 [get_realtime_state_store](../../src/app/dependencies/realtime.py) 取得存储。该依赖在路由内部的异常处理之前执行。[get_realtime_runtime_config](../../src/foundation/realtime/runtime_config.py) 首次加载会打开数据库短会话，读取股票、ETF、指数各自的实时日线和分钟配置。六份中有无关记录缺失时，查询可能在读 Redis 之前失败。缓存命中后的验证会遗漏这一分支。
+
+1. **App 装配。** 在 `src/app/dependencies/realtime.py` 增加可覆盖的 `get_index_minute_read_store`，只提供惰性读取能力。直接沿用 [Settings.redis_url](../../src/foundation/config/settings.py) 对应的 `REDIS_URL`，与运行配置中的地址同源，不加载六份配置、不新建地址项。通过 [v1 路由](../../src/app/api/v1/router.py)把读取依赖注入普通详情的 `build_router`。分钟 GET 单独替换 `Depends` 提供方。除这两处外保留原依赖，包含指数日线、股票、ETF、运营查询和采集。鉴权仍可查询用户与权限。
+2. **初始化。** 仅[普通详情](../../src/biz/api/wealth/market/index_detail.py)的最新、有日线报价且属于沪深候选的请求调用 `read_index_time_share_capability`。核验、显式日期（含今天）、无报价或范围外不读。调用 [IndexMinuteStore.active](../../src/foundation/realtime/index_rt_min_store.py) 一次，MGET 仅取生效记录。使用北京时间当天的 `confirmed_record`，再查 `enabled`、`is_open` 为布尔和 `codes` 包含代码。已确认休市允许查看休市状态。失败或超时只返回关闭的能力，保留原日线结果。一次计算同时决定 `supportsTimeShare` 和 `availablePeriods` 的 `timeShare`，默认仍为日 K。
+3. **正式查询。** 保留 `require_quote_access`、原参数检查和 `Cache-Control: no-store`。[查询服务](../../src/biz/queries/realtime_index_rt_min_query_service.py)仍只调一次 `query(day, code)` 读 §6.1 四键，按 §13.5 分键解码，不复用初始化结果，不另读名单。保留 §6.3 的 400、401、404 和两种 503。惰性创建或使用存储时将连接配置及连接、读超时故障归入 `RealtimeStateStoreUnavailable`，可复用 `UnavailableRealtimeStateStore`，不得把实际配置、堆栈或连接异常原文给用户。未确认的名单、损坏的单只分钟文档、损坏的辅助日线分别按原规则处理，不把局部数据损坏当整库失联。
+4. **资源。** 读操作从申请资源开始计时，覆盖连接池等待、地址解析、建连、读取、解码和释放。单次不重试，不增加业务事务，不把数据库会话传给读取函数。保留请求持有的原鉴权及日线会话的释放责任，实测等待对它们的占用。超时或中断取消排队、回收工作线程和连接，不能留下持续阻塞的任务。两种读取分别核定时限，不能改全局采集器或其他路由的连接设置。
+
+### 15.2 响应组装与反例（P1-04）
+
+在[响应类型](../../src/biz/schemas/realtime.py)中，`IndexRtMinResponse.base_pending` 为必返布尔，`IndexMinutePoint.change` 为必返可空十进制字符串，`IndexMinutePoint.volume_direction` 为必返可空枚举。`IndexLivePoint` 仍只有 `time / point`。在 `build_snapshot` 内按 §6.2 比较已有正式行，按同次读取结果判断基准。每轮重新生成，早先点位被修订或缺点补齐时，后继点方向也要重算。禁止改变 Redis 行、Lua、采集、基准复查、消费额度及后台恢复条件。
+
+| 输入条件 | `volume_base_ready` | `base_pending` | 页面及查询的预期 |
+|---|---|---|---|
+| 盘前、休市、或当日无文档且在等待首点 | 假 | 假 | 无正式点时不因基准续查。`waiting` 的独立等待规则仍有效 |
+| 有点，整份基准缺失或五日合计缺失 | 假 | 真 | 等缺项。已知昨收仍可计算点差 |
+| 有点，昨收缺，五日合计非零 | 真 | 真 | 点差和涨幅为空，量比独立计算 |
+| 有点，五日合计为零，昨收缺失 | 假 | 真 | 只需等昨收。补齐后变为下一行 |
+| 有点，五日合计为零，昨收已取得 | 假 | 假 | 量比为空。五日量已齐，不因零重复查询 |
+| 有点，五日合计非零，昨收已取得 | 真 | 假 | 09:30、某分钟量缺失或时间缺口导致量比空，不改变基准判断 |
+
+昨收为零也算已取得，不能用作涨跌计算或开盘量柱比较。`base_pending` 不替代 `coverage`、`settlement` 或 `volume_base_ready`。完整核齐但缺基准、基准齐却缺 15:00、完整未核对且合计零应分别得到续查、续查、停查。已有[零合计反例](../../tests/test_realtime_index_rt_min_audit.py)只证明原字段与量比行为，新增键必须另验。
+
+### 15.3 迁移、回归和预算（P2-05）
+
+- **影响范围。** CodeGraph 的 `explore / callers / callees / impact` 配合直接引用核对路由、查询、类型和前端。图索引对同名 `build_snapshot` 会指向股票服务，按实际路由确认指数服务。此前 Wealth 无此 GET 的正式调用。本次新增消费方为上证指数分时图。已更新 OpenAPI 模型、对应类型、原详情合同、严格断言和异常登记。上线前核对仓库外消费者及实际代理。以目标报文替换原断言，不保留缺键兼容。先验证旧客户端可接受增量字段，再开放新客户端。
+- **隔离。** [app_client](../../tests/web/conftest.py)原先只覆盖 `get_realtime_state_store`。给两个新读取入口的同一个依赖各用例注入一份共享的内存存储，用例之间清空覆盖，原依赖继续供其他路由使用。迁移[分钟路由测试](../../tests/web/test_realtime_index_min_api.py)的正常、异常、本机模拟取源及移除代码的覆盖点。禁止隔离测试访问真实 Redis。另以真实依赖和隔离连接替身覆盖冷启动、配置缺失、失败转换与取消。断言没有运营配置 SQL、取源和写入，不能错误禁止原鉴权或详情查询。
+- **合同与故障。** 同步复测[普通详情](../../tests/web/test_wealth_index_detail_api.py)及[第二轮用例](../../tests/test_realtime_index_rt_min_review.py)。逐项核对单键与四键、正常休市、未确认、临时不可读、初始化后移除、全部 §15.2 组合。以 §6.1 字面报文核对 15 个顶层键、8 个正式分钟键及临时点。覆盖开盘与午间、前点缺失、当前量为空与零、持平、同分钟修订。验证 P1-03 的首次失败恢复和 P2-03 的尾部等待不需要服务端新增状态或改错码。
+- **2026-12-25 开发前隔离测量。** 本机现有 redis-py 8.0.0 连接临时回环协议服务，按本地采集测试的 241 行文档构造四键（499、34769、2、2 字节），单键只取首项。每组样本数取自当前 Web 工作线程并发上限 40，分别测逐次冷连接、复用、同时冷连接，含解码。首轮单键三组 P95 依次为 2.652、0.244、34.175 毫秒，四键为 4.348、1.894、38.814 毫秒。两轮最大值按键数分别为 35.491、39.556 毫秒。各自向上取到一位有效数字，名单和查询独立初值均为 40 毫秒。采用异步连接按应用复用，禁重试。模拟地址解析、连接、排队、读停滞共八种组合，实测取消返回 41.11 至 41.18 毫秒，占用连接归零，下一次均成功。定时器调度有开销。原详情在独立配置、内存 SQLite、40 次请求中 P95 为 6.614 毫秒。以上用于本地开发，非真实 Redis 或线上承诺，实施后复测日线与并发，真实环境启用前再核实。
+
+**2026-12-25 实施时复测并校准。** 上述初测只经过异步客户端和解码。接入实际 Web 工作线程、查询服务和 241 点响应组装后，40 个同时冷启动的四键查询在 40 毫秒初值下只成功 22 个。前面请求组装响应时，其他读取也在等待。用同一回环协议样本做两轮独立复测，测量时临时以页面 5 秒截止避免截断，逐请求从进入读取到解码和生效记录核验完成计时，不把本请求随后的响应组装算作读取。每轮分别测纯单键、纯四键、各半混合，每种两组冷连接、两组复用，每组同时 40 次。两轮单键最大 37.060、38.804 毫秒，四键最大 140.382、78.091 毫秒。沿用上述向上取一位有效数字的方法，**单键仍为 40 毫秒，四键改为 200 毫秒**。回归重测并发、超时和恢复。只适用于本机开发，启用前按真实链路复核。
+- **新增开销与中断。** 每次符合条件的初始化最多增加一次一键读取。每次正式查询仍一次四键，最多 241 个正式点，每点新增两键，另加顶层一键，满日新增 `2 × 241 + 1 = 483` 个响应字段实例，不增加 Redis 键。实测完整回包字节、查询与绘制耗时。中断无提交或续写，重新进入只取最新一份，不追赶错过的时刻。页面连续可见 T 秒、起点立即查的常规时刻数按 `ceil(T/5)` 计，额外唤醒、认证重放、跳过和取消分列。源端预算仍按 §7。
+- **最后验收与回退。** 复用[分时 LLD §6、§7](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md)的五次浏览器查询和一次独立登录查询。正常六次均完成四键读取共 24 个键次，初始化和等待收尾另计。中断后仅补未验场景，不改生产缓存。隔离测试不能代替真实 Redis 和获准的同日登录对照。失败时不开放入口。若已发布，先撤依赖新字段的客户端再回退读取与响应版本，不删行情、不重启采集。实施、真实验收、发布与回退均未在本轮执行。
+
+<a id="time-share-local-results"></a>
+
+### 15.4 本地实现和验证（2026-12-25）
+
+- **合同和读取。** [详情初始化](../../src/biz/queries/wealth/market/index_detail/index_detail_page_query_service.py)在日线结果之后判断是否可用。[只读依赖](../../src/app/dependencies/realtime.py)仅在实际读取时创建异步 Redis 连接池，应用退出关闭。一次 MGET。连接和排队超时取消，查询层在解码及名单核对后再次检查耗时。[分钟服务](../../src/biz/queries/realtime_index_rt_min_query_service.py)逐交易格计算点差与方向，以原 `needs_base` 决定是否等基准。未修改采集器、Redis 内容、启用名单、交易日历及后台恢复。
+- **隔离回归。** [路由用例](../../tests/web/test_realtime_index_min_api.py)覆盖同一名单、当日显式日期、无报价、北证、日线较慢、休市、读取失败、解码超时、恢复、返回字段、相邻分钟和基准组合。合并实时分钟采集与存储、历史审计、实时配置、相关行情路由、详情和架构测试共 278 项通过。两项因本机无 `redis-server` 跳过，分别是指数分钟存储与指数实时日线路由的 Redis 验证。测试客户端另有 Starlette 弃用提示。未安装软件。
+- **时限复验。** 按 §15.3 以校准值重跑单键、四键和各半混合三种场景，每种两次冷连接和两次复用，合计 `3 × 4 × 40 = 480` 次读取全部成功。每组结束时使用中的连接数为零。单键、四键最大读取时长分别为 39.062 和 84.455 毫秒，包含并发等待、解码及名单核验。连接对端为本机协议模拟。页面初始化与浏览器数据见[分时 LLD §9](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md#time-share-local-results)。
+- **待验。** 以上只证明本地版本。原 §14 的真实 Redis、生产进程、额度和行情时段验收仍未完成，新增读取还须核对部署环境网络、连接占用、读取时限、同源代理和仓库外调用方。未部署、未启用。
+
+<a id="index-live-point-review"></a>
+
+### 15.5 部署前日线异常隔离复核
+
+[日线采集](../../src/foundation/realtime/index_rt_daily.py)按 `YYYY-MM-DD HH:MM:SS` 写入北京时间。[分钟查询](../../src/biz/queries/realtime_index_rt_min_query_service.py)原来接受更宽的 ISO 格式，曾把异常缓存中的 `10:18:25.500` 输出为 `10:18:25.500000`，导致页面拒绝整份响应。按 §11 的隔离要求，`_live_point` 仅接受与生产者逐字相符的有效时间。格式不符或解析失败直接返回空，时间正常时继续核对交易日、交易时段、健康、时效和正式末点。不得截断坏时间冒充有效秒级数据。
+
+沿用 §15.3 的一次四键只读及 200 毫秒读取预算，每次至多核对该只指数一个日线时间，不新增请求、配置、写入或补采。中断后由下一次独立 GET 重读。用[查询回归](../../tests/web/test_realtime_index_min_api.py)对照正常秒级、毫秒、缺秒、错格式与过期样本，逐字段比较正式分钟、覆盖状态及基准，确认只临时点不同。浏览器复用同组响应验图，中断仅重做未完成的对照，正式环境仍按 §14、§15.4 分开验收。
+
+**2026-12-25 隔离复测。** 修正前带毫秒样本返回了不符合约定的临时点。首轮修正仍接纳带时区输入，已改为按日线生产者格式逐字核对。修正后正常时间能返回临时点，缺秒、带毫秒、时区偏移、日期和时间之间使用 T 的四种异常均仅取消临时点。正式分钟及其他字段与同一查询没有日线时逐项相等。指数实时分钟、运行配置、日线及分钟查询、详情、九转和架构约束共 313 项通过，现有环境未安装 `redis-server`，真实 Redis 相关两项跳过。浏览器隔离复测见[分时 LLD §10](../../wealth/docs/pages/index-detail/index-detail-time-share-low-level-design-v1.md#time-share-recheck)。旧五项配置单独模拟确认，缺少 `index_rt_min` 会在连接 Redis 之前阻止统一采集启动。此项未查正式环境，发布前按 §2.2 核对。

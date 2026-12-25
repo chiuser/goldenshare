@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 from sqlalchemy import event
 
-from src.app.dependencies.realtime import get_realtime_state_store
+from src.app.dependencies.realtime import get_index_minute_read_store
 from src.app.web.app import app
 from src.biz.queries import realtime_index_rt_min_query_service as query
 from src.foundation.clients.tushare_client import TushareHttpClient
@@ -29,7 +29,7 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
     obj = collector((A,))
     run(obj, at(9, 30), [row(at(9, 30), close="3578.349", vol=326283600, amount="3170146288.1")])
     _clock(monkeypatch, at(9, 30, 5))
-    app.dependency_overrides[get_realtime_state_store] = lambda: obj.parent
+    app.dependency_overrides[get_index_minute_read_store] = lambda: obj.parent
     monkeypatch.setenv("QUOTE_API_AUTH_REQUIRED", "true")
     get_settings.cache_clear()
     assert app_client.get(PATH).status_code == 401
@@ -47,9 +47,9 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
         "ts_code": A, "trade_date": "2026-12-24", "freq": "1MIN", "as_of": "2026-12-24T09:30:05+08:00",
         "session": "trading", "coverage": "complete", "settlement": "not_due", "live_point": None,
         "expected_through": "09:30:00", "last_minute": "09:30:00", "missing_times": [],
-        "pre_close": "3578.6268", "volume_base_ready": True,
+        "pre_close": "3578.6268", "volume_base_ready": True, "base_pending": False,
         "points": [{"time": "09:30:00", "point": "3578.349", "change_pct": "-0.0078", "vol": "326283600",
-                    "amount": "3170146288.1", "volume_ratio": None}],
+                    "amount": "3170146288.1", "volume_ratio": None, "change": "-0.2778", "volume_direction": "DOWN"}],
     }
     for suffix, status, code in (
         ("", 400, "MISSING_TS_CODE"), ("?ts_code=", 400, "MISSING_TS_CODE"),
@@ -64,12 +64,12 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
     del minutes.docs["2026-12-24", A]
     for _ in range(3):
         data = app_client.get(PATH, params={"ts_code": A}, headers=headers).json()
-        assert data["points"] == [] and data["coverage"] == "waiting"
+        assert data["points"] == [] and data["coverage"] == "waiting" and data["base_pending"] is False
     source.assert_not_called()
     assert not any("index_daily" in sql or "trade_calendar" in sql for sql in queries)
     for store, code in ((InMemoryRealtimeStateStore(), "REALTIME_FEED_UNAVAILABLE"),
                         (UnavailableRealtimeStateStore("private"), "REALTIME_STATE_UNAVAILABLE")):
-        app.dependency_overrides[get_realtime_state_store] = lambda: store
+        app.dependency_overrides[get_index_minute_read_store] = lambda: store
         response = app_client.get(PATH, params={"ts_code": A}, headers=headers)
         assert response.status_code == 503 and response.json()["code"] == code
         assert "private" not in response.text
@@ -98,6 +98,25 @@ def test_live_point_is_ephemeral_and_never_a_minute():
     assert snapshot(at(9, 29)).coverage == "empty"
     assert snapshot(at(15)).settlement == "pending"
     assert snapshot(at(15, 0, 40)).settlement == "unverified"
+
+
+def test_invalid_daily_timestamp_cannot_hide_confirmed_minutes():
+    # select_daily_rows persists Beijing YYYY-MM-DD HH:MM:SS. Only the second stamp is valid.
+    obj = collector((A,))
+    run(obj, at(10, 17), [row(at(10, 17))])
+    daily = obj.parent.index_daily_store()
+    assert daily.claim(at(10, 18, 25), "one", 30)
+    obj.parent.set_health("tushare_rt_idx_k", dict(thread_running=True, enabled=True, stale_after_seconds=8))
+    service = query.RealtimeIndexRtMinQueryService(store=obj.parent, now_provider=lambda: at(10, 18, 28))
+    baseline = service.build_snapshot(A).model_dump()
+    assert baseline["live_point"] is None and baseline["points"][0]["point"] == "3583"
+    for stamp in ("2026-12-24 10:18", "2026-12-24 10:18:25", "2026-12-24 10:18:25.500",
+                  "2026-12-24 10:18:26+00:00", "2026-12-24T10:18:27"):
+        daily.write("one", {A: dict(ts_code=A, trade_date="2026-12-24", trade_time=stamp,
+                                    close="3583.1265", received_at=at(10, 18, 28).isoformat())})
+        assert daily.read((A,))[A]["trade_time"] == stamp
+        expected = {"time": "10:18:25", "point": "3583.1265"} if stamp == "2026-12-24 10:18:25" else None
+        assert service.build_snapshot(A).model_dump() == {**baseline, "live_point": expected}, stamp
 
 
 def test_local_wire_to_authenticated_quote(app_client, auth_token, monkeypatch):
@@ -155,7 +174,7 @@ def test_local_wire_to_authenticated_quote(app_client, auth_token, monkeypatch):
             obj.client.session.close()
     assert [request["api_name"] for request in sent] == ["rt_idx_min_daily"]
     _clock(monkeypatch, at(15, 0, 20))
-    app.dependency_overrides[get_realtime_state_store] = lambda: obj.parent
+    app.dependency_overrides[get_index_minute_read_store] = lambda: obj.parent
     response = app_client.get(PATH, params={"ts_code": A}, headers={"Authorization": "Bearer " + auth_token})
     assert response.status_code == 200
     data = response.json()
@@ -181,7 +200,7 @@ def test_removed_index_cannot_be_read_from_residual_minutes(app_client, auth_tok
     current.cfg = replace(current.cfg, version=prior.cfg.version + 1)
     run(current, current.now(), series(A, at(10)))
     _clock(monkeypatch, current.now())
-    app.dependency_overrides[get_realtime_state_store] = lambda: current.parent
+    app.dependency_overrides[get_index_minute_read_store] = lambda: current.parent
     store = current.parent.index_minute_store()
     assert len(store.docs["2026-12-24", b]["rows"]) == 31
 
@@ -197,3 +216,205 @@ def test_removed_index_cannot_be_read_from_residual_minutes(app_client, auth_tok
     current.is_current = lambda: True
     run(current, at(10, 0, 20))
     assert read(b).status_code == 404 and read(A).status_code == 200
+
+
+def test_intraday_direction_uses_adjacent_expected_point_and_not_daily_change():
+    from tests.realtime_index_minute_helpers import series
+
+    o = collector((A,))
+    run(o, at(15), series(A))
+    store = o.parent.index_minute_store()
+    doc = store.docs["2026-12-24", A]
+    rows = doc["rows"]
+    rows["11:30:00"].update(close="3570", vol=None)
+    rows["13:01:00"].update(close="3571", vol="0")
+    rows["13:02:00"].update(close="3571")
+    rows.pop("13:03:00")
+    service = query.RealtimeIndexRtMinQueryService(store=o.parent, now_provider=lambda: at(15))
+
+    def points():
+        return {p.time: p for p in service.build_snapshot(A).points}
+
+    p = points()
+    assert p["11:30:00"].volume_direction is None
+    assert p["13:01:00"].change == "-7.6268" and p["13:01:00"].volume_direction == "UP"
+    assert p["13:02:00"].volume_direction == "FLAT"
+    assert p["13:04:00"].volume_direction is None
+    assert not service.build_snapshot(A).base_pending
+    rows["11:30:00"]["close"] = "3572"
+    assert points()["13:01:00"].volume_direction == "DOWN"
+    doc["base"]["pre_close"] = "0"
+    assert points()["09:30:00"].change is None and points()["09:30:00"].volume_direction is None
+    assert not service.build_snapshot(A).base_pending
+
+
+def test_intraday_missing_bases_are_independent_from_coverage_and_zero():
+    from tests.realtime_index_minute_helpers import series
+
+    o = collector((A,))
+    run(o, at(15), series(A))
+    doc = o.parent.index_minute_store().docs["2026-12-24", A]
+    service = query.RealtimeIndexRtMinQueryService(store=o.parent, now_provider=lambda: at(15))
+
+    def check(ready, pending):
+        snap = service.build_snapshot(A)
+        assert snap.volume_base_ready is ready and snap.base_pending is pending
+        assert snap.coverage == "complete" and snap.settlement == "verified"
+        return snap
+
+    base = doc.pop("base")
+    check(False, True)
+    doc["base"] = base
+    base["pre_close"] = None
+    assert check(True, True).points[0].change is None
+    base["volumes"] = dict.fromkeys(base["dates"], "0")
+    base["volume_sum"] = "0"
+    check(False, True)
+    base["pre_close"] = "3578.6268"
+    assert check(False, False).points[-1].volume_ratio is None
+    base["volume_sum"] = None
+    assert check(False, True).points[-1].change is not None
+
+
+def test_entry_and_get_share_current_selection_and_skip_ineligible_reads(app_client, db_session, monkeypatch):
+    from tests.web.test_wealth_index_detail_api import _seed_full_data
+
+    _seed_full_data(db_session)
+    o = collector((A,))
+    run(o, at(9, 30), [row(at(9, 30))])
+    _clock(monkeypatch, at(9, 30))
+    app.dependency_overrides[get_index_minute_read_store] = lambda: o.parent
+    store = o.parent.index_minute_store()
+    active = Mock(wraps=store.active)
+    monkeypatch.setattr(store, "active", active)
+    url = "/api/v1/wealth/market/index-detail/"
+    def init(enabled, path="page-init", **params):
+        res = app_client.get(url + path, params={"tsCode": A, **params})
+        assert res.status_code == 200 and res.json()["quote"]
+        data = res.json()
+        assert data["capabilities"]["supportsTimeShare"] is enabled
+        periods = data["chartDefaults"]["availablePeriods"]
+        assert periods.count("timeShare") == int(enabled)
+        assert data["chartDefaults"]["defaultPeriod"] == "day"
+        if enabled:
+            assert periods[-1] == "timeShare"
+
+    _clock(monkeypatch, at(9, 30).replace(month=8, day=10))
+    init(False, tradeDate="2026-08-10")
+    _clock(monkeypatch, at(9, 30))
+    init(False, "debug/page-init")
+    active.assert_not_called()
+    init(True)
+    active.assert_called_once()
+    # Elapsed daily time must not reduce the independent active-list deadline.
+    from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service import IndexDetailPageQueryService
+    with monkeypatch.context() as patch:
+        import time
+        original = IndexDetailPageQueryService.query_page_init
+
+        def slow_daily(*args, **kwargs):
+            time.sleep(0.290)
+            return original(*args, **kwargs)
+
+        patch.setattr(IndexDetailPageQueryService, "query_page_init", slow_daily)
+        init(True)
+    # Include decoding and confirmation in the limit even after a successful MGET.
+    with monkeypatch.context() as patch:
+        patch.setattr(query, "monotonic", Mock(side_effect=[0, query.ACTIVE_READ_SECONDS, 1, 1 + query.QUOTE_READ_SECONDS]))
+        init(False)
+        assert app_client.get(PATH, params={"ts_code": A}).json()["code"] == "REALTIME_STATE_UNAVAILABLE"
+    old = store.state.copy()
+    for updates, allowed in [({"is_open": False}, True), ({"is_open": None}, False),
+                             ({"day": "2026-12-23"}, False), ({"pending": True}, False),
+                             ({"enabled": False}, False)]:
+        store.state = old | updates
+        init(allowed)
+    store.state = old | {"codes": [CODES[1]], "ts_codes": [CODES[1]]}
+    init(False)
+    assert app_client.get(PATH, params={"ts_code": A}).status_code == 404
+    app.dependency_overrides[get_index_minute_read_store] = lambda: UnavailableRealtimeStateStore("secret")
+    init(False)
+
+
+def test_real_read_dependency_is_lazy_bounded_and_ignores_runtime_config(app_client, db_session, monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    from src.app.dependencies import realtime
+    from tests.web.test_wealth_index_detail_api import _seed_full_data
+
+    _seed_full_data(db_session)
+    o = collector((A,))
+    run(o, at(9, 30), [row(at(9, 30))])
+    _clock(monkeypatch, at(9, 30))
+    store = o.parent.index_minute_store()
+    raw = json.dumps(store.active()).encode()
+    doc = json.dumps(store.docs["2026-12-24", A]).encode()
+    reads = []
+
+    async def mget(cmd, *keys, **kwargs):
+        assert cmd == "MGET"
+        reads.append(len(keys))
+        return [raw, doc, None, None][:len(keys)]
+
+    monkeypatch.setattr(realtime, "get_realtime_runtime_config", Mock(side_effect=AssertionError("configuration read")))
+    client = AsyncMock()
+    client.execute_command.side_effect = mget
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(realtime.Redis, "from_url", factory)
+    del app.dependency_overrides[get_index_minute_read_store]
+    url = "/api/v1/wealth/market/index-detail/page-init?tsCode=" + A
+    app_client.get(url + "&tradeDate=2026-08-10")
+    factory.assert_not_called()
+    factory.side_effect = ValueError("secret address")
+    assert not app_client.get(url).json()["capabilities"]["supportsTimeShare"]
+    error = app_client.get(PATH, params={"ts_code": A})
+    assert error.status_code == 503 and error.json()["code"] == "REALTIME_STATE_UNAVAILABLE"
+    assert "secret" not in error.text
+    factory.reset_mock(side_effect=True)
+    assert app_client.get(url).json()["capabilities"]["supportsTimeShare"]
+    assert app_client.get(PATH, params={"ts_code": A}).json()["points"][0]["change"] == "4.3732"
+    assert reads == [1, 4]
+    factory.assert_called_once()
+
+    async def stall(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    client.execute_command.side_effect = stall
+    assert not app_client.get(url).json()["capabilities"]["supportsTimeShare"]
+    assert app_client.get(PATH, params={"ts_code": A}).json()["code"] == "REALTIME_STATE_UNAVAILABLE"
+    client.execute_command.side_effect = mget
+    assert app_client.get(url).json()["capabilities"]["supportsTimeShare"]
+    schema = app.openapi()["components"]["schemas"]
+    for key, fields in [("IndexMinutePoint", {"volume_direction", "change"}), ("IndexRtMinResponse", {"base_pending"})]:
+        assert fields <= set(schema[key]["required"])
+
+def test_empty_or_non_sh_sz_pages_never_consult_minute_list(app_client, db_session):
+    from datetime import date
+    from tests.web.test_wealth_index_detail_api import (
+        IndexBasic, TradeCalendar, _daily_row, _ensure_index_detail_tables, _factor_row,
+    )
+
+    _ensure_index_detail_tables(db_session)
+    day = date(2026, 8, 10)
+    bj = "899050.BJ"
+    daily = _daily_row(trade_date=day)
+    daily.ts_code = bj
+    db_session.add_all([
+        TradeCalendar(exchange="SSE", trade_date=day, is_open=True, pretrade_date=date(2026, 8, 7)),
+        IndexBasic(ts_code=A, name="上证指数", market="SSE"),
+        IndexBasic(ts_code=bj, name="北证50", market="CN_A"),
+        daily, _factor_row(ts_code=bj, trade_date=day, close=100.0),
+    ])
+    db_session.commit()
+    store = Mock()
+    store.index_minute_store.side_effect = AssertionError("ineligible lookup")
+    app.dependency_overrides[get_index_minute_read_store] = lambda: store
+    for code in (bj, A):
+        res = app_client.get("/api/v1/wealth/market/index-detail/page-init", params={"tsCode": code})
+        assert res.status_code == 200
+        data = res.json()
+        assert (data["quote"] is None) == (code == A)
+        assert not data["capabilities"]["supportsTimeShare"]
+        assert "timeShare" not in data["chartDefaults"]["availablePeriods"]
+    store.index_minute_store.assert_not_called()

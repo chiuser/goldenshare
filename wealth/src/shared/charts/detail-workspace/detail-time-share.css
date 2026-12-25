@@ -1,0 +1,78 @@
+.ts-workspace {
+  --ts-line: #45aeff;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--cs-color-border-default);
+  border-radius: 14px;
+  background: var(--cs-color-bg-panel-soft);
+  color: var(--cs-color-text-primary);
+  font: 13px var(--cs-font-family-base);
+}
+.ts-workspace [data-tone="up"] { color: var(--cs-color-market-up); }
+.ts-workspace [data-tone="down"] { color: var(--cs-color-market-down); }
+.ts-workspace [data-tone="flat"] { color: var(--cs-color-text-primary); }
+.ts-workspace [data-tone="blue"] { color: var(--ts-line); }
+.ts-workspace [data-tone="muted"] { color: var(--cs-color-text-secondary); }
+.ts-plot { position: absolute; inset: 0; min-height: 320px; cursor: crosshair; user-select: none; }
+.ts-plot svg { display: block; color: var(--cs-color-text-secondary); }
+.ts-plot text { fill: currentColor; dominant-baseline: middle; font: 12px var(--cs-font-family-number); }
+.ts-grid { stroke: var(--cs-color-chart-grid-primary); }
+.ts-baseline { stroke: var(--cs-color-chart-zero-line); stroke-dasharray: 6 4; }
+.ts-legend {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 28px;
+  background: var(--cs-color-bg-chip);
+  border-top: 1px solid var(--cs-color-border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ts-legend span, .ts-legend b { font-family: var(--cs-font-family-number); }
+.ts-legend.ts-main { height: 34px; border: 0; }
+.ts-main strong::before, .ts-session::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 8px;
+  width: 17px;
+  height: 2px;
+  background: var(--ts-line);
+}
+.ts-main b { font-size: 15px; }
+.ts-session, .ts-close { color: var(--cs-color-text-secondary); font-size: 12px; }
+.ts-close { padding-left: 18px; border-left: 1px solid var(--cs-color-border-default); }
+.ts-session { margin-left: auto; }
+.ts-session::before { width: 6px; height: 6px; border-radius: 50%; }
+.ts-session[data-session="交易中"]::before { background: var(--cs-color-market-down); }
+.ts-tip, .ts-notice {
+  position: absolute;
+  border: 1px solid var(--cs-color-chart-tooltip-border);
+  background: var(--cs-color-chart-tooltip-bg);
+  box-shadow: 0 6px 18px rgba(0,0,0,.22);
+  border-radius: 9px;
+  color: var(--cs-color-text-secondary);
+  pointer-events: none;
+}
+.ts-tip { top: 66px; width: 188px; padding: 12px; overflow-wrap: anywhere; }
+.ts-tip strong { display: block; color: var(--cs-color-text-primary); padding-bottom: 8px; }
+.ts-tip dl { display: grid; grid-template-columns: auto 1fr; margin: 0; line-height: 24px; }
+.ts-tip dd { margin: 0; text-align: right; font-family: var(--cs-font-family-number); }
+.ts-notice { top: 44px; right: 80px; padding: 6px 10px; max-width: calc(100% - 160px); }
+.ts-empty { display: grid; place-content: center; height: 100%; color: var(--cs-color-text-secondary); gap: 12px; }
+.ts-workspace button { margin-left: 10px; color: var(--ts-line); cursor: pointer; pointer-events: auto; }
+.ts-cursor { color: var(--cs-color-text-primary); }
+.ts-cursor line { stroke: var(--cs-color-chart-crosshair-line); stroke-dasharray: 4 3; }
+.ts-cursor circle { fill: currentColor; stroke: var(--cs-color-text-primary); stroke-width: 2; }
+.ts-cursor rect { fill: var(--cs-color-bg-panel-hover); stroke: var(--cs-color-chart-axis-line); }
+@media (max-width: 1320px) {
+  .ts-legend { gap: 10px; padding: 0 10px; font-size: 12px; }
+  .ts-close { padding-left: 10px; }
+}

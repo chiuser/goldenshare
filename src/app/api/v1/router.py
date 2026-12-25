@@ -57,7 +57,7 @@ from src.foundation.config.local_minute_capability import (
 )
 from src.foundation.config.settings import Settings, get_settings
 from src.foundation.config.weekly_review import weekly_review_enabled
-from src.app.dependencies.realtime import index_minute_universe
+from src.app.dependencies.realtime import get_index_minute_read_store, index_minute_universe
 from src.ops.api.router import build_router as build_ops_router
 
 
@@ -112,6 +112,7 @@ router.include_router(biz_market.router)
 router.include_router(biz_realtime.router)
 router.include_router(wealth_market_context.router)
 router.include_router(wealth_market_index_detail.build_router(
+    minute_read_store=get_index_minute_read_store,
     daily_lake=_index_daily_lake,
     daily_basic_lake=_index_daily_basic_lake,
     dg_constituents=_index_dg_constituents,

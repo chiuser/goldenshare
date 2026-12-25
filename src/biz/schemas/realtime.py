@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict
 class IndexMinutePoint(BaseModel):
     time: str
     point: str
+    change: str | None
     change_pct: str | None
+    volume_direction: Literal["UP", "DOWN", "FLAT"] | None
     vol: str | None
     amount: str | None
     volume_ratio: str | None
@@ -32,6 +34,7 @@ class IndexRtMinResponse(BaseModel):
     settlement: Literal["not_due", "pending", "verified", "unverified"]
     pre_close: str | None
     volume_base_ready: bool
+    base_pending: bool
     live_point: IndexLivePoint | None
     points: list[IndexMinutePoint]
 

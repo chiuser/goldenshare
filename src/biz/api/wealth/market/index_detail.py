@@ -13,6 +13,8 @@ from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
 from src.app.dependencies import get_db_session
 from src.app.exceptions import WebAppError
+from src.biz.queries.realtime_index_rt_min_query_service import read_index_time_share_capability
+from src.foundation.realtime import RealtimeStateStore
 from src.biz.queries.wealth.market.index_detail.index_detail_dg_constituents import IndexDetailDgConstituents
 from src.biz.queries.wealth.market.index_detail.index_detail_page_query_service import (
     IndexDetailPageQueryService,
@@ -90,6 +92,7 @@ def build_router(
     run_daily_kline: Callable[..., Awaitable[bytes]] | None = None,
     run_period_kline: Callable[..., Awaitable[bytes]] | None = None,
     period_enabled: Callable[[Request], bool] | None = None,
+    minute_read_store: Callable[..., RealtimeStateStore] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/wealth/market/index-detail", tags=["wealth-market"])
 
@@ -100,10 +103,13 @@ def build_router(
         trade_date: str | None = Query(default=None, alias="tradeDate"),
         _user: AuthenticatedUser | None = Depends(require_quote_access),
         session: Session = Depends(get_db_session),
+        minute_store: RealtimeStateStore | None = Depends(minute_read_store or (lambda: None)),
     ) -> IndexDetailPageInitResponseDto:
         try:
             _validate_query_shape(request, allowed={"tsCode", "tradeDate"})
             service = IndexDetailPageQueryService(
+                time_share_enabled=(lambda code: read_index_time_share_capability(minute_store, code))
+                if minute_store is not None else None,
                 weekly_monthly_enabled=bool(run_period_kline and period_enabled and period_enabled(request)),
                 daily_lake=daily_lake,
                 daily_basic_lake=daily_basic_lake,

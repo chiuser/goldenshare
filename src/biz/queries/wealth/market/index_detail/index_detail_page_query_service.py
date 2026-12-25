@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 
 from goldenshare_technical_indicators.errors import SourceReadError
@@ -51,6 +52,7 @@ class IndexDetailPageQueryService:
         self, *, weekly_monthly_enabled: bool = False, daily_lake: IndexDailyLakeReader | None = None,
         daily_basic_lake: IndexDailyBasicLakeReader | None = None,
         dg_constituents: IndexDetailDgConstituents | None = None,
+        time_share_enabled: Callable[[str], bool] | None = None,
     ) -> None:
         self._universe_service = IndexDetailUniverseService()
         self._context_query = MarketPageContextQuery()
@@ -60,6 +62,7 @@ class IndexDetailPageQueryService:
         self._daily_lake = daily_lake
         self._daily_basic_lake = daily_basic_lake
         self._dg_constituents = dg_constituents
+        self._time_share_enabled = time_share_enabled
 
     def build_page_init(self, session: Session, *, ts_code: str,
                         trade_date: date | None) -> IndexDetailPageInitResponseDto:
@@ -191,6 +194,10 @@ class IndexDetailPageQueryService:
             empty=False,
             partial=partial,
         )
+        time_share = (
+            trade_date is None and ts_code.endswith((".SH", ".SZ"))
+            and self._time_share_enabled is not None and self._time_share_enabled(ts_code)
+        )
         return IndexDetailPageInitResponseDto(
             pageContext=build_page_context(context),
             asOfTradeDate=as_of_trade_date,
@@ -198,18 +205,22 @@ class IndexDetailPageQueryService:
             quote=build_quote(quote_row, vol=vol, amount=amount),
             dailyBasic=build_daily_basic(daily_basic_row) if daily_basic_row is not None else None,
             constituentBreadth=breadth,
-            chartDefaults=self._build_chart_defaults(),
-            capabilities=self._build_capabilities(weekly_monthly_enabled=self._weekly_monthly_enabled),
+            chartDefaults=self._build_chart_defaults(time_share=time_share),
+            capabilities=self._build_capabilities(
+                weekly_monthly_enabled=self._weekly_monthly_enabled, time_share=time_share,
+            ),
             dataStatus=data_status,
         ), quote_missing_count, daily_basic_missing_count
 
-    def _build_chart_defaults(self) -> IndexDetailChartDefaultsDto:
+    def _build_chart_defaults(self, *, time_share: bool = False) -> IndexDetailChartDefaultsDto:
         capability = resolve_index_minute_capability(get_settings())
         available_periods = ["day"]
         if self._weekly_monthly_enabled:
             available_periods.extend(["week", "month"])
         if capability.enabled:
             available_periods.extend(["m1", "m5", "m15", "m30", "m60", "m90", "m120"])
+        if time_share:
+            available_periods.append("timeShare")
         return IndexDetailChartDefaultsDto(
             defaultPeriod="day",
             availablePeriods=available_periods,  # type: ignore[arg-type]
@@ -218,13 +229,13 @@ class IndexDetailPageQueryService:
         )
 
     @staticmethod
-    def _build_capabilities(*, weekly_monthly_enabled: bool = False) -> IndexDetailCapabilitiesDto:
+    def _build_capabilities(*, weekly_monthly_enabled: bool = False, time_share: bool = False) -> IndexDetailCapabilitiesDto:
         capability = resolve_index_minute_capability(get_settings())
         nine_turn_periods: list[IndexDetailNineTurnPeriod] = ["day"]
         if capability.enabled:
             nine_turn_periods.extend(["5", "15", "30", "60", "90", "120"])
         return IndexDetailCapabilitiesDto(
-            supportsTimeShare=False,
+            supportsTimeShare=time_share,
             supportsWeeklyMonthly=weekly_monthly_enabled,
             supportsMinute=capability.enabled,
             minuteFrequencies=list(SUPPORTED_MINUTE_FREQS) if capability.enabled else [],

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from src.app.auth.dependencies import require_quote_access
 from src.app.auth.domain import AuthenticatedUser
-from src.app.dependencies import get_db_session, get_realtime_state_store
+from src.app.dependencies import get_db_session, get_index_minute_read_store, get_realtime_state_store
 from src.app.exceptions import WebAppError
 from src.biz.queries.realtime_index_rt_min_query_service import (
     IndexMinuteNotEnabled, RealtimeIndexRtMinQueryService,
@@ -73,7 +73,7 @@ def get_index_rt_min_snapshot(
     response: Response,
     ts_code: str | None = Query(default=None),
     _user: AuthenticatedUser | None = Depends(require_quote_access),
-    store: RealtimeStateStore = Depends(get_realtime_state_store),
+    store: RealtimeStateStore = Depends(get_index_minute_read_store),
 ) -> IndexRtMinResponse:
     response.headers["Cache-Control"] = "no-store"
     if set(request.query_params) - {"ts_code"}:

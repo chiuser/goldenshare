@@ -209,7 +209,7 @@ def user_factory(db_session: Session) -> Callable[..., AppUser]:
 def app_client(db_session: Session, monkeypatch) -> Generator[TestClient, None, None]:
     from src.app.web.app import app
     from src.app.dependencies.db import get_db_session
-    from src.app.dependencies.realtime import get_realtime_state_store
+    from src.app.dependencies.realtime import get_index_minute_read_store, get_realtime_state_store
     from src.foundation.realtime import InMemoryRealtimeStateStore
 
     get_settings.cache_clear()
@@ -232,6 +232,8 @@ def app_client(db_session: Session, monkeypatch) -> Generator[TestClient, None, 
 
     app.dependency_overrides[get_db_session] = override_db_session
     app.dependency_overrides[get_realtime_state_store] = lambda: InMemoryRealtimeStateStore()
+    minute_store = InMemoryRealtimeStateStore()
+    app.dependency_overrides[get_index_minute_read_store] = lambda: minute_store
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()

@@ -5,6 +5,8 @@ const REFRESH_TOKEN_KEY = "wealth.auth.refresh-token";
 const EXPIRES_AT_KEY = "wealth.auth.expires-at";
 const USERNAME_KEY = "wealth.auth.username";
 const DISPLAY_NAME_KEY = "wealth.auth.display-name";
+const LOGIN_CHANNEL = "wealth.auth.login-change";
+let loginGeneration = 0;
 let authEpoch = 0;
 let observedCredentials = "";
 
@@ -50,6 +52,29 @@ export function readAuthSession(): StoredAuthSession | null {
   };
 }
 
+// Token rotation keeps the login. Explicit login/logout also invalidates charts in other tabs.
+function loginChanged() {
+  loginGeneration++;
+  if (typeof BroadcastChannel === "undefined") return;
+  const channel = new BroadcastChannel(LOGIN_CHANNEL);
+  channel.postMessage(null);
+  channel.close();
+}
+
+export function onLoginChange(listener: () => void) {
+  if (typeof BroadcastChannel === "undefined") return;
+  const channel = new BroadcastChannel(LOGIN_CHANNEL);
+  channel.onmessage = listener;
+  return () => channel.close();
+}
+
+export function readLoginIdentity(): string | null {
+  const storage = getStorage();
+  const name = storage?.getItem(USERNAME_KEY);
+  if (!name || !storage?.getItem(ACCESS_TOKEN_KEY)) return null;
+  return JSON.stringify([name, loginGeneration]);
+}
+
 export function saveAuthSession(payload: TokenResponse, mode: "login" | "refresh" = "login"): StoredAuthSession {
   getAuthEpoch();
   if (mode === "login") authEpoch += 1;
@@ -68,6 +93,7 @@ export function saveAuthSession(payload: TokenResponse, mode: "login" | "refresh
   setOrRemove(storage, USERNAME_KEY, session.username);
   setOrRemove(storage, DISPLAY_NAME_KEY, session.displayName);
   observedCredentials = credentialFingerprint();
+  if (mode === "login") loginChanged();
   return session;
 }
 
@@ -82,6 +108,7 @@ export function clearAuthSession() {
   storage.removeItem(USERNAME_KEY);
   storage.removeItem(DISPLAY_NAME_KEY);
   observedCredentials = credentialFingerprint();
+  loginChanged();
 }
 
 function setOrRemove(storage: Storage, key: string, value?: string | null) {

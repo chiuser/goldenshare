@@ -195,7 +195,7 @@ interface IndexDetailConstituentBreadthDto {
   dataStatus: IndexDetailDataStatusDto;
 }
 
-type IndexDetailPeriod = "day" | "week" | "month" | "m1" | "m5" | "m15" | "m30" | "m60" | "m90" | "m120";
+type IndexDetailPeriod = "day" | "week" | "month" | "m1" | "m5" | "m15" | "m30" | "m60" | "m90" | "m120" | "timeShare";
 type IndexDetailMinuteFrequency = 1 | 5 | 15 | 30 | 60 | 90 | 120;
 type IndexDetailNineTurnPeriod = "day" | "5" | "15" | "30" | "60" | "90" | "120";
 
@@ -213,7 +213,7 @@ interface IndexDetailPageInitResponseDto {
     availableIndicatorTabs: Array<"VOL" | "amount" | "MA" | "MACD" | "KDJ" | "BOLL">;
   };
   capabilities: {
-    supportsTimeShare: false;
+    supportsTimeShare: boolean;
     supportsWeeklyMonthly: boolean;
     supportsMinute: boolean;
     minuteFrequencies: IndexDetailMinuteFrequency[];
@@ -242,12 +242,14 @@ interface IndexDetailPageInitResponseDto {
 10. 同根基础指数日线的 `vol/amount` 缺失时，对应字段为 null，调试信息沿用 `ID_FACTOR_PARTIAL` 并注明缺失的行情字段。量额有缺项、dailyBasic 缺行或缺字段、breadth 为 null 均使 page-init 为 PARTIAL，对应调试码为 `ID_FACTOR_PARTIAL`、`ID_BASIC_DAILY_PARTIAL` 或 `ID_WEIGHT_EMPTY`。有效批次中的 A 股 `missingCount>0` 只记录覆盖事实，不单独令 breadth 或 page-init 为 PARTIAL。缺失成分不计入 flat，数量恒等式不变。
 11. 无 partial 原因且 observed 早于 expected 时为 DELAYED。
 12. `supportsTrendChannel=true` 只允许 `000001.SH`；其余 9 个 code 为 false 且 overlays 不含 `TREND_CHANNEL`。
-13. 分钟能力关闭时，`availablePeriods` 不含分钟周期，`minuteFrequencies` 为空。两种指数周月线算子位置和对应接口同时就绪、运行配置支持每页 500 根时，`availablePeriods` 在 `day` 后列出 `week`、`month`，`supportsWeeklyMonthly=true`。否则两项均不开放。普通、核验接口使用同一能力判断，默认仍为 `day`。
-14. `supportsTradePlanEntry=true` 只表示顶部入口存在；技术结论和任何数据 effect 都不得触发交易动作。
-15. `supportsNineTurn=true` 表示指数详情支持日线九转。当前窗口没有 1–9 标记时仍可返回空列表。本地和 Prod 按 §5.7、§5.8 取得标记。
-16. 指数分钟行情能力启用时，`nineTurnPeriods` 返回 `day,5,15,30,60,90,120`，其余环境为 `["day"]`。
-17. page-init 与 App 的两条分钟行情及独立分钟九转路由使用同一个指数分钟行情能力判断。页面按 `nineTurnPeriods` 判断九转能力。
-18. 两端请求早于该指数核实的历史起点，或该日期及之前无可服务行情，返回成功空盘，`quote` 和 `asOfTradeDate` 为 null。源读取失败仍返回 HTTP 500 / `ID_QUERY_FAILED`。已发布行情落后于期望日期时，保留实际日期及现有状态优先级。
+13. 分钟能力关闭时，`availablePeriods` 不含分钟周期，`minuteFrequencies` 为空。两种指数周月线算子位置和对应接口同时就绪、运行配置支持每页 500 根时，`availablePeriods` 在 `day` 后列出 `week`、`month`，`supportsWeeklyMonthly=true`。否则两项均不开放。普通、核验接口的周月和本地分钟能力使用同一判断，默认仍为 `day`。
+14. 仅普通、未指定 `tradeDate`、有日线报价的沪深指数按当日确认的生效名单决定 `supportsTimeShare`。仅为真时在 `availablePeriods` 末尾追加一次 `timeShare`。核验页、指定日期、无报价、范围外、读取失败或名单不可用均不开放。已确认休市允许打开查看状态。分时与 `supportsMinute` 独立，不扩展 K 线或九转参数。
+15. 选中后独立调用 `GET /api/v1/realtime/index-rt-min?ts_code=000001.SH`。按[Prod 查询合同 §6](../../../../docs/architecture/realtime-index-minute-stream-low-level-design-v1.md#time-share-contract)和[分时 LLD §2](index-detail-time-share-low-level-design-v1.md)执行。顶层 `base_pending` 和正式分钟 `change / volume_direction` 必返，后两项允许空。错误见[统一登记](../../system/exception-code-registry.md)。
+16. `supportsTradePlanEntry=true` 只表示顶部入口存在；技术结论和任何数据 effect 都不得触发交易动作。
+17. `supportsNineTurn=true` 表示指数详情支持日线九转。当前窗口没有 1–9 标记时仍可返回空列表。本地和 Prod 按 §5.7、§5.8 取得标记。
+18. 指数分钟行情能力启用时，`nineTurnPeriods` 返回 `day,5,15,30,60,90,120`，其余环境为 `["day"]`。
+19. page-init 与 App 的两条分钟行情及独立分钟九转路由使用同一个指数分钟行情能力判断。页面按 `nineTurnPeriods` 判断九转能力。
+20. 两端请求早于该指数核实的历史起点，或该日期及之前无可服务行情，返回成功空盘，`quote` 和 `asOfTradeDate` 为 null。源读取失败仍返回 HTTP 500 / `ID_QUERY_FAILED`。已发布行情落后于期望日期时，保留实际日期及现有状态优先级。
 
 ## 5. `GET /kline`
 

@@ -1,5 +1,7 @@
 # 指数详情页技术实施方案 v1
 
+> 2026-12-25 · 上证指数当日分时已在本地实现，未部署。入口按当日确认的生效名单开放。以[分时图实现方案](index-detail-time-share-implementation-design-v1.md)与[低层设计](index-detail-time-share-low-level-design-v1.md)为准。下文固定禁用分时属于此前版本。默认日 K、生产历史分钟路由边界与右栏口径不变。
+
 > 2026-12-02｜本地指数详情的指数每日指标、首屏成分统计及成分股页签已接入 DG。两个阶段的隔离和正式 DG 样本只读验收均通过。见 [§19](#local-index-detail-dg-facts-plan)及 [LLD 收尾记录](index-detail-low-level-design-v1.md#local-index-detail-dg-facts-closeout)。
 
 > 2026-11-30｜主要指数日线趋势通道已随 `43e72c650` 同批发布，正式只读验收通过，需求已收尾。页面设计见 [§18](#major-index-daily-trend-channel-page-design)，验收见[扩展 LLD §10.9](../../../../docs/architecture/technical-indicator-kline-composition-refactor-low-level-design-v1.md#major-index-daily-trend-channel-stage3-audit)。正文中的上证独立通道、旧接口参数及当时的验收要求按历史版本理解。

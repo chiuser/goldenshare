@@ -82,6 +82,9 @@ export function buildEmptyIndexDetailViewModel(pageInit: IndexDetailPageInitResp
 
 function supportsPeriod(pageInit: IndexDetailPageInitResponseDto, period: IndexPeriodKey): boolean {
   if (period === "day") return true;
+  if (period === "timeShare") {
+    return pageInit.capabilities.supportsTimeShare && pageInit.chartDefaults.availablePeriods.includes("timeShare");
+  }
   if (period === "week" || period === "month") {
     return pageInit.capabilities.supportsWeeklyMonthly && pageInit.chartDefaults.availablePeriods.includes(period);
   }

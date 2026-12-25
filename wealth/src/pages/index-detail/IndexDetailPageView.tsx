@@ -9,6 +9,7 @@ import {
 } from "../../app/routes/routerState";
 import { IndexChartWorkspace, IndexPeriodChartWorkspace } from "../../features/index-detail/chart/IndexChartWorkspace";
 import { SingleCandlePriceTargetDialog } from "../../features/single-candle-price-target/SingleCandlePriceTargetDialog";
+import { IndexTimeShareChartWorkspace } from "../../features/index-detail/chart/IndexTimeShareChartWorkspace";
 import { IndexMinuteChartWorkspace } from "../../features/index-detail/chart/IndexMinuteChartWorkspace";
 import { useIndexDetailController } from "../../features/index-detail/controller/useIndexDetailController";
 import { useIndexMinuteSeries } from "../../features/index-detail/controller/useIndexMinuteSeries";
@@ -149,7 +150,7 @@ export function IndexDetailPageView({
 
   useEffect(() => {
     setActivePeriod("day");
-  }, [normalizedTsCode]);
+  }, [normalizedTsCode, tradeDate, loadPageInit]);
 
   useEffect(() => {
     if (viewModel && !viewModel.periods.some((period) => period.key === activePeriod && period.supported)) {
@@ -272,7 +273,11 @@ export function IndexDetailPageView({
           />
         ) : (
           <div className="index-detail-chart-region">
-          {chartPeriod === "day" ? (
+          {chartPeriod === "timeShare" ? (
+            viewModel.identity.tsCode === normalizedTsCode && tradeDate === undefined &&
+            <IndexTimeShareChartWorkspace key={normalizedTsCode} tsCode={normalizedTsCode}
+              name={viewModel.identity.name} requests={requests} />
+          ) : chartPeriod === "day" ? (
             <IndexChartWorkspace
               recognitionEnabled={recognitionEnabled}
               SignalLayer={SignalLayer}

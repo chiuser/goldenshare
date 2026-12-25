@@ -83,12 +83,14 @@ function waitForRefresh(refresh: PendingRefresh, signal: AbortSignal | null | un
 }
 
 export async function wealthFetch(input: RequestInfo | URL, init: RequestInit = {},
-  { replayAfterRefresh = true }: { replayAfterRefresh?: boolean } = {}): Promise<Response> {
+  { replayAfterRefresh = true, checkDeadline }: { replayAfterRefresh?: boolean; checkDeadline?: () => void } = {}): Promise<Response> {
   const epoch = getAuthEpoch();
   const originalSession = readAuthSession();
+  checkDeadline?.();
   const firstResponse = await fetchWithToken(input, init, originalSession?.accessToken);
   if (firstResponse.status !== 401) return firstResponse;
   if (init.signal?.aborted || getAuthEpoch() !== epoch) return firstResponse;
+  checkDeadline?.();
 
   const currentSession = readAuthSession();
   // A late 401 from the same login can already have fresh credentials to use.
@@ -105,6 +107,7 @@ export async function wealthFetch(input: RequestInfo | URL, init: RequestInit = 
   const replaySession = readAuthSession();
   if (!replaySession) return firstResponse;
 
+  checkDeadline?.();
   const secondResponse = await fetchWithToken(input, init, replaySession.accessToken);
   if (secondResponse.status === 401 && !init.signal?.aborted && getAuthEpoch() === epoch
       && sameCredentials(readAuthSession(), replaySession)) {
