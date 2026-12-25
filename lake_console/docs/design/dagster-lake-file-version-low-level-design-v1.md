@@ -54,3 +54,29 @@ curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary 
 curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-24"}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-24"}]}}}}' http://127.0.0.1:3000/graphql
 curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-25"}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
 ```
+
+## 7. 2026-12-26 正式验收记录（上海时间）
+
+### 7.1 切换与两份日报
+
+合入前和重载前，在途、排队、暂停均为 0。提交 d5b041999 后只重载 orchestrator 一次，代码位置更新至 00:22:55，状态 LOADED。前后 145 个任务相同，156 个传感器中 134 个运行、22 个停止，7 个定时计划均运行，逐名核对开关和目标无变化。未重启服务或手工评估传感器。ETF 份额规模随后自动检查返回窗口内已齐备。同花顺两项日更已过采集窗口，未借此认定下一次调度已通过。
+
+| 业务日 | 刷新前成功运行 | 本次成功运行 | 本次齐备 / 缺口 / 待确认 / 不适用 |
+| --- | --- | --- | --- |
+| 2026-12-24 | b1a61865-e0cb-4c56-a7c9-8bf83a6297e5 | d8d89808-30d8-493f-96b9-1007aad5bc7a | 163 / 0 / 0 / 17 |
+| 2026-12-25 | 9378d51f-42af-4b51-b0c2-6ed5133053a6 | c347a424-0222-4577-9be0-cf0e1124356a | 150 / 0 / 14 / 16 |
+
+两份正式输出均通过 validate_report。财势 DataAuditReader 按日期读取均返回 ready，运行编号相同，分别核对 180 个唯一资产的结果、输入版本和检查证据。24 日各行仅观察时间改变。25 日切换前 143 项齐备、21 项待确认，切换后仅下列 7 项的齐备判定或输入证据改变，均由待确认转为齐备，未产生对应业务数据的新发布。日报的“缺口”计数不包含因交付缺失而待确认的行。
+
+### 7.2 直接证据与范围
+
+- 50 份旧文件的 30 次生产运行均成功，原物化编号、绑定检查及 SHA-256 均相符。单次核对内容共 7,271,443 字节。24 日同花顺涨跌停榜单 Raw 和 Silver 均为 155 / 155，Silver 指向对应的 Raw 摘要。24 日两项同花顺任务共四个检查点均已发布。
+- 24 日通用指数分钟线 5 个 Raw、7 个 Silver 对应原独立审计的摘要逐份一致，单次合计 15,125,382 字节。按 cn_a_derived_minute_bars.py 的实际聚合来源，1、5、15、30、60、90、120 分钟 Gold 依次引用 1、1、5、5、30、30、60 分钟 Silver 的发布和摘要。初次验收脚本假定同频引用，已按生产合同更正并重验。两项字节数均为单轮样本大小，未计入重复验证，不是累计磁盘读量。
+- 25 日股票日线物化 9202125 对应的 6 项检查、原成功运行和提升回执一致。股票身份映射物化 9202403 的 3 项检查、回执及对股票生命周期 9201767、股票曾用名 9201844 的引用通过，6,184 / 6,184。股票分钟线 Silver 的 1、5、15、30、60 分钟分别对账 1,344,057、273,273、94,809、50,193、27,885 行，缺少、多出均为 0。财富市场成交额快照引用原日线及五个频率，恢复齐备。24 日股票收盘封板与连板天梯物化 9179618 的检查和物理摘要通过。
+
+### 7.3 25 日未完成项
+
+- 5 项已过期但没有交付。25 日同花顺板块日线行情、同花顺涨跌停榜单的传感器在核对 14 日历史文件时受设备号变化阻挡。两项均缺 Raw 和 Silver，股票收盘封板与连板天梯因缺当日同花顺榜单未运行。三个分区均已登记，三个作业未运行，五份文件和物化均缺失。重载与刷新没有生成这些文件。
+- 股票周线、股票月线各两层未找到截至 25 日的交付。25 日 23:59 保存的两次探测各要求 5,577 只，均返回其中 5,576 只且无重复。两者都缺 688815.SH，周线另有 1,260 只、月线另有 1,225 只的 end_date 早于当日。四份文件最后写入时间仍在 24 日。两次探测去重后的 23 只样本当日均有成交、无全日停牌，688815.SH 当日上市。此处只核对了已保存的探测结果和样本，没有重新请求源站。
+- 00:25 版日报中，ETF 份额规模的截止时间为 27 日 00:00，融资融券交易明细及汇总为 28 日 09:30。新闻快讯和新闻通讯已覆盖 25 日，分别要回看到 26 日 00:30 和 04:30。后续 00:30 自动任务中，两份 25 日文件检查均通过，新闻通讯另有 26 日文件不存在导致该次运行失败，应按分区区分。后续结果未倒填本次日报。
+- 独立的东方财富板块成分复查未通过。原运行 ad388093-196b-4e52-b68b-028c86ca68ab 在读取股票日线前因 quotes 版本比较失败。按相同的六次发布重建原复查标识 2527d28952821626098173620c8829add1f823cb2ecf854ced07419ee8ed94f6。五份输入的后四项属性均相同，但旧设备号与当前卷标识不同。使用当前 dc_member_review._verify_files 只读复现时，在第一项板块分类 index 已被拒绝。股票日线有提升回执，上一日连板天梯有物理摘要，板块分类和两日板块成分的本次发布与检查元数据未见物理摘要。不能仅凭四项属性相同放行。相同复查标识下已有终态失败运行，刷新仅反映原结果，不会重新取证。第 2 节所列成分复查未完整覆盖历史输入，这部分验收不通过。
