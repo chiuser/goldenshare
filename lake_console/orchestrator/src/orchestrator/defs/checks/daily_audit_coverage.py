@@ -9,6 +9,9 @@ import duckdb
 from sqlalchemy.exc import SQLAlchemyError
 
 from orchestrator.defs.duckdb_sql import read_parquet
+from orchestrator.defs.io.lake_file_version import (
+    stat_version as stat_version,  # noqa: PLC0414 - public check helper
+)
 
 logger = logging.getLogger(__name__)
 TARGET_VERSION_TAG = "audit/target_file_version"
@@ -49,13 +52,6 @@ def stock_minute_coverage(expected_codes, actual_by_code, freq):
         "actual_code_count": len(actual_by_code),
         "rule_version": "stock_minute_regular_coverage_v1",
     }
-
-
-def stat_version(path):
-    if not path.is_file():
-        return None
-    info = path.stat()
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
 def board_classification_file_version(path):

@@ -7,6 +7,7 @@ from operator import attrgetter
 from pathlib import Path
 
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.io.limit_list_d import fingerprint, safe_path, save_record
 from orchestrator.defs.io.ths_index import promote_snapshot
 from orchestrator.defs.io.ths_member_download import (
@@ -375,7 +376,9 @@ def publish(db, root, operation, day, list_info, *, raw_info, cancelled, log):
                 target=str(target), file_sha256=fingerprint(candidate), published=False
             )
             save_record(checkpoint, info)
-        if stat_version(listing) != info["list_version"]:
+        if not matches_file(
+            listing, info["list_version"], stat_version(listing), info["list_sha256"]
+        ):
             raise ValueError("同花顺板块成分发布前列表版本已变化")
         return promote_snapshot(
             checkpoint,

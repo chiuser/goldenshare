@@ -129,7 +129,7 @@ def publish_with_codes(env, *, codes=("BK0001.DC", "BK0002.DC", "BK0003.DC")):
     return run(env, sensors.RAW_JOB, day=DAY)
 
 
-def test_late_standard_requests_only_original_check(env):
+def test_late_standard_requests_only_original_check(env, remount_lake):
     ctx = context(env)
     raw = publish_with_codes(env)
     assert decision(sensors.evaluate_board_moneyflow_dc(ctx, NOW)) == "all_ready"
@@ -139,6 +139,7 @@ def test_late_standard_requests_only_original_check(env):
     confirm_standard(env, "2026-10-08")
     assert not sensors.evaluate_board_moneyflow_dc(ctx, NOW).run_requests
     standard_version = confirm_standard(env)
+    remount_lake(env.lake)
     before = list(env.source.calls)
     result = sensors.evaluate_board_moneyflow_dc(ctx, NOW)
     request, = result.run_requests

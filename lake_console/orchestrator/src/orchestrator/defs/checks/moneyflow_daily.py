@@ -4,6 +4,9 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
+import dagster as dg
+from sqlalchemy.exc import SQLAlchemyError
+
 from orchestrator.defs.checks.daily_audit_coverage import (
     is_requested_version,
     key_coverage,
@@ -12,8 +15,10 @@ from orchestrator.defs.checks.daily_audit_coverage import (
     version_string,
 )
 from orchestrator.defs.daily_data_audit.evidence import verified_stock_daily
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.paths import silver_stock_lifecycle_path
 from orchestrator.defs.run_contracts.moneyflow import (
+    MONEYFLOW_DC_READINESS_FILE_MAX_BYTES,
     MONEYFLOW_MAX_ROWS_PER_ROUND,
     MoneyflowContractError,
     market_moneyflow_day,
@@ -100,10 +105,10 @@ def audit_moneyflow_coverage(connection, instance, root, day, dataset, actual):
         expected = set(source.decode().splitlines())
         inputs[f"{dataset} 生效名单"] = sha256(source).hexdigest()
     elif dataset == "moneyflow_dc":
-        daily = verified_stock_daily(instance, root, day, consumer="raw_tushare_moneyflow_dc")
+        daily = verified_stock_daily(instance, root, day)
         if daily is None:
             return None
-        path, version = daily
+        path, version, published = daily
         expected = select_codes(
             connection,
             "SELECT ts_code FROM read_parquet(?, hive_partitioning=false) "
@@ -112,7 +117,7 @@ def audit_moneyflow_coverage(connection, instance, root, day, dataset, actual):
         )
         if stat_version(path) != version:
             return None
-        inputs["silver_stock_daily"] = version_string(version)
+        inputs["silver_stock_daily"] = version_string(published)
     else:
         path = silver_stock_lifecycle_path(root)
         version = stat_version(path)
@@ -141,12 +146,34 @@ def audit_moneyflow_coverage(connection, instance, root, day, dataset, actual):
     }
 
 
+def _requested_dc_publication(context, path, day, current):
+    if current is None or is_requested_version(context, current):
+        return current
+    if current[2] > MONEYFLOW_DC_READINESS_FILE_MAX_BYTES:
+        return None
+    try:
+        records = context.instance.fetch_materializations(
+            dg.AssetRecordsFilter(
+                asset_key=dg.AssetKey("raw_tushare_moneyflow_dc"), asset_partitions=[day]
+            ),
+            limit=1,
+        ).records
+    except SQLAlchemyError:
+        return None
+    if not records:
+        return None
+    metadata = records[0].asset_materialization.metadata
+    published = getattr(metadata.get("goldenshare/audit_file_version"), "value", None)
+    digest = getattr(metadata.get("goldenshare/file_sha256"), "value", None)
+    if is_requested_version(context, published) and matches_file(path, published, current, digest):
+        return published
+    return None
+
+
 def audit_covered_raw_moneyflow_file(connection, context, root, path, day, *, dataset):
     version = stat_version(path)
-    collect_codes = version is not None and (
-        dataset != "moneyflow_dc" or is_requested_version(context, version)
-    )
-    actual = set() if collect_codes else None
+    published = _requested_dc_publication(context, path, day, version) if dataset == "moneyflow_dc" else version
+    actual = set() if published is not None else None
     count = audit_daily_moneyflow_file(
         connection, path, day, dataset=dataset, observed_codes=actual
     )
@@ -155,7 +182,7 @@ def audit_covered_raw_moneyflow_file(connection, context, root, path, day, *, da
     coverage = audit_moneyflow_coverage(connection, context.instance, root, day, dataset, actual)
     if not coverage or stat_version(path) != version:
         return count, None
-    return count, {**coverage, "file_version": version}
+    return count, {**coverage, "file_version": published}
 
 
 def audit_daily_moneyflow_equality(

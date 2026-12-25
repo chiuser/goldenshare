@@ -51,3 +51,17 @@ def isolated_hierarchy_duckdb(monkeypatch, tmp_path):
         resources, "connect_configured_duckdb",
         lambda: connect_configured_duckdb(settings, temp_policy="existing_no_spill"),
     )
+
+
+@pytest.fixture
+def remount_lake(monkeypatch):
+    """Switch only the device identity of a test Lake, preserving its real files."""
+    from uuid import UUID
+
+    from orchestrator.defs.io import lake_file_version
+
+    def mount(root, number=1):
+        monkeypatch.setattr(lake_file_version, "VOLUME", root)
+        monkeypatch.setattr(lake_file_version, "_volume_uuid", lambda _: UUID(int=number))
+
+    return mount

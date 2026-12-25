@@ -25,6 +25,7 @@ from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
     connect_configured_duckdb,
 )
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.partitions import cn_a_moneyflow_ind_dc_trade_days
 from orchestrator.defs.paths import raw_moneyflow_path, silver_moneyflow_path
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
@@ -33,6 +34,7 @@ from orchestrator.defs.run_contracts.moneyflow import (
     MONEYFLOW_DUCKDB_MEMORY_LIMIT,
     MONEYFLOW_DUCKDB_THREADS,
     MONEYFLOW_IND_DC_RAW_CHECK,
+    MONEYFLOW_IND_DC_READINESS_FILE_MAX_BYTES,
     MONEYFLOW_IND_DC_SILVER_CHECK,
     MoneyflowContractError,
     assert_moneyflow_memory_budget,
@@ -48,7 +50,7 @@ BOARD_COVERAGE_META = "goldenshare/board_coverage"
 _BOARD_CATEGORIES = {"行业": "行业板块", "概念": "概念板块", "地域": "地域板块"}
 
 
-def _board_coverage_inputs(context, day, version):
+def _board_coverage_inputs(context, day, raw_path, version):
     if version is None or not is_requested_version(context, version):
         return None, None, None
     raw_run_id = context.run.tags.get(BOARD_RAW_RUN_TAG)
@@ -73,7 +75,10 @@ def _board_coverage_inputs(context, day, version):
             or not raw.event_log_entry.run_id
             or (raw_run_id and raw.event_log_entry.run_id != raw_run_id)
             or (published_version is None and not (raw_run_id and context.run.tags.get(TARGET_VERSION_TAG)))
-            or (published_version is not None and published_version.value != version)
+            or (published_version is not None and published_version.value != version and (
+                version[2] > MONEYFLOW_IND_DC_READINESS_FILE_MAX_BYTES
+                or not matches_file(raw_path, published_version.value, version, digest.value)
+            ))
         ):
             return None, None, None
         standard = read_dc_index_standard(context.instance, date.fromisoformat(day))
@@ -134,7 +139,7 @@ def _check(context, lake_root, *, silver: bool) -> dg.AssetCheckResult:
                     count = audit_standardization(connection, raw, target, day)
                 else:
                     version = stat_version(raw)
-                    raw_run_id, digest, standard = _board_coverage_inputs(context, day, version)
+                    raw_run_id, digest, standard = _board_coverage_inputs(context, day, raw, version)
                     observed_keys = set()
                     if standard is None:
                         count = audit_file(connection, raw, day)

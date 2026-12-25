@@ -18,6 +18,7 @@ from orchestrator.defs.duckdb_sql import (
     duckdb_string,
     read_parquet,
 )
+from orchestrator.defs.io.lake_file_version import persistent_version
 from orchestrator.defs.io.stk_mins_qfq_publication import StkMinsQfqPublication
 from orchestrator.defs.nineturn_formula import build_nineturn_formula_select_sql
 from orchestrator.defs.paths import (
@@ -786,7 +787,7 @@ def write_gold_stk_mins_qfq_nineturn_partition(
             output_row_count = diagnostics.checked_row_count
             publication.validated(
                 target_path, candidate, output_row_count,
-                expected_identity=candidate_identity,
+                expected_identity=persistent_version(candidate, candidate_identity),
             )
         else:
             if reused_row_count != source_plan.source_row_count:

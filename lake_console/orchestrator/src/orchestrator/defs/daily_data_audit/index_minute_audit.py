@@ -28,6 +28,7 @@ from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
     connect_configured_duckdb,
 )
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -196,10 +197,17 @@ def matching_index_minute_result(
     ):
         return None
     for key, version in files.items():
-        if (
-            key not in (asset_key, input_key)
-            or _file_version(_asset_path(root, key, day), cache) != version
-        ):
+        if key == asset_key:
+            digest = result["version"]["target_version"]
+        elif key == input_key:
+            inputs = [item for item in result["version"]["inputs"] if item["asset_key"] == key]
+            if len(inputs) != 1:
+                return None
+            digest = inputs[0]["target_version"]
+        else:
+            return None
+        path = _asset_path(root, key, day)
+        if not matches_file(path, version, _file_version(path, cache), digest, cache=cache):
             return None
     return stored
 
@@ -246,7 +254,10 @@ def index_minute_audit_requests(instance, day, observed_at, root):
             if not upstream or upstream["completeness"]["status"] != "complete":
                 continue
             source = _asset_path(root, input_key, day)
-            if receipt["inputs"].get("sources", {}).get(str(source)) != upstream["files"][input_key]:
+            if not matches_file(
+                source, receipt["inputs"].get("sources", {}).get(str(source)),
+                _file_version(source, identities), upstream["version"]["target_version"], cache=identities,
+            ):
                 continue
         digest = receipt["sha256"]
         config = IndexMinuteAuditConfig(
@@ -454,6 +465,7 @@ def _audit_partition(instance, config, day, observed_at):
         source_publication = (
             source_delivery.materialization if source_delivery else None
         )
+        identities = {}
         stored = matching_index_minute_result(
             instance,
             input_key,
@@ -461,15 +473,15 @@ def _audit_partition(instance, config, day, observed_at):
             source_publication,
             observed_at,
             root,
-            {},
+            identities,
         )
         if stored is None:
             return _pending(result, "upstream_pending", "等待本次实际输入的齐备核验")
         _, upstream = stored
-        input_identity = upstream["files"].get(input_key)
-        if (
-            receipt["inputs"]["sources"].get(str(source_path)) != input_identity
-            or input_identity is None
+        input_identity = _file_version(source_path, identities)
+        if input_key not in upstream["files"] or not matches_file(
+            source_path, receipt["inputs"]["sources"].get(str(source_path)),
+            input_identity, upstream["version"]["target_version"], cache=identities,
         ):
             return _pending(
                 result, "version_mismatch", "发布凭证的输入与已核验的上游版本不一致"

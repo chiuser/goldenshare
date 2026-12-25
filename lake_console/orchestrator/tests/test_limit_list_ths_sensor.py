@@ -166,7 +166,7 @@ def test_handover_and_first_two_open_days(lake, monkeypatch, tmp_path):
     ]
 
 
-def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
+def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path, remount_lake):
     defs = isolated_definitions(lake)
     dg.Definitions.validate_loadable(defs)
     assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
@@ -244,6 +244,7 @@ def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
         assert sorted(checks) == sorted(
             (f"{key}_partition_contract_check", DAY) for key in KEYS
         )
+        remount_lake(lake)
         assert len(calls) == 5 and "已交付" in str(evaluate().skip_reason)
         assert evaluate(monday).run_requests[0].partition_key == "2026-12-14"
         observed = max(datetime.now(contract.SHANGHAI), midnight) + timedelta(days=1)
@@ -286,7 +287,7 @@ def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
         assert len(calls) == 5
 
 
-def test_incremental_report_rechecks_both_versions(lake, tmp_path, monkeypatch):
+def test_incremental_report_rechecks_both_versions(lake, tmp_path, monkeypatch, remount_lake):
     defs = isolated_definitions(lake)
     calls = client(monkeypatch)
     monkeypatch.setattr(contract, "FIRST_DAY", DATE)
@@ -315,6 +316,8 @@ def test_incremental_report_rechecks_both_versions(lake, tmp_path, monkeypatch):
             .success
         )
         assert all(r["completeness"]["status"] == "complete" for r in report()["rows"])
+        remount_lake(lake)
+        assert all(r["completeness"]["status"] == "complete" for r in report(contract.RAW_ASSET)["rows"])
         raw_limit_list_ths_path(lake, DAY).touch()
         stale = report(contract.RAW_ASSET)
         assert {

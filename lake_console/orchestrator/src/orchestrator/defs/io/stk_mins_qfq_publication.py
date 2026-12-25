@@ -12,6 +12,7 @@ from tempfile import gettempdir
 from uuid import uuid4
 
 from orchestrator.defs.duckdb_sql import copy_query_to_parquet
+from orchestrator.defs.io.lake_file_version import version_from_stat
 from orchestrator.defs.paths import DEFAULT_LAKE_ROOT, DEFAULT_LAKE_STAGING_ROOT
 from orchestrator.utils.dg_log_helper import DgStdoutLogger
 
@@ -31,14 +32,7 @@ def _digest(path: Path, *, on_read: Callable[[int], None] | None = None) -> str:
 def _identity(path: Path) -> list[int] | None:
     if not path.exists():
         return None
-    value = path.stat()
-    return [
-        value.st_dev,
-        value.st_ino,
-        value.st_size,
-        value.st_mtime_ns,
-        value.st_ctime_ns,
-    ]
+    return version_from_stat(path, path.stat())
 
 
 def _no_symlinks(path: Path) -> None:

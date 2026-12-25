@@ -15,6 +15,7 @@ from orchestrator.defs.duckdb_sql import (
     duckdb_string,
     read_parquet,
 )
+from orchestrator.defs.io.lake_file_version import version_from_stat
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -52,14 +53,7 @@ def _identity(path: Path) -> list[int] | None:
     _check_path(path)
     if not path.exists():
         return None
-    value = path.stat()
-    return [
-        value.st_dev,
-        value.st_ino,
-        value.st_size,
-        value.st_mtime_ns,
-        value.st_ctime_ns,
-    ]
+    return version_from_stat(path, path.stat())
 
 
 def _digest(path: Path) -> str:

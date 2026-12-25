@@ -15,6 +15,7 @@ from orchestrator.defs.bootstrap.stk_mins_gap_recovery import (
     records,
 )
 from orchestrator.defs.bootstrap.stk_mins_gap_recovery_source import literal_list
+from orchestrator.defs.io.lake_file_version import volume_identity
 
 
 def file_key(freq, day):
@@ -24,7 +25,7 @@ def file_key(freq, day):
 def fingerprint(path):
     stat = Path(path).stat()
     return {
-        "device": stat.st_dev,
+        "device": volume_identity(path, stat),
         "inode": stat.st_ino,
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,

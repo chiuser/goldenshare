@@ -211,6 +211,26 @@ def _summary(instance, *changed):
     return {row["scope"]["asset_key"]: row for row in summary["rows"]}
 
 
+def test_reuse_across_remount_hashes_each_file_once(isolated, remount_lake, monkeypatch):
+    instance, root, publish = isolated
+    for asset in (RAW, SILVER):
+        publish(asset)
+        assert _run_audit(instance, root, asset)["completeness"]["status"] == "complete"
+    remount_lake(root)
+    reads = []
+    original = hashlib.file_digest
+
+    def count(stream, digest):
+        reads.append(stream.name)
+        return original(stream, digest)
+
+    monkeypatch.setattr(hashlib, "file_digest", count)
+    report = _summary(instance, RAW, SILVER)
+    assert all(report[k]["completeness"]["status"] == "complete" for k in (RAW, SILVER))
+    assert len(reads) == len(set(reads)) == 2
+    assert _run_audit(instance, root, SILVER)["read_volume"]["key_files"] == 0
+
+
 def test_native_one_minute_raw_silver_and_report(isolated, monkeypatch):
     instance, root, publish = isolated
     publish(RAW)

@@ -15,6 +15,7 @@ from orchestrator.defs.io.etf_share_size_raw import (
     validate_etf_share_size_receipt,
     verify_etf_share_size_file,
 )
+from orchestrator.defs.io.lake_file_version import legacy_candidate
 from orchestrator.defs.partitions import cn_a_etf_share_size_trade_days
 from orchestrator.defs.paths import raw_etf_share_size_path
 from orchestrator.defs.resources import DuckDBResource, LakeRootResource
@@ -80,13 +81,18 @@ def _coverage_reason(path, day, file, materialization, file_sha256, duckdb):
                 or file.row_count == source["window_row_count"]
             )
             and file.source_digest == source_digest
-            and stat_version(path) == metadata.get("goldenshare/audit_file_version")
+            and (current := stat_version(path)) is not None
+            and (
+                current == (published := metadata.get("goldenshare/audit_file_version"))
+                or legacy_candidate(published, current)
+            )
             and (
                 file_sha256
                 if file_sha256 is not None
                 else etf_share_size_file_sha256(path)
             )
             == metadata.get("goldenshare/file_sha256")
+            and stat_version(path) == current
         ):
             return None
     except (

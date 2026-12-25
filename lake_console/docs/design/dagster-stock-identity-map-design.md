@@ -461,3 +461,8 @@ namechange 更新
 只重建股票身份映射这一份快照。与同日股票日线、分钟线登记和财富市场成交额的顺序、开销及验收见[本次恢复详细设计](dagster-stock-daily-migration-low-level-design.html#daily-silver-publication-recovery)。完成该设计的批准、实现和隔离验收后，才执行正式重建。
 
 2026 年 12 月 4 日，北京时间 23:29:43 正式重建成功。运行 `6c6e28c6-ef02-457d-a0fe-5f41bae8c09b` 的物化记录为 8611229。正式文件 6,179 行、103,358 字节，三项原检查通过，实际文件摘要与 staging 检查点一致，满足该日分钟线所需的映射新鲜度。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+股票身份映射对股票生命周期与曾用名使用实际输入发布指针核对，不能把当前最新快照作为旧发布。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

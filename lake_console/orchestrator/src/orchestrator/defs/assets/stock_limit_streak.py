@@ -66,7 +66,7 @@ def gold_stock_limit_streak(
 
     with connect_configured_duckdb(temp_policy="existing_no_spill") as db:
         previous = io.previous_open_day(db, root, day)
-        publications, versions, _ = production_inputs(context.instance, day, previous)
+        publications, versions, _ = production_inputs(context.instance, root, day, previous)
         path, info = io.publish(
             db,
             root,

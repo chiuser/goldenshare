@@ -3,6 +3,7 @@
 import dagster as dg
 
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.paths import silver_ths_index_path
 from orchestrator.defs.run_contracts import ths_index
 
@@ -35,10 +36,11 @@ def checked_delivery(instance, day, checks):
         version = stat_version(path)
         if (
             not version
-            or getattr(metadata.get("goldenshare/audit_file_version"), "value", None)
-            != version
-            or getattr(metadata.get("goldenshare/as_of_trade_date"), "value", None)
-            != day
+            or getattr(metadata.get("goldenshare/as_of_trade_date"), "value", None) != day
+            or not matches_file(
+                path, getattr(metadata.get("goldenshare/audit_file_version"), "value", None),
+                version, getattr(metadata.get("goldenshare/file_sha256"), "value", None),
+            )
         ):
             return False
         observed = True

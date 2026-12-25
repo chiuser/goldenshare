@@ -37,6 +37,7 @@ from orchestrator.defs.duckdb_sql import (
     duckdb_string,
     read_parquet,
 )
+from orchestrator.defs.io.lake_file_version import persistent_version
 from orchestrator.defs.io.minute_partition_writer import MinutePartitionPublication
 from orchestrator.defs.io.stk_mins_qfq_publication import StkMinsQfqPublication
 from orchestrator.defs.partitions import (
@@ -2685,7 +2686,8 @@ def _write_daily_gold_qfq_partition(
             )
 
     return results, replace(
-        source_audit, source_file_version=input_identities[0], audit_delivery_version=delivery_version
+        source_audit, source_file_version=persistent_version(source_path, input_identities[0]),
+        audit_delivery_version=delivery_version,
     )
 
 

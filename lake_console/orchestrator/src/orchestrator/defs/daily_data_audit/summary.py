@@ -17,6 +17,7 @@ from orchestrator.defs.daily_data_audit.board_summary import (
     apply_board_rows,
     apply_concept_mapping,
 )
+from orchestrator.defs.daily_data_audit.dependent_evidence import matches_pointer
 from orchestrator.defs.daily_data_audit.evidence import (
     SHANGHAI,
     DeliveryEvidence,
@@ -41,6 +42,7 @@ from orchestrator.defs.daily_data_audit.registry import (
 from orchestrator.defs.fund_daily_coverage import valid_fund_daily_groups
 from orchestrator.defs.fund_daily_minute_evidence import MINUTE_SOURCE, OPERATOR_SOURCE
 from orchestrator.defs.index_weight_contract import INDEX_WEIGHT_ASSET
+from orchestrator.defs.io.lake_file_version import legacy_candidate, matches_file
 from orchestrator.defs.run_contracts import cctv_news, limit_list_ths, major_news, news
 from orchestrator.defs.run_contracts import dc_board_strength as strength
 from orchestrator.defs.run_contracts.cn_a_derived_minute_bars import (
@@ -432,11 +434,30 @@ def _news_completeness(target, day, details, checks, digest):
     )
 
 
-def _stock_snapshot_input_matches(asset, input_version, rows):
+def _legacy_input(asset, published, observed, evidence, source):
+    # Compare the two historical observations. A current snapshot may already
+    # belong to another day. Only a pointer to this publication is admissible.
+    if not source or not matches_pointer(evidence, asset, source):
+        return False
+    try:
+        return legacy_candidate(json.loads(published), json.loads(observed))
+    except (TypeError, ValueError):
+        return False
+
+
+def _stock_snapshot_input_matches(asset, input_version, rows, evidence, coverage):
     if asset == "股票身份映射规则":
         return True
     source = rows.get(asset)
-    if not source or source["version"]["target_version"] != input_version:
+    if not source:
+        return False
+    published = source["version"]["target_version"]
+    if published != input_version and not (
+        source["completeness"]["status"] == "complete"
+        and source["version"]["rule_version"] == "stock_snapshot_projection_v1"
+        and coverage.get("missing_count") == coverage.get("extra_count") == 0
+        and _legacy_input(asset, published, input_version, evidence, source)
+    ):
         return False
     if asset == "raw_tushare_namechange":
         passed = {
@@ -1222,7 +1243,7 @@ def _row(target, day, observed_at, evidence, built, previous_stock_basic, stock_
             status == "complete"
             and version["rule_version"] == "stock_snapshot_projection_v1"
             and any(
-                not _stock_snapshot_input_matches(asset, input_version, built)
+                not _stock_snapshot_input_matches(asset, input_version, built, evidence, production_coverage)
                 for asset, input_version in production_coverage["inputs"].items()
             )
         ):
@@ -1525,7 +1546,13 @@ def _stock_minute_silver(row, evidence, bundles, rows, raw_keys):
     if not (
         stock_daily_checks_passed(bundles)
         and (daily_version := _minute_file_version(materialization_fields(daily)))
-        and daily_version == inputs.get(STOCK_DAILY_SILVER)
+        and (
+            daily_version == inputs.get(STOCK_DAILY_SILVER)
+            or _legacy_input(
+                STOCK_DAILY_SILVER, daily_version, inputs.get(STOCK_DAILY_SILVER),
+                evidence, rows.get(STOCK_DAILY_SILVER),
+            )
+        )
         and any(
             item["asset_key"] == STOCK_DAILY_SILVER
             and item["target_version"] == inputs[STOCK_DAILY_SILVER]
@@ -1534,7 +1561,12 @@ def _stock_minute_silver(row, evidence, bundles, rows, raw_keys):
         and all(
             raw in rows
             and rows[raw]["completeness"]["status"] == "complete"
-            and rows[raw]["version"]["target_version"] == inputs.get(raw)
+            and (
+                rows[raw]["version"]["target_version"] == inputs.get(raw)
+                or _legacy_input(
+                    raw, rows[raw]["version"]["target_version"], inputs.get(raw), evidence, rows[raw]
+                )
+            )
             for raw in raw_keys
         )
     ):
@@ -1733,7 +1765,9 @@ def _limit_list_ths_versions(rows, evidence, recalculated):
             current = stat_version(Path(details["target"]))
         except OSError:
             current = None
-        if not current or current != details["audit_file_version"]:
+        if not matches_file(
+            details["target"], details["audit_file_version"], current, details.get("file_sha256")
+        ):
             result.update(status="pending", reason=_reason(
                 "manual_review", "同花顺涨跌停榜单文件不可用或与通过检查时的版本不同"
             ))

@@ -138,12 +138,12 @@ def stock_silver_directory(staging, asset, target, operation_id):
     return namespace / f"run_id={operation_key}"
 
 
-def stock_daily_receipt_matches(root, target, operation_id, published) -> bool:
+def stock_receipt_matches(root, asset, target, operation_id, published) -> bool:
     """Verify the published bytes against this run's receipt after a remount."""
     if Path(root) != Path(DEFAULT_LAKE_ROOT):
         return False
     directory = stock_silver_directory(
-        Path(DEFAULT_LAKE_STAGING_ROOT), "silver_stock_daily", target, operation_id
+        Path(DEFAULT_LAKE_STAGING_ROOT), asset, target, operation_id
     )
     receipt_path = directory / "receipt.json"
     try:
@@ -153,6 +153,7 @@ def stock_daily_receipt_matches(root, target, operation_id, published) -> bool:
         if not isinstance(receipt, dict):
             return False
         candidate = receipt.get("candidate_identity")
+        device = target.stat().st_dev
         # Atomic promotion can change ctime. The published version, not the
         # staged candidate, supplies the ctime checked by the caller.
         return (
@@ -161,6 +162,7 @@ def stock_daily_receipt_matches(root, target, operation_id, published) -> bool:
             and isinstance(candidate, list)
             and candidate[:4] == published[:4]
             and receipt.get("sha256") == _digest(target)
+            and target.stat().st_dev == device
         )
     except (OSError, ValueError):
         return False

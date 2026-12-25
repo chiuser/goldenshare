@@ -606,3 +606,8 @@ pending=0，周/月last_refresh与factor_through均30日，completed_through周2
 保持四条当期更新 sensor 开启，退市清理和其他已停的股票复权因子下游不动。不改代码、数据合同、Prod 或自动复查逻辑。原历史修复只检查相邻交易日，未来对更早历史的单独修订仍需按实际差异另行处理。跨日未解决问题跟踪和恢复继续暂缓。
 
 **执行结果。** 123 只股票周线、月线共 95,838 条 Raw 目标记录与本次源一致，其中 91,621 条复权价格变化。两层共 2,918 份文件、8,756 项检查通过。历史修复 sensor 已恢复，首轮未重提旧任务。下一次真实日更及非空自动修复需在实际发生后另验，见[共享 LLD §13.28.9](dagster-stock-weekly-alternate-source-raw-backfill-low-level-design-v1.md#stock-period-reprice-results-20261213)。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+股票周月线跨进程清单以卷标识和文件属性确认原输入，原子提升前仍核对当前物理设备。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

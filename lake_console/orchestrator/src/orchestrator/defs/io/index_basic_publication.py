@@ -90,7 +90,7 @@ class IndexBasicPublication:
                 )
             safe_path(target.parent).mkdir(parents=True, exist_ok=True)
             identity = file_version(path)
-            if identity[0] != target.parent.stat().st_dev:
+            if path.stat().st_dev != target.parent.stat().st_dev:
                 raise ValueError(
                     f"Index basic {layer} candidate is on another filesystem"
                 )

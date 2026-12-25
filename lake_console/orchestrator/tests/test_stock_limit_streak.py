@@ -239,15 +239,19 @@ def definitions(root):
     )
 
 
-def publish_events(instance, key, day, passed=True):
+def publish_events(instance, key, day, passed=True, path=None):
     # Substitute upstream jobs only. Real Dagster materializations and checks, including
     # the historical stock_daily check without its own partition (LLD §5.4).
     item = target(key, day)
+    fields = {"as_of_trade_date": day}
+    if path:
+        fields["goldenshare/audit_file_version"] = io.stat_version(path)
+        fields["goldenshare/file_sha256"] = io.fingerprint(path)
     return _materialize(
         instance,
         key=key,
         partition=item.partition,
-        published={"as_of_trade_date": day},
+        published=fields,
         checks=[(name, passed) for name in item.check_names],
         legacy_checks=key == "silver_stock_daily",
     )
@@ -332,7 +336,7 @@ def test_december_handover_and_first_two_open_days(lake, tmp_path, monkeypatch):
             ).fetchall() == [(count, count, count)]
 
 
-def test_real_job_and_check_binding(lake, tmp_path, monkeypatch):
+def test_real_job_and_check_binding(lake, tmp_path, monkeypatch, remount_lake):
     from dagster._core.test_utils import freeze_time
 
     root, _ = lake
@@ -376,10 +380,13 @@ def test_real_job_and_check_binding(lake, tmp_path, monkeypatch):
         instance.add_dynamic_partitions(cn_a_stock_trade_days.name, [PREV, DAY])
         assert PREV in str(evaluate().skip_reason)
         with freeze_time(at - timedelta(minutes=10)):
-            publish_events(instance, c.ASSET, PREV)
+            paths_by_key = io.input_paths(root, DAY, PREV)
+            publish_events(instance, c.ASSET, PREV, path=paths_by_key[c.ASSET])
             assert "silver_stock_daily" in str(evaluate().skip_reason)
             for key in c.INPUTS:
-                publish_events(instance, key, DAY)
+                source = paths_by_key[key] if key == "silver_limit_list_ths" else None
+                publish_events(instance, key, DAY, path=source)
+        remount_lake(root)
         tick = evaluate()
         assert [r.partition_key for r in tick.run_requests] == [DAY], tick.skip_reason
         assert tick.run_requests[0].run_key == f"{c.ASSET}:{DAY}"

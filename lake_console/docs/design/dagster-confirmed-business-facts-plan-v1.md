@@ -189,3 +189,8 @@ ETF 日线覆盖检查增加 `fund_full_day_suspension`。只登记公告确认�
 [本次清单](dagster-etf-daily-data-onboarding-plan-v1.md#fund-dec-remaining)中一条有公告依据，按全日停牌处理。仅另外 10 条使用管理员决定，标明盘后未核实。日常取证不接受该来源。
 
 登记已完成。新增 1 条全日停牌和 10 条管理员决定，未扩展到清单外日期及基金。[核对记录](dagster-confirmed-business-facts-low-level-design-v1.md#fund-dec-remaining)
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+基金和 ETF 零成交取证复用原报告时核对卷和文件属性，保留发布、成交事实修订和来源检查。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

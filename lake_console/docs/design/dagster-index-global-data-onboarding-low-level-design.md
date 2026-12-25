@@ -1235,3 +1235,8 @@ git diff --check
 具体操作身份、冻结输入、候选完整校验、同设备原子提升、中断恢复、调用方/测试、单日原配置、Silver条件承接、暂停/恢复五个writer sensor、正常及继续/最后验收预算，统一以[专项方案与LLD](dagster-index-global-recovery-20261026-plan-and-low-level-design.md)§4—10为本次已批准设计，不在此复制第二套细节。
 
 现有Bootstrap调用还含正式Lake内工作目录问题，本轮不执行且不恢复该能力，不得宣称路径helper修正已完成整个Bootstrap迁移。本文历史命令示例也不替代当前AGENTS规定的既有项目`.venv`、隔离资源及禁止自动安装要求。本轮未变更代码、配置、数据、event或sensor状态。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+全球指数日线的原文件、候选与已发布文件恢复时保留原检查点约束。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

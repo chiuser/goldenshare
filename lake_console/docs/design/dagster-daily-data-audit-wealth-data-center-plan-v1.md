@@ -451,3 +451,8 @@ LLD 只补核仍会影响上线的未知：文件行组投影是否复用、日�
 [三日补充处理](dagster-etf-daily-data-onboarding-plan-v1.md#fund-dec-remaining)后，两层分别展示分钟线判定数量与按管理员决定处理数量，说明后者未核实盘后成交。159895.SZ 列为全日停牌。保留当时待核实的旧版本。
 
 三份日报及六份详情已核对，缺口及待核实均为 0。[验收依据](dagster-daily-data-audit-low-level-design-v1.md#fund-dec-remaining)
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+重算时，通用指数分钟线核对独立审计中的目标和输入摘要，同花顺涨跌停榜单核对两层摘要及其输入。股票快照、分钟线须核对实际消费的上游发布。禁止用当前快照取代历史输入。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

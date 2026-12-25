@@ -19,6 +19,7 @@ from orchestrator.defs.duckdb_connection import (
     DuckDBConnectionSettings,
     connect_configured_duckdb,
 )
+from orchestrator.defs.io.lake_file_version import version_from_stat
 from orchestrator.defs.run_contracts.stock_period import (
     DEFAULT_POLICY,
     FIELDS,
@@ -226,7 +227,7 @@ def file_version(path):
     st = safe_path(path).stat()
     if not stat.S_ISREG(st.st_mode):
         raise ValueError("period_regular_file_required")
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+    return version_from_stat(path, st)
 
 
 def file_digest(path):

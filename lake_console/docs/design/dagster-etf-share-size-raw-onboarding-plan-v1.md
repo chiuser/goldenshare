@@ -126,3 +126,8 @@ Parquet 只含八个业务字段，运行来源、取数时间、页账和摘要
 2025 年完整年度试运行通过。一项年度作业交付 243 份日文件、294,149 行和 486 项通过检查，独立对账无缺失或差异。实测计时环节合计 92.68 秒。其他年份待管理员确认后按年推进。 [2025 完整年度试运行](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-year-2025-trial)
 
 管理员确认后，2020–2024 年及 2026 年截至 11 月 30 日分六次年度作业补齐。首轮正式覆盖 1,674 个交易日、1,479,996 行和 3,348 项通过检查，独立审计通过。 [剩余年度补录和独立终验](./dagster-etf-share-size-raw-low-level-design-v1.md#phase-3-remaining-years)
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+ETF 份额规模滚动窗口按日期和物化读取原摘要，保留两项检查和同一生产运行要求。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

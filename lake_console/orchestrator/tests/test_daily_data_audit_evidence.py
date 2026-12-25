@@ -1097,7 +1097,8 @@ def test_dc_coverage_after_device_change_requires_original_publication(tmp_path,
         proof = coverage()
         assert proof and proof["status"] == "complete"
         assert (proof["expected_count"], proof["actual_count"], proof["extra_count"]) == (1, 1, 0)
-        assert evidence.verified_stock_daily(instance, lake, PARTITION) is None
+        assert evidence.verified_stock_daily(instance, lake, PARTITION) == (path, current, version)
+        assert proof["inputs"]["silver_stock_daily"] == json.dumps(version, separators=(",", ":"))
         asset = "raw_tushare_moneyflow_dc"
         check = registry.LATE_STOCK_DAILY_COVERAGE_CHECKS[asset]
         _materialize(
@@ -1175,7 +1176,9 @@ def test_moneyflow_coverage_uses_the_check_for_the_published_file_version(tmp_pa
         assert row_for([5, 60, 7, 8, 9])["completeness"]["status"] == "pending"
 
 
-@pytest.mark.parametrize("raw_namechange_state", ["ready", "missing", "unchecked", "failed", "different_version"])
+@pytest.mark.parametrize("raw_namechange_state", [
+    "ready", "missing", "unchecked", "failed", "different_version", "remounted", "wrong_pointer"
+])
 def test_namechange_snapshot_reuses_update_only_raw(
     tmp_path, raw_namechange_state,
 ):
@@ -1193,7 +1196,7 @@ def test_namechange_snapshot_reuses_update_only_raw(
     with dg.DagsterInstance.local_temp(
         str(tmp_path), overrides={"telemetry": {"enabled": False}}
     ) as instance:
-        def publish(key, *, day=DAY, checks=None, version=None, inputs=None):
+        def publish(key, *, day=DAY, checks=None, version=None, inputs=None, tags=None):
             file_version = versions[key] if version is None else version
             coverage = {
                 "status": "complete",
@@ -1210,6 +1213,7 @@ def test_namechange_snapshot_reuses_update_only_raw(
                 instance,
                 key=key,
                 partition=None,
+                tags=tags,
                 checks=[(name, True) for name in targets[key].check_names] if checks is None else checks,
                 published={
                     "goldenshare/trade_date": day.isoformat(),
@@ -1238,8 +1242,17 @@ def test_namechange_snapshot_reuses_update_only_raw(
         publish(names, inputs={
             key: json.dumps(versions[key], separators=(",", ":")) for key in (raw_names, basic)
         })
-        publish(identity, inputs={
-            **{key: json.dumps(versions[key], separators=(",", ":")) for key in (names, lifecycle)},
+        pointers = {}
+        observed_inputs = {key: versions[key] for key in (names, lifecycle)}
+        if raw_namechange_state in ("remounted", "wrong_pointer"):
+            for key in (names, lifecycle):
+                record = instance.fetch_materializations(dg.AssetKey(key), limit=1).records[0]
+                pointers[f"dagster/input_event_pointer/{key}"] = str(record.storage_id)
+                observed_inputs[key] = [2, *versions[key][1:]]
+            if raw_namechange_state == "wrong_pointer":
+                pointers[f"dagster/input_event_pointer/{names}"] = pointers[f"dagster/input_event_pointer/{lifecycle}"]
+        publish(identity, tags=pointers, inputs={
+            **{key: json.dumps(value, separators=(",", ":")) for key, value in observed_inputs.items()},
             "股票身份映射规则": "stock_identity_mappings.cn_a.v1",
         })
         selected = tuple(targets[key] for key in assets)
@@ -1257,9 +1270,9 @@ def test_namechange_snapshot_reuses_update_only_raw(
     assert rows[raw_names]["completeness"]["status"] == "not_applicable"
     assert rows[basic]["completeness"]["status"] == "complete"
     assert rows[lifecycle]["completeness"]["status"] == "complete"
-    expected = "complete" if raw_namechange_state == "ready" else "pending"
+    expected = "complete" if raw_namechange_state in ("ready", "remounted", "wrong_pointer") else "pending"
     assert rows[names]["completeness"]["status"] == expected
-    assert rows[identity]["completeness"]["status"] == expected
+    assert rows[identity]["completeness"]["status"] == ("pending" if raw_namechange_state == "wrong_pointer" else expected)
 
 
 def test_stock_basic_tolerance_uses_previous_trading_day_not_previous_run(tmp_path, monkeypatch):
@@ -1366,7 +1379,8 @@ def test_daily_summary_keeps_raw_index_coverage_with_missing_scope_or_failed_che
             assert row["completeness"]["status"] == "pending"
 
 
-def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp_path):
+@pytest.mark.parametrize("remounted", [False, True])
+def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp_path, remounted):
     targets = _targets()
     daily = "silver_stock_daily"
     raw_one, raw_five = "raw_stk_mins_1m", "raw_stk_mins_5m"
@@ -1386,6 +1400,9 @@ def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp
             published={"goldenshare/audit_file_version": versions[daily]},
             checks=[(name, True) for name in SILVER_STOCK_DAILY_CHECKS],
         )
+        daily_record = instance.fetch_materializations(dg.AssetKey(daily), limit=1).records[0]
+        pointer = {f"dagster/input_event_pointer/{daily}": str(daily_record.storage_id)}
+        observed_daily = "[2,2,1,4,5]" if remounted else "[1,2,1,4,5]"
         for key, roots in ((raw_one, 482), (raw_five, 98), (silver, 98)):
             comparison = {
                 "status": "complete",
@@ -1395,7 +1412,7 @@ def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp
                 "missing_count": 0,
                 "extra_count": 0,
                 "samples": [],
-                "inputs": {daily: "[1,2,1,4,5]"}
+                "inputs": {daily: observed_daily}
                 if key == silver
                 else {"本次股票分钟线取数名单": DIGEST},
                 "rule_version": "stock_minute_regular_coverage_v1",
@@ -1403,7 +1420,7 @@ def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp
             published = {"goldenshare/audit_file_version": versions[key]}
             if key == silver:
                 published["goldenshare/audit_input_versions"] = {
-                    daily: "[1,2,1,4,5]",
+                    daily: observed_daily,
                     raw_one: "[1,2,2,4,5]",
                     raw_five: "[1,2,3,4,5]",
                 }
@@ -1412,6 +1429,7 @@ def test_minute_qfq_follows_actual_silver_input_without_reading_annual_files(tmp
                 digest=None,
                 key=key,
                 published=published,
+                tags=pointer if key == silver else None,
                 checks=[(name, True) for name in targets[key].check_names],
                 check_metadata={"goldenshare/audit_coverage": comparison},
             )

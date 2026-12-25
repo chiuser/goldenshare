@@ -26,6 +26,7 @@ from orchestrator.defs.duckdb_sql import (
     duckdb_string,
     read_parquet,
 )
+from orchestrator.defs.io.lake_file_version import persistent_version
 from orchestrator.defs.io.stk_mins_qfq_publication import StkMinsQfqPublication
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_TS_CODE,
@@ -1578,7 +1579,7 @@ def write_gold_stk_mins_qfq_macd_kdj_asset_partition(
     if expected_rows != indicator_rows:
         indicator_coverage["status"] = "gap"
     input_version = minute_file_batch_version(
-        (path, source_file_identities[path])
+        (path, persistent_version(path, source_file_identities[path]))
         for path in source_paths
         if path.parent.name == f"year={partition_key[:4]}"
         and path.parents[1].name.removeprefix("ts_code=") in input_day_counts
@@ -1592,7 +1593,7 @@ def write_gold_stk_mins_qfq_macd_kdj_asset_partition(
     state_inputs = dict(inputs)
     if previous_state_path is not None:
         state_inputs["上一交易日的 MACD/KDJ 递推状态"] = version_string(
-            source_file_identities[previous_state_path]
+            persistent_version(previous_state_path, source_file_identities[previous_state_path])
         )
     state_coverage.update(inputs=state_inputs, rule_version="macd_kdj_state_coverage_v1")
     return GoldStkMinsQfqMacdKdjPartitionWriteResult(

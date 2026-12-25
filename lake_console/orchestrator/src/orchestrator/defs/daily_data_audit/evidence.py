@@ -35,7 +35,8 @@ from orchestrator.defs.daily_data_audit.registry import (
     AuditTarget,
     targets_for_day,
 )
-from orchestrator.defs.io.stock_silver_publication import stock_daily_receipt_matches
+from orchestrator.defs.io.lake_file_version import legacy_candidate
+from orchestrator.defs.io.stock_silver_publication import stock_receipt_matches
 from orchestrator.defs.paths import silver_stock_daily_path
 from orchestrator.defs.run_contracts.stock_basic import (
     AFTERNOON,
@@ -538,7 +539,24 @@ def find_audit_changes(instance, targets, rows, day, observed_at, *, partitions_
         }
 
 
-def verified_stock_daily(instance, root, day, *, consumer=None):
+def verified_stock_version(instance, root, asset, record, path, published, current):
+    if not legacy_candidate(published, current):
+        return False
+    try:
+        producer = instance.get_run_by_id(record.run_id)
+    except SQLAlchemyError:
+        logger.warning("暂无法核实 %s 生产运行", asset, exc_info=True)
+        return False
+    return bool(
+        producer and producer.status == dg.DagsterRunStatus.SUCCESS
+        and stock_receipt_matches(
+            root, asset, path, producer.root_run_id or producer.run_id, published
+        )
+        and stat_version(path) == current
+    )
+
+
+def verified_stock_daily(instance, root, day):
     """Return the published daily quote file only when its own Checks passed."""
     path = silver_stock_daily_path(root, day)
     version = stat_version(path)
@@ -559,21 +577,11 @@ def verified_stock_daily(instance, root, day, *, consumer=None):
     ):
         return None
     published = metadata(bundle.materialization.asset_materialization).get("audit_file_version")
-    if published == version:
-        return path, version
-    if consumer != "raw_tushare_moneyflow_dc" or not isinstance(published, list) or published[1:] != version[1:]:
-        return None
-    try:
-        producer = instance.get_run_by_id(bundle.materialization.run_id)
-    except SQLAlchemyError:
-        logger.warning("暂无法核实 %s 股票日线生产运行", day, exc_info=True)
-        return None
-    if (
-        producer and producer.status == dg.DagsterRunStatus.SUCCESS
-        and stock_daily_receipt_matches(root, path, producer.root_run_id or producer.run_id, published)
-        and stat_version(path) == version
+    if published == version or verified_stock_version(
+        instance, root, STOCK_DAILY, bundle.materialization, path, published, version
     ):
-        return path, version
+        # Protect the read with the current observation, reference the original publication.
+        return path, version, published
     return None
 
 

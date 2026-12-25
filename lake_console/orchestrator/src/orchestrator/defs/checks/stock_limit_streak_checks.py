@@ -30,7 +30,7 @@ def gold_stock_limit_streak_partition_contract_check(
         with connect_configured_duckdb(temp_policy="existing_no_spill") as db:
             previous = io.previous_open_day(db, root, day)
             publications, versions, output = production_inputs(
-                context.instance, day, previous, include_output=True
+                context.instance, root, day, previous, include_output=True
             )
             files = io.input_paths(root, day, previous)
             if (

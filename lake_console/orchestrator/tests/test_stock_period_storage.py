@@ -80,8 +80,11 @@ def test_change_while_reading_affected_prices_is_rejected(tmp_path, monkeypatch)
 
 
 def test_directory_sync_failure_recovers_exact_rename_without_rewrite(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, remount_lake
 ):
+    from tests.test_lake_file_version import change_device
+
+    remount_lake(tmp_path)
     item = candidate(tmp_path)
     target = Path(item["target"])
     target.parent.mkdir(parents=True)
@@ -101,6 +104,7 @@ def test_directory_sync_failure_recovers_exact_rename_without_rewrite(
             raw.publish(item, checkpoint=tmp_path / "checkpoint.json", con=con)
         version = raw.file_version(target)
         assert not (tmp_path / "checkpoint.json").exists()
+        change_device(monkeypatch, tmp_path, target.stat().st_dev + 1)
         digests = []
         real_digest = raw.file_digest
         monkeypatch.setattr(

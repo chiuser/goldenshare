@@ -105,7 +105,7 @@ def _publication(row):
     )
 
 
-def _matches_pointer(bundle, key, row):
+def matches_pointer(bundle, key, row):
     upstream = _publication(row)
     if not upstream or not bundle or not bundle.materialization:
         return False
@@ -138,7 +138,7 @@ def _matches_source(key, source, row, evidence):
             and _board_check_version(evidence.get(key), key) == index_version
         )
     bundle = evidence.get(SILVER_ADJ if key == RAW_ADJ else key)
-    return _matches_pointer(bundle, source, row)
+    return matches_pointer(bundle, source, row)
 
 
 def _adj_factor_reconciliation(evidence, rows, day):
@@ -151,7 +151,7 @@ def _adj_factor_reconciliation(evidence, rows, day):
     raw = rows.get(RAW_ADJ)
     if (
         raw and silver.materialization and check.run_id == silver.materialization.run_id
-        and _matches_pointer(silver, RAW_ADJ, raw)
+        and matches_pointer(silver, RAW_ADJ, raw)
         and rules.get("silver_adj_factor_coverage_complete")
     ):
         return check

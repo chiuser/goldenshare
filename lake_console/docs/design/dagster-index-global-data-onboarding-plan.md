@@ -635,3 +635,8 @@ P8 失败恢复口径：事件写入不是事务性 lake 操作，若进程中�
 现代码两个global staging helper和两层writer把候选写在正式Lake的`raw|silver/index_global/_staging`，并删除失败候选。拟先修候选根、失败留存及单文件checkpoint，隔离验证后再批准执行单日job。原文涉及正式Lake内临时目录及失败清理的描述保留为历史实现，不能作为继续正式执行的依据。
 
 完整目标/禁止项、代码和调用方、配置与路径、维护顺序、失败/继续规则、性能预算和验收条件统一见[专项方案与LLD](dagster-index-global-recovery-20261026-plan-and-low-level-design.md)。不改变日期、阶段、字段、job、check、retry及run key语义。主动补数仅10月4日，沿用旧失败late_empty_attempt=2人工重执行一次，Silver按Raw结果承接。近期不人工批量重跑；Bootstrap违规工作目录不纳入本轮修复且禁止执行。管理员已批准实施，开发/验证/维护/执行结果仅按专项执行记录认定，不将批准当成完成。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+全球指数日线的原文件、候选与已发布文件恢复时保留原检查点约束。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

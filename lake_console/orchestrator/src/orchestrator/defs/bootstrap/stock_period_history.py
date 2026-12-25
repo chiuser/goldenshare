@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from orchestrator.defs.io.lake_file_version import volume_identity
 from orchestrator.defs.io.stock_period_raw import (
     _BUDGET,
     StorageBudget,
@@ -64,16 +65,21 @@ def roots(root, staging):
 
 def devices(root, staging):
     result = {}
+    current_devices = set()
     for label, path in (("root", root), ("staging", staging)):
         parent = safe_path(path)
         while not parent.exists():
             parent = parent.parent
-        result[label] = parent.stat().st_dev
+        info = parent.stat()
+        current_devices.add(info.st_dev)
+        result[label] = volume_identity(parent, info)
+    if len(current_devices) != 1:
+        raise ValueError("period_atomic_device_mismatch")
     if root == Path("/Volumes/datasource/data_lake"):
         if not os.path.ismount("/Volumes/datasource"):
             raise ValueError("period_formal_mount_missing")
         stat = Path("/Volumes/datasource").stat()
-        result["mount"] = [stat.st_dev, stat.st_ino]
+        result["mount"] = [volume_identity(Path("/Volumes/datasource"), stat), stat.st_ino]
     return result
 
 

@@ -323,3 +323,8 @@ ETF 复权因子的正式覆盖检查和日常 sensor 文件核验都已接入�
 按[日线 LLD](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining)限定范围及验收。159895.SZ 的 21 日沿用 fund_full_day_suspension。其余 10 条沿用 fund_daily_minute_zero 的逐日五频证据、同一编号和修订链，来源单列为 etf_mins_operator_decision。原因明确记录按管理员决定处理及盘后未核实，和原始分钟线判定、交易所收市证据分开。覆盖复核要求来源与日期、代码完全匹配。复用既有更正、撤销及冲突拒绝规则，无新表、无新增权限。
 
 正式登记后回读，159895.SZ 的 21 日全日停牌编号为 `7d2dfb4d-7560-44fc-ac5e-8e5e41600368`，第 1 版，只覆盖 21 日。另 10 条以 etf_mins_operator_decision 首次登记，理由明确保留盘后未核实。原有 137 条与预演比对相同。日常取证传感器重载后仍为 RUNNING。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+基金和 ETF 零成交取证复用原报告时核对卷和文件属性，保留发布、成交事实修订和来源检查。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

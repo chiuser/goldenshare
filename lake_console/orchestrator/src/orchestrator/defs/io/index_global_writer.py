@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
+from orchestrator.defs.io.lake_file_version import version_from_stat
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -42,14 +43,7 @@ def _identity(path: Path) -> list[int] | None:
         return None
     if not path.is_file():
         raise ValueError("Index global publication requires regular files")
-    value = path.stat()
-    return [
-        value.st_dev,
-        value.st_ino,
-        value.st_size,
-        value.st_mtime_ns,
-        value.st_ctime_ns,
-    ]
+    return version_from_stat(path, path.stat())
 
 
 def _digest(path: Path) -> str:

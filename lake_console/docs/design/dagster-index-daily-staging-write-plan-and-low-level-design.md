@@ -380,3 +380,8 @@ curl --fail-with-body --silent --show-error --max-time 25 http://127.0.0.1:3000/
 生产发布由原 sensor 自动接续。12 项检查均关联表中的对应物化。四份 Lake 文件读回 820、820、11、11 个代码，各代码一行且只有目标日。生产表 `core_serving.index_nineturn_daily` 独立读回 11 码、11 行，缺码和额外代码均为 0。九转实际消费 21 份来源文件，前 19 份主要指数日线共 49,912 字节，当日主要指数日线 2,628 字节，前日承接文件 1,276 字节，合计 53,816 字节为来源文件的压缩大小。
 
 首次 Silver 运行 `7265a192-f93f-4f43-88c1-3c5a446bb2ec` 在加载作业时缺少 ETF 合同常量 `FUND_DAILY_COVERAGE_VERIFICATION`，尚未执行数据处理或写文件。确认相同导入恢复、Raw 的 820 行仍齐备且队列中没有同日活跃 Silver 作业后，仅接续 Silver。当日上下游七项原作业于 00:39 完成验收。逐项记录位于 `/private/tmp/dg_index_daily_completion_20261210.JlVo5f/index_daily_2026-12-10_acceptance.json`。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+指数日线检查点中的来源与原目标按卷和文件版本保存，提升仍要求现场同盘。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

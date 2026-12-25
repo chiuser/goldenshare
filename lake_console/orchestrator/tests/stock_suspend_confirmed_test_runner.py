@@ -73,6 +73,7 @@ RESOURCE_SOURCE_FILES = (
     "seeds/__init__.py", "seeds/market/__init__.py", "seeds/market/major_indices.py",
 )
 ADAPTER_SOURCE_FILES = (
+    "defs/io/__init__.py", "defs/io/lake_file_version.py",
     "defs/stock_suspend_confirmed_contract.py", "defs/assets/__init__.py",
     "defs/assets/stock_suspend_confirmed.py", "defs/checks/__init__.py",
     "defs/checks/stock_suspend_confirmed_checks.py", "defs/run_contracts/asset_column_schemas.py",
@@ -265,11 +266,13 @@ REGRESSION_SUITES = {
 }
 
 
-# Exact transitive Python imports of resources and the bootstrap event adapter.
+# Exact transitive Python imports of resources, shared across the protected suites.
 # No dataset, credentials, executable or network access is granted here.
-BOOTSTRAP_IMPORTS = (
+RESOURCE_IMPORTS = (
     "defs/confirmed_business_facts.py",
-    "defs/run_contracts/adj_factor.py",
+    "defs/fund_daily_minute_evidence.py",
+    "defs/run_contracts/limit_list_ths.py",
+    "tushare_download/contracts/limit_list_ths.py",
     "defs/run_contracts/limit_list_d.py",
     "defs/run_contracts/ths_index.py",
     "defs/run_contracts/ths_daily.py",
@@ -327,14 +330,14 @@ def source_files_for_scope(scope: str) -> tuple[str, ...]:
         # Governance discovers all definitions; source reads need no per-file registry.
         return ()
     additions = {"isolation": (), "adapter": ADAPTER_SOURCE_FILES,
-                 "regression": tuple(dict.fromkeys(BOOTSTRAP_IMPORTS + MERGE_SOURCE_FILES + ADAPTER_SOURCE_FILES + WRITER_SOURCE_FILES + INTEGRATION_SOURCE_FILES + (
+                 "regression": tuple(dict.fromkeys(("defs/run_contracts/adj_factor.py",) + MERGE_SOURCE_FILES + ADAPTER_SOURCE_FILES + WRITER_SOURCE_FILES + INTEGRATION_SOURCE_FILES + (
                      "defs/bootstrap/__init__.py", "defs/bootstrap/stock_suspend_confirmed.py",
                      "defs/bootstrap/stock_suspend_confirmed_cli.py",
                      "defs/bootstrap/stock_suspend_confirmed_events.py",
                  )))}
     if scope not in additions:
         raise ValueError("invalid_scope")
-    return RESOURCE_SOURCE_FILES + additions[scope]
+    return RESOURCE_SOURCE_FILES + RESOURCE_IMPORTS + additions[scope]
 
 
 def digest(path: Path) -> str:

@@ -500,3 +500,12 @@ CLI 精确参数、默认只读行为和退出码在 LLD §8 固定，五个命�
 2026-09-07 19:39 I08：先按指令提交I07五文件为`8bf5a54b`，未推送。I08三例一次通过，受限子进程0.868秒；原46例及I07十五项回归也通过。只读正例无写入，两个真实健康helper反例各记录2次mkdir调用、1次62字节canary写入、1次同内容读回和1次删除。首次场景确实新增两级健康目录；已有目录场景最终文件相同，却仍被准确识别为有写入副作用。共享函数未替换、正式源码与默认值未改，权限保持I07原样。I08现场84KiB，无数据库或实例；本轮15处精确根（含I06回归实例）按§18.11最终清理，不安装依赖、不操作正式资源或恢复sensor。结果、逐文件计划对账和阶段状态见[LLD §18.18](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-stock-suspend-confirmed-facts-low-level-design-v1.md#s1-isolation-i08-health-side-effects)。本轮只改runner、isolation测试及本文/LLD/索引，I08增量未提交。I组分项证据已齐，按原计划在此报告并等待独立review；通过后下一步才是合同分类、两个新checks取消探针及C/D小样本，不能跳到正式数据发布。
 
 2026-09-07 20:25实际adapter收口：按管理员“提交吧。继续推进”先提交I08为`79476407`，再完成合同inspection/加载分工、两个checks去探针/异常分类以及测试保护改造。最终34个合同用例＋25个检查集成用例通过，隔离回归46＋15＋3项通过；真实target、零探针、失败阻断和临时湖不变均有读回证据。期间修正启动器跟随pytest链接统计的错误，以及测试将下游SDK查询混入固定检查预算的错误，未通过记录保留，不扩权限/预算。详细改法、代码/测试对账、资源证据和44处临时清理清单见[LLD §18.19](/Users/congming/github/goldenshare/lake_console/docs/design/dagster-stock-suspend-confirmed-facts-low-level-design-v1.md#s1-confirmed-check-adapter-acceptance)。只增加精确源码读取，无正式操作、安装套件或服务启动；现行CLI/CSV及共享资源未改。本轮增量未提交，下一步纯SQL合并与金样本；完整S1和S2仍未完成。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+停牌固定事实和日表的恢复证据使用持久卷标识，保留原文件摘要和受控写入要求。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。
+
+停牌事实的文件身份读取新增了 io/lake_file_version.py 依赖，专用测试启动器的 adapter 与引用它的 regression 仅补读 defs/io/__init__.py 和 defs/io/lake_file_version.py 两份源码。保留 §18 的原隔离策略、单批资源预算、用例数和失败即停规则，禁止扩大到整个目录。独立目录复用现有环境的本地副本，只在副本将 editable 源码路径指向隔离源码，不同步、安装或升级依赖。正式进程、环境和数据均不变。以专用启动器各 adapter 批次通过作为本次合同隔离验证，未执行的其他阶段单列。
+
+首次带隔离策略执行在 resources.py 导入 confirmed_business_facts.py 时停止。用相同副本核对实际导入清单，资源模块还需 51 份既有源码，其中 48 份已逐份列入原 bootstrap 测试清单，其余为基金分钟线取证、同花顺涨跌停榜单的运行合同和下载合同。将这 51 份资源依赖列为共享的明确文件名，仅 bootstrap 使用的 adj_factor.py 留在原范围，拒绝目录通配符。新增两份文件版本源码仍只在 adapter 与 regression。用例、执行预算、系统级隔离自检、业务文件及网络禁用规则不变。验证以实际启动器为准。

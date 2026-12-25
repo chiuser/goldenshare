@@ -293,7 +293,7 @@ def test_scope_and_first_due_day(monkeypatch):
     )
 
 
-def test_job_and_audit(lake, monkeypatch, tmp_path):
+def test_job_and_audit(lake, monkeypatch, tmp_path, remount_lake):
     calls = scripted(monkeypatch, lambda *_: ROWS)
     defs = isolated_definitions(lake)
     dg.Definitions.validate_loadable(defs)
@@ -325,6 +325,7 @@ def test_job_and_audit(lake, monkeypatch, tmp_path):
         )
         assert job.execute_in_process(instance=instance, partition_key=DAY).success
         assert len(calls) == 1
+        remount_lake(lake)
         assert "已交付" in str(evaluate_ths_index(ctx, AT).skip_reason)
         with DuckDBResource().connect() as db:
             raw = db.read_parquet(

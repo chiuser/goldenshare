@@ -23,7 +23,7 @@ from orchestrator.defs.run_contracts.run_keys import build_asset_update_run_key
 
 
 def late_stock_daily_coverage_request(context, now, root, day, asset_key):
-    daily = verified_stock_daily(context.instance, root, day, consumer=asset_key)
+    daily = verified_stock_daily(context.instance, root, day)
     if not daily:
         return None
     target_day = date.fromisoformat(day)
@@ -50,9 +50,9 @@ def late_stock_daily_coverage_request(context, now, root, day, asset_key):
     original = delivery.checks.get(check_name)
     if not file_version or not original or not original.evaluation.passed:
         return None
-    daily_version = version_string(daily[1])
+    daily_version = version_string(daily[2])
     original_coverage = metadata(original.evaluation).get("audit_coverage") or {}
-    if original_coverage.get("inputs", {}).get("silver_stock_daily") == daily_version:
+    if original_coverage.get("inputs", {}).get("silver_stock_daily") in (daily_version, version_string(daily[1])):
         return None
     return dg.RunRequest(
         run_key=build_asset_update_run_key(

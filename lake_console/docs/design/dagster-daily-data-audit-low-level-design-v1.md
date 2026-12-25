@@ -1891,3 +1891,8 @@ summary.py 的通用行生成已为 ETF 日线 Silver 收录覆盖检查，基�
 按[补充设计](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining)执行和验收。fund_daily_coverage 仅传递已核实来源的引用，summary._fund_daily 依据引用分别显示数量和输入，盘后未核实的决定不得标成交易所确认。全日停牌继续使用 confirmed_business_fact_versions。两层只扣一次。接口和页面沿用已有原因及例外明细，不触发新查询。
 
 三份日报分别只更新目标两行，逐日其余 178 行完全一致。每份均为 163 项齐备、17 项不适用、缺口及待核实各 0。两层分别列出分钟线判定 55、41、41 只，以及管理员决定 1、4、5 只，明确盘后成交未核实。21 日按停牌引用 159895.SZ 一次。通过财势真实读取逻辑连接正式 DG，隔离进程仅替代登录依赖，三份列表就绪，六份指定版本详情的齐备性和版本逐项吻合，每份只引用一次该日覆盖检查。[运行编号](dagster-etf-daily-data-onboarding-low-level-design-v1.md#fund-dec-remaining-results)
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+重算时，通用指数分钟线核对独立审计中的目标和输入摘要，同花顺涨跌停榜单核对两层摘要及其输入。股票快照、分钟线须核对实际消费的上游发布。禁止用当前快照取代历史输入。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。

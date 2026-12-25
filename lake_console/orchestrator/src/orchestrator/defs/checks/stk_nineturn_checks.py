@@ -276,7 +276,7 @@ def raw_tushare_stk_nineturn_content_integrity_check(
             else ()
         )
         if not failed_rule_names and observed_daily_codes and version == stat_version(raw_path):
-            daily_path, daily_version = reference
+            daily_path, daily_version, published = reference
             expected = select_codes(
                 connection,
                 "SELECT ts_code FROM read_parquet(?, hive_partitioning=false) "
@@ -287,7 +287,7 @@ def raw_tushare_stk_nineturn_content_integrity_check(
                 coverage = {
                     **key_coverage(expected, observed_daily_codes[partition_key], record_extras=False),
                     "file_version": version,
-                    "inputs": {"silver_stock_daily": version_string(daily_version)},
+                    "inputs": {"silver_stock_daily": version_string(published)},
                     "rule_version": "stock_daily_nineturn_coverage_v1",
                 }
 

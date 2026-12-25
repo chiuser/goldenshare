@@ -3519,3 +3519,14 @@ D03–D09继续使用§18.32原精确目标与hash，本轮复核全部一致；
 最终只读复核：本LLD登记的367个精确`/private/tmp`根（原336＋上轮7＋本轮24）全部不存在；一级名称核对无本专项未登记残留，早期pytest-196也不存在。正式operation只剩`plan.json`、`comparison.json`、`file-checkpoint.json`、`events-checkpoint.json`及空`candidate/`。这4份仍被现行发布工具读取的记录不是测试实例，不能随临时报告删除。
 
 最终验证：两个改动Python默认Ruff、全src/tests的E9/F63/F7/F82基线、文档完整性三项及git diff --check通过；CodeGraph sync/status最新。验收源码SHA256：runner=`5222a28c4c336cf62ea1d36811dbab6e75740fbcaed9e4f2d07502178df52204`，isolation测试=`94a62bb8e1f40c5c6f240a8d6174804d4e472c53894ac640f2fa51a8c55b9d2d`。本轮共2份测试源码与11份原规则/文档修改；其它任务的Wealth修改未纳入，也没有新建分支/worktree或提交。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+停牌固定事实和日表的恢复证据使用持久卷标识，保留原文件摘要和受控写入要求。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。
+
+停牌事实的文件身份读取新增了 io/lake_file_version.py 依赖，专用测试启动器的 adapter 与引用它的 regression 仅补读 defs/io/__init__.py 和 defs/io/lake_file_version.py 两份源码。保留 §18 的原隔离策略、单批资源预算、用例数和失败即停规则，禁止扩大到整个目录。独立目录复用现有环境的本地副本，只在副本将 editable 源码路径指向隔离源码，不同步、安装或升级依赖。正式进程、环境和数据均不变。以专用启动器各 adapter 批次通过作为本次合同隔离验证，未执行的其他阶段单列。
+
+首次带隔离策略执行在 resources.py 导入 confirmed_business_facts.py 时停止。用相同副本核对实际导入清单，资源模块还需 51 份既有源码，其中 48 份已逐份列入原 bootstrap 测试清单，其余为基金分钟线取证、同花顺涨跌停榜单的运行合同和下载合同。将这 51 份资源依赖列为共享的明确文件名，仅 bootstrap 使用的 adj_factor.py 留在原范围，拒绝目录通配符。新增两份文件版本源码仍只在 adapter 与 regression。用例、执行预算、系统级隔离自检、业务文件及网络禁用规则不变。验证以实际启动器为准。
+
+本轮 adapter 的 C-encoding、C-schema-path、C08-C09、D-path-publication、D-validation、D-input-errors 分别通过 11、12、11、11、9、5 项，共 59 项。每批均通过系统隔离自检。只验收本轮合同和适配器的隔离行为，不重做既有历史迁移和正式验收。

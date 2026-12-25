@@ -19,6 +19,7 @@ from orchestrator.defs.duckdb_sql import (
     describe_parquet_query,
     read_parquet,
 )
+from orchestrator.defs.io.lake_file_version import volume_identity
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -77,7 +78,7 @@ def _file_identity(path: Path) -> dict[str, int] | None:
     if not S_ISREG(info.st_mode):
         raise ValueError(f"东方财富板块映射路径须为普通文件 {path}")
     return {
-        "device": info.st_dev,
+        "device": volume_identity(path, info),
         "inode": info.st_ino,
         "bytes": info.st_size,
         "mtime_ns": info.st_mtime_ns,

@@ -460,7 +460,7 @@ def test_first_morning_missing_deliveries_are_due_at_midnight(tmp_path):
 
 
 def test_same_day_dependency_delivery_and_daily_audit(
-    member_lake, monkeypatch, tmp_path
+    member_lake, monkeypatch, tmp_path, remount_lake
 ):
     calls, _ = client(monkeypatch, reply)
     defs = definitions(member_lake)
@@ -497,6 +497,7 @@ def test_same_day_dependency_delivery_and_daily_audit(
             .execute_in_process(instance=instance, partition_key=DAY)
             .success
         )
+        remount_lake(member_lake)
         assert evaluate_ths_member(ctx, AT).run_requests[0].partition_key == DAY
         before = make_summary(
             DATE, datetime.now(contract.SHANGHAI) - timedelta(seconds=1), targets(), {}

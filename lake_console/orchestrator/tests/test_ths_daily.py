@@ -392,7 +392,7 @@ def test_daily_handover_and_next_open_day(lake, monkeypatch, tmp_path):
     ]
 
 
-def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
+def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path, remount_lake):
     defs = isolated_definitions(lake)
     dg.Definitions.validate_loadable(defs)
     assert all(s.default_status == dg.DefaultSensorStatus.STOPPED for s in defs.sensors)
@@ -463,6 +463,7 @@ def test_job_sensor_audit_and_late_refresh(lake, monkeypatch, tmp_path):
         assert sorted(checks) == sorted(
             (f"{key}_partition_contract_check", DAY) for key in KEYS
         )
+        remount_lake(lake)
         assert len(calls) == 1 and "已交付" in str(evaluate().skip_reason)
         assert evaluate(monday).run_requests[0].partition_key == "2026-12-14"
         with DuckDBResource().connect() as db:

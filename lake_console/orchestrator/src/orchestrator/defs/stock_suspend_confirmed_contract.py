@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from orchestrator.defs.io.lake_file_version import volume_identity
 from orchestrator.defs.run_contracts.asset_column_schemas import (
     SILVER_STOCK_SUSPEND_CONFIRMED_SCHEMA,
 )
@@ -113,7 +114,7 @@ def suspend_file_identity(path: Path) -> FileIdentity:
     observed = path.stat()
     if not stat.S_ISREG(observed.st_mode):
         raise ConfirmedFactsError(f"不是普通文件: {path}", "invalid_path", 2)
-    return FileIdentity(str(path), observed.st_dev, observed.st_ino, observed.st_size, observed.st_mtime_ns)
+    return FileIdentity(str(path), volume_identity(path, observed), observed.st_ino, observed.st_size, observed.st_mtime_ns)
 
 
 def suspend_file_sha256(path: Path) -> str:

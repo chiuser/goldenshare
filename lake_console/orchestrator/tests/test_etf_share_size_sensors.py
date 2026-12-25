@@ -342,13 +342,14 @@ def test_update_surfaces_storage_failure_without_submitting_a_run(market):
 
 
 def test_repeat_materialization_preserves_other_days_and_stale_checks_cannot_clear_gap(
-    market, install_source
+    market, install_source, remount_lake
 ):
-    _, _, _, instance = market
+    lake, _, _, instance = market
     instance.add_dynamic_partitions(PARTITIONS, OPEN_DAYS[:2])
     calls = install_source(lambda params, _: [row(day=params["trade_date"])])
     for day in (OPEN_DAYS[0], OPEN_DAYS[1], OPEN_DAYS[0]):
         assert_checks(run_day(market, day=day), market, day)
+    remount_lake(lake)
     diagnostics(
         evaluate(market, evaluate_etf_share_size_update, "2026-12-03T08:35"),
         "ready",

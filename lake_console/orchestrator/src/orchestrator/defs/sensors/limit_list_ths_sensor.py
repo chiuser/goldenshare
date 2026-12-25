@@ -9,6 +9,7 @@ from orchestrator.defs.asset_guards.bounded_continuity import (
     load_expected_trade_date_window,
 )
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.jobs.limit_list_ths import raw_limit_list_ths_update_job
 from orchestrator.defs.partitions import cn_a_limit_list_ths_trade_days
 from orchestrator.defs.paths import (
@@ -88,10 +89,12 @@ def _deliveries(instance, root, days):
                 and check.latest_target_materialization_storage_id == record.storage_id
                 and getattr(metadata.get("goldenshare/as_of_trade_date"), "value", None)
                 == day
-                and getattr(
-                    metadata.get("goldenshare/audit_file_version"), "value", None
+                and matches_file(
+                    path(root, day),
+                    getattr(metadata.get("goldenshare/audit_file_version"), "value", None),
+                    version,
+                    getattr(metadata.get("goldenshare/file_sha256"), "value", None),
                 )
-                == version
             )
             if passed:
                 if key.name == contract.RAW_CHECK:

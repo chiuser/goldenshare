@@ -12,6 +12,7 @@ from orchestrator.defs.etf_share_size_contract import (
     ETF_SHARE_SIZE_CHECKS,
     ETF_SHARE_SIZE_JOB,
 )
+from orchestrator.defs.io.lake_file_version import matches_file
 from orchestrator.defs.paths import raw_etf_share_size_path
 
 _ASSET = dg.AssetKey(ETF_SHARE_SIZE_ASSET)
@@ -59,9 +60,12 @@ def etf_share_size_delivery_states(
             if (
                 version is not None
                 and recorded
-                and recorded.value == version
                 and uri
                 and uri.value == str(path)
+                and matches_file(
+                    path, recorded.value, version,
+                    getattr(metadata.get("goldenshare/file_sha256"), "value", None),
+                )
             ):
                 states[day] = "ready"
                 continue

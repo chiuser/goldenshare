@@ -6,8 +6,11 @@ from orchestrator.defs.catalog.lake_assets import get_lake_asset_catalog_entry
 from orchestrator.defs.daily_data_audit.evidence import (
     load_partition_evidence,
     metadata,
+    verified_stock_version,
 )
 from orchestrator.defs.daily_data_audit.registry import SHANGHAI, AuditTarget
+from orchestrator.defs.io.lake_file_version import matches_file, stat_version
+from orchestrator.defs.io.stock_limit_streak import input_paths
 from orchestrator.defs.run_contracts import stock_limit_streak as contract
 
 
@@ -42,7 +45,8 @@ def checked_id(item, bundle):
     return bundle.materialization.storage_id
 
 
-def production_inputs(instance, day, previous, *, include_output=False):
+def production_inputs(instance, root, day, previous, *, include_output=False):
+    paths = input_paths(root, day, previous)
     items = tuple(target(key, day) for key in contract.INPUTS) + (
         target(contract.ASSET, previous),
     )
@@ -54,8 +58,18 @@ def production_inputs(instance, day, previous, *, include_output=False):
         bundle = batch[item.asset_key, item.partition]
         publications[item.asset_key] = checked_id(item, bundle)
         fields = metadata(bundle.materialization.asset_materialization)
-        if fields.get("audit_file_version"):
-            versions[item.asset_key] = fields["audit_file_version"]
+        if published := fields.get("audit_file_version"):
+            key = item.asset_key
+            path = paths[key]
+            current = stat_version(path)
+            if not matches_file(path, published, current, fields.get("file_sha256")) and not (
+                key in ("silver_stock_daily", contract.IDENTITY)
+                and verified_stock_version(
+                    instance, root, key, bundle.materialization, path, published, current
+                )
+            ):
+                raise ValueError(f"{key} 输入文件与通过检查的发布版本不符")
+            versions[key] = current
     output = None
     if include_output:
         event = batch[contract.ASSET, day].materialization

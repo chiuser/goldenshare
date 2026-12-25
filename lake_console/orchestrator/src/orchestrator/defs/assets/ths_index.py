@@ -5,7 +5,8 @@ from time import monotonic
 import dagster as dg
 
 from orchestrator.defs.checks.daily_audit_coverage import stat_version
-from orchestrator.defs.io.ths_index import fingerprint, publish
+from orchestrator.defs.io.lake_file_version import matches_file
+from orchestrator.defs.io.ths_index import publish
 from orchestrator.defs.partitions import cn_a_ths_index_trade_days
 from orchestrator.defs.paths import (
     PATH_TEMPLATE_LAKE_ROOT,
@@ -48,8 +49,10 @@ def published_info(instance, asset, day, path):
     }
     if (
         info.get("as_of_trade_date") != day
-        or info.get("audit_file_version") != stat_version(path)
-        or info.get("file_sha256") != fingerprint(path)
+        or not matches_file(
+            path, info.get("audit_file_version"), stat_version(path),
+            info.get("file_sha256"), require_digest=True,
+        )
     ):
         raise ValueError(f"{day} {asset} 采集日期或物化版本与文件不一致")
     return info

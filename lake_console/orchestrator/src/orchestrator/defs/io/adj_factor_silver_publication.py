@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
+from orchestrator.defs.io.lake_file_version import volume_identity
 from orchestrator.defs.paths import (
     DEFAULT_LAKE_ROOT,
     DEFAULT_LAKE_STAGING_ROOT,
@@ -23,7 +24,7 @@ def file_identity(path: Path) -> dict[str, int] | None:
     if not path.exists():
         return None
     s = path.stat()
-    return {"device": s.st_dev, "inode": s.st_ino, "bytes": s.st_size,
+    return {"device": volume_identity(path, s), "inode": s.st_ino, "bytes": s.st_size,
             "mtime_ns": s.st_mtime_ns, "ctime_ns": s.st_ctime_ns}
 
 

@@ -782,3 +782,8 @@ P6 已完成工具与回归：本轮相关 Prod/Bootstrap/static 测试 `108 pas
 ## 2026-10-24 Raw/Silver候选与继续执行修正
 
 2026-10-24授权修正Raw/Silver候选位置、失败留存与单文件继续；2026-11-03另批准原job显式替换模式，默认复用不变。原源、字段、对象池、派生公式和检查不变。当前具体方案、LLD、调用影响面与测试门禁统一见[分钟写入修正方案和LLD](dagster-minute-raw-silver-staging-write-plan-and-low-level-design.md)，11月2日范围和预算见其第10节；22日记录只作历史证据，不作本次执行授权。
+
+
+## 2026-12-25 数据盘重挂载后的版本核验
+
+独立审计核对目标和直接来源，读取旧版时复用已记录的物理摘要，不能把输入变化当成重挂载。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。
