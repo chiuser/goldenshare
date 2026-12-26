@@ -209,41 +209,62 @@ def redis_client(tmp_path: Path):
                 process.wait(timeout=5)
 
 
-def test_redis_window_partial_replay_complete_and_recovery(redis_client) -> None:
+@pytest.mark.parametrize(
+    ("days_to_expansion", "expected_codes"),
+    [(1, WATCHLIST), (0, EXPANDED_WATCHLIST)],
+    ids=["before-expansion", "on-expansion"],
+)
+def test_redis_window_partial_replay_complete_and_recovery(
+    redis_client, tmp_path, monkeypatch, days_to_expansion, expected_codes
+) -> None:
+    # Keep the window within Redis retention, but control the 14-to-16 activation independently.
     now, _ = redis_client.time()
     trade_date = datetime.fromtimestamp(now, CN_TIMEZONE).date() - timedelta(days=1)
+    configure_realtime_watchlist(monkeypatch, tmp_path, start=trade_date + timedelta(days=days_to_expansion))
     end = at(trade_date, 10, 30)
     store = EtfMinuteStore(redis_client)
 
-    assert store.read_etf_minute_window(trade_date, "1min", end).state == "not_ready"
+    empty = store.read_etf_minute_window(trade_date, "1min", end)
+    assert empty.state == "not_ready" and empty.expected_codes == empty.missing_codes == expected_codes
     previous = end - timedelta(minutes=1)
-    first = attempt(end, 1, observations={code: EtfMinuteSourceObservation(previous, "previous_bar") for code in WATCHLIST})
+    first = attempt(
+        end, 1, len(expected_codes),
+        observations={code: EtfMinuteSourceObservation(previous, "previous_bar") for code in expected_codes},
+    )
     assert store.write_etf_minute_window(trade_date, "1min", end, [], attempt=first)
     old = store.read_etf_minute_window(trade_date, "1min", end)
-    assert old.state == "not_ready" and old.missing_codes == WATCHLIST
+    assert old.state == "not_ready" and old.missing_codes == expected_codes
     assert old.missing_details[0].last_source_minute_end == previous
     assert old.attempts[0].target_row_count == 0
 
     nine = [bar(end, code) for code in WATCHLIST[:9]]
-    assert store.write_etf_minute_window(trade_date, "1min", end, nine, attempt=attempt(end, 2))
+    second = attempt(end, 2, len(nine))
+    assert store.write_etf_minute_window(trade_date, "1min", end, nine, attempt=second)
     resumed = EtfMinuteStore(redis_client)
     partial = resumed.read_etf_minute_window(trade_date, "1min", end)
-    assert partial.state == "partial" and partial.missing_codes == WATCHLIST[9:]
+    assert partial.state == "partial"
+    assert partial.missing_codes == tuple(code for code in expected_codes if code not in WATCHLIST[:9])
     assert partial.missing_details[0].source_attempt_id == 1
     assert partial.bars[0].amount_yuan == 0 and partial.bars[0].published_at == partial.attempts[1].recorded_at
-    assert not resumed.write_etf_minute_window(trade_date, "1min", end, nine, attempt=attempt(end, 2))
+    assert not resumed.write_etf_minute_window(trade_date, "1min", end, nine, attempt=second)
 
     rest = [bar(end, code, "123456789.01234567890123456789") for code in WATCHLIST[9:]]
-    assert resumed.write_etf_minute_window(
-        trade_date, "1min", end, [bar(end, WATCHLIST[0], "1"), *rest], attempt=attempt(end, 3)
-    )
+    third = [bar(end, WATCHLIST[0], "1"), *rest]
+    assert resumed.write_etf_minute_window(trade_date, "1min", end, third, attempt=attempt(end, 3, len(third)))
     done = resumed.read_etf_minute_window(trade_date, "1min", end)
-    assert done.state == "complete" and not done.missing_codes
     assert tuple(row.ts_code for row in done.bars) == WATCHLIST
     assert done.bars[0] == partial.bars[0]
     assert done.bars[-1].amount_yuan == Decimal("123456789.01234567890123456789")
     assert done.attempts[-1].conflict_codes == (WATCHLIST[0],)
     assert [item.attempt_id for item in done.attempts] == [1, 2, 3]
+    if expected_codes == EXPANDED_WATCHLIST:
+        assert done.state == "partial" and done.missing_codes == ("510180.SH", "588080.SH")
+        extra = [bar(end, "510180.SH"), bar(end, "588080.SH")]
+        assert resumed.write_etf_minute_window(trade_date, "1min", end, extra, attempt=attempt(end, 4, len(extra)))
+        done = EtfMinuteStore(redis_client).read_etf_minute_window(trade_date, "1min", end)
+        assert [item.attempt_id for item in done.attempts] == [1, 2, 3, 4]
+    assert done.state == "complete" and not done.missing_codes
+    assert tuple(row.ts_code for row in done.bars) == expected_codes
 
 
 def test_redis_uses_each_windows_date_for_code_coverage_and_storage(redis_client, tmp_path, monkeypatch):

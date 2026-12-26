@@ -20,6 +20,7 @@ def _request_id(request: Request) -> str | None:
 
 def _response_headers(request: Request) -> dict[str, str]:
     if request.method == "GET" and request.url.path in {
+        "/api/v1/realtime/index-rt-min",
         "/api/v1/wealth/market/index-detail/debug/daily-waves",
         "/api/v1/wealth/market/etf-activity",
         "/api/v1/wealth/market/major-etf-monitor",

@@ -1,6 +1,6 @@
 # Prod 指数实时分钟采集、Redis 缓存与查询接口方案 v1
 
-2026-12-25 · **采集与查询第二轮修正、分时查询变更已在本地完成。真实 Redis 待验，未部署、未启用** · 首期上证指数（000001.SH）
+2026-12-26 · **Prod 已部署，采集关闭。错误响应头已在本地修正，尚未部署。闭市结果与开市待验项见 [§9](#index-minute-closed-check)** · 首期上证指数（000001.SH）
 
 [低层设计与验收用例](/Users/congming/github/goldenshare/docs/architecture/realtime-index-minute-stream-low-level-design-v1.md) · [现有指数实时日线](/Users/congming/github/goldenshare/docs/architecture/realtime-index-daily-stream-plan-v1.md) · [实时流配置中心](/Users/congming/github/goldenshare/docs/ops/ops-realtime-config-center-technical-plan-v1.md)
 
@@ -255,3 +255,24 @@ Prod 负责供数和运营侧配置与监控。财势乾坤分时只替换左侧
 按原日线故障隔离要求，日线时间必须与采集器写入的秒级格式一致。带毫秒等异常缓存会让前端拒绝整个响应，查询端应只返回 `live_point=null`，保留正式分钟。范围、对照和预算见 [LLD §15.5](realtime-index-minute-stream-low-level-design-v1.md#index-live-point-review)。本项不改变采集、名单或 Redis 内容。
 
 部署前需按 LLD §2.2 用含新对象的版本预览实时配置。缺少 `index_rt_min` 时，统一采集进程无法完成配置加载。分层部署脚本默认重启该进程，未自动补此配置。确认只新增关闭项、已有五项不变后再按原流程初始化，核对后才能切换服务。若已存在则检查现状，不覆盖。
+
+<a id="index-minute-closed-check"></a>
+## 9. 2026-12-26 闭市结果与开市待验项
+
+**当前可以确认部署和关闭状态，尚不能开放上证指数分时。** 管理员已部署 `ae535f00d`。Web 与统一采集正常，原五项配置未变。`index_rt_min` 已应用第 1 版，预选 `000001.SH`，开关关闭，生效名单为空。分钟线程未运行，最近 60 秒样本中两个分钟源均无请求。财势乾坤普通详情显示日 K，分时不可选，符合当前配置。
+
+| 已核验 | 适用范围 |
+| --- | --- |
+| 正式交易日历与上证指数日线 | 12 月 26、27 日休市，28 日开市。28 日所需昨收和前五个交易日成交量均已具备 |
+| 隔离调度、Redis 与查询 | 本机模拟源按 5 秒调度，临时 Redis 实验验证并发写入、租约交接、过期、坏缓存和当日恢复。缺末点时后台从 240 补至 241 点，用户查询不取源。ETF 旧测试已按名单生效日期修正并独立复测 |
+| 尚未证明 | 正式账号可持续用量、真实末点延迟、统一采集重启后接管、正式分钟响应与页面逐值一致。隔离测试没有启用正式采集 |
+
+**开市后分两步验收。** 先按[低层设计 §16](realtime-index-minute-stream-low-level-design-v1.md#index-minute-closed-check)取得真实盘中、午收、午后恢复和收盘样本，结合其他任务的账号用量核定九项参数。12 月 24 日的取样已证明当时两个接口可用，但无法确定共享额度和稳定的收尾等待时间。
+
+参数及发布、重启另获确认后，仅启用上证指数。检查原五项和其他采集不受影响，再把同日源数据、正式 Redis、登录查询与[财势乾坤三图](../../wealth/docs/pages/index-detail/index-detail-time-share-implementation-design-v1.md#time-share-closed-check)对照。上午应核齐 121 点，全天应核齐 241 点。错过的场末在下一适用交易日补验，不以历史回放代替。
+
+### 9.1 闭市补验与错误响应修正
+
+12 月 26 日已通过正式站点核对关闭状态。登录后初始化返回 200、分时未开放，登录查询分钟返回 503、未登录返回 401，均符合业务约定。**两次分钟错误响应都缺少禁止缓存的响应头**。这说明接口没有明确要求客户端和中间代理丢弃错误响应，尚无证据表明线上已重复使用旧错误。
+
+管理员确认按原查询约定补齐 `Cache-Control: no-store`。仅把该分钟 GET 加入应用现有异常响应头清单，保留正常数据、鉴权、错误码和其他接口。复用现有查询测试，按 [LLD §16.5](realtime-index-minute-stream-low-level-design-v1.md#index-minute-error-cache) 先复现再回归。本地回归已通过，未部署。另按 LLD §16.6 检查了 7 组频次组合，账号实际可用额度未核定。

@@ -25,6 +25,20 @@ def _clock(monkeypatch, now):
     monkeypatch.setattr(query, "datetime", Clock)
 
 
+def test_disabled_minute_feed_error_is_not_cacheable(app_client, auth_token, monkeypatch):
+    # The deployed feed is disabled with 000001.SH preselected (Prod LLD §16.5).
+    obj = collector((A,), enabled=False)
+    assert obj.apply_state()["codes"] == []
+    app.dependency_overrides[get_index_minute_read_store] = lambda: obj.parent
+    monkeypatch.setenv("QUOTE_API_AUTH_REQUIRED", "true")
+    get_settings.cache_clear()
+    _clock(monkeypatch, at(9, 30))
+    response = app_client.get(PATH, params={"ts_code": A}, headers={"Authorization": "Bearer " + auth_token})
+    assert response.status_code == 503 and response.json()["code"] == "REALTIME_FEED_UNAVAILABLE"
+    assert "points" not in response.json()
+    assert response.headers.get("cache-control") == "no-store"
+
+
 def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth_token, monkeypatch, db_session):
     obj = collector((A,))
     run(obj, at(9, 30), [row(at(9, 30), close="3578.349", vol=326283600, amount="3170146288.1")])
@@ -33,6 +47,9 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
     monkeypatch.setenv("QUOTE_API_AUTH_REQUIRED", "true")
     get_settings.cache_clear()
     assert app_client.get(PATH).status_code == 401
+    anonymous = app_client.get(PATH, params={"ts_code": A})
+    assert anonymous.status_code == 401 and anonymous.json()["code"] == "auth_required"
+    assert anonymous.headers.get("cache-control") == "no-store"
     headers = {"Authorization": "Bearer " + auth_token}
     source = Mock(side_effect=AssertionError("query must not call upstream"))
     monkeypatch.setattr(TushareHttpClient, "call_bounded", source)
@@ -60,6 +77,7 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
     ):
         response = app_client.get(PATH + suffix, headers=headers)
         assert response.status_code == status and response.json()["code"] == code
+        assert response.headers.get("cache-control") == "no-store"
 
     del minutes.docs["2026-12-24", A]
     for _ in range(3):
@@ -72,6 +90,7 @@ def test_authenticated_read_only_quote_exact_example_and_errors(app_client, auth
         app.dependency_overrides[get_index_minute_read_store] = lambda: store
         response = app_client.get(PATH, params={"ts_code": A}, headers=headers)
         assert response.status_code == 503 and response.json()["code"] == code
+        assert response.headers.get("cache-control") == "no-store"
         assert "private" not in response.text
 
 

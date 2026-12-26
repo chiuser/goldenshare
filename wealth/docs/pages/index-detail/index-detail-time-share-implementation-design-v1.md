@@ -1,6 +1,6 @@
 # 财势乾坤上证指数分时图实现方案 v1
 
-2026-12-25 · **分时页面和查询合同已在本地实现，真实行情待验，未部署**　｜　[低层设计与编码门禁](index-detail-time-share-low-level-design-v1.md)　｜　[指数详情原方案](index-detail-implementation-design-v1.md)
+2026-12-26 · **Prod 已部署，分时入口随采集关闭。闭市结果与开市待验项见 [§8](#time-share-closed-check)**　｜　[低层设计与编码门禁](index-detail-time-share-low-level-design-v1.md)　｜　[指数详情原方案](index-detail-implementation-design-v1.md)
 
 ## 1. 用户能看到什么
 
@@ -120,3 +120,16 @@
 - 换日时清空旧图、浮窗和临时点，立即查新的一天。错日期继续拒绝。排队、登录刷新等待和读取正文共用原有 5 秒，浏览器延迟执行定时器也不得超期发送或展示。
 - 日线只是临时点来源。坏时间只撤下临时点。正式点、成交量、量比、右栏及原有 K 线操作保持原样。
 - 以同源双页续期、换日延迟对照、超时前后对照及合法和异常日线验证。失败只重跑受影响场景，复用 §6 的单请求预算。部署前先按 Prod LLD §2.2 核对关闭配置，正式联调仍为单独步骤。
+
+<a id="time-share-closed-check"></a>
+## 8. 2026-12-26 闭市结果与开市待验项
+
+**用户现在能看到什么。** Prod 版本 `ae535f00d` 的登录用户打开上证指数普通详情，默认日 K、指标标签和右侧基本信息正常。「分时」置灰并提示“当前环境暂不提供该周期”。Prod 已预选上证指数，但采集关闭，当前没有生效代码。开市本身不会自动开放入口。
+
+**隔离环境已验证什么。** 浏览器在模拟盘中、午休、收盘三个时段分别显示 47、121、241 个正式点。进入前没有分钟请求，进入后左侧换为点位、成交量和量比三图，鼠标联动读数与当次响应一致。隐藏恢复和切回日 K 正常，右栏文字未变。1180 像素宽的视口小于原页面最小宽度，右栏部分内容在可视区外。本次未改布局。样本、请求和时间见[分时 LLD §11](index-detail-time-share-low-level-design-v1.md#time-share-closed-check)。
+
+**开市后如何验收。** 按 [Prod 方案 §9](../../../../docs/architecture/realtime-index-minute-stream-plan-v1.md#index-minute-closed-check)核定参数并另行获准启用后，重新打开普通详情，确认分时可选且默认仍为日 K。用真实登录会话核对盘中更新、11:30 午收、13:01 午后首点和 15:00 末点。对照同一次分钟响应检查三图、临时点、量比、补点和收尾停查，再核对切回日 K、指标与右栏。真实行情验收 T8 仍待完成。
+
+### 8.1 正式登录补验
+
+12 月 26 日使用正式会话确认初始化未开放分时，登录分钟查询提示未就绪，匿名查询要求登录。Prod 已在本地为错误响应补齐禁止缓存的标记，尚未部署，详见 [Prod LLD §16.5](../../../../docs/architecture/realtime-index-minute-stream-low-level-design-v1.md#index-minute-error-cache)。页面沿用原来的提示和恢复规则，不改右栏。正式日 K 页在批准的 1280 像素最小宽度下能完整显示右栏，1180 像素下可横向滚动查看，见[分时 LLD §11.4](index-detail-time-share-low-level-design-v1.md#time-share-proxy-check)。
