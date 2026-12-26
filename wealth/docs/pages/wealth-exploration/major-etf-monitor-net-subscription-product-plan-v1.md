@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-26，申赎分析四项桌面功能已开发并完成本机复核，待管理员验收。** [设计与验收 §13](#etf-flow-analysis-plan) · [实际对账 §20.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-analysis-check)。
+**2026-12-26，申赎分析独立双栏已完成开发与本机复核，待管理员验收。** [设计与验收 §13](#etf-flow-analysis-plan) · [新版核验 §20.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-layout-check)。
 
 **2026-12-26，管理员确认成本估算三种状态验收通过，已收尾。** [产品范围 §11.1](#etf-cost-status-plan) · [验收结论 §18.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-acceptance)。
 
@@ -220,17 +220,18 @@
 
 ## 13. 桌面版申赎明细、热力图、连续申赎和强度排行
 
-在主要 ETF 监测右侧「申赎」里看组合总量、资金方向的分布和持续性，以及相对规模的变化。沿用 §12 的 16 只 ETF、7 个指数、估算方法和最近一年复盘。占用原有两张卡的空间，保留其他四个主页签、时间滑块及下方分钟图。只读本机 DG，继续使用现有主请求，不增加数据集、接口字段、定时任务、手机页面或盘中信号。金额是基金份额变化乘当日单位净值的估算，不能识别买卖人。
+在同一屏对照申赎明细、逐日分布和持续性或相对规模。沿用 §12 的 16 只 ETF、7 个指数、估算方法和最近一年复盘。按[独立双栏桌面稿](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-221603)调整。上方监测卡保留五个主页签，「申赎」直接显示日期、单位、明细和固定合计，取消卡内第二排页签。监测区正下方新增一行，左边常驻净申赎热力图，右边在连续申赎和强度排行之间切换。再往下是通栏分钟图。全市场趋势、排行榜和功能入口保持原样。只读本机 DG，继续使用现有主请求，不增加数据集、接口字段、定时任务、手机页面或盘中信号。金额是基金份额变化乘当日单位净值的估算，不能识别买卖人。
 
 ### 13.1 四项评审范围
 
-1. [明细](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-97616)默认打开。保留八列与表头排序。滚动名单时固定表头和组合合计，列出同一天的份额、份额变动、当日估算净申购额及截至当天近 5、20 个交易日累计。点单只看左图，点合计回组合，保留日期和选区。
-2. [热力图](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-91694)按指数或 [ETF](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-92552)逐日显示。红为净申购，绿为净赎回，颜色深浅表示同屏金额绝对值大小，持平为中性色，缺数为横线。右侧是完整选区合计，底行是组合每日与选区合计。悬停或键盘聚焦读日期、标的和金额，点色块同时选标的与复盘日。选日不截短矩阵，[缩到五日](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-94103)或更短时在格内显示金额。长区间仍能逐日选取。
-3. [连续申赎](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-96053)从选区首日看到复盘日，未复盘时看到选区末日。显示最后一段连续净申购或净赎回天数、这一段的累计金额、区间内两个方向各自最长天数，以及从左到右最近至多 10 个交易日的方向。反向重算，持平中断，缺数不跨日连接。指数和组合分别看自身逐日净额。
-4. [强度排行](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-97129)看复盘日，未复盘时看最新份额数据日。净申购强度为当日估算净申购额除以前一交易日基金规模，显示带正负号的百分比。可以按强度或净申购额排序，条形从零向两侧展开。指数和组合用各自的净额和前日规模相除。前日可能在选区之外，规模缺失或非正时不能算强度。
+1. [明细](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-221603)默认打开。保留八列与表头排序。份额列统一写「当日份额」，在日期右侧说明份额以亿份计、估算净申购额以亿元计。滚动名单时固定表头和组合合计，列出同一天的份额、份额变动、当日估算净申购额及截至当天近 5、20 个交易日累计。点单只看左图，点合计回组合，保留日期和选区。
+2. [热力图](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-221603)按指数或 [ETF](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-223096)逐日显示。红为净申购，绿为净赎回，颜色深浅表示同屏金额绝对值大小，持平为中性色，缺数为横线。右侧是完整选区合计，底行是组合每日与选区合计。悬停或键盘聚焦读日期、标的和金额，点色块同时选标的与复盘日。选日不截短矩阵，[缩到五日](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-233766)或更短时在格内显示金额。长区间仍能逐日选取。
+3. [连续申赎](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-223096)从选区首日看到复盘日，未复盘时看到选区末日。显示最后一段连续净申购或净赎回天数、这一段的累计金额、区间内两个方向各自最长天数，以及从左到右最近至多 10 个交易日的方向。反向重算，持平中断，缺数不跨日连接。指数和组合分别看自身逐日净额。
+4. [强度排行](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-225526)看复盘日，未复盘时看最新份额数据日。净申购强度为当日估算净申购额除以前一交易日基金规模，显示带正负号的百分比。可以按强度或净申购额排序，条形从零向两侧展开。指数和组合用各自的净额和前日规模相除。前日可能在选区之外，规模缺失或非正时不能算强度。
 
 ### 13.2 联动和验收
 
-- 在申赎内切换视图保留日期、滑块和已选标的。热力图首次按指数看，连续申赎和强度排行可切换相同分组。点行切左图，点组合合计回组合。仅改变复盘日会触发原盘后五日分钟窗口更新。回到最新、移出选区与切换主页签沿用 §12.1。
+- 份额分析可用时，独立分析区跟随上方同一个选区。首次显示指数热力图和连续申赎。只有热力图标题旁有「指数 / ETF」，同时控制左右两卡。换分组回到组合，保留日期和滑块。右侧切排行或排序不影响热力图、日期、选区和已选标的。
+- 选上方明细行时下方切到 ETF。点下方标的看上方趋势，点色块同时复盘，匹配行和对应色块高亮。选中或重新排序后，明细与排行应能看到选中行，只在表内滚动，不移动整页。点组合合计只清除标的。仅改变复盘日会触发原盘后五日分钟窗口更新。回到最新、移出选区与切换主页签沿用 §12.1。
 - 每个读数独立判断可用性。份额待齐保留原日期，区间中缺一天就不显示完整区间金额。零值仍是有效值，不用前一次已知值补缺。详见 [LLD §20](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-analysis-lld)。
-- 验收对照 [12 月 17 日单只复盘](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-94506)、12 月 18 日组合及五日选区，另验年度边界、缺数、排序、上下联动和滚动。画稿日期仅作样例，正式页面用现有交易日历。
+- 验收对照[按金额排序](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-227780)、[指数复盘](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-230033)、[五日选区复盘](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-234761)、[12 月 17 日单只复盘](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2520-231512)、12 月 18 日组合及五日选区，另验年度边界、缺数、排序、上下联动和滚动。画稿日期仅作样例，正式页面用现有交易日历。

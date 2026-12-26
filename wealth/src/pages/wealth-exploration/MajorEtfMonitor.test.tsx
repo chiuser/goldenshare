@@ -11,6 +11,8 @@ const MAJOR_API = "/api/v1/wealth/market/major-etf-monitor";
 const MINUTE_API = `${MAJOR_API}/minute-volume`;
 const TREND = "主要ETF（国家队）成交额趋势";
 const QUOTES = "主要ETF（国家队）监测";
+const HEAT = "净申赎热力图";
+const ANALYSIS = "主要ETF（国家队）申赎分析";
 const HEADERS = ["ETF 代码", "ETF 名称", "现价（元）", "涨跌幅", "成交额（亿元）", "净申购额（估算，亿元）"];
 const CODES = [
   "510300.SH", "510310.SH", "510330.SH", "159919.SZ", "510050.SH", "510180.SH", "510500.SH", "512500.SH",
@@ -438,6 +440,8 @@ it("can browse an all-missing share series with no turnover dates and distinguis
   expect(panel(QUOTES).getByText("3.959", { selector: "tbody tr:first-child td" })).toBeInTheDocument();
   expect(chart()).toBeInTheDocument();
   expect(panel(QUOTES).getByText("份额数据日")).toHaveTextContent("—");
+  expect(screen.queryByRole("region", { name: HEAT })).toBeNull();
+  expect(screen.queryByRole("region", { name: ANALYSIS })).toBeNull();
   fireEvent.click(panel(TREND).getByRole("button", { name: "重试" }));
   await panel(TREND).findByRole("group", { name: /主要ETF 净申购额趋势图/ });
   expect(range("3 个月")).toBeEnabled();
@@ -621,6 +625,7 @@ it("keeps the six headings through loading, HTTP failure, retry and empty respon
   assertHeaders();
   expect(screen.getByText("正在读取主要ETF成交额…")).toBeInTheDocument();
   expect(screen.queryByRole("slider")).toBeNull();
+  expect(screen.queryByRole("region", { name: HEAT })).toBeNull();
   expect(screen.getByText("正在读取主要ETF行情…")).toBeInTheDocument();
   expect(panel(QUOTES).getByRole("table").querySelectorAll("tbody tr")).toHaveLength(10);
   expect(range("3 个月")).toBeDisabled();
@@ -639,6 +644,8 @@ it("keeps the six headings through loading, HTTP failure, retry and empty respon
   expect(screen.getByText("暂无可用的主要ETF成交额数据")).toBeInTheDocument();
   expect(screen.getByText("暂无可用的ETF份额数据")).toBeInTheDocument();
   expect(panel(QUOTES).getByText("份额数据日")).toHaveTextContent("—");
+  expect(screen.queryByRole("region", { name: HEAT })).toBeNull();
+  expect(screen.queryByRole("region", { name: ANALYSIS })).toBeNull();
   expect(range("3 个月")).toBeDisabled();
   expect(within(originalChart).getByRole("status")).toHaveTextContent("1800.00 亿");
   const paths = fetchMock.mock.calls.map(([url]) => url);
@@ -698,7 +705,7 @@ it("sorts the subscription columns numerically, keeps missing values last and re
   expect(order()).toEqual(CODES);
   fireEvent.click(header("份额变动"));
   expect(order()[0]).toBe(CODES[2]);
-  fireEvent.click(header("最新份额"));
+  fireEvent.click(header("当日份额"));
   expect(order()).toEqual(CODES);
   fireEvent.click(header("近 20 日"));
   expect(header("近 20 日").closest("th")).toHaveAttribute("aria-sort", "descending");
@@ -1193,6 +1200,59 @@ it("unlocks for the interval and cost tabs, and requests cost only for the actua
 
 // LLD §20. The existing twoDayMonitor fixture uses Friday and Monday at NAV 1.
 // The index and portfolio results below are computed from the two constituents by hand.
+it("places the shared heatmap and analysis below the monitor and above minutes without hiding subscription details", async () => {
+  const { requests } = await renderSlider(twoDayMonitor());
+  const monitor = panel(QUOTES);
+  expect(monitor.queryByLabelText("申赎分析视图")).toBeNull();
+  expect(monitor.queryByRole("button", { name: "热力图" })).toBeNull();
+  const details = monitor.getByRole("table", { name: "主要ETF（国家队）申赎" });
+  const panels = screen.getAllByRole("region").filter(n => n.matches("section.panel"));
+  expect(panels.slice(-5).map(n => n.getAttribute("aria-label"))).toEqual([
+    TREND, QUOTES, HEAT, ANALYSIS, "主要ETF成交额异动监测",
+  ]);
+  expect(screen.getAllByLabelText("申赎统计对象")).toHaveLength(1);
+  const heat = panel(HEAT);
+  const analysis = panel(ANALYSIS);
+  const matrix = heat.getByRole("table", { name: "指数申赎热力图" });
+  expect(analysis.getByRole("table", { name: "连续申赎" }).querySelectorAll("tbody tr")).toHaveLength(7);
+  expect(analysis.queryByRole("table", { name: "强度排行" })).toBeNull();
+  fireEvent.click(analysis.getByRole("button", { name: "科创50" }));
+  fireEvent.click(analysis.getByRole("button", { name: "强度排行" }));
+  expect(analysis.getByRole("button", { name: "科创50" })).toHaveAttribute("aria-pressed", "true");
+  expect(heat.getByRole("button", { name: /科创50.*2 只/ })).toHaveAttribute("aria-pressed", "true");
+  expect(analysis.queryByRole("table", { name: "连续申赎" })).toBeNull();
+  expect(heat.getByRole("table")).toBe(matrix);
+  expect(monitor.getByRole("table")).toBe(details);
+  fireEvent.click(monitor.getByRole("button", { name: "行情" }));
+  expect(heat.getByRole("table")).toBe(matrix);
+  expect(analysis.getByRole("table", { name: "强度排行" })).toBeInTheDocument();
+  expect(requests).toHaveBeenCalledTimes(3);
+});
+
+it("exposes a linked row between the fixed header and footer without scrolling unrelated content", async () => {
+  await renderSlider(twoDayMonitor());
+  const details = panel(QUOTES).getByRole("region", { name: "主要ETF 申赎表体" });
+  const heat = panel(HEAT);
+  fireEvent.click(heat.getByRole("button", { name: "ETF" }));
+  const ranking = panel(ANALYSIS).getByRole("region", { name: "连续申赎表体" });
+  // jsdom has no layout. Provide separate geometry for rows above and below the visible body.
+  for (const [box, top] of [[details, 5], [ranking, 245]] as const) {
+    const table = box.querySelector("table")!;
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 848, 287));
+    Object.defineProperty(table.tHead!, "offsetHeight", { value: 30 });
+    Object.defineProperty(table.tFoot!, "offsetHeight", { value: 36 });
+    const row = within(table).getByRole("button", { name: /^510300/ }).closest("tr")!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 848, 32));
+    box.scrollTop = 50;
+  }
+  fireEvent.click(heat.getByRole("button", { name: /^510300/ }));
+  expect(details.scrollTop).toBe(25);
+  expect(ranking.scrollTop).toBe(76);
+  fireEvent.click(heat.getByRole("button", { name: "ETF" }));
+  expect(panel(ANALYSIS).getByRole("button", { name: "510300" })).toHaveAttribute("aria-pressed", "true");
+  expect(details.scrollTop).toBe(25);
+});
+
 it("keeps the complete portfolio footer while sorting, inspecting an ETF and reviewing a day from the heatmap", async () => {
   const { requests } = await renderSlider(twoDayMonitor());
   const right = panel(QUOTES);
@@ -1204,12 +1264,15 @@ it("keeps the complete portfolio footer while sorting, inspecting an ETF and rev
   expect(footer().slice(0, 3)).toEqual(["478.00", "−2.00", "−2.00"]);
   pick("组合合计");
   expect(panel(TREND).getByText(/组合总份额/)).toBeInTheDocument();
-  pick("热力图");
-  const matrix = right.getByRole("table", { name: "指数申赎热力图" });
+  const heat = panel(HEAT);
+  const analysis = panel(ANALYSIS);
+  expect(heat.getByRole("button", { name: "ETF" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(heat.getByRole("button", { name: "指数" }));
+  const matrix = heat.getByRole("table", { name: "指数申赎热力图" });
   expect(matrix.querySelectorAll("tbody tr")).toHaveLength(7);
-  const friday = right.getByRole("button", { name: /2026-11-27\s+科创50\s+净申购 \+2.00/ });
+  const friday = heat.getByRole("button", { name: /2026-11-27\s+科创50\s+净申购 \+2.00/ });
   fireEvent.mouseEnter(friday);
-  expect(right.getByRole("status")).toHaveTextContent("2026-11-27 科创50 净申购 +2.00 亿元");
+  expect(heat.getByRole("status")).toHaveTextContent("2026-11-27 科创50 净申购 +2.00 亿元");
   fireEvent.keyDown(friday, { key: "ArrowRight" });
   expect(document.activeElement).toHaveAccessibleName(/2026-11-30\s+科创50\s+净申购 \+1.00/);
   expect(requests).toHaveBeenCalledTimes(3);
@@ -1217,11 +1280,14 @@ it("keeps the complete portfolio footer while sorting, inspecting an ETF and rev
   await screen.findByText("暂无可用的盘后分钟数据");
   expect(panel("科创50 · 成交额趋势").getByText("复盘日")).toHaveTextContent("2026-11-27");
   expect(friday.closest("tr")!.lastElementChild).toHaveTextContent("+3.00");
-  pick("ETF");
-  expect(right.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(16);
-  fireEvent.click(right.getByRole("button", { name: /2026-11-27\s+510300\s+.*净赎回 −2.00/ }));
+  expect(analysis.getByRole("button", { name: "科创50" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(heat.getByRole("button", { name: "ETF" }));
+  expect(panel(TREND).getByText("复盘日")).toHaveTextContent("2026-11-27");
+  expect(analysis.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(16);
+  expect(heat.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(16);
+  fireEvent.click(heat.getByRole("button", { name: /2026-11-27\s+510300\s+.*净赎回 −2.00/ }));
   expect(panel("华泰柏瑞沪深300ETF").getByText(/510300.SH/)).toBeInTheDocument();
-  pick("明细");
+  expect(analysis.getByRole("button", { name: "510300" })).toHaveAttribute("aria-pressed", "true");
   expect(footer()).toEqual(["480.00", "0.00", "0.00", "—", "—"]);
   pick("组合合计");
   expect(panel(TREND).getByText(/组合总份额/)).toHaveTextContent("480.00");
@@ -1230,26 +1296,32 @@ it("keeps the complete portfolio footer while sorting, inspecting an ETF and rev
 
 it("limits streaks to visible days through review, and ranks ratios using the previous trading day outside the slider", async () => {
   const { requests, start } = await renderSlider(twoDayMonitor());
-  const right = panel(QUOTES);
+  const right = panel(ANALYSIS);
+  const heat = panel(HEAT);
   const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
   const row = (name: string) => cells(right.getByRole("button", { name }).closest("tr")!);
-  pick("热力图");
-  pick("连续申赎");
+  const matrix = heat.getByRole("table", { name: "指数申赎热力图" });
   expect(row("科创50").slice(1, 5)).toEqual(["净申购 2 天", "+3.00", "2 天", "0 天"]);
   expect(row("沪深300").slice(1, 5)).toEqual(["净赎回 2 天", "−5.00", "0 天", "2 天"]);
   expect(row("组合合计").slice(1, 5)).toEqual(["净赎回 1 天", "−2.00", "0 天", "1 天"]);
-  pick("上一交易日");
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "上一交易日" }));
   await screen.findByText("暂无可用的盘后分钟数据");
   expect(row("科创50").slice(1, 3)).toEqual(["净申购 1 天", "+2.00"]);
+  expect(right.getByText(/11-27 至 11-27/)).toHaveTextContent("1 个交易日");
+  expect(matrix.querySelectorAll("thead th")).toHaveLength(4);
+  pick("强度排行");
+  expect(right.getByText(/复盘日/)).toHaveTextContent("2026-11-27");
+  expect(heat.getByRole("table")).toBe(matrix);
+  pick("连续申赎");
   expect(row("组合合计").slice(1, 3)).toEqual(["持平", "0.00"]);
-  pick("回到最新");
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "回到最新" }));
   await screen.findByText("暂无可用的盘后分钟数据");
   fireEvent.keyDown(start, { key: "End" });
   expect(row("科创50").slice(1, 3)).toEqual(["净申购 1 天", "+1.00"]);
   pick("强度排行");
   expect(row("科创50").slice(2)).toEqual(["+1.00", "62.00", "+1.61%"]);
   expect(row("组合合计").slice(1)).toEqual(["−2.00", "480.00", "−0.42%"]);
-  pick("ETF");
+  fireEvent.click(heat.getByRole("button", { name: "ETF" }));
   expect(row("588080").slice(2)).toEqual(["+2.00", "29.00", "+6.90%"]);
   expect(row("588080")[0]).toBe("1");
   pick("当日净申购");
@@ -1274,9 +1346,11 @@ it("keeps valid zero, unavailable strength, missing daily amounts and a pending 
     trend[0].amountCoverageCount--;
   }
   await renderSlider(data);
-  const right = panel(QUOTES);
+  const right = panel(ANALYSIS);
+  const heat = panel(HEAT);
   const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
   pick("强度排行");
+  fireEvent.click(heat.getByRole("button", { name: "ETF" }));
   const first = () => cells(right.getByRole("button", { name: "510300" }).closest("tr")!);
   expect(first().slice(2)).toEqual(["−3.00", "—", "—"]);
   expect(first()[0]).toBe("—");
@@ -1284,17 +1358,15 @@ it("keeps valid zero, unavailable strength, missing daily amounts and a pending 
   expect(right.getByRole("table").querySelector("tbody tr:last-child")).toHaveTextContent("510300");
   pick("当日净申购");
   expect(first()[0]).toBe("16");
-  pick("热力图");
-  const missing = right.getByRole("button", { name: /2026-11-27\s+588000\s+.*缺数/ });
+  const missing = heat.getByRole("button", { name: /2026-11-27\s+588000\s+.*缺数/ });
   expect(missing).toHaveTextContent("—");
   expect(missing.closest("tr")!.lastElementChild).toHaveTextContent("—");
-  expect(right.getByRole("button", { name: /2026-11-27\s+510310\s+.*持平/ })).toHaveTextContent("0.00");
-  pick("下一交易日");
+  expect(heat.getByRole("button", { name: /2026-11-27\s+510310\s+.*持平/ })).toHaveTextContent("0.00");
+  fireEvent.click(panel(QUOTES).getByRole("button", { name: "下一交易日" }));
   await screen.findByText("暂无可用的盘后分钟数据");
-  expect(right.getByText("份额待齐")).toBeInTheDocument();
-  expect(right.getByRole("button", { name: /2026-12-01\s+510300\s+.*缺数/ })).toHaveTextContent("—");
+  expect(panel(QUOTES).getByText("份额待齐")).toBeInTheDocument();
+  expect(heat.getByRole("button", { name: /2026-12-01\s+510300\s+.*缺数/ })).toHaveTextContent("—");
   pick("连续申赎");
   expect(first().slice(1, 3)).toEqual(["—", "—"]);
-  pick("明细");
-  expect(cells(right.getByRole("table").querySelector("tfoot tr")!).slice(1)).toEqual(["—", "—", "—", "—", "—"]);
+  expect(cells(panel(QUOTES).getByRole("table").querySelector("tfoot tr")!).slice(1)).toEqual(["—", "—", "—", "—", "—"]);
 });

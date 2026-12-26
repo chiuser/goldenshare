@@ -5,6 +5,7 @@ import { formatHolding, formatNetSubscription } from "../model/formatNetSubscrip
 import { flowStrength, flowStreak, type FlowDates, type FlowRow } from "../model/majorEtfFlowAnalysis";
 import { compareEtfValues, type QuoteSort } from "../model/majorEtfSort";
 import { MajorEtfBar } from "./MajorEtfBar";
+import { useVisibleFlowRow } from "./useVisibleFlowRow";
 
 interface Props {
   rows: FlowRow[];
@@ -76,6 +77,7 @@ export function MajorEtfFlowTable({ rows, total, selected, onSelect, dates, inde
   values.sort(({ stats: a }, { stats: b }) =>
     compareEtfValues(primary(a), primary(b), streak ? "descending" : sort.direction)
     || (streak ? compareEtfValues(a.amount, b.amount, "descending") : 0));
+  const viewport = useVisibleFlowRow(selected, values.findIndex(({ row }) => row.key === selected));
   const magnitude = (stats: Stats) => "strength" in stats ? Math.abs(stats.strength ?? 0) : 0;
   const max = Math.max(magnitude(portfolio), ...values.map(({ stats }) => magnitude(stats)));
 
@@ -98,7 +100,7 @@ export function MajorEtfFlowTable({ rows, total, selected, onSelect, dates, inde
 
   const title = streak ? "连续申赎" : "强度排行";
   return (
-    <div key={rows[0]?.key} className="major-etf-detail-scroll" role="region" aria-label={title + "表体"} tabIndex={0}>
+    <div key={rows[0]?.key} ref={viewport} className="major-etf-detail-scroll" role="region" aria-label={title + "表体"} tabIndex={0}>
       <table aria-label={title} className={streak ? "major-etf-streak-table" : "major-etf-strength-table"}>
         <colgroup>{Array.from({ length: streak ? 6 : 5 }, (_, i) => <col key={i} />)}</colgroup>
         <thead><tr>

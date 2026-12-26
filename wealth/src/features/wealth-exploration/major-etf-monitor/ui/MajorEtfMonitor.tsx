@@ -7,6 +7,7 @@ import { buildTimeline, placeSpan, visibleWindow, type Selection } from "../mode
 import { reviewDay } from "../model/majorEtfWindow";
 import { type useMajorEtfMonitor, useMajorEtfRequest } from "../model/useMajorEtfMonitor";
 import { MajorEtfCostChart, MajorEtfCostTable } from "./MajorEtfCost";
+import { MajorEtfFlowAnalysis } from "./MajorEtfFlowAnalysis";
 import { MajorEtfQuotes } from "./MajorEtfQuotes";
 import { MajorEtfTurnoverChart } from "./MajorEtfTurnoverChart";
 import "./major-etf-monitor.css";
@@ -34,6 +35,7 @@ interface Props {
 
 export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onReview }: Props) {
   const [target, setTarget] = useState<string | null>(null);
+  const [grouping, setGrouping] = useState("indices");
   const [tab, setTab] = useState("flows");
   const [choice, setChoice] = useState<DateSelection>(MAJOR_ETF_RANGES[0]);
   const [costCode, setCostCode] = useState<string | null>(null);
@@ -46,8 +48,8 @@ export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onRevie
   const selection = useMemo(() => locate(choice, timeline?.dates ?? []), [choice, timeline]);
   const viewingCost = tab === "cost";
   const reviewing = reviewDate !== null;
-  const view = useMemo(() => !viewingCost && data && timeline
-    ? visibleWindow(data, timeline, selection, reviewing) : null, [viewingCost, data, timeline, selection, reviewing]);
+  const view = useMemo(() => data && timeline
+    ? visibleWindow(data, timeline, selection, reviewing) : null, [data, timeline, selection, reviewing]);
 
   const date = data?.tradeDate;
   const loadCost = useCallback((signal: AbortSignal) => fetchMajorEtfCost(date!, signal), [date]);
@@ -75,6 +77,18 @@ export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onRevie
       if (reviewDate < axis[start] || reviewDate > axis[end]) onReview(null);
     }
     setChoice("value" in next ? next : { first: axis[next.start], last: axis[next.end] });
+  }
+
+  function changeGroup(next: string) {
+    if (next === grouping) return;
+    setGrouping(next);
+    setTarget(null);
+  }
+
+  function selectTarget(next: string | null) {
+    if (next) setGrouping(data!.quotes.some(row => row.tsCode === next) ? "funds" : "indices");
+    if (viewingCost) setTab("flows");
+    setTarget(next);
   }
 
   function selectDate(next: string | null) {
@@ -115,7 +129,7 @@ export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onRevie
           onRetry={reload} selected={selected} group={group}
           onClear={() => setTarget(null)} timeline={timeline} view={view} selection={selection} setSelection={setSelection} />
       )}
-      <MajorEtfQuotes state={state} review={review} onReview={selectDate} navigation={axis.length > 0 && (
+      <MajorEtfQuotes state={state} review={review} navigation={axis.length > 0 && (
         <div className="major-etf-review-nav" data-reviewing={!!review} role="group" aria-label="单日复盘">
           <span>{review ? "单日复盘" : "份额数据日"}</span>
           <div>
@@ -128,10 +142,15 @@ export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onRevie
           </div>
           {review ? <button type="button" onClick={() => selectDate(null)}>回到最新</button> : <span>最新</span>}
         </div>
-      )} onRetry={reload} selectedTarget={target} onSelect={setTarget}
+      )} onRetry={reload} selectedTarget={target} onSelect={selectTarget}
         windowDays={view?.subscription ?? []} tab={tab} onTab={chooseTab}
         costTable={<MajorEtfCostTable rows={rows} selected={current} onSelect={setCostCode} filter={filter}
           onFilter={setFilter} count={data?.watchlistCount} shareDate={data?.netSubscription.shareTradeDate} />} />
+      {data?.netSubscription.status === "ready" && view && (
+        <MajorEtfFlowAnalysis data={data} days={view.subscription} reviewDate={review?.date}
+          grouping={grouping} onGroup={changeGroup}
+          selected={target} onSelect={selectTarget} onReview={selectDate} />
+      )}
     </div>
   );
 }
