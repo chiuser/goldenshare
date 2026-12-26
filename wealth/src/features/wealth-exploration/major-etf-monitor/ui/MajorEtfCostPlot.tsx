@@ -11,7 +11,7 @@ function costNote(row: CostRow, filtered: boolean) {
   if (row.minutes === null) return "数据不完整，暂无可用样本";
   if (!row.minutes) return filtered ? "净增加日无爆量分钟" : "选区内无爆量分钟";
   if (row.minutes === 1) return "仅 1 个爆量分钟，暂不显示区间";
-  return (row.missing ? "可用日合计 " : "选区合计 ") + formatTurnover(row.amount) + " 亿元";
+  return (row.gaps.length ? "可用日合计 " : "选区合计 ") + formatTurnover(row.amount) + " 亿元";
 }
 
 export function MajorEtfCostPlot({ row, filter }: { row: CostRow; filter: string }) {
@@ -71,7 +71,7 @@ export function MajorEtfCostPlot({ row, filter }: { row: CostRow; filter: string
         })}
       </svg>
       <div className="etf-cost-volume">
-        <span>放量成交额（亿元）</span><span>{row.missing > 0 && "缺 " + row.missing + " 天 · "}{costNote(row, filter === "increase")}</span>
+        <span>放量成交额（亿元）</span><span>{costNote(row, filter === "increase")}</span>
       </div>
     </div>
   );

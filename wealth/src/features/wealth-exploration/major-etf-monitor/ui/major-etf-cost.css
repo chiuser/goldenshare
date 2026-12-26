@@ -128,4 +128,60 @@
 .etf-cost-scroll .major-etf-name { font-size: 12px; }
 .etf-cost-scroll td:is(:nth-child(4), :nth-child(6)) { color: var(--cs-color-text-secondary); }
 .etf-cost-scroll td:nth-child(5) { color: var(--cs-color-brand); font-weight: 700; }
-.etf-cost-scroll small { color: var(--cs-color-text-secondary); font-size: 10px; }
+.etf-cost-minutes {
+  align-items: center;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--cs-space-8);
+}
+.etf-cost-minutes > :last-child { min-width: 28px; }
+.etf-cost-status {
+  display: inline-flex;
+  font-family: var(--cs-font-family-base);
+  position: relative;
+}
+.etf-cost-status button {
+  background: var(--cs-color-bg-panel-hover);
+  border-radius: calc(var(--cs-radius-card) / 2);
+  color: var(--cs-color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  padding-inline: 6px;
+}
+.etf-cost-status button.etf-cost-warning { background: var(--cs-color-brand-weak); }
+.etf-cost-controls > .etf-cost-warning,
+.etf-cost-foot .etf-cost-warning,
+.etf-cost-status .etf-cost-warning { color: var(--cs-color-brand); }
+
+/* Keep the detail beside the badge, inside the visible rows below the sticky header. */
+.etf-cost-status [role="tooltip"] {
+  background: var(--cs-color-chart-tooltip-bg);
+  border: 1px solid var(--cs-color-chart-tooltip-border);
+  border-radius: var(--cs-radius-card);
+  color: var(--cs-color-text-secondary);
+  display: grid;
+  gap: var(--cs-space-8);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  max-height: calc(var(--above) + var(--below));
+  overflow: auto;
+  padding: var(--cs-space-12) var(--cs-space-16);
+  position: absolute;
+  right: 100%;
+  text-align: left;
+  top: 50%;
+  transform: translateY(clamp(calc(-1 * var(--above)), -50%, calc(var(--below) - 100%)));
+  white-space: normal;
+  width: 364px;
+  z-index: 2;
+}
+.etf-cost-status strong {
+  border-bottom: 1px solid var(--cs-color-border-default);
+  color: var(--cs-color-text-primary);
+  font-size: 13px;
+  line-height: 20px;
+  padding-bottom: var(--cs-space-8);
+}
+.etf-cost-excluded { color: var(--cs-color-text-primary); font-weight: 600; }

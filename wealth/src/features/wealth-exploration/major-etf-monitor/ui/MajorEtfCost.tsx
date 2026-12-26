@@ -8,6 +8,7 @@ import { compareEtfValues, type QuoteSort } from "../model/majorEtfSort";
 import type { Selection } from "../model/majorEtfTimeline";
 import type { MajorEtfMonitorState } from "../model/useMajorEtfMonitor";
 import { MajorEtfCostPlot } from "./MajorEtfCostPlot";
+import { CostFootnote, CostMinutes, CostScope } from "./MajorEtfCostStatus";
 import { MajorEtfTimeSlider } from "./MajorEtfTimeSlider";
 
 function CostSummary({ row }: { row: CostRow }) {
@@ -59,7 +60,7 @@ export function MajorEtfCostChart({ row, period, dates, filter, tradeDate, statu
         <MajorEtfCostPlot row={row} filter={filter} />
         <MajorEtfTimeSlider timeline={{ dates, overview: row.overview }} fit span={period.span}
           onChange={setSelection} onCancel={() => setSelection(selection)} />
-        <div className="etf-cost-foot"><span>按放量分钟成交估算，无法识别买方及其实际持仓成本</span><span>行情日　{tradeDate}</span></div>
+        <div className="etf-cost-foot"><CostFootnote gaps={row.gaps} /><span>行情日　{tradeDate}</span></div>
       </> : (
         <div className="etf-state" role={failed ? "alert" : "status"}>
           {status === "loading" ? "正在读取放量分钟…" : status === "timeout" ? "成本估算请求超时"
@@ -85,7 +86,7 @@ export function MajorEtfCostTable({ rows, selected, onSelect, filter, onFilter, 
   const [direction, setDirection] = useState<QuoteSort["direction"]>("ascending");
   const sorted = [...rows].sort((a, b) => compareEtfValues(a.deviation, b.deviation, direction));
   const days = selected?.days ?? [];
-  const affected = rows.filter(row => row.missing).length;
+  const affected = rows.filter(row => row.gaps.length);
   return (
     <>
       <div className="etf-trend-caption">{count} 只 ETF　·　价格（元）　·　点击行查看成本区间</div>
@@ -93,7 +94,7 @@ export function MajorEtfCostTable({ rows, selected, onSelect, filter, onFilter, 
         {days.length > 0 && <>
           <strong className="num">{days[0].tradeDate}　至　{days.at(-1)!.tradeDate}</strong>
           <span>{days.length} 个交易日</span>
-          <span>{filter === "increase" ? "仅统计该 ETF 份额较前一交易日增加的日子" : "按单只 ETF 每分钟成交额判断放量"}</span>
+          <CostScope affected={affected} filter={filter} />
         </>}
         <RangeSwitch value={filter} options={COST_FILTERS} onChange={onFilter} ariaLabel="纳入的爆量分钟" />
       </div>
@@ -111,7 +112,8 @@ export function MajorEtfCostTable({ rows, selected, onSelect, filter, onFilter, 
             <th scope="col">爆量分钟数</th>
           </tr></thead>
           <tbody>
-            {sorted.map(({ quote, average, lower, upper, deviation, minutes, missing }) => {
+            {sorted.map(row => {
+              const { quote, average, lower, upper, deviation } = row;
               const active = selected?.quote.tsCode === quote.tsCode;
               const change = costChange(deviation);
               return <tr key={quote.tsCode} className="major-etf-pick" data-selected={active} onClick={() => onSelect(quote.tsCode)}>
@@ -122,14 +124,14 @@ export function MajorEtfCostTable({ rows, selected, onSelect, filter, onFilter, 
                 <td className="num">{costPrice(average)}</td>
                 <td className="num">{costPrice(upper)}</td>
                 <td className={"num " + change.className}>{change.text}</td>
-                <td className="num">{minutes ?? "—"}{missing > 0 && <small> 缺{missing}天</small>}</td>
+                <td className="num"><CostMinutes row={row} /></td>
               </tr>;
             })}
           </tbody>
         </table>
       </div>
       <div className="etf-cost-foot">
-        <span>{rows.length > 0 && <>有放量 {rows.filter(row => row.minutes).length} / {count} 只　·　{affected ? "缺数时仅统计可用日" : "仅 1 个放量分钟时只显示均价"}</>}</span>
+        <span>{rows.length > 0 && <>有放量 {rows.filter(row => row.minutes).length} / {count} 只　·　{affected.length ? "仅统计可用日　·　悬停状态标签查看明细" : "仅 1 个放量分钟时只显示均价"}</>}</span>
         <span>份额数据日　{shareDate ?? "—"}</span>
       </div>
     </>

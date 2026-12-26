@@ -1,6 +1,6 @@
 import { formatEtfPrice, formatEtfPriceChange } from "../../etf-activity/model/etfActivityFormatters";
 import type { EtfBurst, MajorEtfCostResponse } from "../api/majorEtfCostApi";
-import type { MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
+import type { FundDay, MajorEtfMonitorResponse } from "../api/majorEtfMonitorApi";
 import { MAJOR_ETF_RANGES } from "./majorEtfRanges";
 import { type DaySpan, type Selection, visibleDays } from "./majorEtfTimeline";
 
@@ -48,28 +48,50 @@ function distribution(samples: EtfBurst[]) {
   return { lower, upper };
 }
 
+export interface CostGap {
+  tradeDate: string;
+  reason: "pending" | "shares" | "unit" | "unavailable" | "minutes";
+  minutes: number | null;
+  missingShareDate?: string;
+}
+
+function shareGap(day: FundDay | undefined, tradeDate: string, previous: string | undefined,
+  minutes: number, through: string | null): CostGap {
+  if (through && tradeDate > through) return { tradeDate, minutes, reason: "pending" };
+  if (!day || !through) return { tradeDate, minutes, reason: "unavailable" };
+  if (day.netSubscriptionMissingReason === "shareUnitChange") return { tradeDate, minutes, reason: "unit" };
+  // A valid current share count with no delta lacks the previous trading day's comparison.
+  return { tradeDate, minutes, reason: "shares", missingShareDate: day.totalShares === null ? tradeDate : previous };
+}
+
 export function prepareCostFunds(data: MajorEtfCostResponse, monitor: MajorEtfMonitorResponse, increaseOnly: boolean) {
-  const { quotes, netSubscription: { oneYearStartDate } } = monitor;
+  const { quotes, netSubscription: { oneYearStartDate, shareTradeDate, status } } = monitor;
   const byCode = new Map(quotes.map(quote => [quote.tsCode, quote]));
   return data.funds.map(({ tsCode, days }) => {
     const quote = byCode.get(tsCode)!;
     const changes = increaseOnly ? visibleDays(quote.shareDetail?.trend ?? [], oneYearStartDate) : null;
     const points = days.map(({ closePrice, bursts }, i) => {
       const tradeDate = data.dates[i];
+      let gap: CostGap | null = null;
       if (changes) {
-        const change = changes.get(tradeDate)?.shareChange;
+        const day = changes.get(tradeDate);
+        const change = day?.shareChange;
         // A known non-increase excludes the whole day even when minutes are missing.
         // Conversely an empty minute list contributes zero regardless of the share delta.
         if (change != null && change <= 0) bursts = [];
-        else if (change == null && bursts?.length) bursts = null;
+        else if (change == null && bursts?.length) {
+          gap = shareGap(day, tradeDate, data.dates[i - 1], bursts.length, status === "ready" ? shareTradeDate : null);
+          bursts = null;
+        }
       }
+      if (bursts === null && !gap) gap = { tradeDate, minutes: null, reason: "minutes" };
       let amount = 0;
       let volume = 0;
       for (const sample of bursts ?? []) {
         amount += sample.amountYuan;
         volume += sample.volume;
       }
-      return { tradeDate, closePrice, bursts, amount: bursts === null ? null : amount, volume, price: volume ? amount / volume : null };
+      return { tradeDate, closePrice, bursts, gap, amount: bursts === null ? null : amount, volume, price: volume ? amount / volume : null };
     });
     return { quote, points, overview: days.map(day => day.closePrice) };
   });
@@ -82,10 +104,10 @@ export function summarizeCost(funds: ReturnType<typeof prepareCostFunds>, span: 
     let amount = 0;
     let volume = 0;
     let tradingDays = 0;
-    let missing = 0;
+    const gaps: CostGap[] = [];
     for (const day of days) {
-      if (day.bursts === null) missing += 1;
-      else if (day.bursts.length) {
+      if (day.gap) gaps.push(day.gap);
+      else if (day.bursts?.length) {
         tradingDays += 1;
         samples.push(...day.bursts);
         amount += day.amount!;
@@ -94,9 +116,9 @@ export function summarizeCost(funds: ReturnType<typeof prepareCostFunds>, span: 
     }
     const average = volume ? amount / volume : null;
     const deviation = average !== null && quote.closePrice !== null ? (quote.closePrice / average - 1) * 100 : null;
-    const unknown = missing > 0 && !samples.length;
+    const unknown = gaps.length > 0 && !samples.length;
     return {
-      quote, days, overview, average, deviation, missing, tradingDays, ...distribution(samples),
+      quote, days, overview, average, deviation, gaps, tradingDays, ...distribution(samples),
       minutes: unknown ? null : samples.length, amount: unknown ? null : amount,
     };
   });

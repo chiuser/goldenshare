@@ -1,5 +1,7 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
+**2026-12-26，成本估算三种状态的桌面交互已完成开发和本机验证，待管理员验收。** 见 [§11.1](#etf-cost-status-plan) 和 [LLD §18.8](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-check)。原版验收记录保留。
+
 **2026-12-20，最近一年单日复盘及盘后 16 只联动已完成[阶段二桌面开发和本机复核](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-desktop-check)，待阶段三验收。** 见[方案 §12](#etf-day-review-plan)和[LLD §19](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)。
 
 **2026-12-20，管理员确认桌面版主要 ETF 放量成本估算验收通过，本轮已收尾。** 交付范围见 [§11](#etf-cost-plan)，本机验证见 [LLD §18.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-check)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
@@ -166,6 +168,19 @@
 - 仅本机 DG。首次切到成本视图读取一次截至行情日的近一年数据，传输逐日收盘价和命中分钟的成交额、成交量。复用现有单只份额日差。与旧的 14 只、5 日异动图分开，不新增数据集，不写湖，不连 Prod，不增加手机页。
 
 实现、异常、验证与性能见 [LLD §18](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-lld)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
+
+<a id="etf-cost-status-plan"></a>
+### 11.1 成本估算中的待更新与历史缺失
+
+让用户看清选区内哪天未计入、为什么、影响多少爆量分钟。沿用 §11 的两张桌面卡片、时间滑块、选行、排序与计算口径。按已通过的 Figma 做以下调整，稿中的日期和只数为演示样本。
+
+- [正常](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2470-29364)。只显示已计入的分钟数。份额尚未更新但当天没有爆量的 ETF 不提示。
+- [份额待更新](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2501-42452)。选择「份额净增加日」时，份额数据日之后已有爆量但还不能判断份额增减。筛选栏显示日期和受影响只数，相关行用灰色「待更新」。[悬停明细](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2501-50105)说明暂未计入的分钟数。
+- [历史缺失](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2501-55549)。已覆盖期间内不能判断的交易日用金色「缺 N 天」，统计受影响的交易日。[悬停明细](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2501-62898)区分缺失的份额日期和受影响的日期。例如 12-11 份额缺失，12-11 和下一交易日 12-14 都有爆量，就有两天无法判断。
+
+标签放在数字左侧，数字右对齐。左图脚注随选中行提示未计入的日期和已知分钟数，保留估算免责声明、行情日和份额数据日。存在缺数时显示可用日合计，完全无法确认的样本留空。缩小选区后只提示区间内受影响的日子。切至「全部爆量分钟」消除份额相关提示，原有分钟数据缺失仍如实提示。两种情况并存时分别说明，受影响只数按 ETF 去重。
+
+本轮仅改成本视图与对应测试。复用当前两份响应和颜色 token，不增加请求、配置、数据集或写入。只在本机 DG 验证，验收与失败处理见 [LLD §18.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-lld)。
 
 <a id="etf-day-review-plan"></a>
 
