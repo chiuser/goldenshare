@@ -80,3 +80,37 @@ curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary 
 - 股票周线、股票月线各两层未找到截至 25 日的交付。25 日 23:59 保存的两次探测各要求 5,577 只，均返回其中 5,576 只且无重复。两者都缺 688815.SH，周线另有 1,260 只、月线另有 1,225 只的 end_date 早于当日。四份文件最后写入时间仍在 24 日。两次探测去重后的 23 只样本当日均有成交、无全日停牌，688815.SH 当日上市。此处只核对了已保存的探测结果和样本，没有重新请求源站。
 - 00:25 版日报中，ETF 份额规模的截止时间为 27 日 00:00，融资融券交易明细及汇总为 28 日 09:30。新闻快讯和新闻通讯已覆盖 25 日，分别要回看到 26 日 00:30 和 04:30。后续 00:30 自动任务中，两份 25 日文件检查均通过，新闻通讯另有 26 日文件不存在导致该次运行失败，应按分区区分。后续结果未倒填本次日报。
 - 独立的东方财富板块成分复查未通过。原运行 ad388093-196b-4e52-b68b-028c86ca68ab 在读取股票日线前因 quotes 版本比较失败。按相同的六次发布重建原复查标识 2527d28952821626098173620c8829add1f823cb2ecf854ced07419ee8ed94f6。五份输入的后四项属性均相同，但旧设备号与当前卷标识不同。使用当前 dc_member_review._verify_files 只读复现时，在第一项板块分类 index 已被拒绝。股票日线有提升回执，上一日连板天梯有物理摘要，板块分类和两日板块成分的本次发布与检查元数据未见物理摘要。不能仅凭四项属性相同放行。相同复查标识下已有终态失败运行，刷新仅反映原结果，不会重新取证。第 2 节所列成分复查未完整覆盖历史输入，这部分验收不通过。
+
+<a id="dc-review-retry"></a>
+
+## 8. 2026-12-26 处理 25 日遗漏交付和复查
+
+### 8.1 代码与验收边界
+
+依据第 7 节未通过项，按[板块低层设计第 21 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-volume-review)修复并验证。执行日前一次只读核对运行状态、三项已登记分区、同日文件、物化记录、传感器开关与当前代码位置。08:09 财势读回 152 项齐备、12 项待确认、16 项不适用，原复查为 incomplete。范围仅为本次 25 日遗漏交付和复查，不执行周月线采集、通知、开关或历史回写。
+
+以下是待执行清单，按管理员本阶段明确授权的部分执行。目录 /Users/congming/github/goldenshare/lake_console/orchestrator，目标 DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home，现有本机 webserver。用相同 GraphQL 入口查看正式运行，不使用进程内执行。每次提交前复核无同目标在途、无新交付。超时先查运行、检查和物理文件，不盲目重发。
+
+### 8.2 补数与中断
+
+- defs/jobs/ths_daily.py、limit_list_ths.py 各选当日 Raw、Silver 和两项检查。前者按本地 0260 的交易日取同花顺板块日线行情，后者按 0355 取五类榜单。同日单分区，每类请求页数为行数整除单页容量后加一，容量分别 3,000 和 4,000 行。每类未满一页时共 1 + 5 次请求，满页取下一页，重试按原下载器计入实测。检查日期、字段、唯一性、分页和 Raw 与 Silver 对应关系。原文件存在或已有提交时先对账。原流程只在 staging 生成并校验候选，原子提升，保留逐层检查点。
+- defs/jobs/stock_limit_streak.py 只在同日涨跌停榜单 Silver 及其余五项输入和 24 日连板天梯的绑定检查、版本均通过后执行。读取同日股票日线、每日涨跌停价格、每日停复牌、每日涨跌停名单、同花顺涨跌停榜单、股票身份映射及上一日天梯，不取外部源。三次作业合计最多新增五份目标文件、五项物化及对应五项检查。除正常运行元数据和 staging 外，不另写业务文件。上游失败停止相关下游，按运行编号复核已发布层和检查点。按原支持范围续跑，未确认的层不覆盖，不通过手工登记绕过检查。续跑以剩余层实际需要的输入和页数计，无缓存时按原单日开销重算。
+- 仅在静态和隔离测试通过、核对无在途冲突后重载 orchestrator。重载失败不得按新版提交复查。不重启服务。按第 7 节同一复查标识重新核对输入，不同则停止。仅重做一次原失败版本，按本地 0363 和板块 LLD 第 16、21 节执行。复查只写 DG 运行和输出，不改东方财富文件。最后重算 25 日日报，若自动汇总已覆盖全部本次结果，直接读回。重复执行或终验不重复回源。
+- 终验用 DG 和财势读同一成功结果。按业务日检查五份目标、五项绑定检查、两层 SHA-256 对应、上日天梯引用和所有受影响行，单日新增文件最多各核对一次摘要。复查比对版本、运行编号、计划与实际请求、完成和未完成数及差异。区分 checked、review、incomplete，保留原失败记录。日报按第 6 节有界读取，区分自然更新和本次变动。
+
+### 8.3 正式命令
+
+2026-12-26 管理员确认提交后先重载再补数，按以下顺序执行。先核对在途任务和加载结果，再补跑三项任务，最后复查与刷新日报。第 8.4 节记录授权前的状态。
+
+```bash
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation ReloadLocation{reloadRepositoryLocation(repositoryLocationName:\"orchestrator\"){__typename ...on WorkspaceLocationEntry{name loadStatus updatedTimestamp locationOrLoadError{__typename ...on PythonError{message}}} ...on PythonError{message}}}","variables":{}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"raw_ths_daily_update_job"},"runConfigData":{},"executionMetadata":{"tags":[{"key":"dagster/partition","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"raw_limit_list_ths_update_job"},"runConfigData":{},"executionMetadata":{"tags":[{"key":"dagster/partition","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"gold_stock_limit_streak_update_job"},"runConfigData":{},"executionMetadata":{"tags":[{"key":"dagster/partition","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"silver_dc_member_review_job"},"runConfigData":{"ops":{"review_dc_member":{"config":{"business_date":"2026-12-25","previous_trade_date":"2026-12-24","review_version":"2527d28952821626098173620c8829add1f823cb2ecf854ced07419ee8ed94f6"}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-25"},{"key":"audit/review_version","value":"2527d28952821626098173620c8829add1f823cb2ecf854ced07419ee8ed94f6"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-25"}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+```
+
+### 8.4 2026-12-26 08:43 只读进展
+
+08:39 的自动日报 3822e569-d81c-452e-87b3-7cf8e8d9ec1b 经财势读取，25 日 153 项齐备、11 项待确认、16 项不适用。相比 08:09 新增 ETF 份额规模，原始层 1,762 行，对应物化 9208280 和检查 2184082、2184083。新闻和 ETF 份额规模均为原有自动任务进展。两项融资融券数据截止于 28 日 09:30。股票周线和月线仍须核实新一期源端证据。其余五份文件尚未交付，三个目标分区均已登记，尚无对应作业运行。东方财富复查代码与 71 项隔离验证见板块低层设计第 21.4 节。以上未把正式提交、重载或补采计入验证结果。

@@ -2521,3 +2521,32 @@ run_contracts/dc_board.py 中 DC_INDEX_TYPES 有三类，dc_board_source_probe �
 ## 2026-12-25 数据盘重挂载后的版本核验
 
 东方财富板块分类、行情和成分复查沿用正式发布与检查绑定。卷身份保持稳定，复查版本不能因重新挂载而改变。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。
+
+<a id="dc-member-volume-review"></a>
+
+## 21. 2026-12-26 旧文件的复查证据
+
+### 21.1 版本与影响范围
+
+沿用 §16。CodeGraph 的 explore、callers、impact 和源代码对应到 dc_member_review.review_inputs、review_dc_member、dc_member_refresh 的派发与合并、jobs.py、财势 DataAuditReader 和 test_daily_data_audit_dc_member。原 _verify_files 比较的是已发布版本与当前版本，卷标识切换会把同一文件判成换版。传感器和日报继续一次批读 6 对资产分区和 11 项检查，只按原先的 5 份历史版本计算 review_version。只有独立作业持有该批已绑定的发布证据并核对磁盘文件，在首次筛选前完成核验。保留原 input_versions，筛选前和输出前用本次实际文件身份比对。禁止改写原事件、复查标识、检查、业务文件、前端字段、报警口径及调度。
+
+### 21.2 在原始证据上核验
+
+1. 在 daily_data_audit/dc_member_review.py 与同目录的 dc_member_files.py 中复用 lake_file_version。版本完全一致不额外取证。只允许 legacy_candidate 判断确属旧设备号且文件编号、大小、两项时间一致的文件补证。新卷不同、缺文件、替换或变更不能放行。文件有物理摘要时使用 matches_file，摘要失败不得改走内容推断。股票日线复用 verified_stock_version 的原运行及 promoted 回执。当前和上日成分已有历史修复摘要时也走物理核对。
+2. 对无物理摘要的旧日更成分，沿用当日 Raw 证据，必要时一次批取上日 Raw 成分和当日 Raw 板块分类及其各自一项核心检查，只取需要的分区。核对实际 Silver 输入事件编号与已通过检查的 Raw 发布。按 assets/dc_board._dc_member_rows_fingerprint 与 run_contracts/dc_board.DC_MEMBER_FIELDS 顺序，将标准层日期恢复为 YYYYMMDD，按交易日、板块代码、股票代码、名称排序，用 DuckDB 对紧凑 JSON 求 SHA-256，和原始层发布时记录的 tushare_source_fingerprint 对账。只把摘要带回 Python。无法还原或证据不足拒绝。它仅证明复查使用的所有字段内容，不冒充物理摘要。
+3. 旧分类使用 dc_index_review 已有读取方法，按原合同将 Raw 板块分类和板块日线恢复为联合来源摘要，对应原始分类发布。仅有分类代码与名称无法判断复查用到的 up_num、down_num、leading_code。按 dc_board_silver 的正式规范化、占位过滤和去重 SQL，双向 EXCEPT ALL 核对分类全部 13 列，不能只比行数。读取原始文件前后核对身份。保持 §16 的五份业务输入和实际筛选规则。
+4. 任一项失败在回源前停止。读取期间发现变化使本轮复查无效。失败、取消或中断保留历史，同版本不自动重试。经批准重做时自本步骤开头重新核对，不能沿用中断时的临时证明。新发布仍写卷 UUID。
+
+### 21.3 开销与验收
+
+正常路径保持 §16 的事件查询、五文件筛选与请求上限。旧文件的补证仅在作业内发生，可增加一批最多两对 Raw 发布和对应检查、一次股票日线生产运行查询和一份回执。五份输入各自至多补核一次，分类另读取当日 Raw 分类和板块日线，原始分类先用于联合摘要再用于投影。无全历史扫描。25 日只读实测，24、25 日两份成分各 111,580、111,708 行，约 0.056、0.047 秒，完整内容摘要均命中。25 日两份 Raw 各 1,102 行，54,675 与 61,693 字节，联合摘要及分类双向对账约 0.046 秒，两个方向差异均 0。仅为这次本地计算实测，不含排队、数据库查询和下载。重做按同一范围重算，正式终验按原运行输出、摘要与日报读回，不再下载。原 §16 复查作业仍在 600 秒后停止发新请求，含重试最多 112 次，不为补证增加额度。
+
+以 tests/test_daily_data_audit_dc_member.py 等隔离用例验证正常五文件路径、旧设备号同版、原始层指针错误、缺检查、原始摘要错误、相同键但业务字段或数量改变、换卷、文件替换、取证或回源中途变化。用原生产者的源摘要和独立小样本核对 SQL，临时实例和临时文件不访问正式资源。静态检查与真实只读对账和正式任务分别报告。
+
+### 21.4 隔离验证与只读核对
+
+改动前，临时实例中相同发布与检查在模拟重挂载后复现“复查文件与已检查版本不一致 index”。最初夹具中 DuckDB 的 name 别名缺少 AS，已更正后才进行上述复现。改动后完整复查通过，原复查标识和输入版本保持不变，未请求真实接口。模拟不同卷、故意改动成分名称、指向其他发布、上游检查未通过、缺少回执、物理摘要错误、分类涨跌家数或领涨股变化、重复行、核验和回源期间文件变化均不能借旧版本通过。
+
+本机现有项目环境使用临时 Lake、DuckDB、Dagster 实例和替代下载，运行 test_daily_data_audit_dc_member.py、test_daily_data_audit_dc_index.py、test_lake_file_version.py 及 test_daily_data_audit_evidence.py 的 test_dc_coverage_after_device_change_requires_original_publication，最终一次 71 项通过，用时 28.57 秒。先前子集不重复计数。Ruff 全工程致命项及改动文件默认规则通过。没有新增资产、作业、检查、传感器、资源、分区或数据路径。
+
+另用只读 SQL 统计 25 日正式数据，1,102 个板块中疑点 0、本地涨跌数超过公布值 0。昨日涨停对照板块与 24 日封板各 65 只，双向差集均为 0。按第 16 节预计无须回源，正式结论仍由作业重新核实。未重载、未启动正式复查时，旧失败结果继续保留。

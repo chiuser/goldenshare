@@ -15,6 +15,7 @@ from orchestrator.defs.checks.daily_audit_coverage import (
 )
 from orchestrator.defs.daily_data_audit import board_jobs
 from orchestrator.defs.daily_data_audit.dc_index_review import REVIEW_VERSION_TAG
+from orchestrator.defs.daily_data_audit.dc_member_files import checked_versions
 from orchestrator.defs.daily_data_audit.evidence import (
     BUSINESS_DATE_TAG,
     SHANGHAI,
@@ -55,6 +56,11 @@ class DcMemberReviewConfig(dg.Config):
 
 
 def review_inputs(instance, day, previous, observed_at):
+    version, versions, _ = _review_publications(instance, day, previous, observed_at)
+    return version, versions
+
+
+def _review_publications(instance, day, previous, observed_at):
     """Read all six publications in one batch, preserving both membership partitions."""
     targets = tuple(
         target
@@ -111,7 +117,7 @@ def review_inputs(instance, day, previous, observed_at):
         if not identity:
             raise ValueError(f"复查输入缺少文件版本 {name}")
     payload = [RULE_VERSION, d, p, sorted(versions.items())]
-    return sha256(version_string(payload).encode()).hexdigest(), versions
+    return sha256(version_string(payload).encode()).hexdigest(), versions, evidence
 
 
 def _files(root, day, previous):
@@ -356,7 +362,9 @@ def review_dc_member(
     day = date.fromisoformat(config.business_date)
     previous = date.fromisoformat(config.previous_trade_date)
     try:
-        version, versions = review_inputs(context.instance, day, previous, observed)
+        version, versions, evidence = _review_publications(
+            context.instance, day, previous, observed
+        )
     except ValueError as error:
         raise dg.Failure(str(error)) from error
     if version != config.review_version:
@@ -365,16 +373,28 @@ def review_dc_member(
         context.run_id,
         {BUSINESS_DATE_TAG: config.business_date, REVIEW_VERSION_TAG: version},
     )
-    files = _files(lake_root.root(), config.business_date, config.previous_trade_date)
-    _verify_files(files, versions)
-    ready = monotonic()
+    root = lake_root.root()
+    files = _files(root, config.business_date, config.previous_trade_date)
     with duckdb.connect() as db:
+        current = checked_versions(
+            context.instance,
+            db,
+            root,
+            files,
+            versions,
+            evidence,
+            day,
+            previous,
+            observed,
+        )
+        _verify_files(files, current)
+        ready = monotonic()
         plan, report = _screen(db, files, day, previous)
         screened = monotonic()
         context.log.info(f"{day} 东方财富板块成分筛选完成，计划核对 {len(plan)} 个板块")
         stop_reason = _recheck(db, day, plan, report, budget, context.log)
         _finish(report, plan, budget, stop_reason)
-    _verify_files(files, versions)
+    _verify_files(files, current)
     finished = monotonic()
     report.update(
         business_date=config.business_date,

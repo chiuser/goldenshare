@@ -555,6 +555,290 @@ def test_job_reads_one_batch_and_records_only_metadata(
     assert instance.get_run_by_id(run.run_id).tags["audit/review_version"] == version
 
 
+def test_review_after_remount(published, files, tmp_path, monkeypatch, remount_lake):
+    """Replay the five inputs with the original check versions, as on 2026-12-25."""
+    from orchestrator.defs.assets.dc_board import _dc_member_rows_fingerprint
+    from orchestrator.defs.io import stock_silver_publication as publication
+    from orchestrator.defs.run_contracts.dc_board import (
+        DC_DAILY_FIELDS,
+        DC_INDEX_FIELDS,
+        build_dc_board_tushare_source_snapshot,
+    )
+    from tests.test_daily_data_audit_dc_index import _parquet
+
+    instance, _ = published
+    # Literal Silver projections of dc_board_silver.py. Only the control board,
+    # one member, one rising stock. No network request should be made.
+    raw_index = {
+        "ts_code": CONTROL,
+        "name": "昨日涨停_含一字",
+        "idx_type": "概念板块",
+        "trade_date": "20261214",
+        "up_num": 1,
+        "down_num": 0,
+        "leading_code": "000001.SZ",
+    }
+    raw_daily = {
+        "ts_code": CONTROL,
+        "name": raw_index["name"],
+        "category": "概念板块",
+        "trade_date": "20261214",
+        "close": 100.0,
+    }
+    with duckdb.connect() as db:
+        _parquet(
+            tmp_path, db, paths.raw_dc_index_path, DAY, [raw_index], DC_INDEX_FIELDS
+        )
+        _parquet(
+            tmp_path, db, paths.raw_dc_daily_path, DAY, [raw_daily], DC_DAILY_FIELDS
+        )
+        _copy(
+            db,
+            files["index"],
+            f"""
+            SELECT '{CONTROL}' ts_code, DATE '{D}' trade_date, '昨日涨停_含一字' AS name,
+                NULL::VARCHAR AS "leading", '000001.SZ' leading_code, NULL::DOUBLE pct_change,
+                NULL::DOUBLE leading_pct, NULL::DOUBLE total_mv, NULL::DOUBLE turnover_rate,
+                1 up_num, 0 down_num, '概念板块' idx_type, NULL::VARCHAR AS "level"
+        """,
+        )
+        for label, day in (("members", D), ("previous_members", P)):
+            _copy(
+                db,
+                files[label],
+                f"""
+                SELECT DATE '{day}' trade_date, '{CONTROL}' ts_code,
+                    '000001.SZ' con_code, '一' AS name
+            """,
+            )
+    versions = {k: _identity(path) for k, path in files.items()}
+
+    def publish_pair(label, day, fingerprint, *, passed=True, pointer=None):
+        raw = "raw_tushare_dc_index" if label == "index" else review.RAW
+        silver = review.INDEX if label == "index" else review.MEMBER
+        version_field = (
+            review.BOARD_CLASSIFICATION_FILE_VERSION
+            if label == "index"
+            else "audit_file_version"
+        )
+        _materialize(
+            instance,
+            key=raw,
+            partition=day,
+            checks=[(f"{raw}_core_check", passed)],
+            published={"goldenshare/tushare_source_fingerprint": fingerprint},
+        )
+        event = instance.fetch_materializations(
+            dg.AssetRecordsFilter(dg.AssetKey(raw), asset_partitions=[day]), limit=1
+        ).records[0]
+        _materialize(
+            instance,
+            key=silver,
+            partition=day,
+            checks=[(f"{silver}_core_check", True)],
+            tags={
+                f"dagster/input_event_pointer/{raw}": str(pointer or event.storage_id)
+            },
+            check_metadata={f"goldenshare/{version_field}": versions[label]},
+        )
+
+    def member_digest(day, name="一"):
+        return _dc_member_rows_fingerprint(
+            [
+                {
+                    "trade_date": day.replace("-", ""),
+                    "ts_code": CONTROL,
+                    "con_code": "000001.SZ",
+                    "name": name,
+                }
+            ]
+        )
+
+    def index_digest(**changes):
+        return build_dc_board_tushare_source_snapshot(
+            trade_date=D, index_rows=[{**raw_index, **changes}], daily_rows=[raw_daily]
+        ).source_fingerprint
+
+    publish_pair("index", D, index_digest())
+    publish_pair("members", D, member_digest(D))
+    publish_pair("previous_members", P, member_digest(P))
+    _materialize(
+        instance,
+        key=review.STREAK,
+        partition=P,
+        checks=[("gold_stock_limit_streak_partition_contract_check", True)],
+        published={"goldenshare/audit_file_version": versions["streak"]},
+        digest=hashlib.sha256(files["streak"].read_bytes()).hexdigest(),
+    )
+    # stock_silver_publication.stock_receipt_matches requires this run's promoted receipt.
+    staging = tmp_path / "staging"
+    monkeypatch.setattr(publication, "DEFAULT_LAKE_ROOT", str(tmp_path))
+    monkeypatch.setattr(publication, "DEFAULT_LAKE_STAGING_ROOT", str(staging))
+    quote = instance.fetch_materializations(
+        dg.AssetKey(review.QUOTES), limit=1
+    ).records[0]
+    receipt = (
+        publication.stock_silver_directory(
+            staging, review.QUOTES, files["quotes"], quote.run_id
+        )
+        / "receipt.json"
+    )
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        json.dumps(
+            {
+                "status": "promoted",
+                "target": str(files["quotes"]),
+                "candidate_identity": versions["quotes"],
+                "sha256": hashlib.sha256(files["quotes"].read_bytes()).hexdigest(),
+            }
+        )
+    )
+    version = review.review_inputs(instance, DAY, PREV, datetime.now(review.SHANGHAI))[
+        0
+    ]
+    remount_lake(tmp_path)
+    assert (
+        version
+        == review.review_inputs(instance, DAY, PREV, datetime.now(review.SHANGHAI))[0]
+    )
+    run = _run(instance, tmp_path, version)
+    assert run.success
+    log = instance.get_records_for_run(
+        run.run_id, of_type=dg.DagsterEventType.STEP_OUTPUT
+    ).records
+    output = (
+        log[0]
+        .event_log_entry.dagster_event.step_output_data.metadata[review.META]
+        .value
+    )
+    assert output["status"] == "checked" and output["counts"]["requests"] == 0
+    assert output["input_versions"] == versions and output["review_version"] == version
+
+    from orchestrator.defs.daily_data_audit import dc_member_files
+
+    check_members = dc_member_files._members_match
+
+    def replace_after_read(db, path, digest):
+        matched = check_members(db, path, digest)
+        if path == files["previous_members"]:
+            # Prove that the review rechecks the observed versions before screening.
+            files["members"].touch()
+        return matched
+
+    publish_pair("previous_members", P, member_digest(P, name="二"))
+    with pytest.raises(dg.Failure, match="previous_members"):
+        _run(instance, tmp_path, version)
+    publish_pair("previous_members", P, member_digest(P), pointer=999999)
+    with pytest.raises(dg.Failure, match="previous_members"):
+        _run(instance, tmp_path, version)
+    publish_pair("previous_members", P, member_digest(P), passed=False)
+    with pytest.raises(dg.Failure, match="previous_members"):
+        _run(instance, tmp_path, version)
+    publish_pair("previous_members", P, member_digest(P))
+    publish_pair("index", D, index_digest(up_num=2))
+    with pytest.raises(dg.Failure, match="index"):
+        _run(instance, tmp_path, version)
+    publish_pair("index", D, index_digest())
+    original_receipt = receipt.read_bytes()
+    receipt.unlink()
+    with pytest.raises(dg.Failure, match="quotes"):
+        _run(instance, tmp_path, version)
+    receipt.write_bytes(original_receipt)
+    monkeypatch.setattr(dc_member_files, "_members_match", replace_after_read)
+    monkeypatch.setattr(review, "_screen", lambda *args: pytest.fail("stale review"))
+    with pytest.raises(dg.Failure, match="members"):
+        _run(instance, tmp_path, version)
+
+
+@pytest.mark.parametrize(
+    "change", ["up_num + 1 AS up_num", "'000002.SZ' AS leading_code"]
+)
+def test_old_index_must_match_more_than_the_board_list(tmp_path, change):
+    from orchestrator.defs.assets.dc_board_silver import _dc_index_normalized_sql
+    from orchestrator.defs.daily_data_audit.dc_member_files import _index_matches
+    from tests.test_daily_data_audit_dc_index import _parquet
+
+    raw = {
+        "name": "甲",
+        "idx_type": "概念板块",
+        "ts_code": BOARD,
+        "trade_date": "20261214",
+        "up_num": 1,
+        "down_num": 0,
+        "leading_code": "000001.SZ",
+    }
+    daily = {
+        "name": "甲",
+        "category": "概念板块",
+        "ts_code": BOARD,
+        "trade_date": "20261214",
+    }
+    fingerprint = dc_index_review.build_dc_board_tushare_source_snapshot(
+        trade_date=D, index_rows=[raw], daily_rows=[daily]
+    ).source_fingerprint
+    with duckdb.connect() as db:
+        _parquet(
+            tmp_path,
+            db,
+            paths.raw_dc_index_path,
+            DAY,
+            [raw],
+            dc_index_review.DC_INDEX_FIELDS,
+        )
+        _parquet(
+            tmp_path,
+            db,
+            paths.raw_dc_daily_path,
+            DAY,
+            [daily],
+            dc_index_review.DC_DAILY_FIELDS,
+        )
+        projection = _dc_index_normalized_sql(paths.raw_dc_index_path(tmp_path, D))
+        path = paths.silver_dc_index_path(tmp_path, D)
+        _copy(db, path, f"SELECT * REPLACE ({change}) FROM ({projection})")
+        assert not _index_matches(db, tmp_path, D, path, fingerprint)
+        _copy(db, path, f"({projection}) UNION ALL ({projection})")
+        assert not _index_matches(db, tmp_path, D, path, fingerprint)
+
+
+def test_different_volume_is_not_a_legacy_device(files, tmp_path, remount_lake):
+    path = files["previous_members"]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    record = SimpleNamespace(
+        asset_materialization=SimpleNamespace(
+            metadata={"goldenshare/file_sha256": dg.MetadataValue.text(digest)}
+        )
+    )
+    source = {(review.MEMBER, P): SimpleNamespace(materialization=record)}
+
+    def verify(expected):
+        return review.checked_versions(
+            None,
+            None,
+            tmp_path,
+            {"previous_members": path},
+            {"previous_members": expected},
+            source,
+            DAY,
+            PREV,
+            datetime.now(review.SHANGHAI),
+        )
+
+    old_device = _identity(path)
+    remount_lake(tmp_path, 1)
+    version = review.stat_version(path)
+    assert verify(old_device) == {"previous_members": version}
+    remount_lake(tmp_path, 2)
+    with pytest.raises(dg.Failure, match="previous_members"):
+        verify(version)
+    record.asset_materialization.metadata["goldenshare/file_sha256"] = (
+        dg.MetadataValue.text("0" * 64)
+    )
+    with pytest.raises(dg.Failure, match="previous_members"):
+        verify(old_device)
+
+
 def test_native_versions_and_failed_or_replaced_inputs(published, files, tmp_path):
     instance, version = published
 
