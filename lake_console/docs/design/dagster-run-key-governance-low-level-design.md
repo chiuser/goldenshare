@@ -267,8 +267,8 @@ build_batch_id:
 
 主要指数分钟线首次日更仍使用
 `build_asset_update_run_key(subject="raw_major_index_mins_update", unit_id=trade_date)`。只有首次或
-前一 attempt run 已进入失败/取消终态、目标仍缺文件且恰好一个原生频率缺失时，才允许使用
-上述 retry identity；最多 3 次。attempt 来自按 job/date 精确查询得到的正式 run guard，
+前一 attempt run 已进入失败/取消终态、目标仍缺文件且[缺失频率逐轮检查完成](dagster-major-index-mins-data-onboarding-low-level-design.md#major-mins-retry-lld)时，才允许使用
+上述 retry identity，最多 3 次。attempt 来自按 job/date 精确查询得到的正式 run guard，
 不从 cursor 或 run key 反解析。
 
 ### 数据审计阶段四运行去重

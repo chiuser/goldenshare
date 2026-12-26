@@ -157,7 +157,7 @@ build_repair_attempt_run_key(
 4. 固定输出为 `{subject}:{repair_scope_id}:{attempt_scope}:{attempt}`；当 `attempt_scope` 为空时省略该段，输出 `{subject}:{repair_scope_id}:{attempt}`。
 
 主要指数分钟线 Raw 的缺频率恢复采用同一通用类型：首次日更仍为普通 asset-update key；
-只有按 `job_name + trade_date` 精确核验前序 run 已失败、Lake 恰好缺一个原生频率时，才生成：
+按 `job_name + trade_date` 核验前序运行已失败或取消、Lake 仍缺原生频率且[各缺失频率全天时点均已通过检查](dagster-major-index-mins-data-onboarding-plan.md#major-mins-retry)后，才生成以下运行键。等待期间不占用重试次数。
 
 ```python
 build_repair_attempt_run_key(
