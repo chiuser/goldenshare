@@ -1502,3 +1502,5 @@ M1C 的 300 秒是 2026-07-14 profiling 的历史基线，不再是当前生效�
 优先匹配已检查版本。有旧设备号的历史文件必须满足其余四项属性相同，并能证明是原发布。股票日线核对成功运行和提升回执，前日股票收盘封板与连板天梯核对物理摘要。板块成分历史修复有物理摘要时按原摘要核验，日更无物理摘要时核对实际 Raw 发布指针及四列业务内容。板块分类须核对原始来源及标准层的完整投影，分类代码名单不能证明涨跌家数和领涨股。依据和限制见[低层设计第 21 节](dagster-dc-board-data-onboarding-low-level-design.md#dc-member-volume-review)。
 
 本步先完成代码与隔离验证。正式补跑只在明确授权后按[文件版本核验 LLD](dagster-lake-file-version-low-level-design-v1.md#dc-review-retry)执行，不重新发布东方财富文件，不因历史任务失败自动请求源站。
+
+**正式复查已完成。** 12 月 26 日重载后，沿用 25 日原复查标识和五份输入版本，复查结果为 `checked`。本地未发现疑点，实际回源 0 次。财势已读到新结果，原失败记录保留。详见[正式复查记录](dagster-dc-board-data-onboarding-low-level-design.md#dc-review-accepted-20261225)。

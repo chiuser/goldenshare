@@ -2550,3 +2550,11 @@ run_contracts/dc_board.py 中 DC_INDEX_TYPES 有三类，dc_board_source_probe �
 本机现有项目环境使用临时 Lake、DuckDB、Dagster 实例和替代下载，运行 test_daily_data_audit_dc_member.py、test_daily_data_audit_dc_index.py、test_lake_file_version.py 及 test_daily_data_audit_evidence.py 的 test_dc_coverage_after_device_change_requires_original_publication，最终一次 71 项通过，用时 28.57 秒。先前子集不重复计数。Ruff 全工程致命项及改动文件默认规则通过。没有新增资产、作业、检查、传感器、资源、分区或数据路径。
 
 另用只读 SQL 统计 25 日正式数据，1,102 个板块中疑点 0、本地涨跌数超过公布值 0。昨日涨停对照板块与 24 日封板各 65 只，双向差集均为 0。按第 16 节预计无须回源，正式结论仍由作业重新核实。未重载、未启动正式复查时，旧失败结果继续保留。
+
+<a id="dc-review-accepted-20261225"></a>
+
+### 21.5 2026-12-26 正式复查
+
+重载后仅重做 25 日原失败版本。09:09:08 复查运行 `2a9555a5-66a7-414d-bb16-e2f52cd0d905` 通过，耗时 3.01 秒。复查标识与[正式命令](dagster-lake-file-version-low-level-design-v1.md#dc-review-retry)一致，五份输入版本与执行前逐项相同。原失败运行 `ad388093-196b-4e52-b68b-028c86ca68ab` 保留。
+
+结果为 `checked`。疑点、本地超出、计划回查、实际请求、重试、已回源比较、失败、未开始、变化、未解决均为 0。昨日涨停对照可用，双方差异均为 0。未重新采集或改写东方财富板块成分。09:09:29 的[自动日报](dagster-lake-file-version-low-level-design-v1.md#dec25-deliveries)引用本次复查运行，除日报观察时间外，原复查结果逐项一致。财势公开的复查时间、状态、原因、计数和对照结果均与该日报一致。
