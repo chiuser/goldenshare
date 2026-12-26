@@ -1,8 +1,8 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-26，成本估算三种状态的桌面交互已完成开发和本机验证，待管理员验收。** 见 [§11.1](#etf-cost-status-plan) 和 [LLD §18.8](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-check)。原版验收记录保留。
+**2026-12-26，管理员确认成本估算三种状态验收通过，已收尾。** [产品范围 §11.1](#etf-cost-status-plan) · [验收结论 §18.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-acceptance)。
 
-**2026-12-20，最近一年单日复盘及盘后 16 只联动已完成[阶段二桌面开发和本机复核](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-desktop-check)，待阶段三验收。** 见[方案 §12](#etf-day-review-plan)和[LLD §19](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)。
+**2026-12-26，管理员确认最近一年单日复盘及盘后 16 只 ETF 分钟异动联动通过阶段三验收，已收尾。** [产品范围 §12](#etf-day-review-plan) · [复盘验收 §19.8](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-acceptance) · [分钟验收 §14.6](./major-etf-minute-volume-low-level-design-v1.md#etf-minute-review-acceptance)。
 
 **2026-12-20，管理员确认桌面版主要 ETF 放量成本估算验收通过，本轮已收尾。** 交付范围见 [§11](#etf-cost-plan)，本机验证见 [LLD §18.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-check)，验收结论见 [LLD §18.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-acceptance)。
 
@@ -186,7 +186,7 @@
 
 ## 12. 最近一年单日复盘与盘后分钟联动
 
-2026-12-20，管理员已确认产品范围和交互方向。以下为已确认的实施方案。保留 §1–11 的历史验收结论，未交付的变化以本节为准。
+2026-12-20 确认产品范围和交互，2026-12-26 完成[阶段三验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-acceptance)。§1–11 的历史验收结论保留。
 
 ### 12.1 从趋势图看哪些 ETF 出现净申购、哪个时段放量
 
@@ -195,7 +195,7 @@
 1. 初始页仍看最新数据，行情日、份额数据日、盘后目标日分别显示。沿用一、三、六个月和一年及时间滑块。在成交额或净申购图按日期选择交易日，悬停只读数。日期按交易日历定位，金额为零、图形太矮或该日缺值时也能选。窄选区以外的日期可通过切换一年或移动滑块查看。
 2. 锁定交易日后，两图用同一日期线。保留可见区间，在摘要展示当日估算净申购额、截至当日的近 5 日和近 20 日、组合规模、总份额、申购、赎回、持平的只数及数据覆盖情况。累计折线从当前可见起点累加，标明累计到复盘日。近 5 日、近 20 日不受滑块左端限制。
 3. 右侧在[申赎](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2480-26699)和[指数汇总](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2480-27104)之间保留复盘日。查看 16 只 ETF 的当日份额、份额变动和申赎金额，或查看 7 个指数的贡献、成分和资金集中程度。沿用原精度、排序、估算和缺数说明。份额变化乘当日单位净值描述 ETF 估算净申购，无法识别投资者。
-4. 前后箭头按交易日移动，跨周末和休市日。一年边界处禁用越界方向。建议用箭头移出可见区时，同步平移区间。手动调整滑块或切换周期后，如果选区已不含复盘日，就退出复盘。切到行情、选定区间或成本估算时也退出复盘，保持这些视图的原口径。「回到最新」解除锁定并恢复默认日期，保留原有时间选择。
+4. 前后箭头按交易日移动，跨周末和休市日。一年边界处禁用越界方向。用箭头移出可见区时，同步平移区间。手动调整滑块或切换周期后，如果选区已不含复盘日，就退出复盘。切到行情、选定区间或成本估算时也退出复盘，保持这些视图的原口径。「回到最新」解除锁定并恢复默认日期，保留原有时间选择。
 5. 下方[盘后成交额异动](./major-etf-minute-volume-product-design-v1.md#etf-minute-review-plan)默认高亮复盘日。点图例只在这五天里比较，不反向改上方日期。新复盘日生效时重置图例。缺数保留日期、显示待齐，不回退到另一交易日。快速切日时，任何一块都不能在新日期下展示旧数据。
 
 ### 12.2 复用已有数据
@@ -210,6 +210,6 @@
 | --- | --- |
 | 一，本地 DG 与接口 | 按照[复盘契约和验收](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-day-review-lld)及[分钟契约](./major-etf-minute-volume-low-level-design-v1.md#etf-minute-review-lld)。复用现有日序列并补足历史读数，完成 16 只分钟聚合与按日读取。对账首日、年中和最新样本，核对无参默认、缺数与旧接口回归。 |
 | 二，桌面交互 | 接通两图、摘要、表格、分钟日期及异常状态。同步替换旧分钟文案。测试快速切换、时间滑块、一年边界与退出复盘，确认切日不重取日线或份额。前后端契约及所有消费者一起交付，不单独发布中间状态。 |
-| 三，验收 | 本机真实 API 和桌面浏览器贯通，独立对账、记录耗时、回归既有页签及默认分钟图。由管理员验收后收尾。 |
+| 三，验收 | 已完成本机真实 API 和桌面浏览器联动验证、抽样对账、耗时记录、原页签及默认分钟图回归。2026-12-26 管理员确认验收通过。 |
 
 仅使用本机正式 DG。无新增数据集、后台任务或配置，不访问 Prod，不变更实时名单切换、采集、预警、阈值和手机端。
