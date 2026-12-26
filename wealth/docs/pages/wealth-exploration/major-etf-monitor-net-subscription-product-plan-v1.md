@@ -1,6 +1,6 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
-**2026-12-26，申赎分析独立双栏已完成开发与本机复核，待管理员验收。** [设计与验收 §13](#etf-flow-analysis-plan) · [新版核验 §20.6](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-layout-check)。
+**2026-12-26，管理员确认桌面版申赎明细与下方双栏分析验收通过，本轮已收尾。** [交付范围 §13](#etf-flow-analysis-plan) · [验收结论 §20.7](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-layout-acceptance)。
 
 **2026-12-26，管理员确认成本估算三种状态验收通过，已收尾。** [产品范围 §11.1](#etf-cost-status-plan) · [验收结论 §18.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-acceptance)。
 
