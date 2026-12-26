@@ -4309,3 +4309,43 @@ Raw原逐文件三类检查共5,016项，全部SUCCEEDED且资产/周期/本run/
 ## 2026-12-25 数据盘重挂载后的版本核验
 
 股票周月线跨进程清单以卷标识和文件属性确认原输入，原子提升前仍核对当前物理设备。适用[统一方案](dagster-lake-file-version-plan-v1.md)和[文件版本 LLD](dagster-lake-file-version-low-level-design-v1.md)，仅覆盖本处跨运行的设备号判定。历史执行结果不变。
+
+<a id="stock-period-20261225-lld"></a>
+
+### 13.29 补齐 2026 年 12 月 25 日股票复权周线和月线
+
+**业务范围。** 见[方案第 10.27 节](dagster-stock-weekly-alternate-source-raw-backfill-plan-v1.md#stock-period-20261225)。复用第 13.27 节的当期交付和第 13.25、13.28 节的历史更新核对方法。本次历史修复传感器已开启，不手工提交历史维护，不改自动任务配置。业务日固定 2026-12-25。周分区 2026-12-25，月分区 2026-12。按本地源文档 0365 的 stk_week_month_adj 请求周五 20261225、自然月末 20261231，end_date 为计算截至日期。Tushare MCP 实测 688815.SH 周线默认字段、月线显式 21 字段和 300085.SZ 周线代码、周期、截至日期、频率，均已到 25 日。MCP 不提供 limit 和 offset，全市场先按当前 HTTP 入口核实两频。
+
+**执行顺序。** 工作目录 `/Users/congming/github/goldenshare/lake_console/orchestrator`，现有服务 `DAGSTER_HOME=/Users/congming/.goldenshare/dagster_home`，正式数据与临时发布分别为 `/Volumes/datasource/data_lake`、`/Volumes/datasource/data_lake_staging`。只读复核分区、无重复运行、磁盘、上游检查和 24、25 日股票复权因子差异。按 source_readiness/stock_period.py 的 load_period_universe 和 probe_stock_period_source 核对交易中 A 股 5,577 只及可选全日停牌 8 只，必需代码缺失、滞后、重复均为零才按该频提交。核实完成条件后执行以下命令。先周线和对应 Silver，后月线。Silver 和历史任务由现有调度提交。最后一条仅在自动日报没有收录最终交付且没有相同任务在途时使用。
+
+```bash
+.venv/bin/python3 -B /private/tmp/dg-stock-period-1225.TLaXOK08/pre.py
+.venv/bin/python3 -B /private/tmp/dg-stock-period-1225.TLaXOK08/probe.py
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"raw_stk_period_bar_adj_week_update_job"},"runConfigData":{"ops":{"raw_tushare_stk_period_bar_adj_week":{"config":{"intent":"daily","automatic_intent_date":"2026-12-25"}}}},"executionMetadata":{"tags":[{"key":"dagster/partition","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"raw_stk_period_bar_adj_month_update_job"},"runConfigData":{"ops":{"raw_tushare_stk_period_bar_adj_month":{"config":{"intent":"daily","automatic_intent_date":"2026-12-25"}}}},"executionMetadata":{"tags":[{"key":"dagster/partition","value":"2026-12"}]}}}}' http://127.0.0.1:3000/graphql
+curl -fsS --noproxy 127.0.0.1 -H 'Content-Type: application/json' --data-binary '{"query":"mutation Submit($p:ExecutionParams!){launchRun(executionParams:$p){__typename ...on LaunchRunSuccess{run{runId status}} ...on PythonError{message} ...on RunConfigValidationInvalid{errors{message}}}}","variables":{"p":{"selector":{"repositoryLocationName":"orchestrator","repositoryName":"__repository__","jobName":"daily_data_audit_summary_job"},"runConfigData":{"ops":{"generate_data_audit_summary":{"config":{"business_date":"2026-12-25"}}}},"executionMetadata":{"tags":[{"key":"audit/business_date","value":"2026-12-25"}]}}}}' http://127.0.0.1:3000/graphql
+```
+
+**影响与验收。** stock_period_update.deliver_asset 只合并本频本期，使用原业务日期下限与实际执行日期上限，逐份校验候选再原子替换。stock_period_silver.evaluate_update_sensor 按完成记录接续。两频当期成功后，stock_period_history_repair.evaluate_history_repair_sensor 按相邻交易日比较，当前涉及 000617.SZ、002098.SZ、300360.SZ、600256.SH、601339.SH、601800.SH、603408.SH、603435.SH、605016.SH。仅由该流程按实际返回周期整文件更新历史，并从 2014 年起接续 Silver。退市清理保持停止。按运行核对两频发布、检查与物化引用、实际周期数、版本及下游消费。历史取数只核对上述 9 只股票，按原交付及对应检查统计，选取历史文件抽查源值，避免重复全表比对。末次对账按四份当期文件独立核对股票代码和日期、可选行、两层来源，按最终版本核对日报和财势，区分其他任务的变化。
+
+**开销和中断。** 上次探测周线 5,579 行、月线 5,584 行，按每页 6,000 行短页估算两频预检和正式请求合计 4 页。历史 9 只 × 2 频，按各一短页估计 18 页，实际以原取数记录为准。沿用 StockPeriodPolicy 的 30 秒、预检不重试、正式最多重试 2 次、每页 16 MiB、每单元 128 MiB、DuckDB 双线程 3 GiB、进程 4 GiB 和工作区 32 GiB。按最早上市的 1996-10-22 所在周五至 2026-12-25，含首尾 1,575 个周五、363 个自然月。2014 年起为 678 个周五、156 个月，实际按源返回周期扣除休市和无记录期间。这是日历规模估算。24 日正式历史 Raw 约 273 秒、周和月 Silver 各约 127 秒和 32 秒，非时限。失败时保留已交付部分及原运行证据，先对账再按原范围处理，未确认不重复提交。整批重跑仍会发生该批取数与文件开销，Silver 只读原始层重做对应周期。终验按本次运行集合查元数据、每个交付文件核对版本，按上述 9 只抽查，四份当期文件按代码和日期汇总，日报只读指定日，资料齐备后不再回源。
+
+#### 13.29.1 12 月 26 日执行与验收结果（上海时间）
+
+正式操作前无在途任务，两个分区都已注册，正式根和 staging 在同一设备。25 日股票生命周期、股票身份映射、每日停复牌及 24、25 日股票复权因子的 17 项原检查均与相应物化绑定。原接口预检周、月各一次，分别用时 0.730、0.985 秒，均返回必需的 5,577 只，缺失、滞后、重复均为 0。可选全日停牌股分别返回 3、8 只。两笔 Raw 日更各一次请求，历史更新 18 次请求，均为一页一个取数单元，没有重试。
+
+| 成功运行 | DG 运行编号 | 执行秒数 | 交付与检查 |
+| --- | --- | ---: | --- |
+| 当期周线 Raw | `00c10625-138b-41ca-b4c5-e3aebb382a01` | 1.88 | 5,580 行，3 项 |
+| 当期周线 Silver | `2e7a769f-f49c-4055-949f-14dc04a431b0` | 0.66 | 5,580 行，3 项 |
+| 当期月线 Raw | `0f72a465-1fec-4912-bce6-ef09ddd8ecc0` | 1.79 | 5,585 行，3 项 |
+| 两频股票复权历史 Raw | `d607aabd-fbb7-49fe-ad81-8b0d2cf209b0` | 277.31 | 周线 1,528 份、月线 363 份，逐文件 5,673 项，分频汇总 2 项 |
+| 当期月线 Silver | `a53eb065-34be-4e24-b6c8-6175fb8a6767` | 1.62 | 5,585 行，3 项 |
+| 股票复权历史周线 Silver | `ad972369-6ed3-43f2-9713-6e5432f9ba48` | 89.81 | 666 份，1,998 项 |
+| 股票复权历史月线 Silver | `b6e220ca-0bdb-4b8e-8931-42664edd1c6d` | 18.07 | 156 份，468 项 |
+
+仅手动提交两笔当期 Raw。运行秒数按结束减开始，不含排队。全部 7 次运行成功。按运行集合核对原交付范围、原检查和对应物化，逐份核对 1,891 份历史 Raw、822 份历史 Silver 的文件版本和 Silver 实际输入，全部一致。范围包括当期，不再叠加日更的文件数。当期月线 Silver 排在历史 Raw 后执行，按原实现读取了已交付的新版本。两条 Silver 传感器均已消费历史完成事件 9223884、9223885，无待处理批次。
+
+对照 9 只股票的 18 份下载，周线 6,596 条，月线 1,576 条，按股票和月份归并为 1,570 条，所有股票各期最新计算日均为 25 日。抽查周线 1996-10-25、2014-01-03、2026-12-18、2026-12-25 和月线 1996-10、2014-01、2026-11、2026-12 的全部 21 列，Raw 和适用的 Silver 与源数据双向差集为 0。另查 2020 年 2 月，6 只股票各有两条不同原始交易日期的记录，其中较早的版本截至 2025-09-10。Raw 的 12 条均与源一致，Silver 的 6 条与当天最新版本一致。未对历史全市场行情逐行复算。
+
+当期终验周线两层各 5,580 行，月线两层各 5,585 行。四份文件都有 5,577 只应更新股票且计算截至日为 25 日，包括 688815.SH，较早记录仅为周线 3 只、月线 8 只全日停牌股票。09:40:01 自动日报 `a9b2dd62-1246-462c-8998-b2890eb58098` 正确引用周线 Raw、Silver 物化 9218210、9225934 和月线 Raw、Silver 物化 9210570、9228430 及其 12 项检查。财势读回与 DG 的 180 行一致，较 09:09 仅这四项转为已更新且齐备。共 162 项齐备、0 项缺口、16 项不适用。融资融券交易汇总和明细 2 项尚未到 12 月 28 日 09:30 的截止时间。未重复生成日报，未重载，未改开关或游标。
