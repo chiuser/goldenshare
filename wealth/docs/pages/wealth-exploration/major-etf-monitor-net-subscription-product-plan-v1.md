@@ -1,5 +1,7 @@
 # 财势探查｜主要ETF（国家队）净申赎监测方案 v1
 
+**2026-12-26，申赎分析四项桌面功能已开发并完成本机复核，待管理员验收。** [设计与验收 §13](#etf-flow-analysis-plan) · [实际对账 §20.5](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-analysis-check)。
+
 **2026-12-26，管理员确认成本估算三种状态验收通过，已收尾。** [产品范围 §11.1](#etf-cost-status-plan) · [验收结论 §18.9](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-cost-status-acceptance)。
 
 **2026-12-26，管理员确认最近一年单日复盘及盘后 16 只 ETF 分钟异动联动通过阶段三验收，已收尾。** [产品范围 §12](#etf-day-review-plan) · [复盘验收 §19.8](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-review-acceptance) · [分钟验收 §14.6](./major-etf-minute-volume-low-level-design-v1.md#etf-minute-review-acceptance)。
@@ -213,3 +215,22 @@
 | 三，验收 | 已完成本机真实 API 和桌面浏览器联动验证、抽样对账、耗时记录、原页签及默认分钟图回归。2026-12-26 管理员确认验收通过。 |
 
 仅使用本机正式 DG。无新增数据集、后台任务或配置，不访问 Prod，不变更实时名单切换、采集、预警、阈值和手机端。
+
+<a id="etf-flow-analysis-plan"></a>
+
+## 13. 桌面版申赎明细、热力图、连续申赎和强度排行
+
+在主要 ETF 监测右侧「申赎」里看组合总量、资金方向的分布和持续性，以及相对规模的变化。沿用 §12 的 16 只 ETF、7 个指数、估算方法和最近一年复盘。占用原有两张卡的空间，保留其他四个主页签、时间滑块及下方分钟图。只读本机 DG，继续使用现有主请求，不增加数据集、接口字段、定时任务、手机页面或盘中信号。金额是基金份额变化乘当日单位净值的估算，不能识别买卖人。
+
+### 13.1 四项评审范围
+
+1. [明细](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-97616)默认打开。保留八列与表头排序。滚动名单时固定表头和组合合计，列出同一天的份额、份额变动、当日估算净申购额及截至当天近 5、20 个交易日累计。点单只看左图，点合计回组合，保留日期和选区。
+2. [热力图](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-91694)按指数或 [ETF](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-92552)逐日显示。红为净申购，绿为净赎回，颜色深浅表示同屏金额绝对值大小，持平为中性色，缺数为横线。右侧是完整选区合计，底行是组合每日与选区合计。悬停或键盘聚焦读日期、标的和金额，点色块同时选标的与复盘日。选日不截短矩阵，[缩到五日](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-94103)或更短时在格内显示金额。长区间仍能逐日选取。
+3. [连续申赎](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-96053)从选区首日看到复盘日，未复盘时看到选区末日。显示最后一段连续净申购或净赎回天数、这一段的累计金额、区间内两个方向各自最长天数，以及从左到右最近至多 10 个交易日的方向。反向重算，持平中断，缺数不跨日连接。指数和组合分别看自身逐日净额。
+4. [强度排行](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-97129)看复盘日，未复盘时看最新份额数据日。净申购强度为当日估算净申购额除以前一交易日基金规模，显示带正负号的百分比。可以按强度或净申购额排序，条形从零向两侧展开。指数和组合用各自的净额和前日规模相除。前日可能在选区之外，规模缺失或非正时不能算强度。
+
+### 13.2 联动和验收
+
+- 在申赎内切换视图保留日期、滑块和已选标的。热力图首次按指数看，连续申赎和强度排行可切换相同分组。点行切左图，点组合合计回组合。仅改变复盘日会触发原盘后五日分钟窗口更新。回到最新、移出选区与切换主页签沿用 §12.1。
+- 每个读数独立判断可用性。份额待齐保留原日期，区间中缺一天就不显示完整区间金额。零值仍是有效值，不用前一次已知值补缺。详见 [LLD §20](./major-etf-monitor-net-subscription-low-level-design-v1.md#etf-flow-analysis-lld)。
+- 验收对照 [12 月 17 日单只复盘](https://www.figma.com/design/RADlZzREU4lPVviYfkLy6x/Goldenshare-Web?node-id=2512-94506)、12 月 18 日组合及五日选区，另验年度边界、缺数、排序、上下联动和滚动。画稿日期仅作样例，正式页面用现有交易日历。

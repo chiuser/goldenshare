@@ -1190,3 +1190,111 @@ it("unlocks for the interval and cost tabs, and requests cost only for the actua
   expect(paths.filter(url => url.startsWith(MAJOR_API) && !url.startsWith(MINUTE_API)))
     .toEqual([MAJOR_API, MAJOR_API + "/cost?tradeDate=2026-11-30"]);
 });
+
+// LLD §20. The existing twoDayMonitor fixture uses Friday and Monday at NAV 1.
+// The index and portfolio results below are computed from the two constituents by hand.
+it("keeps the complete portfolio footer while sorting, inspecting an ETF and reviewing a day from the heatmap", async () => {
+  const { requests } = await renderSlider(twoDayMonitor());
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  const footer = () => cells(right.getByRole("table").querySelector("tfoot tr")!).slice(1);
+  expect(footer().slice(0, 3)).toEqual(["478.00", "−2.00", "−2.00"]);
+  pick("份额变动");
+  pick(CODES[0]);
+  expect(footer().slice(0, 3)).toEqual(["478.00", "−2.00", "−2.00"]);
+  pick("组合合计");
+  expect(panel(TREND).getByText(/组合总份额/)).toBeInTheDocument();
+  pick("热力图");
+  const matrix = right.getByRole("table", { name: "指数申赎热力图" });
+  expect(matrix.querySelectorAll("tbody tr")).toHaveLength(7);
+  const friday = right.getByRole("button", { name: /2026-11-27\s+科创50\s+净申购 \+2.00/ });
+  fireEvent.mouseEnter(friday);
+  expect(right.getByRole("status")).toHaveTextContent("2026-11-27 科创50 净申购 +2.00 亿元");
+  fireEvent.keyDown(friday, { key: "ArrowRight" });
+  expect(document.activeElement).toHaveAccessibleName(/2026-11-30\s+科创50\s+净申购 \+1.00/);
+  expect(requests).toHaveBeenCalledTimes(3);
+  fireEvent.click(friday);
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(panel("科创50 · 成交额趋势").getByText("复盘日")).toHaveTextContent("2026-11-27");
+  expect(friday.closest("tr")!.lastElementChild).toHaveTextContent("+3.00");
+  pick("ETF");
+  expect(right.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(16);
+  fireEvent.click(right.getByRole("button", { name: /2026-11-27\s+510300\s+.*净赎回 −2.00/ }));
+  expect(panel("华泰柏瑞沪深300ETF").getByText(/510300.SH/)).toBeInTheDocument();
+  pick("明细");
+  expect(footer()).toEqual(["480.00", "0.00", "0.00", "—", "—"]);
+  pick("组合合计");
+  expect(panel(TREND).getByText(/组合总份额/)).toHaveTextContent("480.00");
+  expect(requests.mock.calls.slice(3).map(([url]) => url)).toEqual([MINUTE_API + "?tradeDate=2026-11-27"]);
+});
+
+it("limits streaks to visible days through review, and ranks ratios using the previous trading day outside the slider", async () => {
+  const { requests, start } = await renderSlider(twoDayMonitor());
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  const row = (name: string) => cells(right.getByRole("button", { name }).closest("tr")!);
+  pick("热力图");
+  pick("连续申赎");
+  expect(row("科创50").slice(1, 5)).toEqual(["净申购 2 天", "+3.00", "2 天", "0 天"]);
+  expect(row("沪深300").slice(1, 5)).toEqual(["净赎回 2 天", "−5.00", "0 天", "2 天"]);
+  expect(row("组合合计").slice(1, 5)).toEqual(["净赎回 1 天", "−2.00", "0 天", "1 天"]);
+  pick("上一交易日");
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(row("科创50").slice(1, 3)).toEqual(["净申购 1 天", "+2.00"]);
+  expect(row("组合合计").slice(1, 3)).toEqual(["持平", "0.00"]);
+  pick("回到最新");
+  await screen.findByText("暂无可用的盘后分钟数据");
+  fireEvent.keyDown(start, { key: "End" });
+  expect(row("科创50").slice(1, 3)).toEqual(["净申购 1 天", "+1.00"]);
+  pick("强度排行");
+  expect(row("科创50").slice(2)).toEqual(["+1.00", "62.00", "+1.61%"]);
+  expect(row("组合合计").slice(1)).toEqual(["−2.00", "480.00", "−0.42%"]);
+  pick("ETF");
+  expect(row("588080").slice(2)).toEqual(["+2.00", "29.00", "+6.90%"]);
+  expect(row("588080")[0]).toBe("1");
+  pick("当日净申购");
+  pick("当日净申购");
+  expect(row("510300")[0]).toBe("1");
+  pick("净申购强度");
+  expect(row("588080")[0]).toBe("1");
+  expect(requests.mock.calls.filter(([url]) => url === MAJOR_API)).toHaveLength(1);
+});
+
+it("keeps valid zero, unavailable strength, missing daily amounts and a pending review date distinct", async () => {
+  const data = twoDayMonitor();
+  data.tradeDate = "2026-12-01";
+  data.trend.push({ tradeDate: data.tradeDate, amountYuan: null });
+  // Negative samples for an absent size and an absent NAV. Keep the independently valid share change.
+  data.quotes[0].shareDetail!.trend[0].fundSizeYuan = null;
+  Object.assign(data.quotes[14].shareDetail!.trend[0], {
+    netSubscriptionAmountYuan: null, netSubscriptionMissingReason: "navUnavailable",
+  });
+  for (const trend of [data.netSubscription.indexGroups[6].trend, data.netSubscription.trend]) {
+    trend[0].netSubscriptionAmountYuan = null;
+    trend[0].amountCoverageCount--;
+  }
+  await renderSlider(data);
+  const right = panel(QUOTES);
+  const pick = (name: string) => fireEvent.click(right.getByRole("button", { name }));
+  pick("强度排行");
+  const first = () => cells(right.getByRole("button", { name: "510300" }).closest("tr")!);
+  expect(first().slice(2)).toEqual(["−3.00", "—", "—"]);
+  expect(first()[0]).toBe("—");
+  pick("净申购强度");
+  expect(right.getByRole("table").querySelector("tbody tr:last-child")).toHaveTextContent("510300");
+  pick("当日净申购");
+  expect(first()[0]).toBe("16");
+  pick("热力图");
+  const missing = right.getByRole("button", { name: /2026-11-27\s+588000\s+.*缺数/ });
+  expect(missing).toHaveTextContent("—");
+  expect(missing.closest("tr")!.lastElementChild).toHaveTextContent("—");
+  expect(right.getByRole("button", { name: /2026-11-27\s+510310\s+.*持平/ })).toHaveTextContent("0.00");
+  pick("下一交易日");
+  await screen.findByText("暂无可用的盘后分钟数据");
+  expect(right.getByText("份额待齐")).toBeInTheDocument();
+  expect(right.getByRole("button", { name: /2026-12-01\s+510300\s+.*缺数/ })).toHaveTextContent("—");
+  pick("连续申赎");
+  expect(first().slice(1, 3)).toEqual(["—", "—"]);
+  pick("明细");
+  expect(cells(right.getByRole("table").querySelector("tfoot tr")!).slice(1)).toEqual(["—", "—", "—", "—", "—"]);
+});

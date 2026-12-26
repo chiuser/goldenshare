@@ -27,7 +27,7 @@ function completeAmount(total: ReturnType<typeof totals>, size: number) {
   return size > 0 && total.amounts === size ? total.amount : null;
 }
 
-function summarize(series: Daily[], dates: Set<string>) {
+export function summarize(series: Daily[], dates: Set<string>) {
   const total = totals();
   for (const day of series) {
     if (dates.has(day.tradeDate)) accumulate(total, day);

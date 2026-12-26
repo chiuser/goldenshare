@@ -13,6 +13,7 @@ import "./major-etf-monitor.css";
 import "./major-etf-tables.css";
 import "./major-etf-cost.css";
 import "./major-etf-review.css";
+import "./major-etf-flow-analysis.css";
 
 type DateSelection = MajorEtfRange | { first: string; last: string };
 
@@ -114,7 +115,7 @@ export function MajorEtfMonitor({ monitor: { state, retry }, reviewDate, onRevie
           onRetry={reload} selected={selected} group={group}
           onClear={() => setTarget(null)} timeline={timeline} view={view} selection={selection} setSelection={setSelection} />
       )}
-      <MajorEtfQuotes state={state} review={review} navigation={axis.length > 0 && (
+      <MajorEtfQuotes state={state} review={review} onReview={selectDate} navigation={axis.length > 0 && (
         <div className="major-etf-review-nav" data-reviewing={!!review} role="group" aria-label="单日复盘">
           <span>{review ? "单日复盘" : "份额数据日"}</span>
           <div>
